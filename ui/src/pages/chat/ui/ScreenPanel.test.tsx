@@ -1,13 +1,13 @@
 // The panel's controls: watching, taking the screen, giving it back, and the
 // Space's word about who holds it. The frame buffer client is stood in, so the
 // panel is checked without a picture or a browser.
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import type { ScreenCallbacks, ScreenOptions } from "../model/screen";
+import type { ScreenCallbacks, ScreenCapabilities, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
 
 const opened = vi.hoisted(() => ({
@@ -85,6 +85,46 @@ function note(view: ReturnType<typeof render>): string {
   return view.container.querySelector(".screen__note")?.textContent ?? "";
 }
 
+function pointerEvent(
+  element: Element,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  pointerType: string,
+  clientX = 0,
+  clientY = 0,
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  for (const [name, value] of Object.entries({
+    pointerType,
+    pointerId: 1,
+    clientX,
+    clientY,
+    button: 0,
+  })) {
+    Object.defineProperty(event, name, { value });
+  }
+  element.dispatchEvent(event);
+  flush();
+}
+
+function capabilities(os: ScreenCapabilities["os"], text = true): ScreenCapabilities {
+  return { text, wheel_x: false, vault_fill: false, os };
+}
+
+let restoreClipboard: (() => void) | null = null;
+
+function stubClipboard(readText: () => Promise<string>) {
+  restoreClipboard?.();
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { readText: vi.fn(readText) },
+  });
+  restoreClipboard = () => {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  };
+}
+
 beforeEach(() => {
   opened.screens.length = 0;
   opened.callbacks.length = 0;
@@ -92,6 +132,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  restoreClipboard?.();
+  restoreClipboard = null;
   flush(() => setLocale("en-US"));
   vi.restoreAllMocks();
 });
@@ -160,6 +203,29 @@ describe("the screen panel's controls", () => {
     expect(view.container.querySelector(".screen__control")?.textContent).toBe("Read-only");
     expect(view.container.textContent).not.toContain("Take control");
     expect(current().screen.claim).not.toHaveBeenCalled();
+  });
+
+  it("keeps the connection when a readOnly prop recomputes to the same value", () => {
+    const [mode, setMode] = createSignal<"watch" | "control" | "read">("watch");
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} readOnly={mode() === "read"} />
+    ));
+    live();
+    expect(opened.screens).toHaveLength(1);
+
+    // The same readOnly answer must not reopen the screen when a related prop
+    // recomputes.
+    setMode("control");
+    flush();
+    expect(opened.screens).toHaveLength(1);
+    expect(current().screen.close).not.toHaveBeenCalled();
+
+    // A different access mode still replaces the connection.
+    setMode("read");
+    flush();
+    expect(opened.screens).toHaveLength(2);
+    expect(current().options.readOnly).toBe(true);
+    view.unmount();
   });
 
   it("keeps the screen after a refused release and gives it back on a retry", () => {
@@ -432,5 +498,292 @@ describe("the screen's own view", () => {
     fireEvent.click(ariaButton(view, "Exit full screen"));
     flush();
     expect(view.container.querySelector(".screen--expanded")).toBeNull();
+  });
+});
+
+// The keyboard, the hidden text field, and the phone's extended key row: what
+// the Space's capabilities allow, where focus goes, and what reaches the Bot.
+describe("the screen panel's text input", () => {
+  it("shows paste and keyboard controls only when the Space offers text input", async () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    // Touch before control keeps the desktop auto-focus out of the way.
+    pointerEvent(root, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    expect(view.container.querySelector(".screen__paste")).toBeNull();
+    expect(view.container.querySelector(".screen__keyboard")).toBeNull();
+
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    expect(view.container.querySelector(".screen__paste")).not.toBeNull();
+    expect(view.container.querySelector(".screen__keyboard")).not.toBeNull();
+
+    pointerEvent(root, "pointerdown", "mouse");
+    expect(view.container.querySelector(".screen__keyboard")).toBeNull();
+    expect(view.container.querySelector(".screen__paste")).not.toBeNull();
+
+    // A reconnect forgets what the previous connection offered.
+    flush(() => current().callbacks.onState("failed", "the screen did not start"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(2));
+    live();
+    flush(() => current().callbacks.onControl(true));
+    expect(view.container.querySelector(".screen__paste")).toBeNull();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    expect(view.container.querySelector(".screen__paste")).not.toBeNull();
+  });
+
+  it("opens the key row from the phone keyboard button and sends Esc", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    pointerEvent(root, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    expect(view.container.querySelector(".screen__keys")).toBeNull();
+
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    const bridge = view.container.querySelector(".screen__ime-bridge");
+    expect(bridge).not.toBeNull();
+    expect(document.activeElement).toBe(bridge);
+    expect(view.container.querySelector(".screen__foot")).toBeNull();
+    const keys = view.container.querySelector(".screen__keys");
+    expect(keys?.getAttribute("role")).toBe("toolbar");
+    expect(keys?.getAttribute("aria-label")).toBe("Screen keys");
+    expect(ariaButton(view, "Ctrl").getAttribute("aria-pressed")).toBe("false");
+    expect(() => ariaButton(view, "Cmd")).toThrow();
+
+    flush(() => current().callbacks.onCapabilities?.(capabilities("macos")));
+    expect(ariaButton(view, "Cmd")).toBeTruthy();
+
+    current().screen.send.mockClear();
+    fireEvent.click(ariaButton(view, "Esc"));
+    flush();
+    expect(current().screen.send.mock.calls.map(([event]) => event)).toEqual([
+      { kind: "key", keysym: 0xff1b, pressed: true },
+      { kind: "key", keysym: 0xff1b, pressed: false },
+    ]);
+
+    // A modifier toggles for one key, and a double click locks it.
+    current().screen.send.mockClear();
+    fireEvent.click(ariaButton(view, "Ctrl"));
+    flush();
+    expect(ariaButton(view, "Ctrl").getAttribute("aria-pressed")).toBe("true");
+    expect(ariaButton(view, "Ctrl").className).toContain("screen__key--on");
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 0xffe3,
+      pressed: true,
+    });
+    fireEvent.dblClick(ariaButton(view, "Ctrl"));
+    flush();
+    expect(ariaButton(view, "Ctrl").className).toContain("screen__key--locked");
+
+    fireEvent.click(ariaButton(view, "Hide keyboard"));
+    flush();
+    expect(view.container.querySelector(".screen__keys")).toBeNull();
+    expect(view.container.querySelector(".screen__foot")).not.toBeNull();
+    expect(document.activeElement).not.toBe(bridge);
+  });
+
+  it("pastes the clipboard and reports a refused clipboard in the reader's language", async () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    flush(() => current().callbacks.onControl(true));
+
+    stubClipboard(() => Promise.resolve("typed elsewhere"));
+    fireEvent.click(ariaButton(view, "Paste to screen"));
+    await waitFor(() =>
+      expect(current().screen.send).toHaveBeenCalledWith({
+        kind: "text",
+        text: "typed elsewhere",
+      }),
+    );
+    expect(view.container.querySelector(".screen__note--error")).toBeNull();
+
+    flush(() => setLocale("zh-CN"));
+    stubClipboard(() => Promise.reject(new Error("denied")));
+    fireEvent.click(button(view, "screen__paste"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+        "无法粘贴到屏幕，请重新复制文本后再试。",
+      ),
+    );
+    // The session stays live and the screen stays controlled.
+    expect(view.container.querySelector(".screen__foot")).not.toBeNull();
+    expect(view.container.querySelector(".screen__overlay")).toBeNull();
+  });
+
+  it("focuses the bridge on a desktop takeover and leaves it on Ctrl+Alt+Escape", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    flush(() => current().callbacks.onControl(true));
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    expect(document.activeElement).toBe(bridge);
+
+    fireEvent.keyDown(bridge, { key: "Escape", ctrlKey: true, altKey: true });
+    flush();
+    expect(document.activeElement).not.toBe(bridge);
+    expect(document.activeElement).toBe(button(view, "screen__close"));
+    // The escape hatch belongs to the panel; the desktop never sees the key.
+    expect(current().screen.send).not.toHaveBeenCalled();
+  });
+
+  it("hands the first physical key to the bridge on a touch takeover", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    pointerEvent(root, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    expect(document.activeElement).not.toBe(bridge);
+    current().screen.send.mockClear();
+
+    // Typing in another editable field is not hijacked.
+    const outside = document.createElement("input");
+    document.body.append(outside);
+    outside.focus();
+    fireEvent.keyDown(outside, { key: "b", code: "KeyB" });
+    expect(document.activeElement).toBe(outside);
+    expect(current().screen.send).not.toHaveBeenCalled();
+    outside.remove();
+
+    button(view, "screen__close").focus();
+    fireEvent.keyDown(document.body, { key: "a", code: "KeyA" });
+    flush();
+    expect(document.activeElement).toBe(bridge);
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 97,
+      pressed: true,
+    });
+    fireEvent.keyUp(bridge, { key: "a", code: "KeyA" });
+    flush();
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 97,
+      pressed: false,
+    });
+  });
+
+  it("still takes Ctrl+Alt+Escape as the escape hatch before the bridge has focus", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    pointerEvent(root, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    expect(document.activeElement).not.toBe(bridge);
+
+    button(view, "screen__close").focus();
+    fireEvent.keyDown(document.body, {
+      key: "Escape",
+      code: "Escape",
+      ctrlKey: true,
+      altKey: true,
+    });
+    flush();
+    expect(document.activeElement).toBe(button(view, "screen__close"));
+    expect(current().screen.send).not.toHaveBeenCalled();
+  });
+
+  it("clears an input error on the next successful key but not a release error", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    flush(() => current().callbacks.onControl(true));
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+
+    flush(() =>
+      current().callbacks.onError("the screen did not accept that text", "text_unsupported"),
+    );
+    expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+      "This screen does not accept typed text.",
+    );
+    fireEvent.keyDown(bridge, { key: "a", code: "KeyA" });
+    flush();
+    expect(view.container.querySelector(".screen__note--error")).toBeNull();
+
+    // A release refusal is not an input error; typing must not hide it.
+    flush(() => current().callbacks.onError("the screen could not be given back"));
+    expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+      "the screen could not be given back",
+    );
+    fireEvent.keyDown(bridge, { key: "b", code: "KeyB" });
+    flush();
+    expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+      "the screen could not be given back",
+    );
+  });
+
+  it("keeps the last pressed point visible when the soft keyboard shrinks the frame", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    sizeViewport(view, 390, 640);
+    for (let step = 0; step < 3; step += 1) {
+      fireEvent.click(ariaButton(view, "Zoom in"));
+      flush();
+    }
+    const stage = () => {
+      const element = view.container.querySelector<HTMLElement>(".screen__stage");
+      if (!element) throw new Error("no screen stage");
+      return element;
+    };
+    const before = stage().style.transform;
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    pointerEvent(root, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    const canvas = view.container.querySelector("canvas");
+    if (!canvas) throw new Error("no screen canvas");
+    Object.defineProperty(canvas, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 1280,
+        height: 800,
+        right: 1280,
+        bottom: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    // Press near the bottom of the display, then open the soft keyboard.
+    pointerEvent(canvas, "pointerdown", "touch", 640, 780);
+    pointerEvent(canvas, "pointerup", "touch", 640, 780);
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    expect(view.container.querySelector(".screen__keys")).not.toBeNull();
+    const beforeShrink = stage().style.transform;
+
+    sizeViewport(view, 390, 300);
+    flush();
+    const after = stage().style.transform;
+    expect(after).not.toBe(beforeShrink);
+    const y = Number(after.match(/translate\([-\d.]+px,\s*([-\d.]+)px\)/)?.[1]);
+    expect(y).toBeLessThan(-400);
+
+    // Hiding the keyboard puts the view the keyboard interrupted back.
+    fireEvent.click(ariaButton(view, "Hide keyboard"));
+    flush();
+    sizeViewport(view, 390, 640);
+    flush();
+    expect(stage().style.transform).toBe(before);
   });
 });

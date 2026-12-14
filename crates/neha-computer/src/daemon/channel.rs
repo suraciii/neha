@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::channel::PlatformOs;
 use crate::resident::{Runtimes, bot_runtime, deliver_file, open_delivery, read_for_run};
 use crate::screen_backend::LocalApps;
 use crate::{
@@ -32,8 +33,9 @@ use super::SPACE_UNREACHABLE;
 use super::Config;
 use super::config::{normalized_any_space_url, normalized_worker_url};
 use super::screen::{
-    Activities, ControlState, Controls, Draining, MachineControls, Screens, apply_control_mode,
-    close_screen, inject_control, open_screen, shutdown_screens, viewer_departed, wire_picture,
+    Activities, ControlState, Controls, Draining, InjectFailure, MachineControls, Screens,
+    apply_control_mode, close_screen, inject_control, open_screen, shutdown_screens,
+    viewer_departed, wire_picture,
 };
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -507,6 +509,9 @@ pub(super) async fn connect_and_serve(
         supports_local_viewing: !worker && supports_screen,
         supports_local_control: local_control,
         supports_app_control: apps,
+        supports_text_input: true,
+        supports_horizontal_wheel: true,
+        os: platform_os(),
         read_isolation: None,
         permissions,
         path_style: Some(if cfg!(windows) {
@@ -878,10 +883,22 @@ pub(super) async fn serve_channel(
                                 session,
                                 bot,
                                 event,
-                            }) => {
-                                if let Err(reason) =
-                                    inject_control(&desktops, &controls, &session, &bot, event)
-                                {
+                            }) => match inject_control(&desktops, &controls, &session, &bot, event)
+                            {
+                                Ok(()) => {}
+                                Err(InjectFailure::Unsupported(reason)) => {
+                                    // One event this screen cannot take: tell
+                                    // the viewer and keep the session and its
+                                    // control route alive for the next event.
+                                    tracing::debug!(%reason, "Local input unsupported");
+                                    if let Err(error) = observe(DeviceFrame::ControlRejected {
+                                        session: session.clone(),
+                                        reason,
+                                    }) {
+                                        break Err(error);
+                                    }
+                                }
+                                Err(InjectFailure::Protected(reason)) => {
                                     tracing::warn!(%reason, "Local input refused");
                                     if let Err(error) = observe(DeviceFrame::ScreenFailed {
                                         session: session.clone(),
@@ -892,7 +909,7 @@ pub(super) async fn serve_channel(
                                     viewer_departed(&desktops, &controls, &session);
                                     close_screen(&screens, &session);
                                 }
-                            }
+                            },
                             // A managed session outlives its frame: every
                             // process frame gets a task of its own, so a wait
                             // for output never holds an action behind it.
@@ -1581,6 +1598,19 @@ async fn local_screen_available() -> (bool, bool) {
     match tokio::time::timeout(Duration::from_secs(2), command.output()).await {
         Ok(Ok(output)) if output.status.success() => (true, output.stdout.trim_ascii() == b"true"),
         _ => (false, false),
+    }
+}
+
+/// The platform this daemon runs on, as its greeting names it.
+fn platform_os() -> Option<PlatformOs> {
+    if cfg!(target_os = "linux") {
+        Some(PlatformOs::Linux)
+    } else if cfg!(target_os = "macos") {
+        Some(PlatformOs::Macos)
+    } else if cfg!(windows) {
+        Some(PlatformOs::Windows)
+    } else {
+        None
     }
 }
 

@@ -19,7 +19,12 @@ const GLOBAL_SCOPES = new Set([":root", ':root[data-theme="dark"]']);
 // surface: the viewport observer writes --viewport-height on the document
 // element; ChatView sets --chat-gutter on .chat for the stream's descendants;
 // the avatar's cut-out ring is shared between Roster and ChatView contexts.
-const SHARED_CUSTOM_PROPS = new Set(["--chat-gutter", "--dot-cutout", "--viewport-height"]);
+const SHARED_CUSTOM_PROPS = new Set([
+  "--chat-gutter",
+  "--dot-cutout",
+  "--viewport-height",
+  "--viewport-top",
+]);
 
 // The one order reset.css declares; a top-level block may only open one of
 // these tiers.

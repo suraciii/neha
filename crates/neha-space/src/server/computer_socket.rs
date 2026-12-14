@@ -1,14 +1,17 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions `N` and `N - 1` (currently 19 and
-//! 18). Every accepted version supports screen capabilities, platform
+//! A Space accepts Worker channel versions `N` and `N - 1` (currently 20 and
+//! 19). Every accepted version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
 //! `HostFrame::ProcessStart` and `wait_for_exit` (plus waits up to five
 //! minutes) on `HostFrame::ProcessRead`; version 18 adds persistent background
 //! sessions, the rendered terminal screen, the one-shot silence watch, the
 //! reconnect synchronization frames, and the cursor-free `HostFrame::ProcessPeek`;
-//! version 19 makes a Local daemon native and stops it fencing folders.
+//! version 19 makes a Local daemon native and stops it fencing folders;
+//! version 20 adds unified control input: text submissions, the horizontal
+//! wheel axis, the matching greeting capabilities, and one-event screen input
+//! refusal.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
 //! `process_read` waits to 30 seconds at the wire boundary.
@@ -30,8 +33,9 @@ use neha::id::Id;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
-    CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
-    MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SECRET_FILES_VERSION,
+    CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION,
+    MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION,
+    PROCESS_PEEK_VERSION, SECRET_FILES_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -376,7 +380,7 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
     let legacy = server
         .links
         .channel_version(computer)
-        .is_some_and(|version| version < neha_computer::channel::CHANNEL_VERSION);
+        .is_some_and(|version| version < LOCAL_NATIVE_VERSION);
     // A pre-19 Local daemon's full-access path skipped Neha's own
     // configuration guard. Its file tools keep their fence, so no
     // non-execution frame ever carries full access to it, even when the Run
@@ -554,11 +558,15 @@ fn strip_unsupported_secret_files(frame: &mut HostFrame, version: u32) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn screen_declaration(
     supports_screen: Option<bool>,
     supports_local_viewing: bool,
     supports_local_control: bool,
     supports_app_control: bool,
+    supports_text_input: bool,
+    supports_horizontal_wheel: bool,
+    os: Option<neha_computer::channel::PlatformOs>,
     permissions: Vec<neha_computer::channel::PlatformPermission>,
 ) -> computer_link::ScreenDeclaration {
     computer_link::ScreenDeclaration {
@@ -566,6 +574,9 @@ fn screen_declaration(
         local_viewing: supports_local_viewing,
         local_control: supports_local_control,
         apps: supports_app_control,
+        supports_text_input,
+        supports_horizontal_wheel,
+        os,
         permissions,
     }
 }
@@ -672,6 +683,9 @@ async fn handle_computer_socket(
                             supports_app_control,
                             supports_local_viewing,
                             supports_local_control,
+                            supports_text_input,
+                            supports_horizontal_wheel,
+                            os,
                             read_isolation,
                             permissions,
                             origin,
@@ -694,6 +708,9 @@ async fn handle_computer_socket(
                                 supports_local_viewing,
                                 supports_local_control,
                                 supports_app_control,
+                                supports_text_input,
+                                supports_horizontal_wheel,
+                                os,
                                 permissions,
                             ),
                             connection,
@@ -1248,6 +1265,15 @@ async fn handle_computer_socket(
                             &session,
                             computer,
                             crate::screens::ScreenEvent::Failed(reason),
+                        );
+                    }
+                    // A screen refuses one input event without ending its
+                    // session; the controlling viewer reads the reason here.
+                    Ok(DeviceFrame::ControlRejected { session, reason }) => {
+                        server.screens.report(
+                            &session,
+                            computer,
+                            crate::screens::ScreenEvent::InputRejected(reason),
                         );
                     }
                     Ok(DeviceFrame::ScreenStopped { session }) => {

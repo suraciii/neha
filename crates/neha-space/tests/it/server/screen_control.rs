@@ -3,10 +3,11 @@
 use super::*;
 
 // A viewer takes control of its own screen: the Space tells the Computer, only
-// the controlling session's input is forwarded, and the record keeps both the
-// claim and the release.
+// the controlling session's input is forwarded, and the same account's second
+// viewer takes the live lease over without adding a control event to the
+// record.
 #[tokio::test]
-async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
+async fn a_viewer_takes_control_and_a_same_account_tab_takes_it_over() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (bot, _chat, _computer, mut device, provider_task) =
@@ -18,21 +19,22 @@ async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
 
     // Take control: the Computer is told, and so is the viewer.
     claim(&mut controller).await;
-    match next_control_mode(&mut device).await {
+    let claim_generation = match next_control_mode(&mut device).await {
         HostFrame::ControlMode {
             session: held,
             bot: held_bot,
             controlled,
             held: leased,
-            ..
+            generation,
         } => {
             assert_eq!(held, session);
             assert_eq!(held_bot, bot.to_string());
             assert!(controlled);
             assert!(leased, "a claimed screen is held for its User");
+            generation
         }
         other => panic!("expected the control state, got {other:?}"),
-    }
+    };
     expect_control_state(&mut controller, true).await;
 
     // The controller's pointer and button reach the Computer.
@@ -71,35 +73,55 @@ async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
         other => panic!("expected the button, got {other:?}"),
     }
 
-    // A second viewer of the same account watches but does not get control,
-    // and its input never reaches the Computer.
+    // A second viewer of the same account takes the live lease over: the
+    // Computer replaces the session that holds the same generation, the old
+    // viewer learns it lost control, and the new viewer gets it.
     let mut watcher = open_viewer(&running, bot, &owner).await;
     let (watched_session, _) = next_screen_open(&mut device).await;
-    // The watcher sends input and then claims; the Space reads one viewer's
-    // messages in order, so the refusal it writes is the marker that the input
-    // was already handled. Had it been forwarded, it would be queued before
-    // the controller's input below.
+    // The watcher is not controlling yet: its input is dropped silently.
     send_viewer(
         &mut watcher,
         json!({"type": "input", "event": {"kind": "pointer", "x": 1, "y": 2}}),
     )
     .await;
     claim(&mut watcher).await;
-    let refused = next_viewer_text(&mut watcher).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: held,
+            controlled,
+            held: leased,
+            generation,
+            ..
+        } => {
+            assert_eq!(held, watched_session);
+            assert!(controlled);
+            assert!(leased);
+            assert_eq!(
+                generation, claim_generation,
+                "a same-account takeover keeps the screen's generation"
+            );
+        }
+        other => panic!("expected the takeover's control state, got {other:?}"),
+    }
+    expect_control_state(&mut controller, false).await;
+    expect_control_state(&mut watcher, true).await;
+    let changes = await_screen_control_events(&running, 1).await;
     assert_eq!(
-        refused["error"], "another viewer is using this screen",
-        "a controlled screen refuses a second claimant: {refused:?}"
+        changes.len(),
+        1,
+        "a takeover adds no control event to the record: {changes:?}"
     );
-    assert_eq!(
-        refused["code"], "taken",
-        "the refusal names its stable reason: {refused:?}"
-    );
-    // The controller's input is the ordered marker: it is sent after the
-    // watcher's message was handled, so the watcher's input cannot sit in
-    // front of it on the Computer's stream.
+
+    // The watcher's input is the ordered marker: the old controller's input is
+    // dropped, so only the watched session's pointer reaches the Computer.
     send_viewer(
         &mut controller,
         json!({"type": "input", "event": {"kind": "pointer", "x": 200, "y": 60}}),
+    )
+    .await;
+    send_viewer(
+        &mut watcher,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 300, "y": 70}}),
     )
     .await;
     match next_control(&mut device).await {
@@ -108,30 +130,51 @@ async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
             event,
             ..
         } => {
-            assert_eq!(sent, session);
+            assert_eq!(sent, watched_session);
             assert_eq!(
                 event,
-                ControlEvent::Pointer { x: 200, y: 60 },
-                "only the controller's input reaches the Computer"
+                ControlEvent::Pointer { x: 300, y: 70 },
+                "only the session that took over reaches the Computer"
             );
         }
-        other => panic!("expected the controller's marker input, got {other:?}"),
+        other => panic!("expected the watcher's marker input, got {other:?}"),
+    }
+
+    // The replaced session's release does not unlock the control that took
+    // over from it.
+    release(&mut controller).await;
+    expect_control_state(&mut controller, false).await;
+    send_viewer(
+        &mut watcher,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 400, "y": 80}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, watched_session);
+            assert_eq!(event, ControlEvent::Pointer { x: 400, y: 80 });
+        }
+        other => panic!("expected the watcher to still control, got {other:?}"),
     }
 
     // I'm done gives the screen back at once.
-    release(&mut controller).await;
+    release(&mut watcher).await;
     match next_control_mode(&mut device).await {
         HostFrame::ControlMode {
             session: freed,
             controlled,
             ..
         } => {
-            assert_eq!(freed, session);
+            assert_eq!(freed, watched_session);
             assert!(!controlled);
         }
         other => panic!("expected the release, got {other:?}"),
     }
-    expect_control_state(&mut controller, false).await;
+    expect_control_state(&mut watcher, false).await;
     assert_ne!(watched_session, session);
 
     // Both changes are in the record.
@@ -145,7 +188,7 @@ async fn a_viewer_takes_control_and_only_its_input_reaches_the_computer() {
     assert_eq!(changes[0]["session"], json!(session));
     assert_eq!(changes[0]["bot"], json!(bot));
     assert_eq!(changes[1]["action"], "released");
-    assert_eq!(changes[1]["session"], json!(session));
+    assert_eq!(changes[1]["session"], json!(watched_session));
     assert_eq!(changes[1]["controller"], changes[0]["controller"]);
 
     controller.close(None).await.ok();

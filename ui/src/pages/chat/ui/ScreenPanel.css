@@ -32,6 +32,16 @@
     touch-action: none;
   }
 
+  /* The room follows the visual viewport, not the layout viewport: when a
+   phone pans to keep a field visible, the room starts at that offset instead
+   of at the top of the page. */
+
+  .screen.screen--room {
+    top: var(--viewport-top, 0);
+    bottom: auto;
+    height: var(--viewport-height, 100%);
+  }
+
   .screen__head {
     display: flex;
     flex: none;
@@ -112,6 +122,33 @@
   .screen__view canvas:focus-visible {
     outline: 2px solid var(--screen-ink);
     outline-offset: -2px;
+  }
+
+  /* The input bridge is an invisible field at the viewport origin. It holds
+   the browser's real focus while the User controls the screen, so a physical
+   keyboard, an input method, and the system soft keyboard have an element to
+   type into. It stays in the render tree: display: none or visibility: hidden
+   would keep the soft keyboard closed. The 16px face keeps iOS from zooming
+   the room when the field takes focus. */
+
+  .screen__ime-bridge {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    margin: 0;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    font-size: 16px;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    resize: none;
+    appearance: none;
   }
 
   .screen__viewport--failed {
@@ -276,6 +313,21 @@
     transform: translateY(1px);
   }
 
+  /* Paste and the keyboard button act on the screen instead of changing the
+   view, so they carry a quiet fill inside the same tool row. */
+
+  .screen__paste,
+  .screen__keyboard {
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .screen__paste:hover:not(:disabled),
+  .screen__keyboard:hover:not(:disabled) {
+    background: var(--ink-hover);
+    color: var(--ink);
+  }
+
   .screen__fit {
     min-width: 56px;
     height: var(--h-ctl-sm);
@@ -313,6 +365,84 @@
 
   .screen__fit--on:hover:not(:disabled) {
     background: var(--accent-soft);
+  }
+
+  /* The phone's extended key row sits where the foot was while the system
+   keyboard is open. It is one horizontal scroll of 44px touch targets: the
+   keys a phone keyboard lacks, the sticky modifiers, paste, and the way back
+   to the picture. */
+
+  .screen__keys {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: 44px;
+    padding: 0 10px;
+    background: var(--raised);
+    box-shadow: inset 0 1px 0 var(--line);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    touch-action: pan-x;
+    white-space: nowrap;
+  }
+
+  .screen__key {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .screen__key:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .screen__key:active:not(:disabled) {
+    background: var(--ink-hover);
+  }
+
+  .screen__key--on,
+  .screen__key--on:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  /* A locked modifier keeps the pressed look after the finger lifts; the dot
+   marks the lock rather than a one-shot press. */
+
+  .screen__key--locked::after {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--ink);
+    content: "";
   }
 
   /* The room's head and foot carry the device's safe areas; the picture keeps
@@ -366,6 +496,12 @@
   .screen--expanded .screen__foot {
     padding: 8px calc(12px + var(--safe-right)) calc(8px + var(--safe-bottom))
       calc(12px + var(--safe-left));
+  }
+
+  .screen--room .screen__keys,
+  .screen--expanded .screen__keys {
+    padding-right: calc(10px + var(--safe-right));
+    padding-left: calc(10px + var(--safe-left));
   }
 
   /* A phone's zoom controls sit in the middle of the foot, where either thumb

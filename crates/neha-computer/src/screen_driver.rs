@@ -305,7 +305,9 @@ impl HeldInput {
             } => {
                 self.buttons.remove(&button);
             }
-            ControlEvent::Pointer { .. } | ControlEvent::Wheel { .. } => {}
+            ControlEvent::Pointer { .. }
+            | ControlEvent::Wheel { .. }
+            | ControlEvent::Text { .. } => {}
         }
     }
 
@@ -350,6 +352,17 @@ fn scroll_steps(delta: i32) -> (u8, u32) {
     (button, delta.unsigned_abs().min(10))
 }
 
+/// Returns the horizontal wheel button and step count for one `dx`.
+///
+/// X buttons 6 and 7 turn the wheel left and right, one step each: 6 turns
+/// left (a negative `dx`) and 7 right. The count is capped like
+/// [`scroll_steps`], and the delta is never negated before the cap.
+#[cfg(target_os = "linux")]
+fn horizontal_scroll_steps(dx: i32) -> (u8, u32) {
+    let button = if dx < 0 { 6 } else { 7 };
+    (button, dx.unsigned_abs().min(10))
+}
+
 /// Returns the X keysym one character types as.
 ///
 /// Latin-1 keysyms are their code point; every other character names itself
@@ -362,6 +375,21 @@ pub fn keysym_of(character: char) -> u32 {
         code
     } else {
         0x0100_0000 | code
+    }
+}
+
+/// Returns the X keysym one character of submitted text types as.
+///
+/// Newline and tab name the Return and Tab keys, so a text submission submits a
+/// form or moves focus the way the keyboard would. Every other character keeps
+/// [`keysym_of`]'s mapping.
+#[must_use]
+#[cfg(target_os = "linux")]
+pub(crate) fn text_keysym_of(character: char) -> u32 {
+    match character {
+        '\n' => 0xff0d,
+        '\t' => 0xff09,
+        _ => keysym_of(character),
     }
 }
 
@@ -522,6 +550,122 @@ fn resolve_keys(
     Ok(resolved)
 }
 
+/// Splits a text's keysyms into contiguous batches the spare keycodes can cover.
+///
+/// Each batch names at most `spares` distinct keysyms the first-level map
+/// cannot produce, so [`resolve_keys`] needs no more spares than the display
+/// has. A repeated unmapped keysym shares one spare inside its batch. With no
+/// spare, an unmapped keysym stays in a one-element batch that resolution
+/// refuses before any remap, while an all-mapped text stays one batch.
+#[cfg(target_os = "linux")]
+fn text_batches<'a>(
+    keysyms: &'a [u32],
+    by_keysym: &std::collections::HashMap<u32, u8>,
+    spares: usize,
+) -> Vec<&'a [u32]> {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    while start < keysyms.len() {
+        let mut borrowed = std::collections::HashSet::new();
+        let mut end = start;
+        while end < keysyms.len() {
+            let keysym = keysyms[end];
+            if !by_keysym.contains_key(&keysym) {
+                if borrowed.len() >= spares && !borrowed.contains(&keysym) {
+                    break;
+                }
+                borrowed.insert(keysym);
+            }
+            end += 1;
+        }
+        if end == start {
+            // An unmapped keysym with no spare to borrow stays in its own
+            // batch, which resolution refuses before typing anything.
+            end += 1;
+        }
+        batches.push(&keysyms[start..end]);
+        start = end;
+    }
+    batches
+}
+
+/// One keycode and whether producing its keysym needs Shift held.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyStroke {
+    /// The keycode to press.
+    keycode: u8,
+    /// Whether the keysym lives on the map's second level and so needs
+    /// `Shift_L` held while the keycode is pressed.
+    shift: bool,
+}
+
+/// The parts of a display's keyboard map the driver uses.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct KeyboardLayout {
+    /// keysym -> keycode, first level only, for Hosted text remapping.
+    by_keysym: std::collections::HashMap<u32, u8>,
+    /// keysym -> keycode and Shift need, for the first two levels.
+    key_strokes: std::collections::HashMap<u32, KeyStroke>,
+    /// The Shift_L keycode, or Shift_R when the map has no Shift_L.
+    shift_keycode: Option<u8>,
+    /// Every Shift keycode the map names, to notice a viewer holding Shift.
+    shift_keycodes: Vec<u8>,
+    /// Keycodes no keysym uses, which Hosted text may borrow for one batch.
+    spare_keycodes: Vec<u8>,
+}
+
+/// Reads the first two levels of one X keyboard map.
+///
+/// Level zero is used as it is. Level one is reached with `Shift_L`, except
+/// where the same keysym already has a level-zero keycode: direct injection
+/// wins so a keysym the first level produces never presses Shift. Keysyms
+/// above the second level are not in `key_strokes`, so Local injection refuses
+/// them instead of borrowing a spare keycode or guessing another modifier.
+#[cfg(target_os = "linux")]
+fn parse_keyboard_layout(
+    min_keycode: u8,
+    keysyms_per_keycode: usize,
+    keysyms: &[u32],
+) -> KeyboardLayout {
+    let mut layout = KeyboardLayout::default();
+    let keycodes = keysyms.len() / keysyms_per_keycode;
+    for index in 0..keycodes {
+        let symbols = &keysyms[index * keysyms_per_keycode..(index + 1) * keysyms_per_keycode];
+        let keycode = min_keycode + index as u8;
+        if symbols.iter().all(|symbol| *symbol == 0) {
+            layout.spare_keycodes.push(keycode);
+        }
+        if let Some(symbol) = symbols.first().copied().filter(|symbol| *symbol != 0) {
+            layout.by_keysym.entry(symbol).or_insert(keycode);
+            layout.key_strokes.entry(symbol).or_insert(KeyStroke {
+                keycode,
+                shift: false,
+            });
+            if symbol == 0xffe1 || symbol == 0xffe2 {
+                if !layout.shift_keycodes.contains(&keycode) {
+                    layout.shift_keycodes.push(keycode);
+                }
+                if symbol == 0xffe1 || layout.shift_keycode.is_none() {
+                    layout.shift_keycode = Some(keycode);
+                }
+            }
+        }
+    }
+    for index in 0..keycodes {
+        let symbols = &keysyms[index * keysyms_per_keycode..(index + 1) * keysyms_per_keycode];
+        let keycode = min_keycode + index as u8;
+        if let Some(symbol) = symbols.get(1).copied().filter(|symbol| *symbol != 0) {
+            layout.key_strokes.entry(symbol).or_insert(KeyStroke {
+                keycode,
+                shift: true,
+            });
+        }
+    }
+    layout
+}
+
 /// The X server one desktop's drawable lives on, and what it takes to touch it.
 #[cfg(target_os = "linux")]
 pub struct ScreenDriver {
@@ -533,8 +677,12 @@ pub struct ScreenDriver {
     keysyms_per_keycode: usize,
     /// keysym -> keycode, first level only.
     by_keysym: std::collections::HashMap<u32, u8>,
-    /// Every keysym the display's keyboard map can produce.
-    known_keysyms: std::collections::HashSet<u32>,
+    /// keysym -> keycode and Shift need, first two levels only.
+    key_strokes: std::collections::HashMap<u32, KeyStroke>,
+    /// Keycode of Shift_L (or Shift_R) for level-two Local injection.
+    shift_keycode: Option<u8>,
+    /// Every Shift keycode the map names.
+    shift_keycodes: Vec<u8>,
     /// Keycodes no keysym uses, which text may borrow for one string.
     spare_keycodes: Vec<u8>,
 }
@@ -590,31 +738,18 @@ impl ScreenDriver {
                 "the display reports no keysyms per keycode".to_owned(),
             ));
         }
-        let mut by_keysym = std::collections::HashMap::new();
-        let mut known_keysyms = std::collections::HashSet::new();
-        let mut spare_keycodes = Vec::new();
-        for index in 0..usize::from(count) {
-            let base = index * keysyms_per_keycode;
-            let symbols = &mapping.keysyms[base..base + keysyms_per_keycode];
-            known_keysyms.extend(symbols.iter().copied().filter(|symbol| *symbol != 0));
-            if symbols.iter().all(|symbol| *symbol == 0) {
-                spare_keycodes.push(min_keycode + index as u8);
-            }
-            if let Some(symbol) = symbols.first().filter(|symbol| **symbol != 0) {
-                by_keysym
-                    .entry(*symbol)
-                    .or_insert(min_keycode + index as u8);
-            }
-        }
+        let layout = parse_keyboard_layout(min_keycode, keysyms_per_keycode, &mapping.keysyms);
         Ok(Self {
             connection,
             root,
             width: geometry.width,
             height: geometry.height,
             keysyms_per_keycode,
-            by_keysym,
-            known_keysyms,
-            spare_keycodes,
+            by_keysym: layout.by_keysym,
+            key_strokes: layout.key_strokes,
+            shift_keycode: layout.shift_keycode,
+            shift_keycodes: layout.shift_keycodes,
+            spare_keycodes: layout.spare_keycodes,
         })
     }
 
@@ -730,32 +865,45 @@ impl ScreenDriver {
         match event {
             ControlEvent::Pointer { x, y } => self.fake_motion(x, y),
             ControlEvent::Button { button, pressed } => self.button(button, pressed),
-            ControlEvent::Wheel { delta } => {
-                let (button, steps) = scroll_steps(delta);
-                for _ in 0..steps {
-                    self.button(button, true)?;
-                    self.button(button, false)?;
-                }
-                Ok(())
-            }
+            ControlEvent::Wheel { delta, dx } => self.wheel(delta, dx),
             ControlEvent::Key { keysym, pressed } => self.key_sym(keysym, pressed),
+            ControlEvent::Text { text } => self.type_text(&text).map(|_| ()),
         }
     }
 
-    /// Whether the display's current keyboard map knows this keysym.
+    /// Turns both wheel axes into X wheel-button steps.
     ///
-    /// Local control refuses unknown keysyms instead of allowing the text
-    /// fallback to borrow a spare keycode and rewrite the shared keyboard map.
+    /// The vertical axis uses buttons 4 and 5 and the horizontal axis buttons
+    /// 6 and 7; each axis is capped independently at ten steps.
+    fn wheel(&self, delta: i32, dx: i32) -> Result<(), DriverError> {
+        for (button, steps) in [scroll_steps(delta), horizontal_scroll_steps(dx)] {
+            for _ in 0..steps {
+                self.button(button, true)?;
+                self.button(button, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the display's current keyboard map can inject this keysym
+    /// without rewriting it.
+    ///
+    /// Local control uses this same answer both to admit an event and to pick
+    /// its keycode. A keysym above the map's second level is refused instead of
+    /// borrowing a spare keycode and rewriting the shared keyboard map.
     #[cfg(target_os = "linux")]
     pub(crate) fn supports_key_sym(&self, keysym: u32) -> bool {
-        self.known_keysyms.contains(&keysym)
+        self.key_strokes.contains_key(&keysym)
     }
 
     /// Rechecks an input route and injects on the same X connection while no
     /// other client can change focus, window hierarchy, or grabs.
+    ///
+    /// Local control never rewrites the display's keyboard map, so this takes
+    /// the no-remap injection path.
     pub(crate) fn inject_with_route(
         &self,
-        event: ControlEvent,
+        event: &ControlEvent,
         verify: impl FnOnce(&x11rb::rust_connection::RustConnection) -> Result<(), DriverError>,
     ) -> Result<(), DriverError> {
         use x11rb::protocol::xproto::ConnectionExt as _;
@@ -767,7 +915,188 @@ impl ScreenDriver {
             .map_err(|error| DriverError::Refused(error.to_string()))?;
         let _server_grab = ServerGrab(&self.connection);
         verify(&self.connection)?;
-        self.inject(event)
+        self.inject_without_remap(event)
+    }
+
+    /// Injects one viewer event without ever rewriting the keyboard map.
+    ///
+    /// Level-zero keysyms use their keycode as it is. A level-one keysym uses
+    /// Shift_L unless the viewer already holds Shift, in which case its
+    /// keycode is sent as it is and the viewer's Shift stays down.
+    fn inject_without_remap(&self, event: &ControlEvent) -> Result<(), DriverError> {
+        match event {
+            ControlEvent::Pointer { x, y } => self.fake_motion(*x, *y),
+            ControlEvent::Button { button, pressed } => self.button(*button, *pressed),
+            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx),
+            ControlEvent::Key { keysym, pressed } => self.key_sym_without_remap(*keysym, *pressed),
+            ControlEvent::Text { text } => self.type_text_without_remap(text).map(|_| ()),
+        }
+    }
+
+    /// Injects one key event named by a keysym the map's first two levels
+    /// produce, without touching the keyboard map.
+    fn key_sym_without_remap(&self, keysym: u32, pressed: bool) -> Result<(), DriverError> {
+        let Some(stroke) = self.key_strokes.get(&keysym).copied() else {
+            return Err(DriverError::Refused(
+                "the display's keyboard map does not support this keysym".to_owned(),
+            ));
+        };
+        if stroke.shift && !self.shift_is_down()? {
+            return self.with_shift(|| self.key(stroke.keycode, pressed));
+        }
+        self.key(stroke.keycode, pressed)
+    }
+
+    /// Types literal text through the first two map levels without remapping.
+    ///
+    /// Every character is resolved before any key is sent, so text naming a
+    /// keysym the map cannot inject is refused with nothing typed. A newline
+    /// and a tab name Return and Tab. Any Shift the viewer still holds is put
+    /// up first so a level-zero character stays literal, and is put back when
+    /// the text ends; level-one characters press Shift_L only for their run.
+    fn type_text_without_remap(&self, text: &str) -> Result<usize, DriverError> {
+        let keysyms: Vec<u32> = text.chars().map(text_keysym_of).collect();
+        if keysyms.is_empty() {
+            return Ok(0);
+        }
+        let strokes: Vec<KeyStroke> = keysyms
+            .iter()
+            .map(|keysym| {
+                self.key_strokes.get(keysym).copied().ok_or_else(|| {
+                    DriverError::Refused(
+                        "the display's keyboard map does not support this text".to_owned(),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        if strokes.iter().any(|stroke| stroke.shift) && self.shift_keycode.is_none() {
+            return Err(DriverError::Refused(
+                "the display's keyboard map has no Shift key".to_owned(),
+            ));
+        }
+        let held_shifts = self.held_shift_keycodes()?;
+        let mut released = Vec::new();
+        let mut failure = None;
+        for keycode in &held_shifts {
+            match self.key(*keycode, false) {
+                Ok(()) => released.push(*keycode),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        let mut result = match failure {
+            Some(error) => Err(error),
+            None => self.type_strokes_without_remap(&strokes),
+        };
+        for keycode in released.iter().rev() {
+            if let Err(error) = self.key(*keycode, true)
+                && result.is_ok()
+            {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    /// Types one resolved stroke sequence, holding Shift_L across a run of
+    /// level-one characters and restoring every Shift it pressed on failure.
+    fn type_strokes_without_remap(&self, strokes: &[KeyStroke]) -> Result<usize, DriverError> {
+        let mut typed = 0;
+        let mut shift_down = false;
+        let mut failure = None;
+        for stroke in strokes {
+            if stroke.shift != shift_down {
+                let Some(shift) = self.shift_keycode else {
+                    failure = Some(DriverError::Refused(
+                        "the display's keyboard map has no Shift key".to_owned(),
+                    ));
+                    break;
+                };
+                if let Err(error) = self.key(shift, stroke.shift) {
+                    failure = Some(error);
+                    break;
+                }
+                shift_down = stroke.shift;
+            }
+            if let Err(error) = self.tap_keycode(stroke.keycode) {
+                failure = Some(error);
+                break;
+            }
+            typed += 1;
+        }
+        let mut release_failure = None;
+        if shift_down
+            && let Some(shift) = self.shift_keycode
+            && let Err(error) = self.key(shift, false)
+        {
+            release_failure = Some(error);
+        }
+        match (failure, release_failure) {
+            (Some(error), _) => Err(error),
+            (None, Some(error)) => Err(error),
+            (None, None) => Ok(typed),
+        }
+    }
+
+    /// Presses Shift_L for the short operation, then always releases it.
+    fn with_shift<T>(
+        &self,
+        shifted: impl FnOnce() -> Result<T, DriverError>,
+    ) -> Result<T, DriverError> {
+        let Some(shift) = self.shift_keycode else {
+            return Err(DriverError::Refused(
+                "the display's keyboard map has no Shift key".to_owned(),
+            ));
+        };
+        self.key(shift, true)?;
+        let result = shifted();
+        let released = self.key(shift, false);
+        match (result, released) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Ok(value), Ok(())) => Ok(value),
+        }
+    }
+
+    /// Whether the viewer currently holds a Shift key on the display.
+    fn shift_is_down(&self) -> Result<bool, DriverError> {
+        Ok(!self.held_shift_keycodes()?.is_empty())
+    }
+
+    /// Returns the Shift keycodes the display currently reports as down.
+    fn held_shift_keycodes(&self) -> Result<Vec<u8>, DriverError> {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let reply = self
+            .connection
+            .query_keymap()
+            .map_err(|error| DriverError::Refused(error.to_string()))?
+            .reply()
+            .map_err(|error| DriverError::Refused(error.to_string()))?;
+        Ok(self
+            .shift_keycodes
+            .iter()
+            .copied()
+            .filter(|keycode| {
+                let byte = usize::from(*keycode / 8);
+                let bit = 1u8 << (*keycode % 8);
+                reply.keys.get(byte).is_some_and(|keys| keys & bit != 0)
+            })
+            .collect())
+    }
+
+    /// Sends one key down and up, releasing it again when its up fails.
+    fn tap_keycode(&self, keycode: u8) -> Result<(), DriverError> {
+        if let Err(error) = self
+            .key(keycode, true)
+            .and_then(|()| self.key(keycode, false))
+        {
+            let _ = self.key(keycode, false);
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Injects one key event named by its keysym.
@@ -804,26 +1133,47 @@ impl ScreenDriver {
         self.release_remap(&keyboard.borrowed)
     }
 
-    /// Types text by borrowing spare keycodes for one whole string.
+    /// Types text by borrowing spare keycodes in batches the spares can cover.
     ///
     /// XTest carries keycodes, not characters. A character the keyboard map
-    /// cannot produce is remapped once for the whole string, before the first
-    /// synthetic key, so the application sees one map update instead of one
-    /// per character (measured: remapping per character garbles the text).
+    /// cannot produce is remapped before the first synthetic key of its batch,
+    /// so the application sees one map update per batch instead of one per
+    /// character (measured: remapping per character garbles the text).
     ///
-    /// The whole string is resolved before any key event, so a string the
-    /// spares cannot cover is refused with nothing typed. Returns how many
-    /// characters were typed, which is all of them: a partial string is an
-    /// error, never a smaller success.
+    /// A long string can name more distinct unmapped characters than the
+    /// display has spare keycodes. Each batch borrows at most one spare per
+    /// distinct unmapped keysym in it, so such a string types in several
+    /// batches, each resolved before any of its own keys is sent and restored
+    /// before the next begins. Earlier batches stay typed when a later batch
+    /// cannot be resolved or a key event fails, so the call returns an error
+    /// rather than a smaller success; only a batch that cannot resolve sends
+    /// none of its keys. A string with no spares to borrow uses the
+    /// single-batch rules, so an unmapped character is refused with nothing
+    /// typed.
     pub fn type_text(&self, text: &str) -> Result<usize, DriverError> {
-        let keyboard = self.keyboard(text)?;
+        let keysyms: Vec<u32> = text.chars().map(text_keysym_of).collect();
+        if keysyms.is_empty() {
+            return Ok(0);
+        }
+        if self.spare_keycodes.is_empty() {
+            let keyboard = self.keyboard_for(&keysyms)?;
+            let typed = keyboard.keycodes.len();
+            self.type_keycodes(&keyboard)?;
+            return Ok(typed);
+        }
+        let mut typed = 0;
+        for batch in text_batches(&keysyms, &self.by_keysym, self.spare_keycodes.len()) {
+            let keyboard = self.keyboard_for(batch)?;
+            typed += keyboard.keycodes.len();
+            self.type_keycodes(&keyboard)?;
+        }
+        Ok(typed)
+    }
+
+    /// Sends one resolved keyboard's key events and restores what it borrowed.
+    fn type_keycodes(&self, keyboard: &Keyboard) -> Result<(), DriverError> {
         for keycode in &keyboard.keycodes {
-            if let Err(error) = self
-                .key(*keycode, true)
-                .and_then(|()| self.key(*keycode, false))
-            {
-                // A key whose release failed must not stay down.
-                let _ = self.key(*keycode, false);
+            if let Err(error) = self.tap_keycode(*keycode) {
                 let _ = self.release_remap(&keyboard.borrowed);
                 return Err(error);
             }
@@ -836,9 +1186,7 @@ impl ScreenDriver {
         if !keyboard.borrowed.is_empty() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        self.release_remap(&keyboard.borrowed)?;
-
-        Ok(keyboard.keycodes.len())
+        self.release_remap(&keyboard.borrowed)
     }
 
     /// Presses a key chord: names joined by `+`, such as `ctrl+l`.
@@ -900,13 +1248,6 @@ impl ScreenDriver {
     /// Presses or releases the left pointer button.
     pub fn left_button(&self, down: bool) -> Result<(), DriverError> {
         self.button(1, down)
-    }
-
-    /// Resolves a string's characters to keycodes, borrowing spare keycodes
-    /// for the ones the current map cannot produce.
-    fn keyboard(&self, text: &str) -> Result<Keyboard, DriverError> {
-        let keysyms: Vec<u32> = text.chars().map(keysym_of).collect();
-        self.keyboard_for(&keysyms)
     }
 
     /// Resolves keysyms to keycodes in one pass, borrowing spares as needed.
@@ -1498,6 +1839,10 @@ mod tests {
         assert_eq!(super::keysym_of('a'), 0x61);
         assert_eq!(super::keysym_of('!'), 0x21);
         assert_eq!(super::keysym_of('世'), 0x0100_4e16);
+        assert_eq!(super::text_keysym_of('a'), 0x61);
+        assert_eq!(super::text_keysym_of('世'), 0x0100_4e16);
+        assert_eq!(super::text_keysym_of('\n'), 0xff0d);
+        assert_eq!(super::text_keysym_of('\t'), 0xff09);
     }
 
     #[test]
@@ -1558,6 +1903,12 @@ mod tests {
         // The smallest delta must not be negated: it has no positive
         // counterpart and would panic.
         assert_eq!(super::scroll_steps(i32::MIN), (4, 10));
+        assert_eq!(super::horizontal_scroll_steps(0), (7, 0));
+        assert_eq!(super::horizontal_scroll_steps(1), (7, 1));
+        assert_eq!(super::horizontal_scroll_steps(-1), (6, 1));
+        assert_eq!(super::horizontal_scroll_steps(100), (7, 10));
+        assert_eq!(super::horizontal_scroll_steps(-100), (6, 10));
+        assert_eq!(super::horizontal_scroll_steps(i32::MIN), (6, 10));
     }
 
     #[test]
@@ -1650,7 +2001,10 @@ mod tests {
         });
         // Pointer motion and wheel turns hold nothing.
         held.record(ControlEvent::Pointer { x: 4, y: 5 });
-        held.record(ControlEvent::Wheel { delta: 2 });
+        held.record(ControlEvent::Wheel { delta: 2, dx: 0 });
+        held.record(ControlEvent::Text {
+            text: "a password".to_owned(),
+        });
         assert!(!held.is_empty());
 
         assert_eq!(
@@ -1676,5 +2030,94 @@ mod tests {
         let error = super::resolve_keys(&std::collections::HashMap::new(), &[100], &[0x48, 0x49])
             .expect_err("one spare cannot cover two keysyms");
         assert!(error.to_string().contains("no keycode"), "{error}");
+    }
+
+    #[test]
+    fn long_text_borrows_the_spares_in_batches_that_fit_the_keyboard() {
+        let by_keysym = std::collections::HashMap::from([(0x61, 38)]);
+        let keysyms = [0x61, 0x0100_4e16, 0x0100_4e17, 0x0100_4e16, 0x0100_4e18];
+        let batches = super::text_batches(&keysyms, &by_keysym, 2);
+        assert_eq!(
+            batches,
+            vec![&keysyms[..4], &keysyms[4..]],
+            "a repeated unmapped keysym shares a spare, and the third distinct one starts a new batch"
+        );
+        assert_eq!(
+            batches
+                .iter()
+                .flat_map(|batch| batch.iter())
+                .copied()
+                .collect::<Vec<_>>(),
+            keysyms
+        );
+        // An all-mapped string stays one batch even with no spare.
+        assert_eq!(
+            super::text_batches(&[0x61, 0x61], &by_keysym, 0),
+            vec![&[0x61, 0x61][..]]
+        );
+        // With no spare an unmapped keysym is its own batch, which resolution
+        // refuses before any remap.
+        assert_eq!(
+            super::text_batches(&[0x61, 0x0100_4e16], &by_keysym, 0),
+            vec![&[0x61][..], &[0x0100_4e16][..]]
+        );
+    }
+
+    #[test]
+    fn local_key_strokes_name_only_the_first_two_levels() {
+        // Each keycode carries three keysyms: level 0, level 1, and a level 2
+        // symbol that Local injection must not treat as available by itself.
+        let keysyms = [
+            0x61,
+            0x41,
+            0x0100_4e16, // keycode 38: a / A / 世
+            0x31,
+            0x21,
+            0, // keycode 39: 1 / !
+            0xffe1,
+            0xffe1,
+            0, // keycode 40: Shift_L
+            0xffe2,
+            0xffe2,
+            0, // keycode 41: Shift_R
+            0,
+            0,
+            0, // keycode 42: spare
+            0x62,
+            0x61,
+            0, // keycode 43: b / a
+        ];
+        let layout = super::parse_keyboard_layout(38, 3, &keysyms);
+        assert_eq!(
+            layout.key_strokes.get(&0x61),
+            Some(&super::KeyStroke {
+                keycode: 38,
+                shift: false,
+            }),
+            "a level-zero keycode wins over another key's level-one keysym"
+        );
+        assert_eq!(
+            layout.key_strokes.get(&0x41),
+            Some(&super::KeyStroke {
+                keycode: 38,
+                shift: true,
+            })
+        );
+        assert_eq!(
+            layout.key_strokes.get(&0x21),
+            Some(&super::KeyStroke {
+                keycode: 39,
+                shift: true,
+            })
+        );
+        assert!(
+            !layout.key_strokes.contains_key(&0x0100_4e16),
+            "a level-two keysym is not injectable without a remap"
+        );
+        assert_eq!(layout.shift_keycode, Some(40));
+        assert_eq!(layout.shift_keycodes, vec![40, 41]);
+        assert_eq!(layout.spare_keycodes, vec![42]);
+        assert_eq!(layout.by_keysym.get(&0x61), Some(&38));
+        assert!(!layout.by_keysym.contains_key(&0x41));
     }
 }

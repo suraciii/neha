@@ -7,7 +7,9 @@ use axum::extract::{State, WebSocketUpgrade};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::id::Id;
-use neha_computer::channel::{HostFrame, MAX_SCREEN_FRAME_BYTES};
+use neha_computer::channel::{
+    HostFrame, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES,
+};
 
 use crate::screens::control::{
     ClaimOutcome, InheritOutcome, LostInputEnd, ReleaseOutcome, end_lost_input, end_session,
@@ -473,6 +475,21 @@ async fn serve_viewer(
             return;
         }
     }
+    // Every viewer, read-only included, learns once what the daemon behind
+    // its screen can receive before any control state arrives. The Computer
+    // already has this session's ScreenOpen, so the capabilities describe the
+    // channel that will serve it; a daemon that declared none reports false.
+    let capabilities = viewer_capabilities(&link);
+    if write_viewer(&mut sink, Message::Text(capabilities.into()))
+        .await
+        .is_err()
+    {
+        end_session(&server, &session).await;
+        link.notify(HostFrame::ScreenClose {
+            session: session.clone(),
+        });
+        return;
+    }
     // The channel is up and the Computer was asked for this screen: the wait
     // from here is the desktop and browser starting. The frame is written
     // after the assignment lock is dropped, so a viewer that stopped reading
@@ -666,6 +683,17 @@ async fn serve_viewer(
                     let _ = watch.send(Message::Text(text.into())).await;
                     break;
                 }
+                Some(crate::screens::ScreenEvent::InputRejected(reason)) => {
+                    // One event the Computer refused leaves the screen and its
+                    // control in place: the viewer reads the reason and keeps
+                    // its watch.
+                    let text = serde_json::json!({
+                        "error": reason,
+                        "code": "input_rejected",
+                    })
+                    .to_string();
+                    let _ = watch.send(Message::Text(text.into())).await;
+                }
                 Some(crate::screens::ScreenEvent::Moved) => {
                     let text = serde_json::json!({
                         "error": "the Bot moved",
@@ -773,6 +801,62 @@ async fn forward_control(
     }
 }
 
+/// Returns the one capabilities frame a viewer learns what its Computer's
+/// daemon can receive.
+///
+/// The fields are the daemon's greeting, not a guess: a daemon that declared
+/// no text input or horizontal axis reports false, and a daemon that named no
+/// operating system leaves the field out.
+fn viewer_capabilities(link: &crate::computer_link::ComputerLink) -> String {
+    let mut frame = serde_json::json!({
+        "type": "capabilities",
+        "text": link.supports_text_input(),
+        "wheel_x": link.supports_horizontal_wheel(),
+        "vault_fill": false,
+    });
+    if let Some(os) = link.platform_os() {
+        frame["os"] = serde_json::json!(os);
+    }
+    frame.to_string()
+}
+
+/// Returns why one text submission is invalid, or `None` when it may be sent.
+///
+/// A text submission is one event: an empty text, one over the character or
+/// UTF-8 byte bound, or one carrying a control character other than newline or
+/// tab is refused instead of being truncated or forwarded.
+fn control_text_error(text: &str) -> Option<&'static str> {
+    if text.is_empty() {
+        return Some("text input cannot be empty");
+    }
+    if text.chars().count() > MAX_CONTROL_TEXT_CHARS {
+        return Some("text input is too long");
+    }
+    if text.len() > MAX_CONTROL_TEXT_BYTES {
+        return Some("text input is too long");
+    }
+    if text
+        .chars()
+        .any(|character| character.is_control() && character != '\n' && character != '\t')
+    {
+        return Some("text input cannot contain control characters");
+    }
+    None
+}
+
+/// Returns the X keysyms an older daemon can type for `text`, or `None` when
+/// some character needs a key it cannot type.
+fn text_fallback_keysyms(text: &str) -> Option<Vec<u32>> {
+    text.chars()
+        .map(|character| match character {
+            '\n' => Some(0xff0d),
+            '\t' => Some(0xff09),
+            ' '..='~' => Some(character as u32),
+            _ => None,
+        })
+        .collect()
+}
+
 /// One viewer's watch of a screen: the session it opened, the Computer's
 /// channel, the stream back to the page, and the pointer it coalesces.
 ///
@@ -818,7 +902,7 @@ impl ViewerSession {
         #[cfg(not(any(test, feature = "test-support")))]
         let outcome = claim_control(&self.server, &self.session, account).await;
         match outcome {
-            ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld => {
+            ClaimOutcome::Claimed | ClaimOutcome::AlreadyHeld | ClaimOutcome::TakenOver => {
                 self.pointer.reset();
                 self.flushing = false;
                 self.tell_control(true).await;
@@ -888,50 +972,126 @@ impl ViewerSession {
                     None
                 }
             }
-            event => {
-                // A click, a wheel turn, or a key stays behind the position it
-                // was made at. The flush is three-way: a queue that cannot
-                // take the waiting move loses the ordered transition too, and
-                // a key or button the desktop never hears must end the session
-                // instead of being reported as delivered.
-                let mut forwarded = Forwarded::Sent;
-                if let Some(position) = self.pointer.flush(std::time::Instant::now()) {
+            neha_computer::channel::ControlEvent::Text { text } => self.on_text(&text).await,
+            neha_computer::channel::ControlEvent::Wheel { delta, dx } => {
+                // The Space bounds one wheel event and never sends a horizontal
+                // axis to a daemon that cannot take it. A wheel that turns
+                // neither way is not forwarded at all.
+                let delta = delta.clamp(-10, 10);
+                let dx = if self.link.supports_horizontal_wheel() {
+                    dx.clamp(-10, 10)
+                } else {
+                    0
+                };
+                if delta == 0 && dx == 0 {
+                    return None;
+                }
+                self.forward_ordered(neha_computer::channel::ControlEvent::Wheel { delta, dx })
+                    .await
+            }
+            event => self.forward_ordered(event).await,
+        }
+    }
+
+    /// Validates and forwards one text submission.
+    ///
+    /// A daemon that accepts a text event gets the string as one event. An
+    /// older daemon gets the keys it can type for each character, and a text
+    /// with any character it cannot type is refused instead of silently
+    /// dropping part of it.
+    async fn on_text(&mut self, text: &str) -> Option<tokio::time::Instant> {
+        if let Some(reason) = control_text_error(text) {
+            self.refuse(reason, Some("invalid_input")).await;
+            return None;
+        }
+        if self.link.supports_text_input() {
+            return self
+                .forward_ordered(neha_computer::channel::ControlEvent::Text {
+                    text: text.to_owned(),
+                })
+                .await;
+        }
+        let Some(keysyms) = text_fallback_keysyms(text) else {
+            self.refuse(
+                "this Computer cannot type these characters; update the Computer to send text input",
+                Some("text_unsupported"),
+            )
+            .await;
+            return None;
+        };
+        // A text submission is one action behind the position the viewer had
+        // moved to, so the waiting pointer move goes first, once.
+        let mut forwarded = self.flush_pointer().await;
+        if matches!(forwarded, Forwarded::Sent) {
+            'keys: for keysym in keysyms {
+                for pressed in [true, false] {
                     forwarded = self
-                        .forward(neha_computer::channel::ControlEvent::Pointer {
-                            x: position.0,
-                            y: position.1,
-                        })
+                        .forward(neha_computer::channel::ControlEvent::Key { keysym, pressed })
                         .await;
-                }
-                if matches!(&forwarded, Forwarded::Sent) {
-                    forwarded = self.forward(event).await;
-                }
-                match forwarded {
-                    Forwarded::Sent => {}
-                    Forwarded::NotControlling => {
-                        self.pointer.reset();
-                        self.flushing = false;
-                    }
-                    Forwarded::Lost => {
-                        // A key or button the bounded queue cannot take ends
-                        // the input session: the desktop may be left holding
-                        // it, and reporting success would hide that.
-                        self.pointer.reset();
-                        self.flushing = false;
-                        match self.end_lost_input().await {
-                            // Ended or already free, the page hears the same:
-                            // its keyboard and mouse no longer reach the
-                            // desktop.
-                            LostInputEnd::Ended | LostInputEnd::AlreadyFree => {
-                                self.tell_control(false).await;
-                            }
-                            // The record refused the end: the viewer keeps
-                            // the control the Space still holds.
-                            LostInputEnd::Unrecorded => {}
-                        }
+                    if !matches!(forwarded, Forwarded::Sent) {
+                        break 'keys;
                     }
                 }
-                None
+            }
+        }
+        self.settle_forward(forwarded).await;
+        None
+    }
+
+    /// Forwards one non-pointer event behind the position it was made at.
+    async fn forward_ordered(
+        &mut self,
+        event: neha_computer::channel::ControlEvent,
+    ) -> Option<tokio::time::Instant> {
+        // A click, a wheel turn, a key, or a text submission stays behind the
+        // position it was made at. The flush is three-way: a queue that cannot
+        // take the waiting move loses the ordered transition too, and a key or
+        // button the desktop never hears must end the session instead of being
+        // reported as delivered.
+        let mut forwarded = self.flush_pointer().await;
+        if matches!(&forwarded, Forwarded::Sent) {
+            forwarded = self.forward(event).await;
+        }
+        self.settle_forward(forwarded).await;
+        None
+    }
+
+    /// Sends the pointer move the throttle was holding, if one waits.
+    async fn flush_pointer(&mut self) -> Forwarded {
+        let Some(position) = self.pointer.flush(std::time::Instant::now()) else {
+            return Forwarded::Sent;
+        };
+        self.forward(neha_computer::channel::ControlEvent::Pointer {
+            x: position.0,
+            y: position.1,
+        })
+        .await
+    }
+
+    /// Settles what forwarding one or more input events did.
+    async fn settle_forward(&mut self, forwarded: Forwarded) {
+        match forwarded {
+            Forwarded::Sent => {}
+            Forwarded::NotControlling => {
+                self.pointer.reset();
+                self.flushing = false;
+            }
+            Forwarded::Lost => {
+                // A key or button the bounded queue cannot take ends the input
+                // session: the desktop may be left holding it, and reporting
+                // success would hide that.
+                self.pointer.reset();
+                self.flushing = false;
+                match self.end_lost_input().await {
+                    // Ended or already free, the page hears the same: its
+                    // keyboard and mouse no longer reach the desktop.
+                    LostInputEnd::Ended | LostInputEnd::AlreadyFree => {
+                        self.tell_control(false).await;
+                    }
+                    // The record refused the end: the viewer keeps the control
+                    // the Space still holds.
+                    LostInputEnd::Unrecorded => {}
+                }
             }
         }
     }

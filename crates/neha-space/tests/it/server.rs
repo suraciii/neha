@@ -2850,6 +2850,10 @@ async fn send_hello_with_report(
         supports_local_viewing: false,
         supports_local_control: false,
         supports_app_control: false,
+        supports_text_input: version >= neha_computer::channel::CONTROL_INPUT_VERSION,
+        supports_horizontal_wheel: version >= neha_computer::channel::CONTROL_INPUT_VERSION,
+        os: (version >= neha_computer::channel::CONTROL_INPUT_VERSION)
+            .then_some(neha_computer::channel::PlatformOs::Linux),
         read_isolation: read_isolation.map(Box::new),
         permissions: vec![],
         origin,
@@ -2932,6 +2936,30 @@ async fn next_host_frame(socket: &mut Socket) -> HostFrame {
         if frame != HostFrame::Welcome {
             return frame;
         }
+    }
+}
+
+/// Returns the next text frame a Computer receives as raw JSON, skipping
+/// heartbeats and the welcome, so a test can assert a field is absent.
+async fn next_raw_host_frame(socket: &mut Socket) -> serde_json::Value {
+    loop {
+        let message = socket.next().await.unwrap().unwrap();
+        let Message::Text(text) = message else {
+            continue;
+        };
+        let frame: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+        if frame["type"] == json!("ping") {
+            let _ = socket
+                .send(Message::Text(
+                    serde_json::to_string(&DeviceFrame::Pong).unwrap().into(),
+                ))
+                .await;
+            continue;
+        }
+        if frame["type"] == json!("welcome") {
+            continue;
+        }
+        return frame;
     }
 }
 
@@ -3020,10 +3048,34 @@ async fn send_viewer(viewer: &mut Socket, message: serde_json::Value) {
 
 /// Returns the next JSON text frame a viewer receives.
 ///
-/// Startup phases are additive hints about a wait that already existed, not
-/// part of the control protocol: a reader of the protocol skips them, exactly
-/// as an older page ignores a frame type it does not know.
+/// Startup phases are additive hints about a wait that already existed, and
+/// the capabilities frame describes the daemon behind the screen: a reader of
+/// the control protocol skips both, exactly as an older page ignores a frame
+/// type it does not know.
 async fn next_viewer_text(viewer: &mut Socket) -> serde_json::Value {
+    loop {
+        match viewer.next().await.unwrap().unwrap() {
+            Message::Text(text) => {
+                let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                if matches!(
+                    value.get("type").and_then(serde_json::Value::as_str),
+                    Some("phase" | "capabilities")
+                ) {
+                    continue;
+                }
+                return value;
+            }
+            Message::Binary(bytes) => panic!("a viewer received a picture, not words: {bytes:?}"),
+            _ => continue,
+        }
+    }
+}
+
+/// Returns the capabilities frame a viewer receives once its screen is open.
+///
+/// The frame is sent before the control protocol, so a test reads it before
+/// any claim; startup phases are skipped as the protocol readers do.
+async fn next_viewer_capabilities(viewer: &mut Socket) -> serde_json::Value {
     loop {
         match viewer.next().await.unwrap().unwrap() {
             Message::Text(text) => {
@@ -4299,6 +4351,9 @@ async fn connect_worker_with_screen(
             supports_local_viewing: false,
             supports_local_control: false,
             supports_app_control: false,
+            supports_text_input: true,
+            supports_horizontal_wheel: true,
+            os: Some(neha_computer::channel::PlatformOs::Linux),
             permissions: vec![],
             read_isolation: None,
             origin: None,

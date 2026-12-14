@@ -1,6 +1,17 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { attachInput, type ControlEvent, type ScreenView } from "./input";
+import {
+  attachInput,
+  type ControlEvent,
+  type InputOptions,
+  KEYSYMS,
+  keysymFor,
+  type ScreenView,
+} from "./input";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 // A canvas the tests can point at without a frame buffer: it is 1280×800 in
 // its own pixels and rendered at 640×400 on the page, so the two sizes differ.
@@ -24,21 +35,32 @@ function makeCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
-function attach(controlled: () => boolean = () => true, view?: ScreenView) {
+function attach(
+  controlled: () => boolean = () => true,
+  view?: ScreenView,
+  extra: Partial<InputOptions> = {},
+) {
   const canvas = makeCanvas();
   const events: ControlEvent[] = [];
-  const detach = attachInput(canvas, (event) => events.push(event), {
+  const attachment = attachInput(canvas, (event) => events.push(event), {
     controlled,
     displaySize: () => ({ width: canvas.width, height: canvas.height }),
     view,
+    ...extra,
   });
-  return { canvas, events, detach };
+  return {
+    canvas,
+    events,
+    attachment,
+    detach: attachment.detach,
+    flush: attachment.flush,
+  };
 }
 
 // One key event, naming the browser's own `code` so two events of one physical
 // key are the same key however the modifiers change the letter.
 function pressKey(canvas: HTMLCanvasElement, type: "keydown" | "keyup", key: string, code: string) {
-  const event = new KeyboardEvent(type, { key, code });
+  const event = new KeyboardEvent(type, { key, code, cancelable: true });
   canvas.dispatchEvent(event);
   return event;
 }
@@ -72,92 +94,28 @@ function touch(
   return event;
 }
 
-describe("one screen's keyboard and mouse", () => {
-  it("sends the keysyms a desktop knows", () => {
-    const { canvas, events } = attach();
-    const printable = [
-      ["a", "KeyA", 0x61],
-      ["A", "KeyA", 0x41],
-      ["1", "Digit1", 0x31],
-      ["!", "Digit1", 0x21],
-      [" ", "Space", 0x20],
-    ] as const;
-    for (const [key, code, keysym] of printable) {
-      pressKey(canvas, "keydown", key, code);
-      expect(events.at(-1)).toEqual({ kind: "key", keysym, pressed: true });
-      pressKey(canvas, "keyup", key, code);
-      expect(events.at(-1)).toEqual({ kind: "key", keysym, pressed: false });
-    }
-    for (const [key, code, keysym] of [
-      ["ArrowUp", "ArrowUp", 0xff52],
-      ["ArrowDown", "ArrowDown", 0xff54],
-      ["ArrowLeft", "ArrowLeft", 0xff51],
-      ["ArrowRight", "ArrowRight", 0xff53],
-      ["Enter", "Enter", 0xff0d],
-      ["Tab", "Tab", 0xff09],
-      ["Escape", "Escape", 0xff1b],
-      ["Backspace", "Backspace", 0xff08],
-      ["Delete", "Delete", 0xffff],
-      ["Home", "Home", 0xff50],
-      ["End", "End", 0xff57],
-      ["PageUp", "PageUp", 0xff55],
-      ["PageDown", "PageDown", 0xff56],
-    ] as const) {
-      pressKey(canvas, "keydown", key, code);
-      expect(events.at(-1)).toEqual({ kind: "key", keysym, pressed: true });
-      pressKey(canvas, "keyup", key, code);
-    }
-    // A release names the key the press named, and a key the adapter did not
-    // press sends nothing.
-    pressKey(canvas, "keyup", "z", "KeyZ");
-    expect(events.at(-1)).not.toEqual({ kind: "key", keysym: 0x7a, pressed: false });
+// The wheel is measured against the same display as the pointer.
+function wheel(canvas: HTMLCanvasElement, init: WheelEventInit) {
+  const event = new WheelEvent("wheel", {
+    clientX: 330,
+    clientY: 220,
+    cancelable: true,
+    ...init,
   });
+  canvas.dispatchEvent(event);
+  return event;
+}
 
-  it("releases a letter with the keysym its press sent when Shift went up first", () => {
-    // Shift down, A down (the letter is "A"), Shift up (the letter is now
-    // "a"), A up. The release must name the keysym the press sent; recomputing
-    // it from the changed modifiers would release nothing.
-    const { canvas, events } = attach();
-    pressKey(canvas, "keydown", "Shift", "ShiftLeft");
-    pressKey(canvas, "keydown", "A", "KeyA");
-    pressKey(canvas, "keyup", "Shift", "ShiftLeft");
-    pressKey(canvas, "keyup", "a", "KeyA");
-    expect(events).toEqual([
-      { kind: "key", keysym: 0xffe1, pressed: true },
-      { kind: "key", keysym: 0x41, pressed: true },
-      { kind: "key", keysym: 0xffe1, pressed: false },
-      { kind: "key", keysym: 0x41, pressed: false },
-    ]);
-  });
-
-  it("maps the modifier keys", () => {
-    const { canvas, events } = attach();
-    for (const [key, code] of [
-      ["Shift", "ShiftLeft"],
-      ["Control", "ControlLeft"],
-      ["Alt", "AltLeft"],
-      ["Meta", "MetaLeft"],
-    ] as const) {
-      pressKey(canvas, "keydown", key, code);
-    }
-    expect(events).toEqual([
-      { kind: "key", keysym: 0xffe1, pressed: true },
-      { kind: "key", keysym: 0xffe3, pressed: true },
-      { kind: "key", keysym: 0xffe9, pressed: true },
-      { kind: "key", keysym: 0xffeb, pressed: true },
-    ]);
-    // A held key is pressed once: auto-repeat belongs to the desktop.
-    pressKey(canvas, "keydown", "Shift", "ShiftLeft");
-    expect(events).toHaveLength(4);
-  });
-
-  it("maps the canvas to the display and clamps to its bounds", () => {
-    const { canvas, events } = attach();
+describe("one screen's pointer and wheel", () => {
+  it("maps the canvas to the display, clamps to its bounds, and flushes moves", () => {
+    const { canvas, events, flush } = attach();
     // Halfway across the rendered canvas is halfway across the display.
     pointer(canvas, "pointermove", { clientX: 330, clientY: 220 });
+    flush();
     expect(events.at(-1)).toEqual({ kind: "pointer", x: 640, y: 400 });
     // A point past the edge lands on the last pixel of the display.
     pointer(canvas, "pointermove", { clientX: 650, clientY: 420 });
+    flush();
     expect(events.at(-1)).toEqual({ kind: "pointer", x: 1279, y: 799 });
     // A click carries the point it was made at and a button the desktop knows.
     pointer(canvas, "pointerdown", { clientX: 10, clientY: 20, button: 2 });
@@ -168,12 +126,106 @@ describe("one screen's keyboard and mouse", () => {
     pointer(canvas, "pointerup", { clientX: 10, clientY: 20, button: 2 });
     expect(events.at(-1)).toEqual({ kind: "button", button: 3, pressed: false });
     // The wheel turns in notches: a hundred pixels are two of them.
-    const wheel = new WheelEvent("wheel", { clientX: 330, clientY: 220, deltaY: 100 });
-    canvas.dispatchEvent(wheel);
+    wheel(canvas, { deltaY: 100 });
     expect(events.at(-1)).toEqual({ kind: "wheel", delta: 2 });
-    const up = new WheelEvent("wheel", { clientX: 330, clientY: 220, deltaY: -50 });
-    canvas.dispatchEvent(up);
+    wheel(canvas, { deltaY: -50 });
     expect(events.at(-1)).toEqual({ kind: "wheel", delta: -1 });
+  });
+
+  it("coalesces controlled mouse moves into one position per frame and flushes before a click", () => {
+    const frames: FrameRequestCallback[] = [];
+    const request = vi.fn((callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    const cancel = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", request);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const { canvas, events, flush } = attach();
+    pointer(canvas, "pointermove", { clientX: 330, clientY: 220 });
+    pointer(canvas, "pointermove", { clientX: 400, clientY: 300 });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    // The frame sends only the newest position.
+    frames.shift()?.(0);
+    expect(events).toEqual([{ kind: "pointer", x: 780, y: 560 }]);
+    events.length = 0;
+
+    // A fresh move waits for the next frame, and a click flushes it first.
+    pointer(canvas, "pointermove", { clientX: 500, clientY: 260 });
+    pointer(canvas, "pointerdown", { clientX: 10, clientY: 20, button: 0 });
+    expect(cancel).toHaveBeenCalled();
+    expect(events).toEqual([
+      { kind: "pointer", x: 980, y: 480 },
+      { kind: "pointer", x: 0, y: 0 },
+      { kind: "button", button: 1, pressed: true },
+    ]);
+    events.length = 0;
+
+    // A wheel also flushes the waiting position, and flush() sends it by hand.
+    pointer(canvas, "pointermove", { clientX: 330, clientY: 220 });
+    wheel(canvas, { deltaY: 40 });
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "wheel", delta: 1 },
+    ]);
+    events.length = 0;
+    pointer(canvas, "pointermove", { clientX: 400, clientY: 300 });
+    flush();
+    expect(events).toEqual([{ kind: "pointer", x: 780, y: 560 }]);
+  });
+
+  it("sends controlled mouse moves synchronously without an animation frame", () => {
+    vi.stubGlobal("requestAnimationFrame", undefined);
+    const { canvas, events } = attach();
+    pointer(canvas, "pointermove", { clientX: 330, clientY: 220 });
+    expect(events).toEqual([{ kind: "pointer", x: 640, y: 400 }]);
+  });
+
+  it("sends horizontal wheel turns only when supported and keeps both axes", () => {
+    const supported = attach(() => true, undefined, { wheelX: () => true });
+    // A horizontal turn is a zero vertical delta with a horizontal step.
+    wheel(supported.canvas, { deltaX: 100 });
+    expect(supported.events.at(-1)).toEqual({ kind: "wheel", delta: 0, dx: 2 });
+    // Vertical residual is dropped when the direction turns around.
+    wheel(supported.canvas, { deltaY: 30 });
+    wheel(supported.canvas, { deltaY: -50 });
+    expect(supported.events.at(-1)).toEqual({ kind: "wheel", delta: -1 });
+    // The horizontal axis keeps its own residual and reverses on its own.
+    wheel(supported.canvas, { deltaX: 30 });
+    wheel(supported.canvas, { deltaX: -50 });
+    expect(supported.events.at(-1)).toEqual({ kind: "wheel", delta: 0, dx: -1 });
+
+    // A Space that does not know horizontal scrolling gets no dx field.
+    const vertical = attach();
+    wheel(vertical.canvas, { deltaX: 100 });
+    expect(vertical.events.some((event) => event.kind === "wheel")).toBe(false);
+    wheel(vertical.canvas, { deltaX: 100, deltaY: 40 });
+    expect(vertical.events.at(-1)).toEqual({ kind: "wheel", delta: 1 });
+  });
+
+  it("gives a controlled desktop its context menu, focuses the input, and leaves touch taps alone", () => {
+    const focusInput = vi.fn();
+    const { canvas } = attach(() => true, undefined, { focusInput });
+    const menu = new MouseEvent("contextmenu", { cancelable: true });
+    canvas.dispatchEvent(menu);
+    expect(menu.defaultPrevented).toBe(true);
+
+    // A mouse press moves typing focus to the hidden field.
+    pointer(canvas, "pointerdown", { clientX: 330, clientY: 220, button: 0 });
+    expect(focusInput).toHaveBeenCalledTimes(1);
+    pointer(canvas, "pointerup", { clientX: 330, clientY: 220, button: 0 });
+    // A finger tap must not open a phone keyboard by itself.
+    touch(canvas, "pointerdown", 1, 330, 220);
+    touch(canvas, "pointerup", 1, 330, 220);
+    expect(focusInput).toHaveBeenCalledTimes(1);
+
+    // A watched picture keeps the browser's menu.
+    const watched = attach(() => false);
+    const watchedMenu = new MouseEvent("contextmenu", { cancelable: true });
+    watched.canvas.dispatchEvent(watchedMenu);
+    expect(watchedMenu.defaultPrevented).toBe(false);
   });
 
   it("sends nothing while the viewer does not hold the screen", () => {
@@ -181,35 +233,19 @@ describe("one screen's keyboard and mouse", () => {
     const key = pressKey(canvas, "keydown", "a", "KeyA");
     pointer(canvas, "pointerdown", { clientX: 330, clientY: 220, button: 0 });
     pointer(canvas, "pointermove", { clientX: 330, clientY: 220 });
-    const wheel = new WheelEvent("wheel", { clientX: 330, clientY: 220, deltaY: 100 });
-    canvas.dispatchEvent(wheel);
+    const scroll = wheel(canvas, { deltaY: 100 });
     expect(events).toEqual([]);
     // The page keeps its own shortcuts while it does not hold the screen.
     expect(key.defaultPrevented).toBe(false);
-    expect(wheel.defaultPrevented).toBe(false);
+    expect(scroll.defaultPrevented).toBe(false);
   });
 
-  it("ignores a key while an input method composes it", () => {
+  it("releases a held button when the canvas loses focus", () => {
     const { canvas, events } = attach();
-    const composing = new KeyboardEvent("keydown", { key: "a", code: "KeyA" });
-    Object.defineProperty(composing, "isComposing", { value: true });
-    canvas.dispatchEvent(composing);
-    expect(events).toEqual([]);
-    expect(composing.defaultPrevented).toBe(false);
-  });
-
-  it("releases every held key and button when the canvas loses focus", () => {
-    const { canvas, events } = attach();
-    pressKey(canvas, "keydown", "Shift", "ShiftLeft");
-    pressKey(canvas, "keydown", "a", "KeyA");
     pointer(canvas, "pointerdown", { clientX: 330, clientY: 220, button: 0 });
     events.length = 0;
     canvas.dispatchEvent(new FocusEvent("blur"));
-    expect(events).toEqual([
-      { kind: "key", keysym: 0xffe1, pressed: false },
-      { kind: "key", keysym: 0x61, pressed: false },
-      { kind: "button", button: 1, pressed: false },
-    ]);
+    expect(events).toEqual([{ kind: "button", button: 1, pressed: false }]);
   });
 
   it("releases a canceled pointer's buttons", () => {
@@ -227,9 +263,8 @@ describe("one screen's keyboard and mouse", () => {
     ]);
   });
 
-  it("releases held input when the page hides", () => {
+  it("releases a held button when the page hides", () => {
     const { canvas, events } = attach();
-    pressKey(canvas, "keydown", "Shift", "ShiftLeft");
     pointer(canvas, "pointerdown", { clientX: 330, clientY: 220, button: 0 });
     events.length = 0;
     Object.defineProperty(document, "visibilityState", {
@@ -241,33 +276,45 @@ describe("one screen's keyboard and mouse", () => {
     } finally {
       Reflect.deleteProperty(document, "visibilityState");
     }
-    expect(events).toEqual([
-      { kind: "key", keysym: 0xffe1, pressed: false },
-      { kind: "button", button: 1, pressed: false },
-    ]);
+    expect(events).toEqual([{ kind: "button", button: 1, pressed: false }]);
   });
 
   it("releases what it holds before it detaches", () => {
     const { canvas, events, detach } = attach();
-    pressKey(canvas, "keydown", "a", "KeyA");
     pointer(canvas, "pointerdown", { clientX: 330, clientY: 220, button: 2 });
     events.length = 0;
     detach();
-    expect(events).toEqual([
-      { kind: "key", keysym: 0x61, pressed: false },
-      { kind: "button", button: 3, pressed: false },
-    ]);
-    pressKey(canvas, "keydown", "a", "KeyA");
+    expect(events).toEqual([{ kind: "button", button: 3, pressed: false }]);
     pointer(canvas, "pointermove", { clientX: 330, clientY: 220 });
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(1);
   });
 
   it("stops listening when detached", () => {
     const { canvas, events, detach } = attach();
     detach();
-    pressKey(canvas, "keydown", "a", "KeyA");
     pointer(canvas, "pointermove", { clientX: 330, clientY: 220 });
+    wheel(canvas, { deltaY: 100 });
     expect(events).toEqual([]);
+  });
+});
+
+describe("the keysyms a browser key names", () => {
+  it("names named keys, ASCII characters, and modified Unicode characters", () => {
+    expect(KEYSYMS.Escape).toBe(0xff1b);
+    expect(KEYSYMS.PrintScreen).toBe(0xff61);
+    expect(KEYSYMS.F1).toBe(0xffbe);
+    expect(KEYSYMS.F12).toBe(0xffc9);
+    expect(KEYSYMS.Insert).toBe(0xff63);
+    expect(KEYSYMS.CapsLock).toBe(0xffe5);
+    expect(KEYSYMS.Pause).toBe(0xff13);
+    expect(keysymFor("PrintScreen")).toBe(0xff61);
+    expect(keysymFor("Enter")).toBe(0xff0d);
+    expect(keysymFor("a")).toBe(0x61);
+    expect(keysymFor("!")).toBe(0x21);
+    expect(keysymFor("é")).toBe(0x010000e9);
+    expect(keysymFor("é", { unicode: false })).toBeNull();
+    expect(keysymFor("Unidentified")).toBeNull();
+    expect(keysymFor("")).toBeNull();
   });
 });
 
@@ -342,16 +389,10 @@ describe("the picture's own gestures", () => {
       toggleZoom: vi.fn(),
     };
     const { canvas, events } = attach(() => false, view);
-    const wheel = new WheelEvent("wheel", {
-      clientX: 300,
-      clientY: 300,
-      deltaY: -50,
-      cancelable: true,
-    });
-    canvas.dispatchEvent(wheel);
+    const event = wheel(canvas, { deltaY: -50 });
     expect(view.zoomAt).toHaveBeenCalledTimes(1);
     expect(vi.mocked(view.zoomAt).mock.calls[0]?.[0]).toBeGreaterThan(1);
-    expect(wheel.defaultPrevented).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
     expect(events).toEqual([]);
   });
 
@@ -362,24 +403,11 @@ describe("the picture's own gestures", () => {
       toggleZoom: vi.fn(),
     };
     const { canvas, events } = attach(() => true, view);
-    const plain = new WheelEvent("wheel", {
-      clientX: 330,
-      clientY: 220,
-      deltaY: 100,
-      cancelable: true,
-    });
-    canvas.dispatchEvent(plain);
+    wheel(canvas, { deltaY: 100 });
     expect(events.at(-1)).toEqual({ kind: "wheel", delta: 2 });
     expect(view.zoomAt).not.toHaveBeenCalled();
 
-    const zoom = new WheelEvent("wheel", {
-      clientX: 330,
-      clientY: 220,
-      deltaY: -100,
-      ctrlKey: true,
-      cancelable: true,
-    });
-    canvas.dispatchEvent(zoom);
+    const zoom = wheel(canvas, { deltaY: -100, ctrlKey: true });
     expect(view.zoomAt).toHaveBeenCalledTimes(1);
     expect(zoom.defaultPrevented).toBe(true);
   });
@@ -419,7 +447,7 @@ describe("the picture's own gestures", () => {
     expect(view.panBy).not.toHaveBeenCalled();
   });
 
-  it("moves a watched picture with the arrow keys", () => {
+  it("moves a watched picture with the arrow keys and leaves a controlled one to the input bridge", () => {
     const view: ScreenView = {
       zoomAt: vi.fn(),
       panBy: vi.fn(),
@@ -434,6 +462,12 @@ describe("the picture's own gestures", () => {
       new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, cancelable: true }),
     );
     expect(view.panBy).toHaveBeenLastCalledWith(0, -120);
+
+    const controlled = attach(() => true, view);
+    const arrow = new KeyboardEvent("keydown", { key: "ArrowLeft", cancelable: true });
+    controlled.canvas.dispatchEvent(arrow);
+    expect(view.panBy).toHaveBeenCalledTimes(2);
+    expect(arrow.defaultPrevented).toBe(false);
   });
 
   it("zooms a watched picture on a double click and leaves a controlled one alone", () => {

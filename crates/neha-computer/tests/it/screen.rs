@@ -283,7 +283,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             button: 1,
             pressed: false,
         },
-        ControlEvent::Wheel { delta: -1 },
+        ControlEvent::Wheel { delta: -1, dx: 0 },
     ] {
         local
             .inject("bot-1", &[event])
@@ -708,6 +708,272 @@ async fn local_control_verifies_the_receiving_x11_application() {
         .arg(helper_pid.trim())
         .status();
 
+    // Local text uses only keysyms the shared keyboard map already knows: a
+    // known string types without borrowing a spare keycode, and a character
+    // the map cannot produce is a single unsupported event that leaves the map
+    // exactly as it found it.
+    connection
+        .set_input_focus(InputFocus::PARENT, external, x11rb::CURRENT_TIME)
+        .expect("the external focus is asked for")
+        .check()
+        .expect("the external focus is set");
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "local text".to_owned(),
+            }],
+        )
+        .expect("known keysyms type without a remap");
+    let mapped: std::collections::HashSet<u32> = before
+        .iter()
+        .copied()
+        .filter(|symbol| *symbol != 0)
+        .collect();
+    let unmapped = (0x4e00u32..=0x9fff)
+        .filter_map(char::from_u32)
+        .find(|character| !mapped.contains(&keysym_of(*character)))
+        .expect("the map leaves a CJK character unused");
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: unmapped.to_string(),
+            }],
+        )
+        .expect_err("an unmapped character is one unsupported event");
+    assert!(error.starts_with("unsupported:"), "{error}");
+    assert!(error.contains("text"), "{error}");
+    assert_eq!(keyboard_mapping(&display), before);
+
+    desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn local_linux_text_and_keys_never_rewrite_the_keyboard_map() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
+        eprintln!("skipped: this machine has no Xvnc and window manager");
+        return;
+    };
+    if !present("xterm") {
+        eprintln!("skipped: this machine has no xterm");
+        return;
+    }
+    let desktops = Desktops::new(
+        root.path(),
+        DesktopSettings {
+            displays: 100..=119,
+            ..settings(100, &programs)
+        },
+    );
+    let address = desktops.ensure("bot-1").await.expect("the desktop starts");
+    let display = format!(":{}", address.display);
+    let local = LocalScreen::new(Some(display.clone()));
+
+    // Launch a receiver outside this test's process tree, so the Local route
+    // can verify and reach it exactly as it reaches a user's own terminal.
+    let received = root.path().join("local-received.txt");
+    let ready = root.path().join("local-ready.txt");
+    let receiver = script(
+        &root.path().join("local-receiver.sh"),
+        &format!(
+            "#!/bin/sh\nprintf ready > '{}'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n",
+            ready.display(),
+            received.display()
+        ),
+    );
+    let pid_file = root.path().join("local-xterm.pid");
+    let launcher = script(
+        &root.path().join("local-xterm.sh"),
+        &format!(
+            "#!/bin/sh\nLANG=C.UTF-8\nexport LANG\nxterm -geometry 40x10+400+300 -e '{}' >/dev/null 2>&1 &\nprintf '%s' $! > '{}'\n",
+            receiver.display(),
+            pid_file.display()
+        ),
+    );
+    std::process::Command::new(&launcher)
+        .env("DISPLAY", &display)
+        .status()
+        .expect("the external xterm launches");
+    let external_pid = std::fs::read_to_string(&pid_file)
+        .expect("the external xterm PID is written")
+        .parse::<u32>()
+        .expect("the external xterm PID is a number");
+    await_ready(&ready).await;
+
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, InputFocus};
+
+    let (connection, screen) = x11rb::connect(Some(&display)).expect("the display opens");
+    let root_window = connection.setup().roots[screen].root;
+    let pid_atom = connection
+        .intern_atom(false, b"_NET_WM_PID")
+        .expect("the PID atom is interned")
+        .reply()
+        .expect("the PID atom is read")
+        .atom;
+    let (connection, window) = tokio::task::spawn_blocking(move || {
+        let mut connection = connection;
+        for _ in 0..400 {
+            if let Some(window) =
+                window_with_pid(&mut connection, root_window, pid_atom, external_pid)
+            {
+                return (connection, window);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the external xterm window never appeared");
+    })
+    .await
+    .expect("the external xterm window waiter finishes");
+    connection
+        .set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)
+        .expect("the external focus is asked for")
+        .check()
+        .expect("the external focus is set");
+    assert!(
+        local.control_available(),
+        "the external terminal is a target"
+    );
+
+    let before = keyboard_mapping(&display);
+
+    // Upper case, punctuation, space, and a newline arrive as one Local text
+    // event. The first two map levels produce them without rewriting the map.
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "Hello, World!\n".to_owned(),
+            }],
+        )
+        .expect("Local text types through the existing keyboard map");
+    assert_eq!(written_line(&received, 1).await, "Hello, World!");
+    assert_eq!(
+        keyboard_mapping(&display),
+        before,
+        "Local text must leave the shared keyboard map exactly as it found it"
+    );
+
+    // A character the map's first two levels cannot produce refuses the whole
+    // event as unsupported and touches neither the map nor the terminal.
+    let error = local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "你好".to_owned(),
+            }],
+        )
+        .expect_err("an XKB-unknown character is one unsupported event");
+    assert!(error.starts_with("unsupported:"), "{error}");
+    assert!(error.contains("text"), "{error}");
+    assert_eq!(keyboard_mapping(&display), before);
+    assert_eq!(
+        std::fs::read_to_string(&received).expect("the receiver output is read"),
+        "Hello, World!\n"
+    );
+
+    // A level-one keysym with no Shift held uses a temporary Shift_L without
+    // remapping the keyboard.
+    for event in [
+        ControlEvent::Key {
+            keysym: 0x42,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x42,
+            pressed: false,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: false,
+        },
+    ] {
+        local
+            .inject("bot-1", &[event])
+            .expect("a level-one key injects without a remap");
+    }
+    assert_eq!(written_line(&received, 2).await, "B");
+    assert_eq!(keyboard_mapping(&display), before);
+
+    // While the viewer holds Shift_L, a level-one keysym sends its keycode as
+    // it is and leaves the viewer's Shift down: the following level-zero key
+    // still types the upper-case character the held Shift produces.
+    for event in [
+        ControlEvent::Key {
+            keysym: 0xffe1,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x41,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x41,
+            pressed: false,
+        },
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: false,
+        },
+        ControlEvent::Key {
+            keysym: 0xffe1,
+            pressed: false,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: false,
+        },
+    ] {
+        local
+            .inject("bot-1", &[event])
+            .expect("a key under the viewer's Shift stays injectable");
+    }
+    assert_eq!(written_line(&received, 3).await, "AA");
+    assert_eq!(keyboard_mapping(&display), before);
+
+    // Releasing Shift_L returns to level-zero typing.
+    for event in [
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: false,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: false,
+        },
+    ] {
+        local
+            .inject("bot-1", &[event])
+            .expect("a lower-case key injects after Shift goes up");
+    }
+    assert_eq!(written_line(&received, 4).await, "a");
+    assert_eq!(keyboard_mapping(&display), before);
+
+    let _ = std::process::Command::new("kill")
+        .arg(external_pid.to_string())
+        .status();
     desktops.stop("bot-1").await;
 }
 
@@ -903,6 +1169,20 @@ fn keyboard_mapping(display: &str) -> Vec<u32> {
         .reply()
         .expect("the keyboard map is read");
     mapping.keysyms
+}
+
+/// Returns how many keycodes in a display's current map produce no keysym.
+fn spare_keycode_count(display: &str, mapping: &[u32]) -> usize {
+    use x11rb::connection::Connection as _;
+
+    let (connection, _) = x11rb::connect(Some(display)).expect("the display opens");
+    let setup = connection.setup();
+    let keycodes = usize::from(setup.max_keycode - setup.min_keycode + 1);
+    let stride = mapping.len() / keycodes;
+    mapping
+        .chunks_exact(stride)
+        .filter(|symbols| symbols.iter().all(|symbol| *symbol == 0))
+        .count()
 }
 
 /// Returns the window a desktop's client shows, when the window tree has one.
@@ -1189,7 +1469,7 @@ async fn viewer_input_reaches_the_desktop_and_keeps_its_keyboard_map() {
         .expect("the viewer releases the button");
     desktop
         .driver
-        .inject(ControlEvent::Wheel { delta: -1 })
+        .inject(ControlEvent::Wheel { delta: -1, dx: 0 })
         .expect("the viewer turns the wheel");
 
     // Keys arrive by keysym: letters the display's first-level map produces,
@@ -1228,6 +1508,362 @@ async fn viewer_input_reaches_the_desktop_and_keeps_its_keyboard_map() {
     );
 
     desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(desktop) = typing_desktop(root.path(), 120..=139).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+    let before = keyboard_mapping(&desktop.display);
+    let spares = spare_keycode_count(&desktop.display, &before);
+    let mapped: std::collections::HashSet<u32> = before
+        .iter()
+        .copied()
+        .filter(|symbol| *symbol != 0)
+        .collect();
+
+    // Chinese, an emoji, punctuation, and enough distinct characters the map
+    // cannot produce to name more keysyms than one batch of spares can cover,
+    // so the driver must type in several remap batches.
+    let mut text = String::from("你好世界，测试123 🙂");
+    let mut unmapped: std::collections::HashSet<u32> = text
+        .chars()
+        .map(keysym_of)
+        .filter(|keysym| !mapped.contains(keysym))
+        .collect();
+    let mut next = 0x4e00u32;
+    while unmapped.len() <= spares {
+        let character = char::from_u32(next).expect("a CJK scalar");
+        next += 1;
+        if text.contains(character) || mapped.contains(&keysym_of(character)) {
+            continue;
+        }
+        if !unmapped.insert(keysym_of(character)) {
+            continue;
+        }
+        text.push(character);
+    }
+    // The trailing newline rides inside the same text event and submits the
+    // line to the terminal's reader.
+    desktop
+        .desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: format!("{text}\n"),
+            }],
+        )
+        .expect("the viewer's text reaches the desktop");
+    assert_eq!(written_line(&desktop.received, 1).await, text);
+    assert_eq!(
+        keyboard_mapping(&desktop.display),
+        before,
+        "typing must leave the keyboard map exactly as it found it"
+    );
+
+    // Upper case, punctuation, and Chinese travel as one text submission too:
+    // the Hosted driver remaps what the map cannot produce and restores it.
+    let mixed = "Hello, World! 你好";
+    desktop
+        .desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: format!("{mixed}\n"),
+            }],
+        )
+        .expect("mixed text reaches the desktop");
+    assert_eq!(written_line(&desktop.received, 2).await, mixed);
+    assert_eq!(
+        keyboard_mapping(&desktop.display),
+        before,
+        "Hosted text leaves the keyboard map exactly as it found it"
+    );
+
+    // A test window observes the X buttons each wheel axis becomes, so the
+    // horizontal mapping is verified through the real X server.
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt as _, EventMask};
+
+    let (connection, screen) = x11rb::connect(Some(&desktop.display)).expect("the display opens");
+    let root_window = connection.setup().roots[screen].root;
+    let observer = test_window(&connection, root_window, 0, 0, 0, None);
+    connection
+        .change_window_attributes(
+            observer,
+            &ChangeWindowAttributesAux::default()
+                .event_mask(EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE),
+        )
+        .expect("the observer button masks are selected")
+        .check()
+        .expect("the observer button masks are checked");
+    desktop
+        .driver
+        .pointer(Pointer::Move { x: 50, y: 50 })
+        .expect("the pointer moves over the observer");
+
+    let read_buttons = |observed: &mut Vec<(u8, bool)>| {
+        while let Some(event) = connection
+            .poll_for_event()
+            .expect("the observer event queue is read")
+        {
+            match event {
+                Event::ButtonPress(press) => observed.push((press.detail, true)),
+                Event::ButtonRelease(release) => observed.push((release.detail, false)),
+                _ => {}
+            }
+        }
+    };
+    for (event, expected) in [
+        (
+            ControlEvent::Wheel { delta: 0, dx: 2 },
+            vec![(7, true), (7, false), (7, true), (7, false)],
+        ),
+        (
+            ControlEvent::Wheel { delta: 0, dx: -1 },
+            vec![(6, true), (6, false)],
+        ),
+        (
+            ControlEvent::Wheel { delta: 1, dx: 0 },
+            vec![(5, true), (5, false)],
+        ),
+        (
+            ControlEvent::Wheel { delta: -1, dx: 1 },
+            vec![(4, true), (4, false), (7, true), (7, false)],
+        ),
+    ] {
+        desktop
+            .driver
+            .inject(event)
+            .expect("the wheel event is injected");
+        let mut observed = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            read_buttons(&mut observed);
+            if observed.len() >= expected.len() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the wheel buttons did not arrive: {observed:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(observed, expected);
+    }
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+/// Returns the Chromium binary the desktop test may run, when this machine
+/// has one. A system install is preferred; `NEHA_TEST_CHROMIUM` names the
+/// Playwright or bundled binary on a machine that ships no system browser.
+fn chromium_binary() -> Option<String> {
+    if let Ok(path) = std::env::var("NEHA_TEST_CHROMIUM") {
+        let path = path.trim();
+        if !path.is_empty() && Path::new(path).is_file() {
+            return Some(path.to_owned());
+        }
+    }
+    [
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "google-chrome-stable",
+    ]
+    .into_iter()
+    .find(|program| present(program))
+    .map(str::to_owned)
+}
+
+/// Returns the Chromium top-level window, once its frame is mapped.
+fn chromium_window(connection: &x11rb::rust_connection::RustConnection, root: u32) -> Option<u32> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+    let mut queue = vec![root];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for window in queue {
+            let tree = connection.query_tree(window).ok()?.reply().ok()?;
+            for child in tree.children {
+                let class = connection
+                    .get_property(false, child, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok());
+                if class
+                    .as_ref()
+                    .is_some_and(|class| String::from_utf8_lossy(&class.value).contains("Chromium"))
+                {
+                    return Some(child);
+                }
+                next.push(child);
+            }
+        }
+        queue = next;
+    }
+    None
+}
+
+/// Reads the window title Chromium publishes as `_NET_WM_NAME`.
+fn window_title(
+    connection: &x11rb::rust_connection::RustConnection,
+    window: u32,
+) -> Option<String> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+
+    let atom = connection
+        .intern_atom(false, b"_NET_WM_NAME")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let property = connection
+        .get_property(false, window, atom, AtomEnum::ANY, 0, 4096)
+        .ok()?
+        .reply()
+        .ok()?;
+    String::from_utf8(property.value).ok()
+}
+
+// A real Chromium page receives composed text and the horizontal wheel through
+// the isolated X server, not only a terminal: the page writes its input value
+// into its window title, which the test reads over X11.
+#[tokio::test]
+async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(chromium) = chromium_binary() else {
+        eprintln!("skipped: this machine has no Chromium for the desktop gate");
+        return;
+    };
+    if !present("Xvnc") || !present("openbox") {
+        eprintln!("skipped: this machine has no Xvnc and window manager");
+        return;
+    }
+    let page = root.path().join("chromium-input.html");
+    std::fs::write(
+        &page,
+        "<!doctype html><meta charset=\"utf-8\"><title>Neha Chromium Input</title>\
+         <body style=\"margin:0;background:#fff\">\
+         <input id=\"i\" autofocus style=\"display:block;width:700px;height:50px;margin:20px;font-size:24px\" oninput=\"document.title=this.value\">\
+         <div id=\"s\" style=\"position:absolute;left:20px;top:100px;width:300px;height:200px;overflow:auto\" onscroll=\"document.title='scroll:'+this.scrollLeft+','+this.scrollTop\">\
+         <div style=\"width:2000px;height:2000px\"></div></div></body>",
+    )
+    .expect("the Chromium test page is written");
+    let profile = root.path().join("chromium-profile");
+    let browser = script(
+        &root.path().join("chromium-browser.sh"),
+        &format!(
+            "#!/bin/sh\nsleep 1\nexec '{chromium}' --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --no-default-browser-check --user-data-dir='{}' --window-size=800,600 --app='file://{}'\n",
+            profile.display(),
+            page.display()
+        ),
+    );
+    let desktops = Desktops::new(
+        root.path(),
+        DesktopSettings {
+            server: "Xvnc".to_owned(),
+            window_manager: "openbox".to_owned(),
+            browser: browser.to_string_lossy().into_owned(),
+            displays: 140..=159,
+            geometry: "800x600".to_owned(),
+            frame_rate: 5,
+            ..DesktopSettings::default()
+        },
+    );
+    let address = desktops.ensure("bot-1").await.expect("the desktop starts");
+    let display = format!(":{}", address.display);
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    let (connection, screen) = x11rb::connect(Some(&display)).expect("the display opens");
+    let root_window = connection.setup().roots[screen].root;
+    let mut window = None;
+    for _ in 0..800 {
+        if let Some(found) = chromium_window(&connection, root_window)
+            && window_title(&connection, found).as_deref() == Some("Neha Chromium Input")
+        {
+            window = Some(found);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let window = window.expect("the Chromium page maps");
+    connection
+        .set_input_focus(
+            x11rb::protocol::xproto::InputFocus::PARENT,
+            window,
+            x11rb::CURRENT_TIME,
+        )
+        .expect("the Chromium window is focused")
+        .check()
+        .expect("the Chromium focus is checked");
+    connection.flush().expect("the Chromium focus is flushed");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Enough distinct characters outside the X keyboard map to force the
+    // Hosted driver through more than one spare-keycode batch.
+    let mut text = String::from("你好世界，测试123 🙂 Hello, World!");
+    let mut seen: std::collections::HashSet<char> = text.chars().collect();
+    let mut next = 0x4e00u32;
+    while text.chars().count() < 220 {
+        let character = char::from_u32(next).expect("a CJK scalar");
+        next += 1;
+        if seen.insert(character) {
+            text.push(character);
+        }
+    }
+    desktops
+        .inject("bot-1", &[ControlEvent::Text { text: text.clone() }])
+        .expect("the composed text reaches the desktop");
+    let mut title = String::new();
+    for _ in 0..800 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == text {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(title, text, "Chromium keeps every composed character");
+
+    // The horizontal wheel turns into a horizontal scroll in the page.
+    let over = connection
+        .translate_coordinates(window, root_window, 100, 220)
+        .expect("the scroll point is translated")
+        .reply()
+        .expect("the scroll point is read");
+    desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Pointer {
+                x: u16::try_from(over.dst_x).expect("the scroll point is on the display"),
+                y: u16::try_from(over.dst_y).expect("the scroll point is on the display"),
+            }],
+        )
+        .expect("the pointer moves over the scroll area");
+    desktops
+        .inject("bot-1", &[ControlEvent::Wheel { delta: 0, dx: 2 }])
+        .expect("the horizontal wheel turns");
+    let mut scrolled = false;
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if let Some(position) = title.strip_prefix("scroll:")
+            && let Some((left, _)) = position.split_once(',')
+            && left.parse::<u32>().is_ok_and(|left| left > 0)
+        {
+            scrolled = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        scrolled,
+        "Chromium scrolls sideways from the horizontal wheel: {title:?}"
+    );
+    desktops.stop("bot-1").await;
 }
 
 /// A desktop whose terminal runs a client that writes each line it reads to a

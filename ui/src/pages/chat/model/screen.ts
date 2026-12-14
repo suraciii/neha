@@ -19,6 +19,30 @@ function screenPhase(value: unknown): ScreenPhase | null {
     : null;
 }
 
+// The desktop a screen runs, as the Space names it. A client that does not
+// know the name treats it as unknown rather than guessing the shortcuts.
+export type ScreenOs = "linux" | "macos" | "windows";
+
+// What the Space and the Computer on the other end can do with input. An
+// older Space sends no capabilities frame at all, so the panel keeps the
+// conservative defaults: no text typing and no horizontal wheel.
+export interface ScreenCapabilities {
+  text: boolean;
+  wheel_x: boolean;
+  vault_fill: boolean;
+  os: ScreenOs | null;
+}
+
+function screenCapabilities(frame: Record<string, unknown>): ScreenCapabilities {
+  const os = frame.os;
+  return {
+    text: frame.text === true,
+    wheel_x: frame.wheel_x === true,
+    vault_fill: frame.vault_fill === true,
+    os: os === "linux" || os === "macos" || os === "windows" ? os : null,
+  };
+}
+
 // What the panel needs from a remote frame buffer client. The panel's tests
 // stand in a fake, so the states it shows are checked without a browser.
 export interface ScreenViewer {
@@ -67,6 +91,9 @@ export interface ScreenCallbacks {
   // The stage the Space reports before the picture arrives. A client that does
   // not know a phase ignores it, and an older Space sends none at all.
   onPhase?: (phase: ScreenPhase) => void;
+  // What the Space and Computer can do with input. An older Space sends no
+  // capabilities frame, so the callback keeps the panel's defaults.
+  onCapabilities?: (capabilities: ScreenCapabilities) => void;
 }
 
 // The clients a test stands in; the browser uses the real ones.
@@ -161,7 +188,12 @@ const defaultViewer: ScreenViewerFactory = (target, channel) =>
 // One text frame from the Space, when it belongs to the control protocol.
 function spaceReply(
   text: string,
-): { controlled: boolean } | { error: string; code?: string } | { phase: ScreenPhase } | null {
+):
+  | { controlled: boolean }
+  | { error: string; code?: string }
+  | { phase: ScreenPhase }
+  | { capabilities: ScreenCapabilities }
+  | null {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -178,6 +210,9 @@ function spaceReply(
   }
   if (frame.type === "control" && typeof frame.controlled === "boolean") {
     return { controlled: frame.controlled };
+  }
+  if (frame.type === "capabilities") {
+    return { capabilities: screenCapabilities(frame) };
   }
   if (typeof frame.error === "string") {
     // The Space names a stable reason for the errors a client words itself;
@@ -218,6 +253,7 @@ export function openScreen(
       if (!reply) return;
       if ("error" in reply) callbacks.onError(reply.error, reply.code);
       else if ("phase" in reply) callbacks.onPhase?.(reply.phase);
+      else if ("capabilities" in reply) callbacks.onCapabilities?.(reply.capabilities);
       else callbacks.onControl(reply.controlled);
     });
     viewer = create(target, transport.channel);

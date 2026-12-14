@@ -68,6 +68,221 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
+// Text is one event to a daemon that takes it; empty, oversized, or control
+// character text is refused with a reason without ending the watch or
+// forwarding anything.
+#[tokio::test]
+async fn text_input_reaches_a_text_capable_computer_and_invalid_text_is_refused() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "text", "text": "hello\n\tworld"}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, session);
+            assert_eq!(
+                event,
+                ControlEvent::Text {
+                    text: "hello\n\tworld".to_owned(),
+                }
+            );
+        }
+        other => panic!("expected the text event, got {other:?}"),
+    }
+
+    for (invalid, label) in [
+        ("", "empty"),
+        ("\0", "nul"),
+        ("a\rb", "carriage return"),
+        ("a\u{1b}b", "escape"),
+    ] {
+        send_viewer(
+            &mut viewer,
+            json!({"type": "input", "event": {"kind": "text", "text": invalid}}),
+        )
+        .await;
+        let refused = next_viewer_text(&mut viewer).await;
+        assert_eq!(
+            refused["code"], "invalid_input",
+            "{label} text is refused: {refused:?}"
+        );
+        assert!(refused["error"].is_string(), "{refused:?}");
+    }
+    let long = "a".repeat(neha_computer::channel::MAX_CONTROL_TEXT_CHARS + 1);
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "text", "text": long}}),
+    )
+    .await;
+    assert_eq!(
+        next_viewer_text(&mut viewer).await["code"],
+        "invalid_input",
+        "text over the character bound is refused"
+    );
+
+    // Nothing invalid reached the Computer and the watch still controls: the
+    // pointer after every refusal is the next event the Computer sees.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 7, "y": 8}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, session);
+            assert_eq!(event, ControlEvent::Pointer { x: 7, y: 8 });
+        }
+        other => panic!("expected the surviving pointer, got {other:?}"),
+    }
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A wheel event is bounded on both axes, keeps a horizontal-only scroll, and
+// a wheel that turns neither way is not forwarded.
+#[tokio::test]
+async fn horizontal_wheel_is_bounded_and_zero_axes_are_not_forwarded() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    for (sent, expected) in [
+        (
+            json!({"kind": "wheel", "delta": 25, "dx": -25}),
+            ControlEvent::Wheel { delta: 10, dx: -10 },
+        ),
+        (
+            json!({"kind": "wheel", "delta": 0, "dx": 7}),
+            ControlEvent::Wheel { delta: 0, dx: 7 },
+        ),
+        (
+            json!({"kind": "wheel", "delta": -40}),
+            ControlEvent::Wheel { delta: -10, dx: 0 },
+        ),
+    ] {
+        send_viewer(&mut viewer, json!({"type": "input", "event": sent})).await;
+        match next_control(&mut device).await {
+            HostFrame::Control {
+                session: got,
+                event,
+                ..
+            } => {
+                assert_eq!(got, session);
+                assert_eq!(event, expected);
+            }
+            other => panic!("expected the bounded wheel, got {other:?}"),
+        }
+    }
+
+    // A wheel with both axes zero sends nothing; the pointer after it is the
+    // next control frame the Computer reads.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "wheel", "delta": 0, "dx": 0}}),
+    )
+    .await;
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 5, "y": 6}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control { event, .. } => {
+            assert_eq!(event, ControlEvent::Pointer { x: 5, y: 6 });
+        }
+        other => panic!("expected the pointer after the zero wheel, got {other:?}"),
+    }
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A Computer that refuses one input event says why: the viewer reads the
+// reason, keeps its control, and its next event still reaches the Computer.
+#[tokio::test]
+async fn a_rejected_input_keeps_the_screen_session() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    send_device(
+        &mut device,
+        DeviceFrame::ControlRejected {
+            session: session.clone(),
+            reason: "this desktop does not take that key".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(
+        next_viewer_text(&mut viewer).await,
+        json!({"error": "this desktop does not take that key", "code": "input_rejected"})
+    );
+
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 9, "y": 10}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, session);
+            assert_eq!(event, ControlEvent::Pointer { x: 9, y: 10 });
+        }
+        other => panic!("expected the next input after the refusal, got {other:?}"),
+    }
+
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 // A terminal client gives the account's screen back without a viewer of its
 // own: the viewer still connected learns its keyboard and mouse no longer
 // reach the desktop, and a move it had waiting is dropped rather than sent
