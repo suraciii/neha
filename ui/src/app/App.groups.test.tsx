@@ -2109,7 +2109,7 @@ describe("App Groups", () => {
     expect(rowState(view)).toBe("Waiting for Grace");
   });
 
-  it("lets the Acting User answer once and never offers Always allow", async () => {
+  it("keeps a shared Group's answer one-time", async () => {
     space.groups = [{ ...groupFixture(), status: "waiting" }];
     const approval: Approval = {
       approval: "a1",
@@ -2120,9 +2120,10 @@ describe("App Groups", () => {
       step: 1,
       tool: "shell",
       summary: "printf secret",
-      reason: "rule",
-      rule: "rule1",
-      lasting_scope: { shell: { prefix: "printf" } },
+      reason: "first_use_local",
+      rule: null,
+      path_style: "posix",
+      lasting_scope: { local_computer: { computer: "c1" } },
       acting: "u1",
     };
     space.groupApprovals = [approval];
@@ -2130,10 +2131,69 @@ describe("App Groups", () => {
     expect(element(view, ".chat__attention").textContent).toContain("Waiting for you");
     expect(rowState(view)).toBe("Waiting for you");
     expect(view.baseElement.querySelector(".approval__actions")).toBeTruthy();
-    expect(view.baseElement.textContent).not.toContain("Always allow");
+    expect(view.baseElement.textContent).not.toContain("Always allow all my Bots");
     fireEvent.click(button(view, "Allow once"));
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
+  });
+
+  it("lets the machine owner allow every Bot from a shared Group", async () => {
+    // The default fixture has a second human member, so the Group is shared.
+    space.groups = [{ ...groupFixture(), status: "waiting" }];
+    const approval: Approval = {
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "g1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > notes.txt",
+      reason: "first_use_local",
+      rule: null,
+      path_style: "posix",
+      computer: "p9",
+      lasting_scope: { local_computer: { computer: "p9" } },
+      acting: "u1",
+    };
+    space.groupApprovals = [approval];
+    const view = await openGroup([], { ...groupFixture(), status: "waiting" });
+    fireEvent.click(button(view, "Always allow all my Bots on this computer"));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
+  });
+
+  it("offers a solo Group the lasting answer and sends it", async () => {
+    // Only the owner is human here; Bots do not make a Group shared.
+    const solo: Group = {
+      ...groupFixture(),
+      members: groupFixture().members.filter(
+        (entry) => entry.member.kind === "bot" || entry.member.id === "u1",
+      ),
+      status: "waiting",
+    };
+    space.groups = [solo];
+    space.groupApprovals = [
+      {
+        approval: "a1",
+        run: "r1",
+        bot: "b1",
+        chat: "g1",
+        action: "act1",
+        step: 1,
+        tool: "shell",
+        summary: "printf hi > notes.txt",
+        reason: "first_use_local",
+        rule: null,
+        path_style: "posix",
+        lasting_scope: { local_computer: { computer: "c1" } },
+        acting: "u1",
+      },
+    ];
+    const view = await openGroup([], solo);
+    fireEvent.click(button(view, "Always allow all my Bots on this computer"));
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
   });
 
   it("opens the Group approval the Bot's roster row is waiting on", async () => {

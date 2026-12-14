@@ -42,6 +42,10 @@ interface ApprovalCardProps {
   canLasting?: boolean;
   // A Group decision covers one action; a lasting rule belongs to a Chat.
   group?: boolean;
+  // The card asks the owner of the target Computer to allow that owner's own
+  // Bots there. That first-use answer sets the machine's policy even in a
+  // shared container; every other shared-container card stays one-time.
+  machineOwnerFirstUse?: boolean;
   // The reader moves to another waiting card, by its place in the stack.
   onNavigate?: (position: number) => void;
   // The reader allows every card that waits.
@@ -86,14 +90,14 @@ const CAUTIONS: Record<Caution, MessageKey> = {
 function headlineOf(approval: Approval): MessageKey {
   if (approval.server) return "approval.headline.callTool";
   if (approval.reason === "first_app_control") return "approval.headline.controlApps";
+  // The first use of a Local Computer names everything the Bot may touch there,
+  // whatever tool the first action happens to be.
+  if (approval.reason === "first_use_local") return "approval.headline.firstUseLocal";
   if (approval.reason === "read_grant") return "approval.headline.readFiles";
   if (COMMAND_TOOLS.has(approval.tool)) {
-    return approval.reason === "first_use_local"
-      ? "approval.headline.runCommandOnComputer"
-      : "approval.headline.runCommand";
+    return "approval.headline.runCommand";
   }
   if (FILE_TOOLS.has(approval.tool)) return "approval.headline.accessFiles";
-  if (approval.reason === "first_use_local") return "approval.headline.useYourComputer";
   return "approval.headline.doThis";
 }
 
@@ -307,7 +311,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // taint of what it read into a lasting rule.
   const lastingOffered = () =>
     !pivot() &&
-    !props.group &&
+    (!props.group || props.machineOwnerFirstUse === true) &&
     !props.readOnly &&
     props.approval.path_style !== undefined &&
     props.approval.path_style !== null &&
@@ -319,6 +323,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // for one that reaches another Computer.
   const lastingLabel = () => {
     const name = onHome() && !targetIsSsh() ? null : targetName();
+    // The first use of the owner's own Computer offers one lasting choice that
+    // covers every Bot of theirs there, so the button says exactly that.
+    if (props.approval.reason === "first_use_local") {
+      return t("chat.approval.alwaysAllowAllBots");
+    }
     if (props.approval.reason === "read_grant") {
       return name === null
         ? t("chat.approval.alwaysAllowRead")

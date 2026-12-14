@@ -11,7 +11,6 @@ import type {
   QuestionDecision,
   QuestionView,
 } from "@/shared/api";
-import { approvalConversation } from "@/shared/lib/approvals";
 import { isOlderSeq } from "@/shared/lib/seq";
 import { applyQuestionEvent, mergeQuestions, type QuestionEvent } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
@@ -26,6 +25,9 @@ export interface AttentionDeps {
   updateChat(patch: Partial<ChatState>): void;
   updateShell(patch: { error?: unknown }): void;
   isGroupConversation(id: string): boolean;
+  // Whether a lasting answer belongs to this card: its conversation is a Chat
+  // or a solo Group/Board, or the card is the machine owner's own first use.
+  lastingAllowed(card: Approval | ApprovalAudienceView): boolean;
   answerGroupApproval(approval: string, allowed: boolean): void;
   isFollowing(run: string): boolean;
   resumeRun(run: string): void;
@@ -130,7 +132,7 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
       const decision = await deps.commands.command("approval_decide", {
         approval: approval.approval,
         allow,
-        lasting: deps.isGroupConversation(approvalConversation(approval)) ? false : lasting,
+        lasting: deps.lastingAllowed(approval) ? lasting : false,
       });
       if (generation !== deps.epochs.run()) return;
       if (decision.status === "expired") forgetAttention(deps.setChatState, decision.approval);
@@ -162,7 +164,8 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
   }
 
   // Answers every card that still waits, one answer after another: the page
-  // sends one decision at a time, and each card takes its own outcome.
+  // sends one decision at a time, and each card takes its own outcome. A solo
+  // Group or Board reaches this path like a Chat; a bulk answer stays one-time.
   async function allowAllApprovals(cards: Approval[]): Promise<void> {
     for (const approval of cards) {
       // A cross-Computer pivot is a one-time consent by design; a bulk answer

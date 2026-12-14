@@ -5,6 +5,7 @@ import {
   ApiError,
   api,
   type Commands,
+  type Computer,
   type ComputerSshCreate,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
@@ -533,6 +534,49 @@ describe("Computer Grants", () => {
     });
 
     expect(await settings.grantBot("c1", "b1")).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+});
+
+describe("Local Computer execution policy", () => {
+  it("writes the policy and rereads the Computers the rows show", async () => {
+    const seen: Array<{ name: string; args: unknown }> = [];
+    const { settings, state, command, setComputers } = harness(account, config, (name, args) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_execution_policy_set") {
+        seen.push({ name, args });
+        return { id: "c1" };
+      }
+      return undefined;
+    });
+
+    expect(await settings.setComputerExecutionPolicy({ id: "c1" } as Computer, "ask_every")).toBe(
+      true,
+    );
+
+    expect(seen).toEqual([
+      {
+        name: "computer_execution_policy_set",
+        args: { computer: "c1", policy: "ask_every" },
+      },
+    ]);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
+    expect(setComputers).toHaveBeenCalledTimes(1);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("reports a refused policy and leaves the write retryable", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_execution_policy_set") throw new Error("refused");
+      return undefined;
+    });
+
+    expect(await settings.setComputerExecutionPolicy({ id: "c1" } as Computer, "disabled")).toBe(
+      false,
+    );
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeInstanceOf(Error);
   });

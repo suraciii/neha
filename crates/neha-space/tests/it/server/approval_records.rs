@@ -705,3 +705,167 @@ async fn historical_events_without_a_scope_stay_their_authors() {
     admin_socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_v18_grant_card_answers_once_against_a_daemon_without_grants() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = neha_space::Home::open(directory.path()).unwrap();
+    let user = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let approval = Id::new();
+    let command_id = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let store = Store::open(&home).await.unwrap();
+    store
+        .append(AppendRequest::new(
+            command_id,
+            "seed-v18-grant".to_owned(),
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(user),
+                    json!({
+                        "computer": computer,
+                        "owner": user,
+                        "kind": "local",
+                        "workspace": "/home/ada/Neha",
+                        "name": "Laptop",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(user),
+                    json!({
+                        "bot": bot,
+                        "owner": user,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(user),
+                    json!({"chat": chat, "owner": user, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(user),
+                    json!({
+                        "message": message,
+                        "chat": chat,
+                        "text": "write the note",
+                        "run": run,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "message": message,
+                        "command": command_id,
+                    }),
+                )
+                .acting(user),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": command_id,
+                        "message": message,
+                    }),
+                )
+                .acting(user),
+                // A v18 card: the write fence asked for a folder grant.
+                EventDraft::new(
+                    EventKind::ApprovalRequested,
+                    Author::Bot(bot),
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": chat,
+                        "acting": user,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "call-1",
+                        "tool": "write_file",
+                        "arguments": {"path": "/tmp/legacy.txt", "content": "x"},
+                        "summary": "write /tmp/legacy.txt",
+                        "reason": "grant",
+                        "ambiguous": false,
+                        "rule": null,
+                        "lasting_scope": {"grant": {"folder": "/tmp"}},
+                        "lasting_scope_display": {"grant": {"folder": "/tmp"}},
+                        "grant_folder": "/tmp",
+                        "path_style": "posix",
+                        "cautions": ["not_undoable"],
+                        "decision": null,
+                        "expires_at": null,
+                    }),
+                )
+                .acting(user),
+            ],
+        ))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let restarted = crate::start(home, 0).await.unwrap();
+    let token = sign_in(&restarted, "Ada").await;
+    let mut socket = open_socket(&restarted, &token).await;
+    let pending = approval_for_run(&mut socket, run).await;
+    assert_eq!(pending["reason"], "grant");
+    assert_eq!(pending["grant_folder"], json!("/tmp"));
+    let approval_seq = {
+        let (_cursor, events) = snapshot_events(&mut socket).await;
+        events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::ApprovalRequested
+                    && event.data["approval"] == json!(approval)
+            })
+            .map(|event| event.seq)
+            .expect("the pending card is in the record")
+    };
+
+    // The connected Local daemon reports no grant support (all v19 daemons
+    // do), so the lasting answer degrades to one time and still succeeds.
+    let decided = decide_approval(&mut socket, approval, true, true).await;
+    assert_eq!(decided["status"], "allowed");
+    assert!(
+        decided.get("grant").is_none(),
+        "no grant is written: {decided}"
+    );
+    let (_cursor, events) = snapshot_events(&mut socket).await;
+    assert!(
+        events.iter().all(|event| {
+            event.seq <= approval_seq
+                || event.kind != EventKind::BotUpdated
+                || event.data.get("grants").is_none()
+        }),
+        "a demoted answer appends no BotUpdated grants"
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::BotShow { bot }).await;
+    assert_eq!(shown["bot"]["grants"], json!([]));
+
+    socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}

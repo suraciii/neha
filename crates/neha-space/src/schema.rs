@@ -1207,7 +1207,7 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     }
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
-    // promised this table (3 through the current 22) must rebuild.
+    // promised this table must rebuild.
     sqlx::query(sqlx::AssertSqlSafe(delete_promised_projection_marker_sql(
         3,
     )))

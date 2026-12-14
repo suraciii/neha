@@ -91,11 +91,22 @@ export function moveTargets(computer: Computer | null, computers: Computer[]): C
 export default function ComputerTab(props: ComputerTabProps) {
   const hosted = () => isHostedComputer(props.computer());
   const ssh = () => props.computer()?.kind === "ssh";
+  // A Local Computer runs natively since channel 19; it advertises the legacy
+  // full-access capability only for an un-updated Space. Folder Grants and
+  // full access belong to an older fenced Local daemon, which declares its
+  // sandbox; a native one follows its execution policy instead.
+  const nativeLocal = () =>
+    props.computer()?.kind === "local" && props.computer()?.sandboxed === false;
+  const nativeGranted = (computer: Computer | null | undefined) =>
+    computer?.kind === "local" && computer?.sandboxed === false;
   // What this Computer's daemon allows. A Space that names no capability leaves
   // the control off: an unnamed capability is one the panel does not offer, so a
   // Windows Computer never opens a grant it would refuse.
-  const grantsOpen = () => (props.computer()?.supports_grants ?? false) === true;
-  const fullOpen = () => (props.computer()?.supports_full_access ?? false) === true;
+  const legacyFenced = () =>
+    props.computer()?.kind !== "local" || props.computer()?.sandboxed === true;
+  const grantsOpen = () => (props.computer()?.supports_grants ?? false) === true && legacyFenced();
+  const fullOpen = () =>
+    (props.computer()?.supports_full_access ?? false) === true && legacyFenced();
   // The switch shows the Bot's own state, or what the User just asked for while
   // that write is on its way: a switch that snapped back would say the press did
   // nothing. The Space's answer puts it back on what the Space holds.
@@ -409,10 +420,18 @@ export default function ComputerTab(props: ComputerTabProps) {
                     </div>
                   </div>
                   {/* An SSH Computer serves no folder grant and no full access:
-                      the remote account's own rights answer for it. */}
+                      the remote account's own rights answer for it. A native
+                      Local Computer follows its execution policy, so the
+                      legacy folder and full-access rows would misdescribe it. */}
                   <Show
-                    when={granted.computer?.kind !== "ssh"}
-                    fallback={<p class="bot-section__note">{t("bot.access.machine")}</p>}
+                    when={granted.computer?.kind !== "ssh" && !nativeGranted(granted.computer)}
+                    fallback={
+                      <p class="bot-section__note">
+                        {nativeGranted(granted.computer)
+                          ? t("bot.access.native")
+                          : t("bot.access.machine")}
+                      </p>
+                    }
                   >
                     <div class="detail-list">
                       <Row label={t("bot.folders.readWrite")}>
@@ -511,10 +530,14 @@ export default function ComputerTab(props: ComputerTabProps) {
           <h2 class="bot-section__title">{t("bot.computer.what")}</h2>
 
           <Show
-            when={!hosted() && !ssh()}
+            when={!hosted() && !ssh() && !nativeLocal()}
             fallback={
               <p class="bot-section__note">
-                {ssh() ? t("bot.access.machine") : t("bot.fullAccess.hosted")}
+                {nativeLocal()
+                  ? t("bot.access.native")
+                  : ssh()
+                    ? t("bot.access.machine")
+                    : t("bot.fullAccess.hosted")}
               </p>
             }
           >

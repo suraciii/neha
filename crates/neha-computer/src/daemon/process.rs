@@ -20,8 +20,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::local::{
-    ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest, ReadIsolation, SessionOwner,
-    StartTicket, WatchRequest, WatchUpdate,
+    ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest, SessionOwner, StartTicket,
+    WatchRequest, WatchUpdate,
 };
 use crate::resident::{Runtimes, bot_runtime};
 use crate::{ActionStatus, DeviceFrame, HostFrame, ToolOutput};
@@ -34,7 +34,6 @@ pub(super) struct ProcessContext {
     pub(super) config: Config,
     pub(super) hidden: Vec<PathBuf>,
     pub(super) denied: Vec<PathBuf>,
-    pub(super) isolation: ReadIsolation,
     pub(super) runtimes: Runtimes,
     pub(super) worker: bool,
     pub(super) processes: Arc<ProcessManager>,
@@ -350,17 +349,6 @@ async fn serve(
                     message: "the channel stopped before the session started".to_owned(),
                 });
             }
-            // A start opens the same fence an action does, so a Local Windows
-            // Computer reconciles the same access-control entries before its
-            // runtime exists.
-            if let Err(message) = super::channel::admit_access_grants(
-                &context.config.workspace,
-                &bot,
-                &access,
-                context.worker,
-            ) {
-                return Served::answered(DeviceFrame::Failed { id, message });
-            }
             // The owner key marks a background session and nothing else: a
             // frame that mixes the two would let a Run-bound session outlive
             // its Run, or a background one be reached by Run.
@@ -393,7 +381,6 @@ async fn serve(
                 &context.config.workspace,
                 &context.hidden,
                 &context.denied,
-                &context.isolation,
                 &context.runtimes,
                 &bot,
                 &access,
@@ -662,7 +649,7 @@ mod tests {
 
     use tokio::sync::{mpsc, watch};
 
-    use crate::local::{ProcessManager, ProcessOwner, ReadIsolation};
+    use crate::local::{ProcessManager, ProcessOwner};
     use crate::{DeviceFrame, HostFrame, channel::AccessFrame};
 
     use super::{ProcessContext, ProcessTasks, spawn};
@@ -683,7 +670,6 @@ mod tests {
             config: config(workspace.to_path_buf()),
             hidden: Vec::new(),
             denied: Vec::new(),
-            isolation: ReadIsolation::none(),
             // A worker's runtime needs no machine probe: its container is the
             // fence, and these tests are about the start transaction.
             runtimes: Arc::default(),

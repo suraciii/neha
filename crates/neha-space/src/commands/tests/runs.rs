@@ -1973,6 +1973,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         supports_grants: false,
         supports_full_access: false,
         supports_cwd: false,
+        execution_policy: None,
         path_style: Default::default(),
         sandboxed: None,
         granted_bots: Vec::new(),
@@ -2007,6 +2008,8 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     use neha_computer::ComputerRuntime as _;
     use neha_loop::Recorder as _;
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    // App control is offered only while the owner watches the Run.
+    space.plane.state.write().unwrap().attended_runs.insert(run);
     let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());

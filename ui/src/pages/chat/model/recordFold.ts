@@ -191,6 +191,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.setPeopleEvents((count) => count + 1);
     return;
   }
+  // Another client changed a Local Computer's execution policy: the Settings
+  // pane shows it, and it governs every Bot of that owner on the machine.
+  if (event.kind === "neha.computer.execution_policy") {
+    host.setComputerEvents((count) => count + 1);
+    void host.computers.refreshComputers();
+    return;
+  }
   // Another client changed a Computer's sharing or name, or deleted it: the
   // Settings list and an open Bot's page both show it.
   if (

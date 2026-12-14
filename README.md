@@ -13,7 +13,7 @@ This is the first public preview. It is a Beta: features can change, and a previ
 | Linux server | Tier 1 | The prebuilt `neha-v<version>-linux-x86_64.tar.gz` archive, or the Docker Compose stack |
 | Desktop and mobile browser | Tier 1 | The browser client, installable as a PWA; Web Push on a public HTTPS origin |
 | Android | Tier 1 | The signed `Neha-<version>-release.apk`, sideloaded and updated from GitHub Releases |
-| Windows | Experimental | `Neha-Setup-<version>.exe` and the Windows Local Computer sandbox |
+| Windows | Experimental | `Neha-Setup-<version>.exe` and the Windows Local Computer, which runs natively under the owner's execution policy |
 | macOS | Experimental | The desktop app and the macOS Local Computer, built from source; the release publishes no macOS asset |
 
 Tier 1 is the supported preview matrix. Experimental paths are labeled Experimental and may still build in CI; expect gaps, and prefer a Tier 1 path for work you cannot lose.

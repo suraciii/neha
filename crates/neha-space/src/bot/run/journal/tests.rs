@@ -613,3 +613,54 @@ async fn a_successful_library_page_read_taints_the_live_run() {
         "a Library Page body the Run did not write marks the live Run tainted"
     );
 }
+
+#[test]
+fn a_shell_ask_rule_covers_a_managed_start() {
+    use neha::id::Id;
+    use neha::record::RuleEffect;
+    use neha::seq::Seq;
+
+    let (bot, user) = (Id::new(), Id::new());
+    let rule = |tool: &str| crate::state::RuleView {
+        rule: Id::new(),
+        bot,
+        user,
+        effect: RuleEffect::Ask,
+        tool: tool.to_owned(),
+        command_prefix: None,
+        path_prefix: None,
+        server: None,
+        skill: None,
+        script: None,
+        screen: false,
+        app_computer: None,
+        computer: None,
+        seq: Seq::ZERO,
+    };
+    let shell = [rule("shell")];
+    let shell: Vec<&crate::state::RuleView> = shell.iter().collect();
+    assert!(super::explicit_ask_rule(
+        &shell,
+        user,
+        neha_loop::tools::PROCESS_START
+    ));
+    assert!(super::explicit_ask_rule(
+        &shell,
+        user,
+        neha_loop::tools::SHELL
+    ));
+    assert!(!super::explicit_ask_rule(
+        &shell,
+        Id::new(),
+        neha_loop::tools::SHELL
+    ));
+    // A rule stored under the managed tool's own name is not what the
+    // planner looks up, so it never covers the call.
+    let process = [rule("process_start")];
+    let process: Vec<&crate::state::RuleView> = process.iter().collect();
+    assert!(!super::explicit_ask_rule(
+        &process,
+        user,
+        neha_loop::tools::PROCESS_START
+    ));
+}

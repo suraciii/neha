@@ -1,17 +1,40 @@
 //! The in-process runtime's integration tests: real files, real processes, real
-//! sandboxes where the environment provides them.
+//! native shells, and sandboxes where the environment provides them.
 
 use std::time::Duration;
 
 use neha::file::MAX_FILE_BYTES;
 use neha_computer::test_support::{
-    LocalRuntime, MAX_SCAN_DEPTH, MAX_SCRIPT_ARGUMENT_BYTES, MAX_SCRIPT_ARGUMENTS,
-    MAX_SCRIPT_NAME_BYTES, MAX_WRITE_BYTES, RuntimeError, file_runtime,
-    file_runtime_without_hidden, find_bwrap, full_access_runtime, is_full_access,
-    machine_mode_is_bwrap_less, machine_with_bwrap, open_write_root, probe_hosted,
-    read_file_bounded, sandbox_args, system_hidden, validate_hosted_mounts, write_roots,
+    LocalRuntime, MAX_SCRIPT_ARGUMENT_BYTES, MAX_SCRIPT_ARGUMENTS, MAX_SCRIPT_NAME_BYTES,
+    MAX_WRITE_BYTES, RuntimeError, file_runtime, file_runtime_without_hidden, find_bwrap,
+    probe_hosted, read_file_bounded, request_access, validate_hosted_mounts,
 };
 use neha_computer::{Action, ActionStatus, ByteError, ComputerRuntime};
+
+/// Builds a native machine runtime for the file tools without a sandbox.
+fn file_machine_runtime(root: &std::path::Path) -> LocalRuntime {
+    std::fs::create_dir_all(root).unwrap();
+    file_runtime_without_hidden(root)
+}
+
+/// A temporary directory outside `/tmp`, which a Hosted sandbox replaces with
+/// a fresh tmpfs. A Hosted shell test writes "outside" there.
+fn outside_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("neha-outside-")
+        .tempdir_in("/var/tmp")
+        .expect("the Hosted test needs a writable /var/tmp outside /tmp")
+}
+
+/// The 12 nested directories a deep-tree test builds.
+fn deep_tree(root: &std::path::Path) -> std::path::PathBuf {
+    let mut directory = root.to_path_buf();
+    for level in 0..12 {
+        directory.push(format!("level-{level}"));
+    }
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
 
 fn omitted_in_text(text: &str) -> u64 {
     let start = text.find("[... ").expect("an omission marker") + 5;
@@ -42,37 +65,39 @@ fn write_test_image(path: &std::path::Path, format: &str) {
     }
 }
 
-/// Builds a real-machine runtime for the file tools without a sandbox.
-fn file_machine_runtime(root: &std::path::Path) -> LocalRuntime {
-    std::fs::create_dir_all(root).unwrap();
-    file_runtime_without_hidden(root)
+/// Returns whether the bubblewrap tests are switched on.
+fn bwrap_enabled() -> bool {
+    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
+        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
+        return false;
+    }
+    true
 }
 
-/// Builds a machine around a `bwrap` the test wrote just now.
-///
-/// Linux returns `ETXTBSY` from `execve` while any process holds a write
-/// descriptor for the file. The write here is closed before the call, but a
-/// concurrent `fork` in another test thread can inherit the descriptor for a
-/// moment before its child execs; the file is complete by then, so retrying
-/// that one error is safe. Every other failure is returned unchanged.
+/// Makes a FIFO without opening it.
 #[cfg(unix)]
-fn machine_with_written_bwrap(
-    folder: impl Into<std::path::PathBuf>,
-    bwrap: impl Into<std::path::PathBuf>,
-) -> Result<LocalRuntime, RuntimeError> {
-    let folder = folder.into();
-    let bwrap = bwrap.into();
-    for attempt in 0..5 {
-        match machine_with_bwrap(folder.clone(), Some(bwrap.clone()), Vec::new()) {
-            Err(RuntimeError::NoSandbox(message))
-                if message.contains("Text file busy") && attempt < 4 =>
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            result => return result,
-        }
+fn make_fifo(path: &std::path::Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo exists");
+    assert!(status.success(), "mkfifo failed");
+}
+
+/// Returns a Hosted runtime, or `None` when the bwrap tests are off.
+///
+/// The workspace lives under the test's temporary directory, which the
+/// sandbox does not mount; only the workspace itself appears at
+/// `/workspace`.
+fn hosted_runtime() -> Option<(tempfile::TempDir, LocalRuntime)> {
+    if !bwrap_enabled() {
+        return None;
     }
-    unreachable!("the retry loop returns every result")
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::hosted(directory.path().join("workspace"))
+        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a Hosted sandbox");
+
+    Some((directory, runtime))
 }
 
 #[cfg(unix)]
@@ -123,107 +148,6 @@ async fn a_worker_uses_the_canonical_workspace_root() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let runtime = LocalRuntime::worker(&link).unwrap();
     assert_eq!(runtime.workspace(), std::fs::canonicalize(&real).unwrap());
-}
-
-/// Returns whether the bubblewrap tests are switched on.
-fn bwrap_enabled() -> bool {
-    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
-        return false;
-    }
-    true
-}
-
-/// Makes a FIFO without opening it.
-#[cfg(unix)]
-fn make_fifo(path: &std::path::Path) {
-    let status = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("mkfifo exists");
-    assert!(status.success(), "mkfifo failed");
-}
-
-/// Returns a real-machine runtime, or `None` when the bwrap tests are off.
-///
-/// `NEHA_TEST_BWRAP` opens them. Once it is set, a missing or broken
-/// bubblewrap fails the test instead of skipping: the gate promises a
-/// working sandbox.
-fn machine_runtime() -> Option<(tempfile::TempDir, LocalRuntime)> {
-    if !bwrap_enabled() {
-        return None;
-    }
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = LocalRuntime::machine(directory.path().join("bot"))
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox");
-
-    Some((directory, runtime))
-}
-
-/// Returns a Hosted runtime, or `None` when the bwrap tests are off.
-///
-/// The workspace lives under the test's temporary directory, which the
-/// sandbox does not mount; only the workspace itself appears at
-/// `/workspace`.
-fn hosted_runtime() -> Option<(tempfile::TempDir, LocalRuntime)> {
-    if !bwrap_enabled() {
-        return None;
-    }
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = LocalRuntime::hosted(directory.path().join("workspace"))
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a Hosted sandbox");
-
-    Some((directory, runtime))
-}
-
-/// Returns a real-machine runtime that hides one directory outside `/tmp`,
-/// or `None` when the bwrap tests are off.
-///
-/// `/var/tmp` stays visible in the sandbox, so a hidden root there proves
-/// the sandbox hides it; a root under the replaced `/tmp` would prove
-/// nothing.
-fn machine_runtime_with_hidden() -> Option<(tempfile::TempDir, LocalRuntime, std::path::PathBuf)> {
-    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
-        return None;
-    }
-    let directory = outside_tempdir();
-    let hidden = directory.path().join("computer");
-    std::fs::create_dir(&hidden).unwrap();
-    let runtime = LocalRuntime::machine_with_hidden(
-        directory.path().join("bot"),
-        vec![std::path::PathBuf::from(&hidden)],
-    )
-    .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox");
-
-    Some((directory, runtime, hidden))
-}
-
-/// Returns a real-machine runtime that hides one file outside `/tmp`,
-/// or `None` when the bwrap tests are off.
-fn machine_runtime_with_hidden_file()
--> Option<(tempfile::TempDir, LocalRuntime, std::path::PathBuf)> {
-    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
-        return None;
-    }
-    let directory = outside_tempdir();
-    let secret = directory.path().join("credential.json");
-    std::fs::write(&secret, "session-secret-must-not-leak").unwrap();
-    let runtime =
-        LocalRuntime::machine_with_hidden(directory.path().join("bot"), vec![secret.clone()])
-            .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox");
-
-    Some((directory, runtime, secret))
-}
-
-/// A temporary directory outside `/tmp`, which the sandbox replaces with a
-/// fresh tmpfs. A real shell test writes "outside" there.
-fn outside_tempdir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("neha-outside-")
-        .tempdir_in("/var/tmp")
-        .expect("the fence test needs a writable /var/tmp outside /tmp")
 }
 
 #[tokio::test]
@@ -786,28 +710,6 @@ async fn cancel_in_flight_kills_the_running_shell() {
     let _ = runtime.cancel_in_flight();
 }
 
-#[cfg(unix)]
-#[test]
-fn a_machine_without_a_working_bubblewrap_is_refused() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use RuntimeError;
-
-    let directory = tempfile::tempdir().unwrap();
-    let error = machine_with_bwrap(directory.path().join("bot"), None, Vec::new())
-        .err()
-        .expect("a missing bwrap must refuse the machine");
-    assert!(matches!(error, RuntimeError::NoSandbox(_)), "{error}");
-
-    let fake = directory.path().join("bwrap");
-    std::fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let error = machine_with_written_bwrap(directory.path().join("bot2"), fake)
-        .err()
-        .expect("a bwrap that cannot start a sandbox must refuse the machine");
-    assert!(matches!(error, RuntimeError::NoSandbox(_)), "{error}");
-}
-
 #[tokio::test]
 async fn a_machine_tool_writes_and_reads_inside_the_bot_folder() {
     let directory = tempfile::tempdir().unwrap();
@@ -892,128 +794,6 @@ async fn a_machine_tool_writes_and_reads_inside_the_bot_folder() {
 }
 
 #[tokio::test]
-async fn a_machine_tool_refuses_to_write_outside_the_bot_folder() {
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = file_machine_runtime(&directory.path().join("bot"));
-    let outside = directory.path().join("outside.txt");
-    for path in ["../outside.txt", "nested/../../outside.txt"] {
-        let result = runtime
-            .execute(Action::WriteFile {
-                path: path.to_owned(),
-                content: "pwned".to_owned(),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Failed, "{path}");
-        assert!(
-            result.output.text.contains("`..`"),
-            "{path}: {}",
-            result.output.text
-        );
-    }
-    let result = runtime
-        .execute(Action::WriteFile {
-            path: outside.to_string_lossy().into_owned(),
-            content: "pwned".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Failed);
-    assert!(
-        result.output.text.contains("absolute"),
-        "{}",
-        result.output.text
-    );
-    assert!(!outside.exists(), "a refused write leaves no file");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_machine_tool_refuses_to_write_through_a_symlink() {
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = file_machine_runtime(&directory.path().join("bot"));
-    let outside = directory.path().join("outside.txt");
-    std::fs::write(&outside, "secret").unwrap();
-    std::os::unix::fs::symlink(directory.path(), runtime.workspace().join("escape")).unwrap();
-
-    let result = runtime
-        .execute(Action::WriteFile {
-            path: "escape/created.txt".to_owned(),
-            content: "pwned".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Failed);
-    assert!(
-        result.output.text.contains("symlink"),
-        "{}",
-        result.output.text
-    );
-    assert!(!directory.path().join("created.txt").exists());
-
-    // A symlink as the target is never written through, dangling or not.
-    let dangling = runtime.workspace().join("dangling");
-    std::os::unix::fs::symlink(runtime.workspace().join("created-by-link.txt"), &dangling).unwrap();
-    let result = runtime
-        .execute(Action::WriteFile {
-            path: "dangling".to_owned(),
-            content: "pwned".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Failed);
-    assert!(
-        result.output.text.contains("symlink"),
-        "{}",
-        result.output.text
-    );
-    assert!(!runtime.workspace().join("created-by-link.txt").exists());
-
-    let error = runtime
-        .write_bytes("escape/created.bin", b"pwned".to_vec())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("symlink"), "{error}");
-    assert!(!directory.path().join("created.bin").exists());
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_machine_tool_refuses_to_write_a_hard_link() {
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = file_machine_runtime(&directory.path().join("bot"));
-    let outside = directory.path().join("outside.txt");
-    std::fs::write(&outside, "host content").unwrap();
-    let linked = runtime.workspace().join("linked.txt");
-    std::fs::hard_link(&outside, &linked).unwrap();
-
-    let result = runtime
-        .execute(Action::WriteFile {
-            path: "linked.txt".to_owned(),
-            content: "pwned".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Failed);
-    assert!(
-        result.output.text.contains("hard link"),
-        "{}",
-        result.output.text
-    );
-    assert_eq!(
-        std::fs::read_to_string(&outside).unwrap(),
-        "host content",
-        "the host inode was written"
-    );
-
-    let error = runtime
-        .write_bytes("linked.txt", b"pwned".to_vec())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("hard link"), "{error}");
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "host content");
-    // The link is still there: a refusal changes nothing.
-    assert_eq!(std::fs::metadata(&linked).unwrap().len(), 12);
-}
-
-#[tokio::test]
 async fn a_machine_tool_reads_the_whole_machine() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = file_machine_runtime(&directory.path().join("bot"));
@@ -1042,45 +822,6 @@ async fn a_machine_tool_reads_the_whole_machine() {
         "{}",
         missing.output.text
     );
-}
-
-#[tokio::test]
-async fn a_machine_byte_transfer_reads_anywhere_and_writes_inside_the_folder() {
-    let directory = tempfile::tempdir().unwrap();
-    let runtime = file_machine_runtime(&directory.path().join("bot"));
-    let folder = runtime.workspace().to_path_buf();
-    let outside = directory.path().join("outside.bin");
-    std::fs::write(&outside, b"take me").unwrap();
-
-    let read = runtime
-        .read_bytes(&outside.to_string_lossy())
-        .await
-        .unwrap();
-    assert_eq!(read, b"take me");
-
-    runtime
-        .write_bytes("deliver/report.bin", vec![0, 1, 2])
-        .await
-        .unwrap();
-    assert_eq!(
-        std::fs::read(folder.join("deliver/report.bin")).unwrap(),
-        vec![0, 1, 2]
-    );
-
-    let error = runtime
-        .write_bytes("../pwned.bin", b"x".to_vec())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("`..`"), "{error}");
-    assert!(!directory.path().join("pwned.bin").exists());
-    let error = runtime
-        .write_bytes(&outside.to_string_lossy(), b"x".to_vec())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("absolute"), "{error}");
-    assert_eq!(std::fs::read(&outside).unwrap(), b"take me");
 }
 
 #[cfg(unix)]
@@ -1204,263 +945,6 @@ async fn a_machine_write_refuses_a_hidden_root() {
     assert!(!root.join("notes.bin").exists());
 }
 
-#[tokio::test]
-async fn a_real_shell_cannot_read_a_hidden_root() {
-    let Some((_directory, runtime, hidden)) = machine_runtime_with_hidden() else {
-        return;
-    };
-    let credential = hidden.join("computer.json");
-    std::fs::write(&credential, "channel-secret-must-not-leak").unwrap();
-    let visible = runtime.workspace().join("visible.txt");
-    std::fs::write(&visible, "readable").unwrap();
-
-    let hidden_read = runtime
-        .execute(Action::Shell {
-            command: format!("cat {}", credential.display()),
-        })
-        .await;
-    assert_eq!(hidden_read.status, ActionStatus::Failed, "{hidden_read:?}");
-    assert!(
-        !hidden_read
-            .output
-            .text
-            .contains("channel-secret-must-not-leak"),
-        "the sandbox read the credential: {}",
-        hidden_read.output.text
-    );
-
-    // The shell still reads its own folder, so the fence is not a blanket
-    // refusal of every file.
-    let visible_read = runtime
-        .execute(Action::Shell {
-            command: format!("cat {}", visible.display()),
-        })
-        .await;
-    assert_eq!(
-        visible_read.status,
-        ActionStatus::Succeeded,
-        "{visible_read:?}"
-    );
-    assert!(visible_read.output.text.contains("readable"));
-}
-
-#[tokio::test]
-async fn a_real_shell_starts_in_the_bot_folder() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let result = runtime
-        .execute(Action::Shell {
-            command: "pwd".to_owned(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert!(
-        result
-            .output
-            .text
-            .contains(&runtime.workspace().to_string_lossy().into_owned()),
-        "{}",
-        result.output.text
-    );
-}
-
-#[tokio::test]
-async fn a_real_shell_writes_inside_the_bot_folder() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let folder = runtime.workspace().to_path_buf();
-    let result = runtime
-        .execute(Action::Shell {
-            command: "printf hi > inside.txt && printf hi > \"$PWD/absolute.txt\"".to_owned(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert_eq!(
-        std::fs::read_to_string(folder.join("inside.txt")).unwrap(),
-        "hi"
-    );
-    assert_eq!(
-        std::fs::read_to_string(folder.join("absolute.txt")).unwrap(),
-        "hi"
-    );
-}
-
-#[tokio::test]
-async fn a_real_shell_cannot_write_outside_the_bot_folder() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let outside = outside_tempdir();
-    let sink = outside.path().join("pwned.txt");
-    let result = runtime
-        .execute(Action::Shell {
-            command: format!("printf hi > {}", sink.display()),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert!(!sink.exists(), "the sandbox wrote outside the folder");
-}
-
-#[tokio::test]
-async fn a_real_shell_reads_the_whole_machine() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let result = runtime
-        .execute(Action::Shell {
-            command: "cat /etc/hostname".to_owned(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert!(!result.output.text.trim().is_empty());
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_shell_cannot_escape_through_a_symlink() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let outside = outside_tempdir();
-    let sink = outside.path().join("pwned.txt");
-    std::os::unix::fs::symlink(outside.path(), runtime.workspace().join("escape")).unwrap();
-    let result = runtime
-        .execute(Action::Shell {
-            command: "printf hi > escape/pwned.txt".to_owned(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert!(!sink.exists(), "the sandbox escaped through a symlink");
-}
-
-#[tokio::test]
-async fn a_real_shell_has_its_own_dev_shm() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    if !std::path::Path::new("/dev/shm").is_dir() {
-        eprintln!("skipping: this machine has no /dev/shm");
-        return;
-    }
-    let id = std::process::id();
-    let host = format!("/dev/shm/neha-host-{id}");
-    let sandbox = format!("/dev/shm/neha-sandbox-{id}");
-    std::fs::write(&host, "host bytes").unwrap();
-    let result = runtime
-        .execute(Action::Shell {
-            command: format!("cat {host} 2>/dev/null; printf sandbox > {sandbox}"),
-        })
-        .await;
-    let _ = std::fs::remove_file(&host);
-
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert!(
-        !result.output.text.contains("host bytes"),
-        "the host /dev/shm is visible in the sandbox: {}",
-        result.output.text
-    );
-    assert!(
-        !std::path::Path::new(&sandbox).exists(),
-        "the sandbox wrote the host's /dev/shm"
-    );
-}
-
-#[tokio::test]
-async fn a_real_shell_has_its_own_pid_namespace() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let host = std::fs::read_link("/proc/self/ns/pid").expect("the host has a pid namespace");
-    let result = runtime
-        .execute(Action::Shell {
-            command: "readlink /proc/self/ns/pid".to_owned(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert!(
-        !result
-            .output
-            .text
-            .contains(&host.to_string_lossy().into_owned()),
-        "the sandbox shares the host's PID namespace: {}",
-        result.output.text
-    );
-}
-
-#[tokio::test]
-async fn a_real_shell_cannot_signal_a_host_process() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let mut host = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .expect("the host spawns a sleep");
-    let pid = host.id();
-    let result = runtime
-        .execute(Action::Shell {
-            command: format!("kill -0 {pid}"),
-        })
-        .await;
-    let _ = host.kill();
-    let _ = host.wait();
-
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert!(
-        result.output.text.contains("No such process")
-            || result.output.text.contains("not permitted"),
-        "{}",
-        result.output.text
-    );
-}
-
-#[tokio::test]
-async fn a_real_shell_that_runs_too_long_is_killed() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let runtime = runtime.with_timeout(Duration::from_millis(500));
-    let started = std::time::Instant::now();
-    let result = runtime
-        .execute(Action::Shell {
-            command: "sleep 30".to_owned(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_bot_folder_that_is_a_symlink_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let real = directory.path().join("real");
-    std::fs::create_dir(&real).unwrap();
-    std::os::unix::fs::symlink(&real, directory.path().join("bot")).unwrap();
-
-    let error = machine_with_bwrap(directory.path().join("bot"), None, Vec::new())
-        .err()
-        .expect("a symlinked Bot folder is refused");
-    assert!(matches!(error, RuntimeError::UnsafeFolder(_)), "{error}");
-    assert!(error.to_string().contains("symlink"), "{error}");
-    assert!(error.to_string().contains("clean"), "{error}");
-
-    std::fs::write(directory.path().join("file"), "not a directory").unwrap();
-    let error = machine_with_bwrap(directory.path().join("file"), None, Vec::new())
-        .err()
-        .expect("a file that is not a directory is refused");
-    assert!(error.to_string().contains("not a directory"), "{error}");
-}
-
 #[cfg(unix)]
 #[test]
 fn a_workspace_root_opens_without_following_a_symlink() {
@@ -1479,64 +963,6 @@ fn a_workspace_root_opens_without_following_a_symlink() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn a_folder_holding_a_hard_link_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let bot = directory.path().join("bot");
-    std::fs::create_dir_all(bot.join("sub")).unwrap();
-    let outside = directory.path().join("outside.txt");
-    std::fs::write(&outside, "host").unwrap();
-    std::fs::hard_link(&outside, bot.join("sub/inside.txt")).unwrap();
-
-    let error = machine_with_bwrap(&bot, None, Vec::new())
-        .err()
-        .expect("a folder holding a hard link is refused");
-    assert!(error.to_string().contains("hard link"), "{error}");
-    assert!(error.to_string().contains("clean"), "{error}");
-    assert!(
-        error.to_string().contains("~/Neha/<bot-id>"),
-        "the refusal tells the user what to clean: {error}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_folder_holding_a_symlink_or_a_special_file_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let bot = directory.path().join("bot");
-    std::fs::create_dir(&bot).unwrap();
-    std::os::unix::fs::symlink(directory.path().join("elsewhere"), bot.join("link")).unwrap();
-    let error = machine_with_bwrap(&bot, None, Vec::new())
-        .err()
-        .expect("a folder holding a symlink is refused");
-    assert!(error.to_string().contains("symlink"), "{error}");
-
-    std::fs::remove_file(bot.join("link")).unwrap();
-    make_fifo(&bot.join("pipe"));
-    let error = machine_with_bwrap(&bot, None, Vec::new())
-        .err()
-        .expect("a folder holding a FIFO is refused");
-    assert!(error.to_string().contains("special file"), "{error}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_folder_nested_past_the_scan_limit_is_refused() {
-    let directory = tempfile::tempdir().unwrap();
-    let bot = directory.path().join("bot");
-    let mut deep = bot.clone();
-    for _ in 0..=MAX_SCAN_DEPTH {
-        deep = deep.join("d");
-    }
-    std::fs::create_dir_all(&deep).unwrap();
-
-    let error = machine_with_bwrap(&bot, None, Vec::new())
-        .err()
-        .expect("a folder nested past the scan limit is refused");
-    assert!(error.to_string().contains("nested"), "{error}");
-}
-
 #[test]
 fn a_hidden_root_inside_the_bot_folder_is_refused() {
     let directory = tempfile::tempdir().unwrap();
@@ -1544,7 +970,7 @@ fn a_hidden_root_inside_the_bot_folder_is_refused() {
     let hidden = bot.join("config");
     std::fs::create_dir_all(&hidden).unwrap();
 
-    let error = machine_with_bwrap(&bot, None, vec![hidden])
+    let error = LocalRuntime::machine_with_hidden(&bot, vec![hidden])
         .err()
         .expect("a configuration directory inside the Bot folder is refused");
     assert!(
@@ -1560,25 +986,14 @@ fn a_bot_folder_inside_a_hidden_root_is_refused() {
     let bot = hidden.join("bot");
     std::fs::create_dir_all(&bot).unwrap();
 
-    let error = machine_with_bwrap(&bot, None, vec![hidden])
+    let error = LocalRuntime::machine_with_hidden(&bot, vec![hidden])
         .err()
         .expect("a Bot folder inside the configuration directory is refused");
     assert!(error.to_string().contains("hidden directory"), "{error}");
 }
 
-#[test]
-fn a_machine_is_probed_before_it_serves() {
-    if !bwrap_enabled() {
-        return;
-    }
-    LocalRuntime::probe_sandbox().expect("bubblewrap starts one empty sandbox");
-}
-
 #[tokio::test]
 async fn a_workspace_root_descriptor_opens_one_bot_folder() {
-    if !bwrap_enabled() {
-        return;
-    }
     let directory = tempfile::tempdir().unwrap();
     let workspace = directory.path().join("workspace");
     let root = LocalRuntime::open_workspace(&workspace).unwrap();
@@ -1706,164 +1121,6 @@ async fn a_machine_read_through_a_symlink_still_refuses_a_hidden_root() {
     );
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_shell_inherits_only_its_own_bot_folder() {
-    let Some((_dir_a, runtime_a)) = machine_runtime() else {
-        return;
-    };
-    let Some((_dir_b, runtime_b)) = machine_runtime() else {
-        return;
-    };
-    let own = runtime_a.workspace().to_path_buf();
-    let other = runtime_b.workspace().to_path_buf();
-    // Files a Bot folder can have; the other runtime is only cached, never
-    // used, so its descriptor must still be close-on-exec.
-    let result = runtime_a
-        .execute(Action::Shell {
-            command: "ls -l /proc/self/fd".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    let text = result.output.text;
-    for line in text.lines() {
-        let Some(target) = line.split(" -> ").nth(1) else {
-            continue;
-        };
-        let target = target.trim();
-        // Only the sandbox's own stdio and /proc enumeration handles may
-        // be open; no host directory, and no mount source descriptor.
-        assert!(
-            target == "/dev/null" || target.starts_with("pipe:") || target.starts_with("/proc/"),
-            "the user command inherited a descriptor: {line}"
-        );
-    }
-    assert!(
-        !text.contains(own.to_string_lossy().as_ref()),
-        "the Bot's own folder descriptor leaked into the command: {text}"
-    );
-    assert!(
-        !text.contains(other.to_string_lossy().as_ref()),
-        "another Bot's folder leaked into this shell: {text}"
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_shell_spawned_again_mounts_the_same_folder() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: "marker.txt".to_owned(),
-            content: "twice".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    for _ in 0..2 {
-        let result = runtime
-            .execute(Action::Shell {
-                command: "cat marker.txt".to_owned(),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-        assert!(
-            result.output.text.contains("twice"),
-            "the folder is still mounted on this spawn: {}",
-            result.output.text
-        );
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_shell_returns_the_command_exit_code_and_stdout() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let result = runtime
-        .execute(Action::Shell {
-            command: "echo hi; exit 7".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert!(
-        result.output.text.contains("exit code: 7"),
-        "{}",
-        result.output.text
-    );
-    assert!(result.output.text.contains("hi"), "{}", result.output.text);
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_shell_mounts_the_opened_bot_folder_after_its_path_moves() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: "marker.txt".to_owned(),
-            content: "original".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    let folder = runtime.workspace().to_path_buf();
-    let moved = directory.path().join("moved");
-    std::fs::rename(&folder, &moved).unwrap();
-    std::fs::create_dir(&folder).unwrap();
-
-    let result = runtime
-        .execute(Action::Shell {
-            command: "cat marker.txt".to_owned(),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert!(
-        result.output.text.contains("original"),
-        "the shell mounts the opened folder, not the new path: {}",
-        result.output.text
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_shell_does_not_follow_a_replaced_bot_folder_path() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: "marker.txt".to_owned(),
-            content: "original".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    let folder = runtime.workspace().to_path_buf();
-    let moved = directory.path().join("moved");
-    std::fs::rename(&folder, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, &folder).unwrap();
-
-    let result = runtime
-        .execute(Action::Shell {
-            command: "cat marker.txt".to_owned(),
-        })
-        .await;
-    match result.status {
-        // The mounted object is still the opened folder, whose marker is
-        // only reachable through the old root.
-        ActionStatus::Succeeded => assert!(
-            result.output.text.contains("original"),
-            "{}",
-            result.output.text
-        ),
-        // A replacement the sandbox cannot mount is refused, not followed.
-        ActionStatus::Failed => {}
-        other => panic!("unexpected status {other:?}: {}", result.output.text),
-    }
-}
-
 #[test]
 fn a_byte_read_stops_a_file_that_grows_past_the_limit() {
     use std::io::Read as _;
@@ -1926,238 +1183,6 @@ async fn a_byte_read_of_a_file_that_grows_never_returns_more_than_one_file() {
 }
 
 #[cfg(unix)]
-#[test]
-fn a_granted_sandbox_mounts_a_minimal_rootfs() {
-    let directory = tempfile::tempdir().unwrap();
-    let folder = directory.path().join("bot");
-    std::fs::create_dir(&folder).unwrap();
-    let grant = directory.path().join("library");
-    std::fs::create_dir(&grant).unwrap();
-    let protected = folder.join(".ssh");
-    std::fs::create_dir(&protected).unwrap();
-    let toolchain = directory.path().join("toolchain");
-    std::fs::create_dir(&toolchain).unwrap();
-
-    let arguments = sandbox_args(
-        folder.as_os_str(),
-        &folder,
-        &folder,
-        &[],
-        &[],
-        std::slice::from_ref(&protected),
-        std::slice::from_ref(&toolchain),
-        &[(9, grant.clone())],
-        &[],
-    );
-    let shown: Vec<String> = arguments
-        .iter()
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-
-    // The machine root is never mounted: only the system directories, the
-    // toolchain, the grants, and the Bot's folder enter the sandbox.
-    assert!(
-        !shown
-            .windows(2)
-            .any(|pair| pair[0] == "--ro-bind" && pair[1] == "/"),
-        "the machine root is never mounted: {shown:?}"
-    );
-    // The resolver helper may create `/run` and the directories its one file
-    // needs, but no runtime directory or socket is mounted.
-    assert!(
-        !shown
-            .windows(2)
-            .any(|pair| pair[0] == "--ro-bind" && pair[1] == "/run"),
-        "the runtime directory is never mounted: {shown:?}"
-    );
-    assert!(
-        !shown
-            .iter()
-            .any(|argument| argument.starts_with("/run/user") || argument.ends_with("docker.sock")),
-        "no runtime socket is mounted: {shown:?}"
-    );
-    // The read-only grant is mounted read-only, and the protected store is
-    // covered after it.
-    let grant_text = grant.to_string_lossy().into_owned();
-    let grant_at = shown
-        .iter()
-        .position(|argument| argument == &grant_text)
-        .unwrap();
-    assert_eq!(
-        shown[grant_at - 2..grant_at],
-        ["--ro-bind-fd", "9"],
-        "{shown:?}"
-    );
-    let protected_text = protected.to_string_lossy().into_owned();
-    let protected_at = shown
-        .iter()
-        .position(|argument| argument == &protected_text)
-        .unwrap();
-    assert_eq!(shown[protected_at - 1], "--tmpfs", "{shown:?}");
-    assert!(grant_at < protected_at, "the overlay comes last: {shown:?}");
-    let remount = shown
-        .windows(2)
-        .position(|pair| pair[0] == "--remount-ro" && pair[1] == "/")
-        .expect("every path not mounted writable is read-only");
-    assert!(
-        remount > protected_at,
-        "the read-only root comes after every mount: {shown:?}"
-    );
-    for flag in ["--unshare-ipc", "--new-session"] {
-        let at = shown.iter().position(|argument| argument == flag);
-        assert!(at.is_some_and(|at| at < remount), "{flag}: {shown:?}");
-    }
-    // The toolchain is a read-only host path mounted before the fresh `/tmp`
-    // replaces the host's.
-    let toolchain_at = shown
-        .iter()
-        .position(|argument| argument == &toolchain.to_string_lossy().into_owned())
-        .unwrap();
-    let tmp = shown
-        .iter()
-        .position(|argument| argument == "/tmp")
-        .unwrap();
-    assert!(toolchain_at < tmp, "{shown:?}");
-    assert_eq!(shown[toolchain_at - 1], "--ro-bind", "{shown:?}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_hidden_file_is_mounted_as_dev_null() {
-    let directory = tempfile::tempdir().unwrap();
-    let folder = directory.path().join("bot");
-    std::fs::create_dir(&folder).unwrap();
-    // A hidden path is covered inside a root the sandbox actually mounts: the
-    // Bot's own folder is always bound, so these two are reachable without the
-    // overlay.
-    let hidden_file = folder.join("credential.json");
-    std::fs::write(&hidden_file, "session-secret").unwrap();
-    let hidden_directory = folder.join("computer");
-    std::fs::create_dir(&hidden_directory).unwrap();
-
-    let arguments = sandbox_args(
-        folder.as_os_str(),
-        &folder,
-        &folder,
-        &[hidden_file.clone(), hidden_directory.clone()],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-    );
-    let shown: Vec<String> = arguments
-        .iter()
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-    let file = hidden_file.to_string_lossy().into_owned();
-    let file_at = shown
-        .iter()
-        .position(|argument| argument == &file)
-        .expect("the hidden file is mounted");
-    assert_eq!(
-        &shown[file_at - 2..file_at],
-        ["--ro-bind", "/dev/null"],
-        "a hidden file is replaced by /dev/null: {shown:?}"
-    );
-    let directory = hidden_directory.to_string_lossy().into_owned();
-    let directory_at = shown
-        .iter()
-        .position(|argument| argument == &directory)
-        .expect("the hidden directory is mounted");
-    assert_eq!(shown[directory_at - 1], "--tmpfs", "{shown:?}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_protected_store_outside_every_mount_is_not_created() {
-    let directory = tempfile::tempdir().unwrap();
-    let folder = directory.path().join("bot");
-    std::fs::create_dir(&folder).unwrap();
-    // The machine's home and its credential stores are real on the host but
-    // nothing under this sandbox mounts them. An overlay for each would create
-    // `/home/<user>/.ssh` (and so on) in the sandbox out of nothing, telling a
-    // command that the user and their stores exist.
-    let home = directory.path().join("home");
-    std::fs::create_dir(&home).unwrap();
-    let protected = home.join(".ssh");
-    std::fs::create_dir(&protected).unwrap();
-    let missing = home.join("Library/Keychains");
-    let config = directory.path().join("config");
-    std::fs::create_dir(&config).unwrap();
-
-    let arguments = sandbox_args(
-        folder.as_os_str(),
-        &folder,
-        &folder,
-        std::slice::from_ref(&config),
-        &[],
-        &[protected.clone(), missing.clone()],
-        &[],
-        &[],
-        &[],
-    );
-    let shown: Vec<String> = arguments
-        .iter()
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-    for path in [&protected, &missing, &config] {
-        let text = path.to_string_lossy().into_owned();
-        assert!(
-            !shown.iter().any(|argument| argument == &text),
-            "{} must not create an unmounted path: {shown:?}",
-            path.display()
-        );
-    }
-    assert!(
-        !shown
-            .iter()
-            .any(|argument| argument == &home.to_string_lossy().into_owned()),
-        "the sandbox must not create the machine's home: {shown:?}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_protected_store_inside_a_granted_root_is_still_covered() {
-    let directory = tempfile::tempdir().unwrap();
-    let folder = directory.path().join("bot");
-    std::fs::create_dir(&folder).unwrap();
-    let grant = directory.path().join("work");
-    std::fs::create_dir(&grant).unwrap();
-    let protected = grant.join(".ssh");
-    std::fs::create_dir(&protected).unwrap();
-
-    let arguments = sandbox_args(
-        folder.as_os_str(),
-        &folder,
-        &folder,
-        &[],
-        &[],
-        std::slice::from_ref(&protected),
-        &[],
-        &[],
-        &[(9, grant.clone())],
-    );
-    let shown: Vec<String> = arguments
-        .iter()
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-    let grant_text = grant.to_string_lossy().into_owned();
-    let protected_text = protected.to_string_lossy().into_owned();
-    let grant_at = shown
-        .iter()
-        .position(|argument| argument == &grant_text)
-        .unwrap();
-    let protected_at = shown
-        .iter()
-        .position(|argument| argument == &protected_text)
-        .expect("a protected store inside a mounted grant is still covered");
-    assert_eq!(shown[protected_at - 1], "--tmpfs", "{shown:?}");
-    assert!(grant_at < protected_at, "the overlay comes last: {shown:?}");
-}
-
-#[cfg(unix)]
 #[tokio::test]
 async fn a_machine_file_tool_refuses_a_single_hidden_file() {
     let directory = tempfile::tempdir().unwrap();
@@ -2204,33 +1229,6 @@ async fn a_machine_file_tool_refuses_a_single_hidden_file() {
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
     assert_eq!(read.output.text, "readable");
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_shell_cannot_read_a_hidden_file() {
-    let Some((_directory, runtime, secret)) = machine_runtime_with_hidden_file() else {
-        return;
-    };
-    let command = format!("cat '{}'", secret.display());
-    let result = runtime
-        .execute(Action::Shell {
-            command: command.clone(),
-        })
-        .await;
-    // The sandbox mounts /dev/null over the file, so the command reads
-    // nothing (an empty read, or a refusal) — but the secret never
-    // crosses into the output.
-    assert!(
-        !result.output.text.contains("session-secret-must-not-leak"),
-        "the hidden file's bytes must never reach the shell: {}",
-        result.output.text
-    );
-    // The host file is untouched: only the sandbox's view changed.
-    assert_eq!(
-        std::fs::read_to_string(&secret).unwrap(),
-        "session-secret-must-not-leak"
-    );
 }
 
 /// A denied path that does not exist yet is refused once it appears.
@@ -2310,29 +1308,33 @@ async fn a_denied_file_is_refused_even_when_it_appears_later() {
     assert_eq!(read.output.text, "readable");
 }
 
-/// A file created inside a hidden directory after the runtime is built is
-/// still out of the shell's reach, and the Workspace stays writable.
+/// A file created inside the Computer's configuration after the runtime is
+/// built is still refused by the file tools, and the Bot's folder stays
+/// writable.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_file_created_later_inside_a_hidden_directory_stays_hidden() {
-    let Some((_directory, runtime, hidden)) = machine_runtime_with_hidden() else {
-        return;
-    };
+    let directory = tempfile::tempdir().unwrap();
+    let hidden = directory.path().join("config");
+    let root = directory.path().join("bot");
+    std::fs::create_dir(&hidden).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    let runtime = file_runtime(&root, &hidden);
     let late = hidden.join("token.json");
     std::fs::write(&late, "channel-secret-must-not-leak").unwrap();
 
-    let command = format!("ls {} && cat {}", hidden.display(), late.display());
-    let result = runtime
-        .execute(Action::Shell {
-            command: command.clone(),
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: late.to_string_lossy().into_owned(),
         })
         .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
     assert!(
-        !result.output.text.contains("channel-secret-must-not-leak"),
+        !read.output.text.contains("channel-secret-must-not-leak"),
         "the hidden directory's late file must stay hidden: {}",
-        result.output.text
+        read.output.text
     );
-    // The Bot's Workspace is still writable.
+    // The Bot's folder is still writable.
     let write = runtime
         .execute(Action::WriteFile {
             path: "note.txt".to_owned(),
@@ -2348,209 +1350,6 @@ async fn a_file_created_later_inside_a_hidden_directory_stays_hidden() {
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
     assert_eq!(read.output.text, "written");
 }
-#[tokio::test]
-async fn a_granted_folder_is_writable_outside_the_workspace() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
-    let granted = directory.path().join("shared");
-    std::fs::create_dir(&granted).unwrap();
-    let runtime = runtime
-        .with_machine_access(false, &[granted.to_string_lossy().into_owned()], None)
-        .unwrap();
-    let file = granted.join("written.txt");
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: file.to_string_lossy().into_owned(),
-            content: "shared".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "shared");
-
-    // A file outside both the workspace and the grant is refused.
-    let outside = directory.path().join("outside.txt");
-    let refused = runtime
-        .execute(Action::WriteFile {
-            path: outside.to_string_lossy().into_owned(),
-            content: "no".to_owned(),
-        })
-        .await;
-    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-
-    // The shell sees the same grant through the fence.
-    let command = format!("echo shell > {}", granted.join("shell.txt").display());
-    let shell = runtime.execute(Action::Shell { command }).await;
-    assert_eq!(shell.status, ActionStatus::Succeeded, "{shell:?}");
-    assert_eq!(
-        std::fs::read_to_string(granted.join("shell.txt")).unwrap(),
-        "shell\n"
-    );
-}
-
-/// A grant that is a symlink, or sits below one, authorizes nothing: the
-/// link's target is never opened as a write root.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_symlinked_grant_authorizes_nothing() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let target = directory.path().join("target");
-    std::fs::create_dir(&target).unwrap();
-
-    // The grant itself is a link to the folder the owner did not grant.
-    let link = directory.path().join("link");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(false, &[link.to_string_lossy().into_owned()], None)
-        .unwrap();
-    assert!(
-        write_roots(&runtime).is_empty(),
-        "a symlinked grant must not become a write root"
-    );
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: link.join("escaped.txt").to_string_lossy().into_owned(),
-            content: "no".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Failed, "{written:?}");
-    assert!(!target.join("escaped.txt").exists());
-
-    // A grant below a symlinked ancestor of the granted folder names the
-    // link's target too, so it is refused the same way.
-    let real = directory.path().join("real");
-    let nested = real.join("nested");
-    std::fs::create_dir_all(&nested).unwrap();
-    let ancestor = directory.path().join("ancestor");
-    std::os::unix::fs::symlink(&real, &ancestor).unwrap();
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(
-            false,
-            &[ancestor.join("nested").to_string_lossy().into_owned()],
-            None,
-        )
-        .unwrap();
-    assert!(write_roots(&runtime).is_empty());
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: ancestor
-                .join("nested/escaped.txt")
-                .to_string_lossy()
-                .into_owned(),
-            content: "no".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Failed, "{written:?}");
-    assert!(!nested.join("escaped.txt").exists());
-}
-
-/// A grant below an execute-only ancestor still opens: walking to a folder
-/// never required reading its ancestors, and the security fix must not
-/// change that.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_grant_below_an_execute_only_ancestor_still_opens() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let directory = tempfile::tempdir().unwrap();
-    let ancestor = directory.path().join("ancestor");
-    let granted = ancestor.join("granted");
-    std::fs::create_dir_all(&granted).unwrap();
-    std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o111)).unwrap();
-    let opened = open_write_root(granted.to_str().unwrap())
-        .expect("a traversable ancestor is not a grant error");
-    assert_eq!(opened.0, granted);
-    std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-/// A granted shell never mounts a symlinked grant: the fence's write roots
-/// come from the descriptors opened above, not from the link's target.
-#[tokio::test]
-async fn a_real_shell_cannot_write_through_a_symlinked_grant() {
-    if !bwrap_enabled() {
-        return;
-    }
-    let directory = outside_tempdir();
-    let target = directory.path().join("target");
-    std::fs::create_dir(&target).unwrap();
-    let link = directory.path().join("link");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-    let runtime = LocalRuntime::machine(directory.path().join("bot"))
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
-        .with_machine_access(false, &[link.to_string_lossy().into_owned()], None)
-        .unwrap();
-    assert!(write_roots(&runtime).is_empty());
-
-    let shell = runtime
-        .execute(Action::Shell {
-            command: format!("printf escaped > {}/escaped.txt", link.display()),
-        })
-        .await;
-    assert_eq!(shell.status, ActionStatus::Failed, "{shell:?}");
-    assert!(!target.join("escaped.txt").exists());
-}
-
-/// The normalized grant and run directory cross the channel with their
-/// component names intact, so `logs` and `logs ` stay two folders and a
-/// write lands in the one the owner named.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_grant_keeps_the_trailing_space_of_its_name() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let logs = directory.path().join("logs");
-    let logs_space = directory.path().join("logs ");
-    std::fs::create_dir(&logs).unwrap();
-    std::fs::create_dir(&logs_space).unwrap();
-
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(false, &[logs_space.to_string_lossy().into_owned()], None)
-        .unwrap();
-    assert_eq!(write_roots(&runtime).len(), 1);
-    assert_eq!(
-        std::fs::canonicalize(&write_roots(&runtime)[0].0).unwrap(),
-        std::fs::canonicalize(&logs_space).unwrap()
-    );
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: logs_space.join("note.txt").to_string_lossy().into_owned(),
-            content: "space".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(
-        std::fs::read_to_string(logs_space.join("note.txt")).unwrap(),
-        "space"
-    );
-    assert!(
-        !logs.join("note.txt").exists(),
-        "the trailing space must not be trimmed into the other folder"
-    );
-
-    // The same holds for the directory a run names.
-    let run = directory.path().join("run");
-    let run_space = directory.path().join("run ");
-    std::fs::create_dir(&run).unwrap();
-    std::fs::create_dir(&run_space).unwrap();
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(false, &[], Some(run_space.to_str().unwrap()))
-        .unwrap();
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: "note.txt".to_owned(),
-            content: "run".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(
-        std::fs::read_to_string(run_space.join("note.txt")).unwrap(),
-        "run"
-    );
-    assert!(!run.join("note.txt").exists());
-}
 
 /// Dropping a running shell future (the worker is shut down mid-action)
 /// ends the command's whole process tree, including a descendant in its own
@@ -2561,7 +1360,7 @@ async fn dropping_a_shell_future_ends_its_process_tree() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("bot");
     std::fs::create_dir(&root).unwrap();
-    let runtime = full_access_runtime(&root, &root);
+    let runtime = file_runtime_without_hidden(&root);
     let started = directory.path().join("started");
     let alive = directory.path().join("alive");
     let command = format!(
@@ -2592,343 +1391,103 @@ async fn dropping_a_shell_future_ends_its_process_tree() {
     );
 }
 
+/// A full-access command ends the descendants it left behind in another
+/// process group or below a second fork, not only the group the shell
+/// started.
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_hard_link_in_a_grant_is_not_writable_by_the_shell() {
-    if !bwrap_enabled() {
-        return;
-    }
-    let directory = outside_tempdir();
-    let granted = directory.path().join("granted");
-    std::fs::create_dir(&granted).unwrap();
-    let outside = directory.path().join("outside.txt");
-    std::fs::write(&outside, "safe").unwrap();
-    let runtime = LocalRuntime::machine(directory.path().join("bot"))
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
-        .with_machine_access(false, &[granted.to_string_lossy().into_owned()], None)
-        .unwrap();
-    // The first scan leaves the cached grant descriptor at EOF; a second
-    // scan must open a fresh directory stream, not read from that offset.
-    let first = runtime
-        .execute(Action::Shell {
-            command: format!("printf ok > {}/ok.txt", granted.display()),
-        })
-        .await;
-    assert_eq!(first.status, ActionStatus::Succeeded, "{first:?}");
-
-    std::fs::hard_link(&outside, granted.join("late.txt")).unwrap();
-    let second = runtime
-        .execute(Action::Shell {
-            command: format!("printf changed > {}/late.txt", granted.display()),
-        })
-        .await;
-    assert_eq!(second.status, ActionStatus::Failed, "{second:?}");
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "safe");
-}
-
-#[tokio::test]
-async fn a_shell_mounts_every_grant_separately() {
-    if !bwrap_enabled() {
-        return;
-    }
-    let directory = outside_tempdir();
-    let first = directory.path().join("first");
-    let second = directory.path().join("second");
-    std::fs::create_dir(&first).unwrap();
-    std::fs::create_dir(&second).unwrap();
-    let runtime = LocalRuntime::machine(directory.path().join("bot"))
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
-        .with_machine_access(
-            false,
-            &[
-                first.to_string_lossy().into_owned(),
-                second.to_string_lossy().into_owned(),
-            ],
-            None,
-        )
-        .unwrap();
+async fn a_full_access_shell_ends_a_background_process_in_its_own_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("bot");
+    std::fs::create_dir(&root).unwrap();
+    let runtime = file_runtime_without_hidden(&root);
+    let session = directory.path().join("session-alive");
+    let double_fork = directory.path().join("double-fork-alive");
     let command = format!(
-        "printf first > {}/one; printf second > {}/two; printf own > {}/own.txt",
-        first.display(),
-        second.display(),
-        directory.path().join("bot").display()
+        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & \
+         (setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 &)",
+        session.display(),
+        double_fork.display()
     );
+
     let result = runtime.execute(Action::Shell { command }).await;
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert_eq!(std::fs::read_to_string(first.join("one")).unwrap(), "first");
-    assert_eq!(
-        std::fs::read_to_string(second.join("two")).unwrap(),
-        "second"
-    );
-    assert_eq!(
-        std::fs::read_to_string(directory.path().join("bot").join("own.txt")).unwrap(),
-        "own"
-    );
-    assert!(!first.join("two").exists());
-    assert!(!second.join("one").exists());
-}
-
-/// Full access runs the shell as the machine user with no sandbox. The
-/// runtime's bwrap path does not exist, so a shell that started one would
-/// fail instead of writing.
-#[cfg(unix)]
-#[tokio::test]
-async fn full_access_runs_the_shell_without_a_sandbox() {
-    let directory = outside_tempdir();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let runtime = full_access_runtime(&root, &root);
-    let target = directory.path().join("outside.txt");
-    let written = runtime
-        .execute(Action::Shell {
-            command: format!("printf free > {}", target.display()),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "free");
-
-    // The shell still starts in the Bot's folder.
-    let pwd = runtime
-        .execute(Action::Shell {
-            command: "pwd".to_owned(),
-        })
-        .await;
-    assert_eq!(pwd.status, ActionStatus::Succeeded, "{pwd:?}");
+    tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(
-        pwd.output.text.contains(root.to_str().unwrap()),
-        "{}",
-        pwd.output.text
+        !session.exists(),
+        "a full-access command ends its own-session descendant when it ends"
+    );
+    assert!(
+        !double_fork.exists(),
+        "a full-access command ends a double-forked descendant when it ends"
     );
 }
 
-/// Full access keeps the machine's own `/tmp`: the shell runs with no
-/// sandbox, so a write there lands on the host instead of a fresh tmpfs.
-#[cfg(unix)]
+/// A timed-out full-access command also ends a descendant in another
+/// process group: only the process group would not reach it.
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn full_access_keeps_the_machines_own_tmp() {
-    let directory = outside_tempdir();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let runtime = full_access_runtime(&root, &root);
-    let marker = format!("neha-full-{}", std::process::id());
-    let target = format!("/tmp/{marker}");
-    let result = runtime
-        .execute(Action::Shell {
-            command: format!("printf full > {target}"),
-        })
-        .await;
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "full");
-    std::fs::remove_file(&target).unwrap();
-}
-
-/// Full access writes with the machine user's own rights: any path the
-/// user can write is a write root.
-#[cfg(unix)]
-#[tokio::test]
-async fn full_access_writes_outside_the_workspace_without_a_grant() {
+async fn a_full_access_timeout_ends_a_background_process_in_its_own_session() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("bot");
     std::fs::create_dir(&root).unwrap();
-    let runtime = full_access_runtime(&root, &root);
-    let file = directory.path().join("anywhere/note.txt");
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: file.to_string_lossy().into_owned(),
-            content: "full".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "full");
-
-    // A File take uses the same writer.
-    let delivered = directory.path().join("delivered.bin");
-    runtime
-        .write_bytes(&delivered.to_string_lossy(), vec![0, 1, 2])
-        .await
-        .unwrap();
-    assert_eq!(std::fs::read(&delivered).unwrap(), vec![0, 1, 2]);
-}
-
-/// Full access ignores the hidden roots: the owner accepted that the Bot
-/// can read the Computer's own configuration directory.
-#[cfg(unix)]
-#[tokio::test]
-async fn full_access_reads_and_writes_a_hidden_root() {
-    let directory = tempfile::tempdir().unwrap();
-    let hidden = directory.path().join("computer");
-    std::fs::create_dir(&hidden).unwrap();
-    std::fs::write(hidden.join("computer.json"), "dummy-credential").unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let runtime = full_access_runtime(&root, &hidden);
-
-    let read = runtime
-        .execute(Action::ReadFile {
-            path: hidden.join("computer.json").to_string_lossy().into_owned(),
-        })
-        .await;
-    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "dummy-credential");
-    let bytes = runtime
-        .read_bytes(&hidden.join("computer.json").to_string_lossy())
-        .await
-        .unwrap();
-    assert_eq!(bytes, b"dummy-credential");
-    let listed = runtime
-        .execute(Action::ListFiles {
-            path: hidden.to_string_lossy().into_owned(),
-        })
-        .await;
-    assert_eq!(listed.status, ActionStatus::Succeeded, "{listed:?}");
-    assert!(
-        listed.output.text.contains("computer.json"),
-        "{}",
-        listed.output.text
+    let runtime = file_runtime_without_hidden(&root).with_timeout(Duration::from_millis(200));
+    let marker = directory.path().join("alive");
+    let command = format!(
+        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & sleep 30",
+        marker.display()
     );
 
-    let note = hidden.join("note.txt");
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: note.to_string_lossy().into_owned(),
-            content: "written".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(std::fs::read_to_string(&note).unwrap(), "written");
+    let result = runtime.execute(Action::Shell { command }).await;
+    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(
+        !marker.exists(),
+        "a timed-out full-access command ends its whole process tree"
+    );
 }
+
+/// A channel close kills a full-access command's whole tree, including a
+/// descendant that left its process group.
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_run_directory_is_a_write_root() {
-    if !bwrap_enabled() {
-        return;
+async fn cancelling_a_full_access_shell_ends_its_whole_tree() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("bot");
+    std::fs::create_dir(&root).unwrap();
+    let runtime = std::sync::Arc::new(file_runtime_without_hidden(&root));
+    let started = directory.path().join("started");
+    let marker = directory.path().join("alive");
+    let command = format!(
+        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & echo started > {}; sleep 30",
+        marker.display(),
+        started.display()
+    );
+    let running = tokio::spawn({
+        let runtime = std::sync::Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: command.clone(),
+                })
+                .await
+        }
+    });
+    for _ in 0..200 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let directory = outside_tempdir();
-    let work = directory.path().join("work");
-    std::fs::create_dir(&work).unwrap();
-    let runtime = LocalRuntime::machine(directory.path().join("bot"))
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
-        .with_machine_access(false, &[], Some(work.to_str().unwrap()))
-        .unwrap();
-
-    // The shell starts in the run's directory and writes relative paths
-    // there.
-    let pwd = runtime
-        .execute(Action::Shell {
-            command: "pwd".to_owned(),
-        })
-        .await;
-    assert_eq!(pwd.status, ActionStatus::Succeeded, "{pwd:?}");
+    assert!(started.exists(), "the shell started");
+    assert!(runtime.cancel_in_flight());
+    let result = running.await.unwrap();
+    assert_ne!(result.status, ActionStatus::Succeeded, "{result:?}");
+    tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(
-        pwd.output.text.contains(work.to_str().unwrap()),
-        "{}",
-        pwd.output.text
+        !marker.exists(),
+        "a cancelled full-access command ends its whole process tree"
     );
-    let shell_write = runtime
-        .execute(Action::Shell {
-            command: "printf shell > note.txt".to_owned(),
-        })
-        .await;
-    assert_eq!(
-        shell_write.status,
-        ActionStatus::Succeeded,
-        "{shell_write:?}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(work.join("note.txt")).unwrap(),
-        "shell"
-    );
-
-    // The file tools resolve relative paths there and write through it.
-    let tool_write = runtime
-        .execute(Action::WriteFile {
-            path: "tool.txt".to_owned(),
-            content: "tool".to_owned(),
-        })
-        .await;
-    assert_eq!(tool_write.status, ActionStatus::Succeeded, "{tool_write:?}");
-    assert_eq!(
-        std::fs::read_to_string(work.join("tool.txt")).unwrap(),
-        "tool"
-    );
-    let read = runtime
-        .execute(Action::ReadFile {
-            path: "tool.txt".to_owned(),
-        })
-        .await;
-    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "tool");
-
-    // The run's directory is the only extra write root: a sibling stays
-    // outside the fence.
-    let outside = directory.path().join("outside.txt");
-    let refused = runtime
-        .execute(Action::WriteFile {
-            path: outside.to_string_lossy().into_owned(),
-            content: "no".to_owned(),
-        })
-        .await;
-    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-    assert!(!outside.exists());
-    let error = runtime
-        .write_bytes(&outside.to_string_lossy(), b"no".to_vec())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("absolute"), "{error}");
-}
-
-/// A run's directory is a write root for the file tools without a sandbox:
-/// relative paths resolve there and writes below it succeed.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_run_directory_is_a_write_root_for_the_file_tools() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let work = directory.path().join("work");
-    std::fs::create_dir(&work).unwrap();
-    std::fs::write(work.join("report.txt"), "from the run").unwrap();
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(false, &[], Some(work.to_str().unwrap()))
-        .unwrap();
-
-    let read = runtime
-        .execute(Action::ReadFile {
-            path: "report.txt".to_owned(),
-        })
-        .await;
-    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    assert_eq!(read.output.text, "from the run");
-    let written = runtime
-        .execute(Action::WriteFile {
-            path: "note.txt".to_owned(),
-            content: "note".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(
-        std::fs::read_to_string(work.join("note.txt")).unwrap(),
-        "note"
-    );
-
-    // A File take's relative path goes through the same write root.
-    runtime
-        .write_bytes("deep/report.bin", vec![9])
-        .await
-        .unwrap();
-    assert_eq!(
-        std::fs::read(work.join("deep/report.bin")).unwrap(),
-        vec![9]
-    );
-
-    // A path outside the run's directory is still refused.
-    let outside = directory.path().join("outside.bin");
-    let error = runtime
-        .write_bytes(&outside.to_string_lossy(), b"x".to_vec())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("absolute"), "{error}");
-    assert!(!outside.exists());
 }
 
 /// A run directory must name an existing folder.
@@ -2975,346 +1534,6 @@ fn a_hidden_run_directory_is_refused() {
     assert!(
         error.to_string().contains("the folder is hidden"),
         "{error}"
-    );
-}
-
-/// Write roots are kept as candidates: the Bot's folder covers a root
-/// inside it, but an outer root that the shell's scan refuses must not take
-/// a clean inner root down with it.
-#[cfg(unix)]
-#[test]
-fn nested_write_roots_stay_candidates() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let granted = directory.path().join("granted");
-    std::fs::create_dir(&granted).unwrap();
-
-    // A run directory inside the Bot's folder adds no root: the folder
-    // already covers it.
-    let inside_root = root.join("work");
-    std::fs::create_dir(&inside_root).unwrap();
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(false, &[], Some(inside_root.to_str().unwrap()))
-        .unwrap();
-    assert!(write_roots(&runtime).is_empty());
-
-    // A run directory inside a grant stays a candidate: the shell decides
-    // after its scan which of the two it can mount.
-    let inside_grant = granted.join("work");
-    std::fs::create_dir(&inside_grant).unwrap();
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(
-            false,
-            &[granted.to_string_lossy().into_owned()],
-            Some(inside_grant.to_str().unwrap()),
-        )
-        .unwrap();
-    // The roots are named by the lexical path the Space sent, so compare
-    // the folders they open, not the spelling.
-    let opened = |root: &std::path::Path| {
-        std::fs::canonicalize(root).expect("the write root names a real folder")
-    };
-    assert_eq!(write_roots(&runtime).len(), 2);
-    assert_eq!(opened(&write_roots(&runtime)[0].0), opened(&granted));
-    assert_eq!(opened(&write_roots(&runtime)[1].0), opened(&inside_grant));
-
-    // Of two roots, the outer one covers the inner one for the shell, but
-    // both stay as file-tool candidates because the outer scan may fail.
-    let inner = granted.join("inner");
-    std::fs::create_dir(&inner).unwrap();
-    let runtime = file_runtime_without_hidden(&root)
-        .with_machine_access(
-            false,
-            &[
-                inner.to_string_lossy().into_owned(),
-                granted.to_string_lossy().into_owned(),
-            ],
-            None,
-        )
-        .unwrap();
-    assert_eq!(write_roots(&runtime).len(), 2);
-    assert!(
-        write_roots(&runtime)
-            .iter()
-            .any(|(path, _)| opened(path) == opened(&granted))
-    );
-    assert!(
-        write_roots(&runtime)
-            .iter()
-            .any(|(path, _)| opened(path) == opened(&inner))
-    );
-}
-
-/// The fenced constructor refuses what a full-access one must accept: a Bot
-/// folder holding a symlink or a hard link, on a machine where bubblewrap
-/// is not even looked for.
-#[cfg(unix)]
-#[test]
-fn a_full_access_folder_opens_without_a_scan_or_a_probe() {
-    let directory = tempfile::tempdir().unwrap();
-    let workspace = directory.path().join("workspace");
-    std::fs::create_dir(&workspace).unwrap();
-    let bot = "01890a5d-ac96-774b-bcce-b302099a8057";
-    let folder = workspace.join(bot);
-    std::fs::create_dir(&folder).unwrap();
-    let outside = directory.path().join("outside.txt");
-    std::fs::write(&outside, "outside").unwrap();
-    std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
-    std::fs::hard_link(&outside, folder.join("hard")).unwrap();
-
-    let root = LocalRuntime::open_workspace(&workspace).unwrap();
-    assert!(
-        LocalRuntime::machine_at(&root, bot, Vec::new()).is_err(),
-        "the fenced path refuses a folder that holds a link"
-    );
-    let runtime = LocalRuntime::full_access(&root, bot)
-        .expect("full access opens the folder without a scan or a probe");
-
-    assert!(is_full_access(&runtime));
-    assert!(system_hidden(&runtime).is_empty());
-    assert!(machine_mode_is_bwrap_less(&runtime));
-    assert_eq!(runtime.workspace(), std::fs::canonicalize(&folder).unwrap());
-}
-
-/// A full-access command ends the descendants it left behind in another
-/// process group or below a second fork, not only the group the shell
-/// started.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_full_access_shell_ends_a_background_process_in_its_own_session() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let runtime = full_access_runtime(&root, &root);
-    let session = directory.path().join("session-alive");
-    let double_fork = directory.path().join("double-fork-alive");
-    let command = format!(
-        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & \
-         (setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 &)",
-        session.display(),
-        double_fork.display()
-    );
-
-    let result = runtime.execute(Action::Shell { command }).await;
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(
-        !session.exists(),
-        "a full-access command ends its own-session descendant when it ends"
-    );
-    assert!(
-        !double_fork.exists(),
-        "a full-access command ends a double-forked descendant when it ends"
-    );
-}
-
-/// A timed-out full-access command also ends a descendant in another
-/// process group: only the process group would not reach it.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_full_access_timeout_ends_a_background_process_in_its_own_session() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let runtime = full_access_runtime(&root, &root).with_timeout(Duration::from_millis(200));
-    let marker = directory.path().join("alive");
-    let command = format!(
-        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & sleep 30",
-        marker.display()
-    );
-
-    let result = runtime.execute(Action::Shell { command }).await;
-    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(
-        !marker.exists(),
-        "a timed-out full-access command ends its whole process tree"
-    );
-}
-
-/// A channel close kills a full-access command's whole tree, including a
-/// descendant that left its process group.
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn cancelling_a_full_access_shell_ends_its_whole_tree() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let runtime = std::sync::Arc::new(full_access_runtime(&root, &root));
-    let started = directory.path().join("started");
-    let marker = directory.path().join("alive");
-    let command = format!(
-        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & echo started > {}; sleep 30",
-        marker.display(),
-        started.display()
-    );
-    let running = tokio::spawn({
-        let runtime = std::sync::Arc::clone(&runtime);
-        async move {
-            runtime
-                .execute(Action::Shell {
-                    command: command.clone(),
-                })
-                .await
-        }
-    });
-    for _ in 0..200 {
-        if started.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert!(started.exists(), "the shell started");
-    assert!(runtime.cancel_in_flight());
-    let result = running.await.unwrap();
-    assert_ne!(result.status, ActionStatus::Succeeded, "{result:?}");
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(
-        !marker.exists(),
-        "a cancelled full-access command ends its whole process tree"
-    );
-}
-
-/// The cached runtime is reused between commands, so the Bot's folder must
-/// be scanned again for every shell: the host may have added a hard link
-/// after the runtime opened the folder.
-#[tokio::test]
-async fn a_cached_runtime_scans_the_bot_folder_before_every_shell() {
-    let Some((directory, runtime)) = machine_runtime() else {
-        return;
-    };
-    let folder = runtime.workspace().to_path_buf();
-    let outside = directory.path().join("outside.txt");
-    std::fs::write(&outside, "safe").unwrap();
-
-    let first = runtime
-        .execute(Action::Shell {
-            command: format!("printf first > {}/first.txt", folder.display()),
-        })
-        .await;
-    assert_eq!(first.status, ActionStatus::Succeeded, "{first:?}");
-
-    // The host adds a hard link to a file outside the folder between two
-    // commands that reuse this runtime.
-    std::fs::hard_link(&outside, folder.join("late.txt")).unwrap();
-    let second = runtime
-        .execute(Action::Shell {
-            command: format!("printf changed > {}/late.txt", folder.display()),
-        })
-        .await;
-    assert_eq!(second.status, ActionStatus::Failed, "{second:?}");
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "safe");
-}
-
-/// A clean inner grant still gets its own mount when an outer grant the
-/// shell's scan refuses would cover it.
-#[tokio::test]
-async fn a_clean_inner_root_survives_a_refused_outer_root() {
-    if !bwrap_enabled() {
-        return;
-    }
-    // The grants sit outside `/tmp`, which the fence replaces with a fresh
-    // tmpfs; only a visible directory proves the shell's write.
-    let directory = outside_tempdir();
-    let outer = directory.path().join("outer");
-    let inner = outer.join("inner");
-    std::fs::create_dir_all(&inner).unwrap();
-    let outside = directory.path().join("outside.txt");
-    std::fs::write(&outside, "safe").unwrap();
-    std::fs::hard_link(&outside, outer.join("linked.txt")).unwrap();
-    let runtime = LocalRuntime::machine(directory.path().join("bot"))
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
-        .with_machine_access(
-            false,
-            &[
-                outer.to_string_lossy().into_owned(),
-                inner.to_string_lossy().into_owned(),
-            ],
-            None,
-        )
-        .unwrap();
-
-    // The outer root holds a hard link, so it is not mounted; the inner
-    // root is clean and must still be writable for the shell.
-    let shell = runtime
-        .execute(Action::Shell {
-            command: format!("printf inner > {}/note.txt", inner.display()),
-        })
-        .await;
-    assert_eq!(shell.status, ActionStatus::Succeeded, "{shell:?}");
-    assert_eq!(
-        std::fs::read_to_string(inner.join("note.txt")).unwrap(),
-        "inner"
-    );
-
-    // The refused outer root is not a shell write root: the sandbox has no
-    // writable mount for it, so a write through its hard link lands nowhere
-    // the machine can see.
-    let refused = runtime
-        .execute(Action::Shell {
-            command: format!("printf changed > {}/linked.txt", outer.display()),
-        })
-        .await;
-    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "safe");
-    assert_eq!(
-        std::fs::read_to_string(outer.join("linked.txt")).unwrap(),
-        "safe"
-    );
-}
-
-/// Access roots are opened for each access decision, not held from an older
-/// one: a run directory archived and rebuilt under the same path must be
-/// written through its new inode.
-#[cfg(unix)]
-#[tokio::test]
-async fn access_roots_are_reopened_for_every_decision() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("bot");
-    std::fs::create_dir(&root).unwrap();
-    let work = directory.path().join("run");
-    std::fs::create_dir(&work).unwrap();
-    let base = file_runtime_without_hidden(&root);
-
-    let first = base
-        .with_machine_access(false, &[], Some(work.to_str().unwrap()))
-        .unwrap();
-    let written = first
-        .execute(Action::WriteFile {
-            path: "note.txt".to_owned(),
-            content: "first".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(
-        std::fs::read_to_string(work.join("note.txt")).unwrap(),
-        "first"
-    );
-
-    // Between two runs the directory is archived and rebuilt under the same
-    // path. A descriptor held by a cached runtime would still name the old
-    // inode.
-    let archived = directory.path().join("archived");
-    std::fs::rename(&work, &archived).unwrap();
-    std::fs::create_dir(&work).unwrap();
-    let second = base
-        .with_machine_access(false, &[], Some(work.to_str().unwrap()))
-        .unwrap();
-    let written = second
-        .execute(Action::WriteFile {
-            path: "note.txt".to_owned(),
-            content: "second".to_owned(),
-        })
-        .await;
-    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-    assert_eq!(
-        std::fs::read_to_string(work.join("note.txt")).unwrap(),
-        "second"
-    );
-    assert_eq!(
-        std::fs::read_to_string(archived.join("note.txt")).unwrap(),
-        "first"
     );
 }
 
@@ -3877,753 +2096,6 @@ async fn a_skill_script_with_an_unusable_argument_is_refused() {
     assert!(!runtime.workspace().join(".neha").exists());
 }
 
-#[tokio::test]
-async fn a_real_shell_runs_a_skill_script_from_the_sandbox() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let project = outside_tempdir();
-    let runtime = runtime
-        .with_machine_access(false, &[], project.path().to_str())
-        .unwrap();
-    let result = runtime
-        .execute(Action::RunScript {
-            name: "where.sh".to_owned(),
-            content: "#!/bin/sh\npwd\nprintf '%s' \"$0\"\n".to_owned(),
-            arguments: Vec::new(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-    let expected = format!("{}\n/tmp/neha-script/where.sh.", project.path().display());
-    assert!(result.output.text.contains(&expected), "{result:?}");
-    assert!(!project.path().join(".neha").exists());
-    assert!(!runtime.workspace().join(".neha").exists());
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_bubblewrap_without_data_mounts_refuses_a_skill_script() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let directory = tempfile::tempdir().unwrap();
-    let bwrap = directory.path().join("bwrap");
-    // An older bubblewrap: it starts, but it does not know the option that
-    // mounts a descriptor as a file.
-    std::fs::write(
-        &bwrap,
-        r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-    printf 'bubblewrap 0.4.0\n'
-    exit 0
-fi
-for argument in "$@"; do
-    if [ "$argument" = "--ro-bind-data" ]; then
-        printf 'bwrap: Unknown option --ro-bind-data\n' >&2
-        exit 1
-    fi
-done
-exit 0
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let folder = directory.path().join("bot");
-    let runtime = machine_with_written_bwrap(folder.clone(), bwrap)
-        .expect("the old bubblewrap answers the constructor's probe");
-    let result = runtime
-        .execute(Action::RunScript {
-            name: "old.sh".to_owned(),
-            content: "#!/bin/sh\nprintf ran > marker\n".to_owned(),
-            arguments: Vec::new(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert!(
-        result
-            .output
-            .text
-            .contains("cannot mount a verified script"),
-        "the failure names the missing capability: {result:?}"
-    );
-    assert!(
-        !folder.join("marker").exists(),
-        "the script ran without its verified mount"
-    );
-    assert!(!folder.join(".neha").exists());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_bubblewrap_without_descriptor_mounts_refuses_a_machine() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let directory = tempfile::tempdir().unwrap();
-    let bwrap = directory.path().join("bwrap");
-    // A bubblewrap older than 0.10: it starts and mounts by path, but it does
-    // not know the options that bind a granted folder by descriptor.
-    std::fs::write(
-        &bwrap,
-        r#"#!/bin/sh
-if [ "$1" = "--version" ]; then
-    printf 'bubblewrap 0.9.0\n'
-    exit 0
-fi
-for argument in "$@"; do
-    case "$argument" in
-        --bind-fd|--ro-bind-fd)
-            printf 'bwrap: Unknown option %s\n' "$argument" >&2
-            exit 1
-            ;;
-    esac
-done
-exit 0
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let error = machine_with_written_bwrap(directory.path().join("bot"), bwrap)
-        .err()
-        .expect("a bwrap without descriptor mounts must refuse the machine");
-    assert!(matches!(error, RuntimeError::NoSandbox(_)), "{error}");
-    assert!(
-        error.to_string().contains("--bind-fd"),
-        "the failure names the missing option: {error}"
-    );
-    assert!(
-        error.to_string().contains("descriptor"),
-        "the failure says what capability is missing: {error}"
-    );
-}
-
-#[tokio::test]
-async fn a_skill_script_runs_under_the_sandbox() {
-    let Some((_dir, runtime)) = machine_runtime() else {
-        return;
-    };
-    let outside = outside_tempdir();
-    let sink = outside.path().join("pwned.txt");
-    let result = runtime
-        .execute(Action::RunScript {
-            name: "escape.sh".to_owned(),
-            content: format!("#!/bin/sh\nprintf hi > {}\n", sink.display()),
-            arguments: Vec::new(),
-        })
-        .await;
-
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert!(
-        !sink.exists(),
-        "the sandbox let a skill script write outside the folder"
-    );
-}
-
-/// The read reach of a granted Local Computer: a Bot reads its Workspace, its
-/// grants, a selected toolchain, and the system runtime, and not the machine
-/// user's home.
-#[cfg(unix)]
-mod read_isolation {
-    use neha_computer::test_support::{
-        ReadIsolation, file_runtime, request_access, request_access_once,
-    };
-
-    use super::{machine_runtime_with_hidden, outside_tempdir};
-    use neha_computer::test_support::hides_listed_child;
-    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
-
-    fn write(path: &std::path::Path, text: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-
-    /// A machine fixture: a home with a Bot folder, a toolchain, a visible
-    /// file, a protected store, and the Computer's own configuration.
-    struct Fixture {
-        _directory: tempfile::TempDir,
-        base: std::path::PathBuf,
-        home: std::path::PathBuf,
-        bot: std::path::PathBuf,
-        config: std::path::PathBuf,
-        toolchain_file: std::path::PathBuf,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            // A real shell replaces `/tmp` with a fresh tmpfs, and the toolchain
-            // is mounted by host path, so the fixture lives outside `/tmp`.
-            let directory = outside_tempdir();
-            // A machine runtime opens every component without following a
-            // symlink, so the fixture uses the resolved path (`/private/var` on
-            // macOS rather than `/var`).
-            let base = directory.path().canonicalize().unwrap();
-            let home = base.join("home");
-            let bot = home.join("Neha/bot");
-            let config = base.join("config");
-            let toolchain_file = home.join(".rustup/toolchains/stable/bin/rustc");
-            std::fs::create_dir_all(&bot).unwrap();
-            std::fs::create_dir_all(&config).unwrap();
-            write(&home.join("notes.txt"), "home notes");
-            write(&home.join(".ssh/id_ed25519"), "private key");
-            write(&toolchain_file, "toolchain");
-            write(&bot.join("own.txt"), "own file");
-            Self {
-                _directory: directory,
-                base,
-                home,
-                bot,
-                config,
-                toolchain_file,
-            }
-        }
-
-        fn runtime(&self) -> neha_computer::test_support::LocalRuntime {
-            file_runtime(&self.bot, &self.config)
-                .with_read_isolation(ReadIsolation::for_home(&self.home))
-        }
-    }
-
-    fn path(path: &std::path::Path) -> String {
-        path.to_string_lossy().into_owned()
-    }
-
-    /// Builds a real bubblewrap runtime for the fixture, or skips the test.
-    fn machine_runtime(fixture: &Fixture) -> Option<neha_computer::test_support::LocalRuntime> {
-        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-            eprintln!("skipping the real-sandbox test: NEHA_TEST_BWRAP is not set");
-            return None;
-        }
-        let runtime = neha_computer::test_support::LocalRuntime::machine_with_hidden(
-            &fixture.bot,
-            vec![fixture.config.clone()],
-        )
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox");
-        Some(runtime.with_read_isolation(ReadIsolation::for_home(&fixture.home)))
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_real_sandbox_shell_cannot_read_the_home_or_a_protected_store() {
-        let fixture = Fixture::new();
-        let Some(runtime) = machine_runtime(&fixture) else {
-            return;
-        };
-        let secret = fixture.home.join(".ssh/id_ed25519");
-        let result = runtime
-            .execute(Action::Shell {
-                command: format!("cat '{}' 2>&1; true", secret.display()),
-            })
-            .await;
-        assert!(
-            !result.output.text.contains("private key"),
-            "the home must not enter the sandbox: {}",
-            result.output.text
-        );
-        let notes = runtime
-            .execute(Action::Shell {
-                command: format!(
-                    "cat '{}' 2>&1; true",
-                    fixture.home.join("notes.txt").display()
-                ),
-            })
-            .await;
-        assert!(
-            !notes.output.text.contains("home notes"),
-            "an unread place of the home must not be mounted: {}",
-            notes.output.text
-        );
-        // The toolchain is the one read-only part of the home the sandbox
-        // mounts, so a program the shell starts can run.
-        let toolchain = runtime
-            .execute(Action::Shell {
-                command: format!("cat '{}'", fixture.toolchain_file.display()),
-            })
-            .await;
-        assert_eq!(toolchain.status, ActionStatus::Succeeded, "{toolchain:?}");
-        assert!(
-            toolchain.output.text.contains("toolchain"),
-            "{}",
-            toolchain.output.text
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_fenced_shell_runs_installed_clis_from_rustup_and_nvm_toolchain_path() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let fixture = Fixture::new();
-        let rustup_cli = fixture.home.join(".rustup/toolchains/stable/bin/fakecodex");
-        std::fs::create_dir_all(rustup_cli.parent().unwrap()).unwrap();
-        std::fs::write(&rustup_cli, "#!/bin/sh\nprintf 'rustup-cli-ok\\n'\n").unwrap();
-        std::fs::set_permissions(&rustup_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let nvm_cli = fixture.home.join(".nvm/versions/node/v20.0.0/bin/fakenode");
-        std::fs::create_dir_all(nvm_cli.parent().unwrap()).unwrap();
-        std::fs::write(&nvm_cli, "#!/bin/sh\nprintf 'nvm-cli-ok\\n'\n").unwrap();
-        std::fs::set_permissions(&nvm_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let Some(runtime) = machine_runtime(&fixture) else {
-            return;
-        };
-        let result = runtime
-            .execute(Action::Shell {
-                command: "fakecodex && fakenode".to_owned(),
-            })
-            .await;
-        assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
-        assert!(result.output.text.contains("rustup-cli-ok"), "{result:?}");
-        assert!(result.output.text.contains("nvm-cli-ok"), "{result:?}");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_real_sandbox_does_not_publish_an_unmounted_home() {
-        if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-            eprintln!("skipping the real-sandbox test: NEHA_TEST_BWRAP is not set");
-            return;
-        }
-        let directory = outside_tempdir();
-        let base = directory.path().canonicalize().unwrap();
-        // A home with a protected store and an ordinary file, but no toolchain
-        // and nothing the run granted: no mount reaches below it.
-        let home = base.join("home");
-        write(&home.join(".ssh/id_ed25519"), "private key");
-        write(&home.join("notes.txt"), "home notes");
-        let bot = base.join("Neha/bot");
-        std::fs::create_dir_all(&bot).unwrap();
-        let config = base.join("config");
-        std::fs::create_dir_all(&config).unwrap();
-        let runtime =
-            neha_computer::test_support::LocalRuntime::machine_with_hidden(&bot, vec![config])
-                .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
-                .with_read_isolation(ReadIsolation::for_home(&home));
-
-        // The old fence masked every protected path by host path, which made
-        // bwrap create `/…/home` and `.ssh` inside the sandbox even though
-        // nothing mounted them. That advertised the machine user and the
-        // existence of their stores to any command.
-        let result = runtime
-            .execute(Action::Shell {
-                command: format!(
-                    "test -e '{home}'; echo HOME:$?; test -e '{home}/.ssh'; echo SSH:$?",
-                    home = home.display()
-                ),
-            })
-            .await;
-        for marker in ["HOME:1", "SSH:1"] {
-            assert!(
-                result.output.text.contains(marker),
-                "{marker} absent: {}",
-                result.output.text
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_real_sandbox_shell_cannot_reach_the_runtime_sockets() {
-        let fixture = Fixture::new();
-        let Some(runtime) = machine_runtime(&fixture) else {
-            return;
-        };
-        // `/run` holds the session bus and the Docker socket on a normal
-        // machine. The resolver helper may create `/run` and the directories
-        // its one file needs, but never the sockets.
-        let result = runtime
-            .execute(Action::Shell {
-                command: "test -S /var/run/docker.sock; echo DOCKER:$?; test -S /run/docker.sock; echo RDOCKER:$?; test -e /run/user/$(id -u)/bus; echo BUS:$?"
-                    .to_owned(),
-            })
-            .await;
-        for marker in ["DOCKER:1", "RDOCKER:1", "BUS:1"] {
-            assert!(
-                result.output.text.contains(marker),
-                "{marker} absent: {}",
-                result.output.text
-            );
-        }
-
-        // A real socket in the host's runtime directory is invisible too.
-        let uid = std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .unwrap_or_default();
-        let bus = format!("/run/user/{uid}/bus");
-        if std::fs::metadata(&bus).is_ok() {
-            let result = runtime
-                .execute(Action::Shell {
-                    command: format!("test -S '{bus}'; echo BUS:$?"),
-                })
-                .await;
-            assert!(
-                result.output.text.contains("BUS:1"),
-                "{}",
-                result.output.text
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_real_sandbox_shell_reads_a_read_only_grant_and_cannot_write_it() {
-        let fixture = Fixture::new();
-        let library = fixture.base.join("library");
-        std::fs::create_dir_all(&library).unwrap();
-        std::fs::write(library.join("book.txt"), "library book").unwrap();
-        let Some(runtime) = machine_runtime(&fixture) else {
-            return;
-        };
-        let runtime = request_access(&runtime, false, &[], &[path(&library)], None)
-            .expect("a read-only grant opens");
-
-        let read = runtime
-            .execute(Action::Shell {
-                command: format!("cat '{}/book.txt'", library.display()),
-            })
-            .await;
-        assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-        assert!(
-            read.output.text.contains("library book"),
-            "{}",
-            read.output.text
-        );
-
-        let write = runtime
-            .execute(Action::Shell {
-                command: format!("touch '{}/new.txt' 2>&1; true", library.display()),
-            })
-            .await;
-        assert!(
-            !library.join("new.txt").exists(),
-            "a read-only grant is not writable: {}",
-            write.output.text
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_real_sandbox_shell_has_no_terminal_and_a_private_ipc_namespace() {
-        let Some((_directory, runtime, _hidden)) = machine_runtime_with_hidden() else {
-            return;
-        };
-        // `--new-session` makes the sandbox's init process (pid 1 in the
-        // private PID namespace) a session leader: field 6 of
-        // `/proc/<pid>/stat` is that new session's id. A command also cannot
-        // open the machine's controlling terminal.
-        let command = "test \"$(cut -d' ' -f6 /proc/self/stat)\" = 1 && echo SESSION:new; true 2>/dev/null < /dev/tty || echo TTY:none";
-        let result = runtime
-            .execute(Action::Shell {
-                command: command.to_owned(),
-            })
-            .await;
-        assert!(
-            result.output.text.contains("SESSION:new"),
-            "the sandbox shell must lead its own session: {}",
-            result.output.text
-        );
-        assert!(
-            result.output.text.contains("TTY:none"),
-            "the sandbox must not reach a controlling terminal: {}",
-            result.output.text
-        );
-
-        // A System V shared memory segment made on the machine is not in the
-        // sandbox's IPC namespace. `ipcmk` may be absent; the failure to
-        // create is a skip, not a reason to fail the fence test.
-        let created = std::process::Command::new("ipcmk")
-            .args(["-M", "4096"])
-            .output();
-        let Ok(created) = created else {
-            eprintln!("skipping the IPC half: ipcmk is not installed");
-            return;
-        };
-        if !created.status.success() {
-            eprintln!("skipping the IPC half: ipcmk failed");
-            return;
-        }
-        let id = String::from_utf8_lossy(&created.stdout)
-            .split_whitespace()
-            .last()
-            .unwrap_or_default()
-            .to_owned();
-        let visible = runtime
-            .execute(Action::Shell {
-                command: format!("ipcs -m | grep -c '{id}'; true"),
-            })
-            .await;
-        let _ = std::process::Command::new("ipcrm")
-            .args(["-m", &id])
-            .output();
-        assert!(
-            visible.output.text.contains("0"),
-            "the machine's IPC segment {id} must not be visible in the sandbox: {}",
-            visible.output.text
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_real_sandbox_shell_cannot_write_beside_the_bot_folder() {
-        let Some((directory, runtime, _hidden)) = machine_runtime_with_hidden() else {
-            return;
-        };
-        // The Bot's folder is the only writable mount in its part of the
-        // sandbox: a `..` out of it lands in a read-only directory.
-        let escaped = directory.path().join("escaped.txt");
-        let result = runtime
-            .execute(Action::Shell {
-                command: "echo bad > ../escaped.txt".to_owned(),
-            })
-            .await;
-        assert_eq!(
-            result.status,
-            ActionStatus::Failed,
-            "a write beside the Bot's folder must fail: {result:?}"
-        );
-        assert!(
-            result.output.text.contains("Read-only file system"),
-            "{}",
-            result.output.text
-        );
-        assert!(
-            !escaped.exists(),
-            "the write must not reach the machine: {}",
-            escaped.display()
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_real_sandbox_shell_does_not_expose_a_toolchain_credential() {
-        let fixture = Fixture::new();
-        let credential = fixture.home.join(".cargo/credentials.toml");
-        write(&credential, "secret-token");
-        let Some(runtime) = machine_runtime(&fixture) else {
-            return;
-        };
-        let result = runtime
-            .execute(Action::Shell {
-                command: format!("cat '{}' 2>&1; true", credential.display()),
-            })
-            .await;
-        assert!(
-            !result.output.text.contains("secret-token"),
-            "a credential beside the toolchain must not be mounted: {}",
-            result.output.text
-        );
-        let write = runtime
-            .execute(Action::Shell {
-                command: format!(
-                    "touch '{}' 2>&1; true",
-                    fixture.toolchain_file.with_file_name("new").display()
-                ),
-            })
-            .await;
-        assert!(
-            !fixture.toolchain_file.with_file_name("new").exists(),
-            "a toolchain root is read-only: {}",
-            write.output.text
-        );
-    }
-
-    #[tokio::test]
-    async fn a_granted_bot_reads_its_workspace_and_toolchain_but_not_the_home() {
-        let fixture = Fixture::new();
-        let runtime = fixture.runtime();
-
-        let own = runtime
-            .execute(Action::ReadFile {
-                path: path(&fixture.bot.join("own.txt")),
-            })
-            .await;
-        assert_eq!(own.status, ActionStatus::Succeeded, "{own:?}");
-        assert!(own.output.text.contains("own file"), "{own:?}");
-
-        let toolchain = runtime
-            .execute(Action::ReadFile {
-                path: path(&fixture.toolchain_file),
-            })
-            .await;
-        assert_eq!(toolchain.status, ActionStatus::Succeeded, "{toolchain:?}");
-        assert!(toolchain.output.text.contains("toolchain"), "{toolchain:?}");
-
-        let system = runtime
-            .execute(Action::ReadFile {
-                path: "/etc/passwd".to_owned(),
-            })
-            .await;
-        assert_eq!(system.status, ActionStatus::Succeeded, "{system:?}");
-
-        let home = runtime
-            .execute(Action::ReadFile {
-                path: path(&fixture.home.join("notes.txt")),
-            })
-            .await;
-        assert_eq!(home.status, ActionStatus::Failed, "{home:?}");
-        assert!(
-            home.output.text.contains("outside the Bot's workspace"),
-            "the refusal names the read boundary: {home:?}"
-        );
-
-        // A grant over the directory that holds the protected store is
-        // refused instead: an inherited capability must not widen it.
-        let error = request_access(&runtime, false, &[], &[path(&fixture.home)], None)
-            .err()
-            .expect("a grant over the home must be refused");
-        assert!(
-            error.to_string().contains("user-sensitive"),
-            "a grant over the home must name why it is refused: {error}"
-        );
-        // A folder that does not contain a protected store is accepted.
-        let shared = fixture.home.join("shared");
-        write(&shared.join("readable.txt"), "shared");
-        let granted = request_access(&runtime, false, &[], &[path(&shared)], None).unwrap();
-        let readable = granted
-            .execute(Action::ReadFile {
-                path: path(&shared.join("readable.txt")),
-            })
-            .await;
-        assert_eq!(readable.status, ActionStatus::Succeeded, "{readable:?}");
-        assert_eq!(readable.output.text, "shared");
-    }
-
-    #[test]
-    fn listing_hides_a_protected_or_hidden_child() {
-        let fixture = Fixture::new();
-        let runtime = fixture.runtime();
-        assert!(hides_listed_child(&runtime, &fixture.home.join(".ssh")));
-        assert!(hides_listed_child(
-            &runtime,
-            &fixture.config.join("computer.json")
-        ));
-        assert!(!hides_listed_child(
-            &runtime,
-            &fixture.home.join("notes.txt")
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_read_only_grant_allows_reads_and_refuses_writes() {
-        let fixture = Fixture::new();
-        let shared = fixture.home.join("shared");
-        write(&shared.join("readable.txt"), "shared");
-        let runtime =
-            request_access(&fixture.runtime(), false, &[], &[path(&shared)], None).unwrap();
-
-        let read = runtime
-            .execute(Action::ReadFile {
-                path: path(&shared.join("readable.txt")),
-            })
-            .await;
-        assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-
-        let write = runtime
-            .execute(Action::WriteFile {
-                path: path(&shared.join("written.txt")),
-                content: "no".to_owned(),
-            })
-            .await;
-        assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
-        assert!(!shared.join("written.txt").exists());
-    }
-
-    #[tokio::test]
-    async fn a_one_off_answer_over_the_home_reads_its_file_and_refuses_the_store() {
-        let fixture = Fixture::new();
-        let runtime = fixture.runtime();
-        let home = path(&fixture.home);
-
-        // The Space names the file's folder for one read only: the daemon
-        // accepts it even though the home holds a protected store, and each
-        // file is still judged on its own.
-        let read = request_access_once(&runtime, &[], std::slice::from_ref(&home), None).unwrap();
-        let notes = read
-            .execute(Action::ReadFile {
-                path: path(&fixture.home.join("notes.txt")),
-            })
-            .await;
-        assert_eq!(notes.status, ActionStatus::Succeeded, "{notes:?}");
-        assert_eq!(notes.output.text, "home notes");
-        let secret = read
-            .execute(Action::ReadFile {
-                path: path(&fixture.home.join(".ssh/id_ed25519")),
-            })
-            .await;
-        assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
-        assert!(!secret.output.text.contains("private key"), "{secret:?}");
-        assert!(
-            secret
-                .output
-                .text
-                .contains("the path is hidden from this Computer"),
-            "{secret:?}"
-        );
-
-        // A one-off write answer behaves the same way.
-        let write = request_access_once(&runtime, &[home], &[], None).unwrap();
-        let written = write
-            .execute(Action::WriteFile {
-                path: path(&fixture.home.join("one-off.txt")),
-                content: "once".to_owned(),
-            })
-            .await;
-        assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
-        assert_eq!(
-            std::fs::read_to_string(fixture.home.join("one-off.txt")).unwrap(),
-            "once"
-        );
-        let refused = write
-            .execute(Action::WriteFile {
-                path: path(&fixture.home.join(".ssh/authorized_keys")),
-                content: "ssh-ed25519 AAAA".to_owned(),
-            })
-            .await;
-        assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-        assert!(!fixture.home.join(".ssh/authorized_keys").exists());
-    }
-
-    #[tokio::test]
-    async fn a_grant_or_run_directory_containing_a_protected_store_is_refused() {
-        let fixture = Fixture::new();
-        // The hidden root sits outside the home, so only the protected store
-        // can refuse these roots.
-        let outside_config = fixture.base.join("daemon-config");
-        std::fs::create_dir_all(&outside_config).unwrap();
-        let runtime = file_runtime(&fixture.bot, &outside_config)
-            .with_read_isolation(ReadIsolation::for_home(&fixture.home));
-
-        let home = path(&fixture.home);
-        for (what, error) in [
-            (
-                "a write grant over the home",
-                runtime
-                    .with_machine_access(false, std::slice::from_ref(&home), None)
-                    .err()
-                    .expect("a write grant over the home must be refused"),
-            ),
-            (
-                "a read grant over the home",
-                request_access(&runtime, false, &[], std::slice::from_ref(&home), None)
-                    .err()
-                    .expect("a read grant over the home must be refused"),
-            ),
-            (
-                "a run directory in the home",
-                request_access(&runtime, false, &[], &[], Some(&home))
-                    .err()
-                    .expect("a run directory in the home must be refused"),
-            ),
-        ] {
-            assert!(
-                error.to_string().contains("user-sensitive"),
-                "{what} must be refused: {error}"
-            );
-        }
-    }
-}
-
 /// A terminal session inside a Hosted sandbox keeps the controlling terminal
 /// the daemon gave it: the sandbox's `--dev /dev` provides `/dev/tty`, the
 /// session reads what the caller writes, and bubblewrap does not start a fresh
@@ -4804,4 +2276,274 @@ async fn a_process_local_computer_serves_its_own_sessions() {
         .process(bot, run, ProcessCall::List, ProcessCursors::default())
         .await;
     assert_eq!(refused.status, ActionStatus::Failed);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_local_shell_runs_in_a_deep_tree_with_a_symlink_and_a_toolchain() {
+    let directory = tempfile::tempdir().unwrap();
+    let bot = directory.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let deep = deep_tree(&bot);
+    // A `.rustup`-shaped install tree and a symlinked repository both live in
+    // the nested folder: a Local shell reaches them like the machine user does.
+    let toolchain = deep.join(".rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin");
+    std::fs::create_dir_all(&toolchain).unwrap();
+    std::fs::write(toolchain.join("cargo"), "#!/bin/sh\necho rustup-cargo\n").unwrap();
+    let outside = directory.path().join("real-repo");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("marker.txt"), "from the linked repo").unwrap();
+    std::os::unix::fs::symlink(&outside, deep.join("repo")).unwrap();
+    let packaged = deep.join("node_modules/example");
+    std::fs::create_dir_all(&packaged).unwrap();
+    std::fs::write(packaged.join("index.js"), "module.exports = 1;\n").unwrap();
+
+    let runtime = LocalRuntime::machine(&bot).unwrap();
+    let deep_text = deep.to_string_lossy().into_owned();
+    let command = "pwd && git --version && cargo --version && cat repo/marker.txt \
+                   && ls -d .rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin \
+                   && cat node_modules/example/index.js"
+        .to_owned();
+    let result = runtime
+        .with_machine_access(false, &[], Some(&deep_text))
+        .unwrap()
+        .execute(Action::Shell { command })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    let text = &result.output.text;
+    assert!(
+        text.contains(&deep_text),
+        "the shell did not start at depth: {text}"
+    );
+    assert!(text.contains("git version"), "git did not run: {text}");
+    assert!(text.contains("cargo "), "cargo did not run: {text}");
+    assert!(
+        text.contains("from the linked repo"),
+        "the symlinked repository was not readable: {text}"
+    );
+    assert!(
+        text.contains("module.exports = 1;"),
+        "node_modules was not readable: {text}"
+    );
+    assert!(
+        !text.to_lowercase().contains("symlink") && !text.to_lowercase().contains("too deep"),
+        "a native shell reported a fence refusal: {text}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_local_file_tool_reads_and_writes_through_a_symlink_at_depth_twelve() {
+    let directory = tempfile::tempdir().unwrap();
+    let bot = directory.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let deep = deep_tree(&bot);
+    let outside = directory.path().join("shared");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, bot.join("linked")).unwrap();
+
+    let runtime = LocalRuntime::machine(&bot).unwrap();
+    let written = runtime
+        .execute(Action::WriteFile {
+            path: format!("{}/notes.txt", deep.display()),
+            content: "deep content".to_owned(),
+        })
+        .await;
+    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
+    assert_eq!(
+        std::fs::read_to_string(deep.join("notes.txt")).unwrap(),
+        "deep content"
+    );
+
+    // The tool writes through a symlink and reads it back by the link's name.
+    let written = runtime
+        .execute(Action::WriteFile {
+            path: "linked/via-link.txt".to_owned(),
+            content: "through the link".to_owned(),
+        })
+        .await;
+    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("via-link.txt")).unwrap(),
+        "through the link"
+    );
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: "linked/via-link.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert_eq!(read.output.text, "through the link");
+
+    let listed = runtime
+        .execute(Action::ListFiles {
+            path: "linked".to_owned(),
+        })
+        .await;
+    assert_eq!(listed.status, ActionStatus::Succeeded, "{listed:?}");
+    assert!(
+        listed.output.text.contains("via-link.txt"),
+        "{}",
+        listed.output.text
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_local_file_tool_refuses_the_computers_configuration_under_full_access() {
+    let directory = tempfile::tempdir().unwrap();
+    let bot = directory.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let neha_home = directory.path().join("neha-home");
+    let computer_home = directory.path().join("computer-home");
+    std::fs::create_dir(&neha_home).unwrap();
+    std::fs::create_dir(&computer_home).unwrap();
+    std::fs::write(computer_home.join("pairings.json"), "channel-secret").unwrap();
+    let runtime =
+        LocalRuntime::machine_with_hidden(&bot, vec![neha_home.clone(), computer_home.clone()])
+            .unwrap();
+    // The retired full-access flag no longer disables the configuration guard.
+    let runtime = request_access(
+        &runtime,
+        true,
+        &[neha_home.to_string_lossy().into_owned()],
+        &[],
+        None,
+    )
+    .unwrap();
+    for path in [
+        computer_home.join("pairings.json"),
+        neha_home.join("space.db"),
+    ] {
+        let shown = path.to_string_lossy().into_owned();
+        for action in [
+            Action::ReadFile {
+                path: shown.clone(),
+            },
+            Action::WriteFile {
+                path: shown.clone(),
+                content: "pwned".to_owned(),
+            },
+            Action::ListFiles {
+                path: shown.clone(),
+            },
+        ] {
+            let result = runtime.execute(action).await;
+            assert_eq!(result.status, ActionStatus::Failed, "{path:?}: {result:?}");
+            assert!(
+                result.output.text.contains("hidden from this Computer"),
+                "{path:?}: {}",
+                result.output.text
+            );
+            assert!(!result.output.text.contains("channel-secret"));
+        }
+    }
+    let error = runtime
+        .read_bytes(&computer_home.join("pairings.json").to_string_lossy())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("hidden from this Computer"), "{error}");
+    assert!(!computer_home.join("space.db").exists());
+    assert!(!neha_home.join("pairings.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(computer_home.join("pairings.json")).unwrap(),
+        "channel-secret"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_local_shell_keeps_host_path_home_and_hides_neha_daemon_variables() {
+    const DAEMON_SECRET: &str = "NEHA_DAEMON_SECRET_LOCAL_TEST";
+    // SAFETY: uniquely named test env var removed before returning.
+    unsafe { std::env::set_var(DAEMON_SECRET, "must-not-leak") };
+    let directory = tempfile::tempdir().unwrap();
+    let bot = directory.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let runtime = LocalRuntime::machine(&bot).unwrap();
+    let host_home = std::env::var("HOME").unwrap_or_default();
+
+    let command = r#"printf 'HOME=%s\nPATH=%s\nSECRET=%s\nWS=%s\n' "$HOME" "$PATH" "${NEHA_DAEMON_SECRET_LOCAL_TEST}" "$NEHA_WORKSPACE""#;
+    let result = runtime
+        .execute(Action::Shell {
+            command: command.to_owned(),
+        })
+        .await;
+    // SAFETY: remove the uniquely named test env var.
+    unsafe { std::env::remove_var(DAEMON_SECRET) };
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    let text = &result.output.text;
+    assert!(
+        text.contains(&format!("HOME={host_home}")),
+        "HOME was not kept: {text}"
+    );
+    assert!(
+        text.contains("/usr/bin"),
+        "the host PATH was not kept: {text}"
+    );
+    assert!(
+        text.contains("SECRET=\n"),
+        "a NEHA_* daemon variable reached the shell: {text}"
+    );
+    assert!(
+        text.contains(&format!("WS={}", bot.display())),
+        "NEHA_WORKSPACE was not set: {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_local_file_tool_writes_outside_the_bot_folder_without_a_grant() {
+    let directory = tempfile::tempdir().unwrap();
+    let bot = directory.path().join("bot");
+    let outside = directory.path().join("outside.txt");
+    let runtime = file_runtime_without_hidden(&bot);
+    let written = runtime
+        .execute(Action::WriteFile {
+            path: outside.to_string_lossy().into_owned(),
+            content: "native".to_owned(),
+        })
+        .await;
+    assert_eq!(written.status, ActionStatus::Succeeded, "{written:?}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "native");
+
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: outside.to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert_eq!(read.output.text, "native");
+}
+
+#[tokio::test]
+async fn a_local_shell_runs_without_bubblewrap_and_writes_in_the_bot_folder() {
+    let directory = tempfile::tempdir().unwrap();
+    let bot = directory.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let runtime = LocalRuntime::machine(&bot).unwrap();
+    let result = runtime
+        .execute(Action::Shell {
+            command: "printf native > marker.txt && pwd".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(bot.join("marker.txt")).unwrap(),
+        "native"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_bot_folder_is_served_natively() {
+    let directory = tempfile::tempdir().unwrap();
+    let actual = directory.path().join("actual-bot");
+    std::fs::create_dir(&actual).unwrap();
+    let link = directory.path().join("linked-bot");
+    std::os::unix::fs::symlink(&actual, &link).unwrap();
+    let runtime = LocalRuntime::machine(&link).unwrap();
+    assert_eq!(runtime.workspace(), std::fs::canonicalize(&actual).unwrap());
 }

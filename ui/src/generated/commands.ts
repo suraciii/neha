@@ -4041,6 +4041,7 @@ export type CommandResultMap = {
   computer_list: Array<ComputerView>;
   computer_create: ComputerView;
   computer_update: ComputerView;
+  computer_execution_policy_set: ComputerView;
   computer_rename: ComputerView;
   computer_reset: ComputerResetResult;
   computer_revoke: ComputerView;

@@ -2906,7 +2906,7 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
 /// plain Run-bound sessions: only the persistent background fields are
 /// refused, so a rolling upgrade keeps every earlier process tool working.
 #[tokio::test(flavor = "multi_thread")]
-async fn channel_v17_computer_refuses_background_before_approval() {
+async fn channel_v17_computer_is_refused_by_the_connection_window() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (computer, machine) =
@@ -2923,46 +2923,23 @@ async fn channel_v17_computer_refuses_background_before_approval() {
         .send(Message::Text(hello.to_string().into()))
         .await
         .unwrap();
-    wait_online(&mut socket, computer).await;
-
-    let created = command(&mut socket, Id::new(), add_bot("Legacy", Some(computer))).await;
-    let chat = id_of(&created["chat"]["id"]);
-
-    let (base, provider_task, _gates, recorded) = gated_provider(vec![
-        tool(
-            "process_start",
-            json!({
-                "command": "pwd",
-                "background": true,
-            }),
-        ),
-        text("Cannot keep a background process on a v17 daemon."),
-    ])
-    .await;
-    command(&mut socket, Id::new(), provider_add(base)).await;
-
-    let run = run_of(&submit(&mut socket, chat, "keep a background process", None).await);
-    let finished = wait_run(&mut socket, run).await;
-    assert_eq!(finished["status"], "succeeded", "{finished}");
-
+    // The accepted window is the current channel version and the one before
+    // it. A daemon older than both is refused before it can claim the
+    // Computer, so it never receives an action it cannot serve.
+    let next = tokio::time::timeout(Duration::from_secs(2), device.next())
+        .await
+        .expect("the Space closes a refused channel");
     assert!(
-        requested_approvals(&running, run).await.is_empty(),
-        "a v17 background refusal stops before writing an Approval Card"
+        !matches!(next, Some(Ok(Message::Text(_)))),
+        "a v17 daemon receives no frame: {next:?}"
     );
-    let context = serde_json::to_string(&*recorded.lock().unwrap()).unwrap();
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert!(
-        context.contains("channel version 17") && context.contains("background"),
-        "Model reads the channel version refusal: {context}"
-    );
-    let stray =
-        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut device)).await;
-    assert!(
-        stray.is_err(),
-        "no process start frame was sent to the v17 daemon: {stray:?}"
+        !online_of(&listed, computer),
+        "a refused daemon never comes online: {listed}"
     );
 
-    device.close(None).await.unwrap();
-    provider_task.abort();
+    let _ = device.close(None).await;
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

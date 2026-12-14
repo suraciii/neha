@@ -58,12 +58,12 @@ const TIOCSWINSZ: libc::c_ulong = libc::TIOCSWINSZ as libc::c_ulong;
 
 /// The lowest descriptor number a PTY slave may keep.
 ///
-/// On non-macOS Unix (Linux), bubblewrap moves the Bot's folder descriptor to
-/// `MOUNT_FD` (9) and a sealed script to `SCRIPT_FD` (3) in a `pre_exec` hook.
-/// Keeping the slave strictly above `MOUNT_FD` avoids any collision with fixed
-/// sandbox descriptors as well as standard streams 0..=2.
+/// On non-macOS Unix (Linux), bubblewrap moves a sealed script's descriptor
+/// to `SCRIPT_FD` (3) in a `pre_exec` hook. Keeping the slave strictly above it
+/// avoids any collision with that fixed sandbox descriptor as well as standard
+/// streams 0..=2.
 #[cfg(all(unix, not(target_os = "macos")))]
-const MIN_SLAVE_FD: RawFd = super::MOUNT_FD + 1;
+const MIN_SLAVE_FD: RawFd = super::SCRIPT_FD + 1;
 #[cfg(target_os = "macos")]
 const MIN_SLAVE_FD: RawFd = 3;
 
@@ -71,8 +71,8 @@ const MIN_SLAVE_FD: RawFd = 3;
 pub(super) struct Pty {
     master: OwnedFd,
     slave: OwnedFd,
-    /// The slave's device path, when the platform names one. macOS grants this
-    /// exact path to the seatbelt profile; a Linux sandbox never needs it.
+    /// The slave's device path, when the platform names one. A Linux sandbox
+    /// never needs it.
     #[cfg(target_os = "macos")]
     slave_path: Option<PathBuf>,
 }
@@ -151,11 +151,11 @@ impl Pty {
         #[cfg(target_os = "macos")]
         // The device path is a path, not text: it is rebuilt from the bytes
         // the platform named instead of being decoded, so an unusual name
-        // cannot silently drop the path the fence has to grant.
+        // cannot silently drop the path.
         let slave_path = Some(PathBuf::from(OsStr::from_bytes(slave_name.as_bytes())));
         // Keep the slave strictly above the standard streams (and above
-        // `MOUNT_FD` / `SCRIPT_FD` on Linux bubblewrap) so no fixed child fd
-        // can collide with it.
+        // `SCRIPT_FD` on Linux bubblewrap) so no fixed child fd can collide
+        // with it.
         if slave.as_raw_fd() < MIN_SLAVE_FD {
             slave = raise_descriptor(&slave).map_err(|error| error.to_string())?;
         }
@@ -347,11 +347,11 @@ mod tests {
     }
 
     /// Spawning a PTY child whose earlier `pre_exec` installs a directory onto
-    /// `MOUNT_FD` (FD 9 on Linux) must claim the controlling terminal cleanly
-    /// via stdin (FD 0) and leave FD 9 intact as that directory.
+    /// `SCRIPT_FD` must claim the controlling terminal cleanly via stdin
+    /// (FD 0) and leave that fixed descriptor intact.
     #[cfg(target_os = "linux")]
     #[test]
-    fn pty_spawn_succeeds_when_mount_fd_is_installed_in_earlier_pre_exec() {
+    fn pty_spawn_succeeds_when_a_sandbox_fd_is_installed_in_earlier_pre_exec() {
         use std::io::Read as _;
         use std::os::unix::process::CommandExt as _;
         use std::process::Command;
@@ -359,12 +359,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let dir_file = std::fs::File::open(dir.path()).expect("open temp dir");
         let dir_fd = dir_file.as_raw_fd();
-        let mount_fd = super::super::MOUNT_FD;
+        let sandbox_fd = super::super::SCRIPT_FD;
 
         let pty = Pty::open().expect("a pseudo-terminal opens");
         assert!(
-            pty.slave_fd() > mount_fd,
-            "slave fd {} must sit above MOUNT_FD ({mount_fd})",
+            pty.slave_fd() > sandbox_fd,
+            "slave fd {} must sit above SCRIPT_FD ({sandbox_fd})",
             pty.slave_fd()
         );
 
@@ -372,19 +372,19 @@ mod tests {
         command
             .arg("-c")
             .arg(format!(
-                "test -t 0 && printf 'tty-ok ' > /dev/tty && test -d /proc/self/fd/{mount_fd} && printf 'fd9-ok\\n'"
+                "test -t 0 && printf 'tty-ok ' > /dev/tty && test -d /proc/self/fd/{sandbox_fd} && printf 'fd-ok\n'"
             ))
             .stdin(pty.stdio().unwrap())
             .stdout(pty.stdio().unwrap())
             .stderr(pty.stdio().unwrap());
-        // SAFETY: pre_exec #1 mirrors bubblewrap's MOUNT_FD dup2; pre_exec #2
+        // SAFETY: pre_exec #1 mirrors bubblewrap's SCRIPT_FD dup2; pre_exec #2
         // mirrors `configure_terminal_session` claiming stdin (fd 0).
         unsafe {
             command.pre_exec(move || {
-                if dir_fd != mount_fd && libc::dup2(dir_fd, mount_fd) < 0 {
+                if dir_fd != sandbox_fd && libc::dup2(dir_fd, sandbox_fd) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                if libc::fcntl(mount_fd, libc::F_SETFD, 0) < 0 {
+                if libc::fcntl(sandbox_fd, libc::F_SETFD, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
@@ -413,7 +413,7 @@ mod tests {
         let _ = reader.read_to_end(&mut output);
         let text = String::from_utf8_lossy(&output);
         assert!(
-            text.contains("tty-ok") && text.contains("fd9-ok"),
+            text.contains("tty-ok") && text.contains("fd-ok"),
             "unexpected PTY output: {text:?}"
         );
     }

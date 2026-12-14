@@ -1,6 +1,7 @@
 //! Computer update replay tests.
 
 use super::*;
+use crate::state::access::StateCollections as _;
 use neha::record::{SshAuthKind, SshComputerConfig};
 
 #[test]
@@ -245,4 +246,140 @@ fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
         ))
         .unwrap_err();
     assert_eq!(error, "only a Hosted or SSH Computer is renamed");
+}
+
+#[test]
+fn a_local_execution_policy_comes_from_its_owner_and_reads_back() {
+    let owner = Id::new();
+    let local = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+            }),
+            1,
+        ))
+        .unwrap();
+    // A record written before the policy existed reads as AskFirst until the
+    // owner's consent covers the machine.
+    let view = state.computers.get(&local).unwrap();
+    assert_eq!(view.execution_policy, None);
+    assert_eq!(
+        state.effective_local_execution_policy(view),
+        neha::record::LocalExecutionPolicy::AskFirst
+    );
+
+    state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "policy": "ask_every"}),
+            2,
+        ))
+        .unwrap();
+    let view = state.computers.get(&local).unwrap();
+    assert_eq!(
+        view.execution_policy,
+        Some(neha::record::LocalExecutionPolicy::AskEvery)
+    );
+    assert_eq!(
+        state.effective_local_execution_policy(view),
+        neha::record::LocalExecutionPolicy::AskEvery
+    );
+}
+
+#[test]
+fn another_user_cannot_set_a_local_execution_policy() {
+    let owner = Id::new();
+    let other = Id::new();
+    let local = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+            }),
+            1,
+        ))
+        .unwrap();
+    let error = state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(other),
+            serde_json::json!({"computer": local, "policy": "allow"}),
+            2,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "a Local Computer's execution policy comes from its owner"
+    );
+    assert_eq!(state.computers.get(&local).unwrap().execution_policy, None);
+}
+
+#[test]
+fn only_a_local_computer_records_an_execution_policy() {
+    let owner = Id::new();
+    let hosted = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "workspaces/hosted",
+            }),
+            1,
+        ))
+        .unwrap();
+    let error = state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": hosted, "policy": "allow"}),
+            2,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "only a Local Computer has an execution policy");
+}
+
+#[test]
+fn recorded_owner_consent_reads_as_allow_on_a_record_without_a_policy() {
+    let owner = Id::new();
+    let local = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+            }),
+            1,
+        ))
+        .unwrap();
+    // Hydration and replay both rebuild this set from the recorded decision.
+    state.insert_owner_computer_allowed((owner, local));
+    let view = state.computers.get(&local).unwrap();
+    assert_eq!(
+        state.effective_local_execution_policy(view),
+        neha::record::LocalExecutionPolicy::Allow
+    );
 }

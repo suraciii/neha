@@ -11,10 +11,10 @@ const app = {
   "approval.headline.callTool": "Allow {name} to use {tool} from an MCP server?",
   "approval.headline.controlApps": "Allow {name} to operate apps on this Local Computer?",
   "approval.headline.doThis": "Allow {name} to do this?",
+  "approval.headline.firstUseLocal":
+    "Allow {name} to run commands and read or write files on this computer?",
   "approval.headline.runCommand": "Allow {name} to run a command?",
   "approval.headline.readFiles": "Allow {name} to read files on your computer?",
-  "approval.headline.runCommandOnComputer": "Allow {name} to run a command on your computer?",
-  "approval.headline.useYourComputer": "Allow {name} to use your computer?",
   "approval.outcome.allowed": "Action approved",
   "approval.outcome.denied": "Action denied",
   "approval.outcome.expired": "Approval expired",
@@ -194,6 +194,8 @@ const app = {
   "boot.slow": "On a slow connection, this can take a moment.",
   "bot.access.everyone": "Everyone in the Space",
   "bot.access.machine": "What this Computer allows is decided by its machine.",
+  "bot.access.native":
+    "This Bot runs natively on this computer. The execution policy in Settings → Personal Computers decides what asks.",
   "bot.access.mode": "Who may use it",
   "bot.access.named": "Named Users",
   "bot.access.named.empty": "The Space has no other User to name.",
@@ -580,6 +582,7 @@ const app = {
   "chat.approval.allowOnce": "Allow once",
   "chat.approval.allowReadOnce": "Allow this read",
   "chat.approval.alwaysAllow": "Always allow",
+  "chat.approval.alwaysAllowAllBots": "Always allow all my Bots on this computer",
   "chat.approval.alwaysAllowRead": "Always allow reading",
   "chat.approval.deny": "Deny",
   "chat.approval.reason.ambiguous": "This action has a form no rule can judge.",
@@ -589,7 +592,8 @@ const app = {
   "chat.approval.reason.firstScreen":
     "Allow {name} to use screen tools on its Hosted Computer for this run?",
   "chat.approval.reason.firstScript": "This is the first time this skill's script runs.",
-  "chat.approval.reason.firstUse": "This is the first time {name} uses your Computer.",
+  "chat.approval.reason.firstUse":
+    "{name} runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Personal Computers.",
   "chat.approval.reason.grant": "This action writes outside the folders you granted.",
   "chat.approval.reason.readGrant": "This action reads a folder you have not granted.",
   "chat.approval.reason.review": "Auto review asks: {reason}",
@@ -1438,7 +1442,7 @@ const app = {
   "settings.approvals.error": "The approval mode was not saved.",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Skip routine cards in a private Chat; app control, a full-access first run, a Group or unattended first use, and a tainted Run's durable writes still ask.",
+    "Skip routine cards in a private Chat; app control, a Local Computer's first use, and a tainted Run's durable writes still ask.",
   "settings.approvals.neverAsk.summary":
     "Routine private-Chat cards are skipped; app control and unattended first use still ask.",
   "settings.approvals.standard": "Standard",
@@ -1623,6 +1627,22 @@ const app = {
   "settings.computers.empty.title": "No Computer added yet",
   "settings.computers.empty.body": "Add a computer to let your Bots run there.",
   "settings.computers.pair.commandHint": "Run this command on the Computer you want to add.",
+  "settings.computers.policy.allow": "Run directly",
+  "settings.computers.policy.allow.hint":
+    "Runs routine mutations directly in a Chat or a single-owner private Group or standalone, unarchived Board you watch; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct.",
+  "settings.computers.policy.askEvery": "Ask every time",
+  "settings.computers.policy.askEvery.hint":
+    "Reads run directly; each command and file write asks first.",
+  "settings.computers.policy.askFirst": "Ask once",
+  "settings.computers.policy.askFirst.hint":
+    "One confirmation for each Bot on this computer, then that Bot runs directly.",
+  "settings.computers.policy.disabled": "Paused",
+  "settings.computers.policy.disabled.hint":
+    "This computer refuses every action until you resume it. Pairing stays connected.",
+  "settings.computers.policy.hint":
+    "This choice covers every Bot that acts for you on this computer.",
+  "settings.computers.policy.saved": "Execution policy saved",
+  "settings.computers.policy.title": "Execution policy",
   "settings.computers.quotas.change": "Change limits",
   "settings.computers.quotas.compute.free": "Free",
   "settings.computers.quotas.compute.paused": "Paused",

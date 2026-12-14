@@ -161,6 +161,8 @@ fn main() {
         neha::record::StandingWorkUpdate,
         neha::record::TakeoverAnswer,
         neha::record::ApprovalMode,
+        neha::record::LocalExecutionPolicy,
+        neha::record::LocalExecutionPolicySet,
         neha::record::UserApprovalMode,
         neha::record::UserInFlightMode,
         neha::record::UserPrimaryBotSet,

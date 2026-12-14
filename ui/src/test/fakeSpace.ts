@@ -38,6 +38,7 @@ import type {
   IndexEntryView,
   InFlightMode,
   InstalledPackage,
+  LocalExecutionPolicy,
   McpAppCallResult,
   McpAppResourceResult,
   McpServer,
@@ -1898,6 +1899,8 @@ export const space = {
   adminStops: [] as string[],
   computerDeletes: [] as string[],
   computerUpdates: [] as { computer: string; sharing: Computer["sharing"] }[],
+  // The execution policies a Local Computer was asked to adopt.
+  computerPolicies: [] as { computer: string; policy: LocalExecutionPolicy }[],
   // The SSH probes, creates, and updates the client sent, and the answer a
   // test makes every probe give; null answers from the inputs alone.
   sshProbes: [] as ComputerSshProbe[],
@@ -2162,6 +2165,7 @@ export const space = {
     space.adminStops = [];
     space.computerDeletes = [];
     space.computerUpdates = [];
+    space.computerPolicies = [];
     space.sshProbes = [];
     space.sshCreates = [];
     space.sshUpdates = [];
@@ -3494,6 +3498,18 @@ export class FakeCommands {
         known.sharing = asked.sharing;
         emit("neha.computer.updated", { computer: known.id, sharing: known.sharing });
         return { ...known } satisfies CommandResultMap["computer_update"];
+      }
+      case "computer_execution_policy_set": {
+        const asked = args as { computer: string; policy: LocalExecutionPolicy };
+        const known = space.computers.find((entry) => entry.id === asked.computer);
+        if (!known) throw refuseCommand("not_found", "no such Computer");
+        space.computerPolicies.push(asked);
+        known.execution_policy = asked.policy;
+        emit("neha.computer.execution_policy", {
+          computer: known.id,
+          policy: asked.policy,
+        });
+        return { ...known } satisfies CommandResultMap["computer_execution_policy_set"];
       }
       case "computer_rename": {
         const asked = args as { computer: string; name: string };

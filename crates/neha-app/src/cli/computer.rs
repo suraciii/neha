@@ -3,7 +3,7 @@
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::record::ComputerSharing;
+use neha::record::{ComputerSharing, LocalExecutionPolicy};
 use neha::surface::{
     CommandCall, ComputerCreate, ComputerUpdate, ProcessSessionInspect, ProcessSessionItem,
     ProcessSessionList, ProcessSessionListResult, ProcessSessionSnapshot, ProcessSessionStatus,
@@ -22,6 +22,30 @@ use crate::client::Credential;
 use crate::computer as computer_runtime;
 
 mod ssh;
+
+/// One Local Computer execution policy named on the command line.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(super) enum PolicyValue {
+    /// Run your Bots directly on this machine.
+    Allow,
+    /// Ask once for each Bot, then run directly.
+    AskFirst,
+    /// Read directly; ask before every execution or write.
+    AskEvery,
+    /// Refuse every action on this machine until you resume it.
+    Disabled,
+}
+
+impl From<PolicyValue> for LocalExecutionPolicy {
+    fn from(value: PolicyValue) -> Self {
+        match value {
+            PolicyValue::Allow => Self::Allow,
+            PolicyValue::AskFirst => Self::AskFirst,
+            PolicyValue::AskEvery => Self::AskEvery,
+            PolicyValue::Disabled => Self::Disabled,
+        }
+    }
+}
 
 #[derive(Subcommand)]
 pub(super) enum ComputerCommand {
@@ -97,6 +121,14 @@ pub(super) enum ComputerCommand {
         /// Keep it to one Bot; this is the default.
         #[arg(long)]
         exclusive: bool,
+    },
+    /// Choose how much your Bots may do natively on one of your Local Computers.
+    Policy {
+        /// The Local Computer identifier.
+        computer: Id,
+        /// allow | ask-first | ask-every | disabled
+        #[arg(value_name = "POLICY")]
+        policy: PolicyValue,
     },
     /// Change who may use a Hosted Computer.
     Update {
@@ -369,6 +401,26 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 result.id,
                 result.name,
                 result.sharing.as_str()
+            );
+        }
+        ComputerCommand::Policy { computer, policy } => {
+            let credential = Credential::load()?;
+            let result: ComputerView = client::command_typed(
+                &credential,
+                CommandCall::ComputerExecutionPolicySet {
+                    computer,
+                    policy: policy.into(),
+                },
+            )
+            .await?;
+            let policy = result
+                .execution_policy
+                .unwrap_or(LocalExecutionPolicy::AskFirst);
+            println!(
+                "Computer {} ({}) now runs your Bots with policy {}.",
+                result.id,
+                result.name,
+                policy.as_str()
             );
         }
         ComputerCommand::Ssh { command } => ssh::run(command).await?,
@@ -898,8 +950,8 @@ mod tests {
     use neha_space::state::{ComputerView, SshStatus};
 
     use super::{
-        ComputerCommand, ProcessCommand, computer_phase, computer_row, hosted_compute_footer,
-        process_list_text, process_row,
+        ComputerCommand, LocalExecutionPolicy, ProcessCommand, computer_phase, computer_row,
+        hosted_compute_footer, process_list_text, process_row,
     };
     use crate::cli::{Cli, Top};
 
@@ -936,6 +988,7 @@ mod tests {
             supports_grants: true,
             supports_full_access: true,
             supports_cwd: true,
+            execution_policy: None,
             path_style: PathStyle::Posix,
             sandboxed: None,
             granted_bots: Vec::new(),
@@ -1380,5 +1433,44 @@ mod tests {
         });
         assert_eq!(listed.lines().count(), 1, "{listed}");
         assert!(listed.ends_with('\n'), "{listed}");
+    }
+
+    #[test]
+    fn a_policy_command_names_the_computer_and_the_policy() {
+        let computer = Id::new();
+        let parsed = Cli::try_parse_from([
+            "neha",
+            "computer",
+            "policy",
+            &computer.to_string(),
+            "ask-every",
+        ])
+        .unwrap();
+        let Top::Computer { command } = parsed.command else {
+            panic!("expected a computer command");
+        };
+        let ComputerCommand::Policy {
+            computer: named,
+            policy,
+        } = command
+        else {
+            panic!("expected a policy command");
+        };
+        assert_eq!(named, computer);
+        assert_eq!(
+            LocalExecutionPolicy::from(policy),
+            LocalExecutionPolicy::AskEvery
+        );
+        // An unknown policy never reaches the command.
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "computer",
+                "policy",
+                &computer.to_string(),
+                "sometimes",
+            ])
+            .is_err()
+        );
     }
 }

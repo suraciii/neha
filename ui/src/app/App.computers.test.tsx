@@ -264,7 +264,7 @@ describe("App computer management", () => {
     await openBotTab(view, "computer");
     await waitFor(() =>
       expect(anyPanelText(view, "What it may do")).toContain(
-        "What this Computer allows is decided by its machine.",
+        "This Bot runs natively on this computer. The execution policy in Settings → Personal Computers decides what asks.",
       ),
     );
     await drain();

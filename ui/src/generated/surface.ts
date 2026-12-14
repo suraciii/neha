@@ -3,7 +3,7 @@ import type { ProcessSessionStatus } from "./ProcessSessionStatus";
 import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
-import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
+import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
 /**
@@ -430,7 +430,15 @@ fields?: Array<ModelOverrideField>, } } | { "name": "provider_preview", "args": 
 /**
  * The pairing code the machine showed.
  */
-code: string, } } | { "name": "computer_list" } | { "name": "process_session_list", "args": ProcessSessionList } | { "name": "process_session_inspect", "args": ProcessSessionInspect } | { "name": "process_session_stop", "args": ProcessSessionStop } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_rename", "args": {
+code: string, } } | { "name": "computer_list" } | { "name": "process_session_list", "args": ProcessSessionList } | { "name": "process_session_inspect", "args": ProcessSessionInspect } | { "name": "process_session_stop", "args": ProcessSessionStop } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_execution_policy_set", "args": {
+/**
+ * The Local Computer whose policy changes.
+ */
+computer: string,
+/**
+ * The policy the owner chose.
+ */
+policy: LocalExecutionPolicy, } } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */
@@ -3745,4 +3753,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 35;
+export const PROTOCOL_VERSION = 36;

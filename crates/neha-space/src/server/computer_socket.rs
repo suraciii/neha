@@ -1,13 +1,14 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions `N` and `N - 1` (currently 18 and
-//! 17). Every accepted version supports screen capabilities, platform
+//! A Space accepts Worker channel versions `N` and `N - 1` (currently 19 and
+//! 18). Every accepted version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
 //! `HostFrame::ProcessStart` and `wait_for_exit` (plus waits up to five
 //! minutes) on `HostFrame::ProcessRead`; version 18 adds persistent background
 //! sessions, the rendered terminal screen, the one-shot silence watch, the
-//! reconnect synchronization frames, and the cursor-free `HostFrame::ProcessPeek`.
+//! reconnect synchronization frames, and the cursor-free `HostFrame::ProcessPeek`;
+//! version 19 makes a Local daemon native and stops it fencing folders.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
 //! `process_read` waits to 30 seconds at the wire boundary.
@@ -297,36 +298,125 @@ fn cancel_reaches(version: u32) -> bool {
     version >= CANCEL_VERSION
 }
 
-/// Stamps this Bot's current standing grants on a frame that carries access.
+/// Stamps the final access state on a frame that opens work on a Local
+/// Computer, and refuses the frame when the machine is paused.
 ///
 /// A Run pins its access when it starts, so a folder the owner revoked while
 /// the Run works would still travel in `write_roots` and `read_roots`. Every
 /// frame that opens work on a Local Computer carries the Bot's complete
 /// current lists too, and the daemon separates a standing grant from a one-off
 /// answer with them: only a folder in the current list becomes a lasting
-/// capability. `false` means the Space state cannot answer, so the caller
-/// closes the channel instead of sending a frame the daemon would read as
-/// "every root is standing".
+/// capability. `false` means the frame must not be sent: the Space state
+/// cannot answer, or the owner paused the machine after the action was
+/// authorized. The caller closes the channel instead of sending it.
+/// Returns the access a frame carries, when it carries one.
+fn access_for_frame(frame: &mut HostFrame) -> Option<&mut neha_computer::channel::AccessFrame> {
+    match frame {
+        HostFrame::Action { access, .. }
+        | HostFrame::ProcessStart { access, .. }
+        | HostFrame::Read { access, .. }
+        | HostFrame::Write { access, .. } => Some(access),
+        _ => None,
+    }
+}
+
 fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFrame) -> bool {
-    let (bot, access) = match frame {
-        HostFrame::Action { bot, access, .. } | HostFrame::ProcessStart { bot, access, .. } => {
-            (bot, access)
+    // A frame that opens work on the machine; `executes` says whether an old
+    // Local daemon should run it natively, and `stamps` whether the standing
+    // folder lists travel on it. A file read or delivery carries its own pinned
+    // access, and a terminal write carries none, so only the pause check
+    // applies to them.
+    let (executes, stamps) = match frame {
+        HostFrame::Action {
+            action:
+                neha_computer::channel::WireAction::Shell { .. }
+                | neha_computer::channel::WireAction::RunScript { .. },
+            ..
         }
+        | HostFrame::ProcessStart { .. } => (true, true),
+        HostFrame::Action { .. } => (false, true),
+        HostFrame::Read { .. } | HostFrame::Write { .. } => (false, false),
+        // A terminal write, signal, stop, or session read is an action on
+        // the machine and stops with it.
+        HostFrame::ProcessWrite { .. }
+        | HostFrame::ProcessRead { .. }
+        | HostFrame::ProcessPeek { .. }
+        | HostFrame::ProcessStop { .. }
+        | HostFrame::ProcessList { .. } => (false, false),
+        _ => return true,
+    };
+    let bot = match frame {
+        HostFrame::Action { bot, .. }
+        | HostFrame::ProcessStart { bot, .. }
+        | HostFrame::Read { bot, .. }
+        | HostFrame::Write { bot, .. }
+        | HostFrame::ProcessWrite { bot, .. }
+        | HostFrame::ProcessRead { bot, .. }
+        | HostFrame::ProcessPeek { bot, .. }
+        | HostFrame::ProcessStop { bot, .. }
+        | HostFrame::ProcessList { bot, .. } => bot.clone(),
         _ => return true,
     };
     let Ok(state) = server.state.read() else {
         return false;
     };
-    if !state
-        .computers
-        .get(&computer)
-        .is_some_and(|view| view.kind == "local")
-    {
+    let Some(view) = state.computers.get(&computer) else {
         return true;
+    };
+    if view.kind != "local" {
+        return true;
+    }
+    // The owner's pause is the last word: an action authorized before it can
+    // still sit in the outbound queue, and it must not reach the machine in
+    // any form, including a file read, a delivery write, or terminal input.
+    if state.effective_local_execution_policy(view) == neha::record::LocalExecutionPolicy::Disabled
+    {
+        return false;
+    }
+    let legacy = server
+        .links
+        .channel_version(computer)
+        .is_some_and(|version| version < neha_computer::channel::CHANNEL_VERSION);
+    // A pre-19 Local daemon's full-access path skipped Neha's own
+    // configuration guard. Its file tools keep their fence, so no
+    // non-execution frame ever carries full access to it, even when the Run
+    // pinned it.
+    if legacy
+        && !executes
+        && let Some(access) = access_for_frame(frame)
+    {
+        access.full_access = false;
     }
     let Ok(bot) = bot.parse::<Id>() else {
         return false;
     };
+    let Some(access) = (match frame {
+        HostFrame::Action { access, .. }
+        | HostFrame::ProcessStart { access, .. }
+        | HostFrame::Read { access, .. }
+        | HostFrame::Write { access, .. } => Some(access),
+        _ => None,
+    }) else {
+        return true;
+    };
+    if !stamps {
+        return true;
+    }
+    // A Local daemon older than this protocol still fences folders with its
+    // host micro-sandbox, and its commands fail on `.rustup`, a deep tree, or
+    // a symbolic link. Its execution frames ask for full access, the same
+    // native conduct this protocol makes the only Local conduct. Its file
+    // tools keep their fence: the old full-access path skipped the guard of
+    // Neha's own configuration directories, and that guard is not negotiable
+    // during a rolling upgrade.
+    if executes && legacy {
+        access.full_access = true;
+        access.write_roots.clear();
+        access.read_roots.clear();
+        access.current_grants = Some(Vec::new());
+        access.current_read_grants = Some(Vec::new());
+        return true;
+    }
     // A run may have pinned grants before a revoke or a Bot move. Only this
     // Bot's current binding can grant folders here.
     let binding = state.bots.get(&bot).filter(|bot| bot.computer == computer);
@@ -480,19 +570,6 @@ fn screen_declaration(
     }
 }
 
-/// Whether the Space operator explicitly opted in to an unsandboxed Local
-/// Computer via `NEHA_ALLOW_UNSANDBOXED_COMPUTERS`. Kept only as an explicit
-/// operator escape hatch for legacy binaries without an OS sandbox.
-fn unsandboxed_computers_allowed() -> bool {
-    std::env::var("NEHA_ALLOW_UNSANDBOXED_COMPUTERS")
-        .ok()
-        .is_some_and(|value| allows_unsandboxed(Some(value.as_str())))
-}
-
-pub(super) fn allows_unsandboxed(value: Option<&str>) -> bool {
-    value.is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-}
-
 /// Serves one Computer's channel until it goes away.
 ///
 /// The first frame must be a `Hello` naming the Computer the token belongs to,
@@ -503,9 +580,9 @@ pub(super) fn allows_unsandboxed(value: Option<&str>) -> bool {
 /// Returns the access a Computer's greeting declares.
 ///
 /// A greeting written before the capability fields takes them from its
-/// `sandbox` flag: a sandboxed machine had the access model, and an
-/// unsandboxed machine (an opted-in Windows daemon) had none of it. The
-/// explicit fields win when a newer daemon sends them.
+/// `sandbox` flag: a sandboxed machine declared the folder-grant model. A
+/// newer Local daemon states its capabilities explicitly, and a Hosted one
+/// always declares its container fence.
 pub(super) fn hello_access(
     sandbox: bool,
     supports_grants: Option<bool>,
@@ -628,18 +705,31 @@ async fn handle_computer_socket(
             }
         }
     };
-    // A daemon that cannot fence its machine never runs unless the Space
-    // operator explicitly opted in to unsandboxed Local Computers. A connection
-    // that names another Computer would act as that Computer: both are refused.
+    // A connection that names another Computer would act as that Computer, so
+    // it is refused; a Hosted daemon that cannot fence its machine is refused
+    // below, while a Local one states its native conduct by design.
     let Some((version, named, sandbox, access, origin, read_isolation, screen, connection)) = hello
     else {
         return;
     };
-    if !supported_channel_version(version)
-        || named != computer.to_string()
-        || (!sandbox && !unsandboxed_computers_allowed())
+    // A Hosted Computer must still declare its container fence: it is what
+    // keeps an untrusted repository away from the machine. A Local Computer
+    // runs natively as the machine's own user by design, so its greeting
+    // states `sandbox: false` and the owner's execution policy, not a fence,
+    // is what governs it.
+    let hosted = server
+        .state
+        .read()
+        .ok()
+        .and_then(|state| {
+            state
+                .computers
+                .get(&computer)
+                .map(|view| view.kind == "hosted")
+        })
+        .unwrap_or(true);
+    if !supported_channel_version(version) || named != computer.to_string() || (hosted && !sandbox)
     {
-        let unsandboxed_allowed = unsandboxed_computers_allowed();
         let reason = if !supported_channel_version(version) {
             "version_mismatch"
         } else if named != computer.to_string() {
@@ -668,7 +758,6 @@ async fn handle_computer_socket(
             computer_id = %computer,
             version,
             sandbox,
-            unsandboxed_allowed,
             reason,
             "{rejection}"
         );
@@ -1640,6 +1729,158 @@ mod tests {
             writer_teardown(false, writer_saw_stop(false, false, false), false),
             WriterTeardown::Close(Message::Close(None))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_local_frame_keeps_its_file_fence_and_a_pause_refuses_every_frame() {
+        use super::stamp_current_grants;
+        use crate::computer_link::ScreenDeclaration;
+        use neha::record::{ComputerSharing, LocalExecutionPolicy};
+        use neha_computer::channel::{AccessFrame, HostFrame, WireAction};
+
+        let directory = tempfile::tempdir().expect("temporary home");
+        let home =
+            Home::open_with_ticket_directory(directory.path(), directory.path().join("tickets"))
+                .expect("home");
+        let running = start_with_clock(home, 0, Arc::new(ManualClock::default()))
+            .await
+            .expect("Space");
+        let server = server_for_test(&running);
+        let (computer, bot) = (Id::new(), Id::new());
+        {
+            let mut state = server.state.write().expect("state");
+            let view = crate::entities::recorded_computer(
+                computer,
+                bot,
+                "local".to_owned(),
+                "/home/ada/Neha".to_owned(),
+                "Laptop".to_owned(),
+                ComputerSharing::Shared,
+                false,
+                None,
+                Some(LocalExecutionPolicy::Allow),
+            )
+            .expect("a Local Computer view");
+            state.computers.insert(computer, view);
+            state.computer_order.push(computer);
+        }
+        let (frames, _incoming) = mpsc::channel(1);
+        server.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            18,
+            None,
+        );
+        let action = |action: WireAction, full_access: bool| HostFrame::Action {
+            id: 1,
+            bot: bot.to_string(),
+            action,
+            working_dir: None,
+            access: AccessFrame {
+                full_access,
+                ..AccessFrame::default()
+            },
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+
+        // A pre-19 daemon runs a shell natively, but its file tools keep the
+        // old fence even when the Run pinned full access.
+        let mut shell = action(
+            WireAction::Shell {
+                command: "pwd".to_owned(),
+            },
+            false,
+        );
+        assert!(stamp_current_grants(&server, computer, &mut shell));
+        let HostFrame::Action { access, .. } = &shell else {
+            panic!("a shell action");
+        };
+        assert!(access.full_access, "a legacy shell asks for full access");
+        let mut read = action(
+            WireAction::ReadFile {
+                path: "notes.txt".to_owned(),
+            },
+            true,
+        );
+        assert!(stamp_current_grants(&server, computer, &mut read));
+        let HostFrame::Action { access, .. } = &read else {
+            panic!("a read action");
+        };
+        assert!(
+            !access.full_access,
+            "a legacy file frame keeps the guard of Neha's configuration"
+        );
+
+        // Pausing the machine refuses every kind of frame, including a
+        // terminal write that carries no access frame.
+        {
+            let mut state = server.state.write().expect("state");
+            state
+                .computers
+                .get_mut(&computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::Disabled);
+        }
+        assert!(!stamp_current_grants(&server, computer, &mut read));
+        let mut write = HostFrame::ProcessWrite {
+            id: 2,
+            bot: bot.to_string(),
+            run: String::new(),
+            session: "session".to_owned(),
+            input: Some("x".to_owned()),
+            signal: None,
+            owner_key: None,
+            watch_idle_secs: None,
+        };
+        assert!(!stamp_current_grants(&server, computer, &mut write));
+        let mut delivery = HostFrame::Write {
+            id: 3,
+            bot: bot.to_string(),
+            path: "notes.txt".to_owned(),
+            bytes: String::new(),
+            access: AccessFrame::default(),
+        };
+        assert!(!stamp_current_grants(&server, computer, &mut delivery));
+        let mut read_session = HostFrame::ProcessRead {
+            id: 4,
+            bot: bot.to_string(),
+            run: String::new(),
+            session: "session".to_owned(),
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            wait_ms: 0,
+            wait_for_exit: false,
+            owner_key: None,
+            view: neha_computer::ProcessReadView::Stream,
+            watch_idle_secs: None,
+        };
+        assert!(!stamp_current_grants(&server, computer, &mut read_session));
+        let mut stop = HostFrame::ProcessStop {
+            id: 5,
+            bot: bot.to_string(),
+            run: String::new(),
+            session: "session".to_owned(),
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            owner_key: None,
+        };
+        assert!(!stamp_current_grants(&server, computer, &mut stop));
+        let mut list = HostFrame::ProcessList {
+            id: 6,
+            bot: bot.to_string(),
+            run: String::new(),
+            owner_key: None,
+            include_all_background: false,
+        };
+        assert!(!stamp_current_grants(&server, computer, &mut list));
+        running.shutdown().await;
     }
 
     #[tokio::test]

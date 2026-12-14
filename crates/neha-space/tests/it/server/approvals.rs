@@ -81,7 +81,7 @@ async fn a_local_run_asks_before_its_first_action() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_runs_the_first_local_action_without_a_card() {
+async fn never_ask_keeps_the_first_local_use_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
@@ -98,6 +98,11 @@ async fn never_ask_runs_the_first_local_action_without_a_card() {
     )
     .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    // The per-machine execution policy is the owner's explicit choice, so
+    // Minimal prompts never skips its first-use question.
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, true).await;
     let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
     assert_eq!(
         action,
@@ -105,58 +110,6 @@ async fn never_ask_runs_the_first_local_action_without_a_card() {
             command: "pwd".to_owned()
         }
     );
-    assert_eq!(
-        wait_run(&mut local.socket, run).await["status"],
-        "succeeded"
-    );
-    assert!(
-        requested_approvals(&running, run).await.is_empty(),
-        "never-ask mode skips a Local first use"
-    );
-
-    local.device.close(None).await.unwrap();
-    local.provider_task.abort();
-    local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_the_grant_card_outside_the_workspace() {
-    let (_dir, running, invite) = running().await;
-    let mut local = local_bot(
-        &running,
-        &invite,
-        vec![
-            tool(
-                "write_file",
-                json!({"path": "/tmp/outside.txt", "content": "one"}),
-            ),
-            text("done"),
-        ],
-    )
-    .await;
-    command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::PreferenceApprovalModeSet {
-            approval_mode: ApprovalMode::NeverAsk,
-        },
-    )
-    .await;
-    let run = run_of(&submit(&mut local.socket, local.chat, "write", None).await);
-    wait_status(&mut local.socket, run, "waiting").await;
-    let approval = approval_for_run(&mut local.socket, run).await;
-    assert_eq!(
-        approval["reason"], "grant",
-        "the write fence stays a card in never-ask mode"
-    );
-    decide_approval(
-        &mut local.socket,
-        id_of(&approval["approval"]),
-        false,
-        false,
-    )
-    .await;
     assert_eq!(
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
@@ -274,14 +227,15 @@ async fn never_ask_keeps_an_explicit_ask_rule() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standard_mode_keeps_the_first_use_card_for_an_ambiguous_form() {
+async fn an_ambiguous_form_asks_before_the_first_use_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
         &invite,
         vec![
             tool("shell", json!({"command": "pwd; rm -rf /tmp/standard"})),
-            text("done"),
+            tool("shell", json!({"command": "pwd"})),
+            text("first done"),
             tool("shell", json!({"command": "pwd"})),
             text("second done"),
         ],
@@ -301,11 +255,31 @@ async fn standard_mode_keeps_the_first_use_card_for_an_ambiguous_form() {
     .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "clean", None).await);
     wait_status(&mut local.socket, run, "waiting").await;
+
+    // The explicit Ask rule outranks the machine's first-use question: the
+    // compound form cannot be judged by a prefix and must ask. The answer may
+    // still widen the first word it names, while the Ask rule it cannot cover
+    // stays for other forms.
     let approval = approval_for_run(&mut local.socket, run).await;
-    assert_eq!(
-        approval["reason"], "first_use_local",
-        "standard mode keeps the machine's first-use card even for a form an Ask rule cannot judge"
+    assert_eq!(approval["reason"], "rule");
+    assert_eq!(approval["ambiguous"], true);
+    assert!(
+        approval["lasting_scope"].get("shell").is_some(),
+        "the card names the prefix an Always allow would widen: {approval}"
     );
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd; rm -rf /tmp/standard".to_owned()
+        }
+    );
+
+    // The next ordinary command meets the machine's first-use card, whose
+    // lasting answer the owner may give.
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["reason"], "first_use_local");
     assert!(
         approval["lasting_scope"].get("local_computer").is_some(),
         "the owner still gets the all-my-Bots answer: {approval}"
@@ -315,7 +289,7 @@ async fn standard_mode_keeps_the_first_use_card_for_an_ambiguous_form() {
     assert_eq!(
         action,
         WireAction::Shell {
-            command: "pwd; rm -rf /tmp/standard".to_owned()
+            command: "pwd".to_owned()
         }
     );
     assert_eq!(
@@ -2273,89 +2247,6 @@ async fn a_windows_rule_scope_survives_a_restart_without_a_hello() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pending_grant_cannot_outlive_a_cross_style_move() {
-    let (_dir, running, invite) = running().await;
-    let mut local = local_bot(
-        &running,
-        &invite,
-        vec![
-            tool(
-                "write_file",
-                json!({"path": "inside.txt", "content": "one"}),
-            ),
-            text("first"),
-            tool(
-                "write_file",
-                json!({"path": "/tmp/outside.txt", "content": "two"}),
-            ),
-            text("second"),
-        ],
-    )
-    .await;
-    let first = run_of(&submit(&mut local.socket, local.chat, "inside", None).await);
-    let first_approval: Id = serde_json::from_value(
-        approval_for_run(&mut local.socket, first).await["approval"].clone(),
-    )
-    .unwrap();
-    decide_approval(&mut local.socket, first_approval, true, false).await;
-    answer_next_action(&mut local.device, "wrote").await;
-    assert_eq!(
-        wait_run(&mut local.socket, first).await["status"],
-        "succeeded"
-    );
-
-    let waiting = run_of(&submit(&mut local.socket, local.chat, "outside", None).await);
-    let card = approval_for_run(&mut local.socket, waiting).await;
-    assert_eq!(card["reason"], "grant");
-    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
-    let (windows, machine) =
-        paired_computer_with_token(&mut local.socket, &running, &machine_token_n(95)).await;
-    let mut windows_device =
-        connect_computer_with(&running, &machine, windows, windows_access(true, false)).await;
-    wait_online(&mut local.socket, windows).await;
-    command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::BotMove {
-            bot: local.bot,
-            computer: windows,
-        },
-    )
-    .await;
-
-    let refused = try_command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::ApprovalDecide {
-            approval,
-            allow: true,
-            lasting: true,
-        },
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-            if message.contains("moved to another Computer")),
-        "{refused:?}"
-    );
-    let shown = command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::BotShow { bot: local.bot },
-    )
-    .await;
-    assert_eq!(shown["bot"]["grants"], json!([]));
-    let decided = decide_approval(&mut local.socket, approval, true, false).await;
-    assert_eq!(decided["status"], "allowed");
-
-    windows_device.close(None).await.unwrap();
-    local.device.close(None).await.unwrap();
-    local.provider_task.abort();
-    local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn uncertain_windows_file_paths_reach_the_real_approval_gate() {
     let (_dir, running, invite) = running().await;
     let (socket, token) = admin(&running, &invite).await;
@@ -2785,209 +2676,6 @@ async fn never_ask_keeps_a_first_local_use_with_full_access() {
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
     );
-
-    local.device.close(None).await.unwrap();
-    local.provider_task.abort();
-    local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-/// What a granted Local Computer reports it lets a Bot read.
-fn read_isolation() -> neha_computer::channel::ReadIsolationReport {
-    neha_computer::channel::ReadIsolationReport {
-        workspace: Some(MACHINE_WORKSPACE.to_owned()),
-        home: Some("/home/ada".to_owned()),
-        toolchain: vec!["/home/ada/.rustup/toolchains".to_owned()],
-        system: vec!["/usr".to_owned(), "/etc".to_owned()],
-        denied: vec![
-            "/home/ada/.ssh".to_owned(),
-            "/home/ada/.config/neha".to_owned(),
-        ],
-        case_insensitive: false,
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_read_outside_the_allowlist_asks_and_a_lasting_answer_grants_read_only() {
-    let (_dir, running, invite) = running().await;
-    let (mut local, _recorded, _gates) = local_bot_recording_gated_report(
-        &running,
-        &invite,
-        vec![
-            tool("read_file", json!({"path": "/srv/notes.txt"})),
-            text("I read the notes."),
-            tool("read_file", json!({"path": "/srv/notes.txt"})),
-            text("I read the notes again."),
-        ],
-        Some(read_isolation()),
-    )
-    .await;
-    let run = run_of(&submit(&mut local.socket, local.chat, "read the notes", None).await);
-    let approval = approval_for_run(&mut local.socket, run).await;
-    assert_eq!(approval["reason"], "read_grant");
-    assert_eq!(approval["read_grant_folder"], json!("/srv"));
-    assert_eq!(
-        approval["lasting_scope"],
-        json!({"read_grant": {"folder": "/srv"}}),
-        "the lasting answer is a read-only grant of the folder that holds the file"
-    );
-    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    let decided = decide_approval(&mut local.socket, approval, true, true).await;
-    assert_eq!(decided["read_grant"], json!("/srv"));
-
-    // The resumed action reaches the Computer with the folder as a read root,
-    // never as a write root.
-    let (action, _, access) = answer_next_action_with_access(&mut local.device, "notes").await;
-    assert!(matches!(action, WireAction::ReadFile { .. }), "{action:?}");
-    assert!(access.read_roots.iter().any(|root| root == "/srv"));
-    assert!(!access.write_roots.iter().any(|root| root == "/srv"));
-    assert_eq!(
-        wait_run(&mut local.socket, run).await["status"],
-        "succeeded"
-    );
-
-    let shown = command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::BotShow { bot: local.bot },
-    )
-    .await;
-    assert_eq!(shown["bot"]["read_grants"], json!(["/srv"]));
-    assert_eq!(shown["bot"]["grants"], json!([]));
-
-    // The lasting grant covers the next run: the same read asks no card.
-    let second = run_of(&submit(&mut local.socket, local.chat, "read again", None).await);
-    let (action, _, access) = answer_next_action_with_access(&mut local.device, "notes").await;
-    assert!(matches!(action, WireAction::ReadFile { .. }), "{action:?}");
-    assert!(access.read_roots.iter().any(|root| root == "/srv"));
-    assert_eq!(
-        wait_run(&mut local.socket, second).await["status"],
-        "succeeded"
-    );
-
-    local.device.close(None).await.unwrap();
-    local.provider_task.abort();
-    local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_one_time_read_reaches_the_action_and_leaves_no_grant() {
-    let (_dir, running, invite) = running().await;
-    let (mut local, _recorded, _gates) = local_bot_recording_gated_report(
-        &running,
-        &invite,
-        vec![
-            tool("read_file", json!({"path": "/home/ada/notes.txt"})),
-            text("I read it once."),
-            tool("read_file", json!({"path": "/home/ada/notes.txt"})),
-            text("I asked again."),
-        ],
-        Some(read_isolation()),
-    )
-    .await;
-    let run = run_of(&submit(&mut local.socket, local.chat, "read the notes", None).await);
-    let approval: Id =
-        serde_json::from_value(approval_for_run(&mut local.socket, run).await["approval"].clone())
-            .unwrap();
-    let decided = decide_approval(&mut local.socket, approval, true, false).await;
-    assert!(
-        decided.get("read_grant").is_none(),
-        "a one-time answer writes no grant: {decided}"
-    );
-    let (action, _, access) = answer_next_action_with_access(&mut local.device, "notes").await;
-    assert!(matches!(action, WireAction::ReadFile { .. }), "{action:?}");
-    assert!(
-        access.read_roots.iter().any(|root| root == "/home/ada"),
-        "the answered read carries its folder for this action alone"
-    );
-    assert_eq!(
-        wait_run(&mut local.socket, run).await["status"],
-        "succeeded"
-    );
-
-    let shown = command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::BotShow { bot: local.bot },
-    )
-    .await;
-    assert_eq!(shown["bot"]["read_grants"], json!([]));
-
-    // The next run asks again: a one-time answer grants nothing later.
-    let second = run_of(&submit(&mut local.socket, local.chat, "read again", None).await);
-    let approval = approval_for_run(&mut local.socket, second).await;
-    assert_eq!(approval["reason"], "read_grant");
-
-    local.device.close(None).await.unwrap();
-    local.provider_task.abort();
-    local.socket.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_write_card_over_a_folder_holding_a_protected_store_never_offers_always() {
-    let (_dir, running, invite) = running().await;
-    let (mut local, _recorded, _gates) = local_bot_recording_gated_report(
-        &running,
-        &invite,
-        vec![
-            tool(
-                "write_file",
-                json!({"path": "inside.txt", "content": "one"}),
-            ),
-            text("first"),
-            tool(
-                "write_file",
-                json!({"path": "/home/ada/notes.txt", "content": "two"}),
-            ),
-            text("second"),
-        ],
-        Some(read_isolation()),
-    )
-    .await;
-    // The first use of the machine asks; allowing it once leaves the next
-    // action to the folder card.
-    let first = run_of(&submit(&mut local.socket, local.chat, "inside", None).await);
-    let approval: Id = serde_json::from_value(
-        approval_for_run(&mut local.socket, first).await["approval"].clone(),
-    )
-    .unwrap();
-    decide_approval(&mut local.socket, approval, true, false).await;
-    answer_next_action(&mut local.device, "o").await;
-    assert_eq!(
-        wait_run(&mut local.socket, first).await["status"],
-        "succeeded"
-    );
-
-    let second = run_of(&submit(&mut local.socket, local.chat, "outside", None).await);
-    let approval = approval_for_run(&mut local.socket, second).await;
-    assert_eq!(approval["reason"], "grant");
-    assert_eq!(approval["grant_folder"], json!("/home/ada"));
-    assert_eq!(
-        approval["lasting_scope"],
-        Value::Null,
-        "the folder holds ~/.ssh, so it can only be allowed once"
-    );
-    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    let decided = decide_approval(&mut local.socket, approval, true, false).await;
-    assert!(
-        decided.get("grant").is_none(),
-        "a one-time answer writes no grant: {decided}"
-    );
-    let action = answer_next_action(&mut local.device, "w").await;
-    assert!(matches!(action, WireAction::WriteFile { .. }), "{action:?}");
-    assert_eq!(
-        wait_run(&mut local.socket, second).await["status"],
-        "succeeded"
-    );
-    let shown = command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::BotShow { bot: local.bot },
-    )
-    .await;
-    assert_eq!(shown["bot"]["grants"], json!([]));
 
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

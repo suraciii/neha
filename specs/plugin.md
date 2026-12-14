@@ -15,7 +15,7 @@ Users want their Bots to reach external services, follow reusable workflows, and
 
 - **Owner-scoped credentials and enablement**: MCP credentials live in each User's Vault and never reach Bots or Computers. Plugins install at the Space level, while their MCP servers and Skills enable per Bot by its owner.
 - **Pages are versioned deliverables**: Only the authoring Bot appends Page versions, while the owner controls title, sharing, and deletion; deleting the authoring Bot archives the Page as immutable. Page Cards reference a Page and version without duplicating HTML.
-- **Sandboxed execution**: Companion Skill scripts execute inside the Computer boundary under Approval rules, and rendered Pages execute inside strict no-network, no-Space sandboxes.
+- **Bounded script execution**: A Hosted Computer runs companion Skill scripts inside its isolation, a Local Computer runs them natively under its owner's policy, and both follow Approval rules. Rendered Pages execute inside strict no-network, no-Space sandboxes.
 
 ## Gaps
 

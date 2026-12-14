@@ -26,6 +26,7 @@ import { botDisplayName } from "@/shared/lib/computerIdentity";
 import { canManageBoard, canManageBoardTask, canPostBoard } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { isSoloOwnerBoard } from "@/shared/lib/soloContainer";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
   ApprovalCard,
@@ -112,6 +113,17 @@ export default function BoardThread(props: BoardThreadProps) {
   let shownThread = "";
 
   const archived = () => props.board.archived;
+  // A standalone private Board with one human member (the reader) shares a
+  // solo Group's trust. A shared or archived Board keeps one-time answers.
+  const soloBoard = () => isSoloOwnerBoard(props.board, props.account.id);
+  // The owner of the target Computer may answer its first-use card with
+  // "always allow all my Bots", even in a shared Board.
+  const machineOwnerFirstUse = (card: Approval | ApprovalAudienceView) =>
+    "reason" in card &&
+    card.reason === "first_use_local" &&
+    (props.computers ?? []).some(
+      (computer) => computer.id === card.computer && computer.owner === props.account.id,
+    );
   const canPost = () => canPostBoard(props.board, props.account) && !archived();
   const messageIds = () => new Set(messages().map((message) => message.id));
   const taskBot = () => {
@@ -335,6 +347,7 @@ export default function BoardThread(props: BoardThreadProps) {
   async function decideApproval(
     approval: Approval | ApprovalAudienceView,
     allow: boolean,
+    lasting: boolean,
   ): Promise<void> {
     if (busyApproval() !== null) return;
     setBusyApproval(approval.approval);
@@ -343,9 +356,9 @@ export default function BoardThread(props: BoardThreadProps) {
       await props.commands.command("approval_decide", {
         approval: approval.approval,
         allow,
-        // A Board Approval offers Allow once and Deny only; lasting rules stay
-        // in Chat.
-        lasting: false,
+        // Only a solo Board offers a lasting answer, plus the machine owner's
+        // own first-use answer, which sets that machine's policy.
+        lasting: (soloBoard() || machineOwnerFirstUse(approval)) && lasting,
       });
       await loadCards();
       props.onTaskChanged();
@@ -750,7 +763,7 @@ export default function BoardThread(props: BoardThreadProps) {
                       waitingName={userName(approval.waiting_on)}
                       canAnswer={canPost() && approval.can_answer === true}
                       pending={busyApproval() === approval.approval}
-                      onDecide={(card, allow) => void decideApproval(card, allow)}
+                      onDecide={(card, allow) => void decideApproval(card, allow, false)}
                     />
                   ) : (
                     <ApprovalCard
@@ -758,14 +771,15 @@ export default function BoardThread(props: BoardThreadProps) {
                       botName={botName(approval.bot)}
                       botPicture={props.bots.find((bot) => bot.id === approval.bot)?.picture}
                       pending={busyApproval() === approval.approval}
-                      group
+                      group={!soloBoard()}
+                      machineOwnerFirstUse={machineOwnerFirstUse(approval)}
                       allowAllOffered={false}
-                      canLasting={false}
+                      canLasting={soloBoard()}
                       computers={props.computers}
                       homeComputer={
                         props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
                       }
-                      onDecide={(card, allow) => void decideApproval(card, allow)}
+                      onDecide={(card, allow, lasting) => void decideApproval(card, allow, lasting)}
                     />
                   )
                 }
