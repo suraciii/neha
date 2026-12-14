@@ -10,12 +10,10 @@
 // to the Space view, never the Console.
 
 import { isConsolePath, isLegacyConsolePath } from "@/shared/lib/navigation";
-import type { AdminTab } from "./hostTypes";
+import type { AdminTab, ConsoleSection } from "./hostTypes";
 
+export type { ConsoleSection };
 export { isConsolePath, isLegacyConsolePath };
-
-/** The Console's four sections, in navigation order. */
-export type ConsoleSection = "spaces" | "invitations" | "account" | "admin";
 
 const SECTIONS: ReadonlySet<string> = new Set(["spaces", "invitations", "account", "admin"]);
 

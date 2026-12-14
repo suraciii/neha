@@ -1,8 +1,9 @@
 # Cluster overlay
 
 This overlay runs two stateless Gateway replicas, two root-domain Host replicas,
-three Space replicas, and the single Kubernetes Supervisor. It does not change
-the single-active Standalone `base`, `kind`, or `production` overlays.
+three Space replicas, and two active/standby Kubernetes Supervisor replicas. It
+does not change the single-active Standalone `base`, `kind`, or `production`
+overlays.
 
 The overlay is a deployment template, not a running Kubernetes validation. Apply
 it only after the following prerequisites are met:
@@ -56,6 +57,47 @@ The expand and contract Jobs live in separate `jobs/expand/` and
 Deployments; update all three tags when publishing a release. The main overlay
 contains no Jobs. Space Pods serve HTTP `/healthz` and `/readyz` probes so
 Kubernetes observes draining and watchdog self-fencing directly.
+
+The Supervisor pair shares the static `neha-supervisor-leader` Lease in
+`neha-system`. The overlay also creates its Role and RoleBinding (`get`,
+`update`, and `patch` on the named Lease only), the Supervisor
+`PodDisruptionBudget` (`minAvailable: 1`), and the
+`allow-supervisor-to-supervisor` and `allow-supervisor-from-supervisor`
+policies for TCP 8787. The Supervisor ServiceAccount gets `watch` on Pods,
+Jobs, PersistentVolumeClaims, and ConfigMaps in `neha-workers` for its
+Reflector cache. Supervisor Pods expose `/healthz` for startup and liveness and
+`/readyz` for readiness; both replicas stay Ready while their Reflector cache is
+synced and they are not draining, and a Standby forwards requests to the Leader.
+Set `NEHA_SUPERVISOR_LEADER_ELECTION=true` only in a Cluster overlay; the
+single-active overlays leave it off.
+
+## First upgrade from a pre-election Supervisor
+
+The first Cluster upgrade from a Supervisor build that predates leader election
+is not a rolling update. Scale the old single replica to zero and wait for its
+Pod to be deleted before applying the overlay:
+
+```bash
+kubectl -n neha-system scale deployment/neha-supervisor --replicas=0
+kubectl -n neha-system wait --for=delete pod \
+  -l app.kubernetes.io/name=neha-supervisor-k8s -n neha-system --timeout=90s
+kubectl apply -k deploy/k8s/overlays/cluster
+```
+
+Otherwise the old Pod (whose `/healthz` readiness stays Ready and which does not
+participate in the Lease) and a new election-enabled Pod write without mutual
+fencing, and the Service selects both. The `maxUnavailable: 0` strategy and the
+PDB do not block an explicit scale to zero. This applies only to that first
+migration and to a rollback to a pre-election build; after both replicas run the
+leader-election build, Supervisor updates use the rolling update and PDB. See
+[Upgrading from a Supervisor without Leader Election](../../../../docs/cluster.md#upgrading-from-a-supervisor-without-leader-election)
+for the full sequence and the Space-before-Supervisor rule.
+
+`saas-addons/` holds optional Worker image-prepull and overprovision manifests.
+It is not a resource of this overlay; apply it separately with
+`kubectl apply -k deploy/k8s/overlays/cluster/saas-addons`, or compose it in a
+deployment-owned kustomization. See
+[Cold-start add-ons](../../../../docs/cluster.md#cold-start-add-ons-optional).
 
 On upgrade, apply the release's `network.yaml` before the expand Job so an
 existing `default-deny` policy admits the Job labels. Applying the full overlay

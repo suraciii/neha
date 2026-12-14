@@ -182,6 +182,15 @@ pub trait SessionAuthority: Send + Sync {
         space_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<String>, String>>;
 
+    /// Returns whether this Deployment offers direct (named-recipient) Space
+    /// invitations. A Space built without a Control Plane answers false.
+    fn direct_invitations_enabled<'a>(
+        &'a self,
+        _space_id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Returns the display name the directory gives this Space.
     fn space_name<'a>(&'a self, space_id: &'a str)
     -> BoxFuture<'a, Result<Option<String>, String>>;
@@ -583,14 +592,6 @@ pub trait SpaceDirectory: Send + Sync {
         caller_session: Id,
     ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>>;
 
-    /// Resets another Member's Authenticator under Operator authority.
-    fn reset_authenticator<'a>(
-        &'a self,
-        space_id: &'a str,
-        caller_session: Id,
-        local_user_id: Id,
-    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>>;
-
     /// Lists this Space's invitations for its Owner or an Admin.
     fn invitations<'a>(
         &'a self,
@@ -726,15 +727,6 @@ impl SpaceDirectory for UnavailableSpaceDirectory {
         &'a self,
         _space_id: &'a str,
         _caller_session: Id,
-    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
-        Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
-    }
-
-    fn reset_authenticator<'a>(
-        &'a self,
-        _space_id: &'a str,
-        _caller_session: Id,
-        _local_user_id: Id,
     ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
         Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
     }

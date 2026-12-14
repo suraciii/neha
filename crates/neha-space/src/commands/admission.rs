@@ -241,6 +241,8 @@ command_specs! {
         CommandCall::MemoryList { .. } => Spec::read(),
         CommandCall::VaultList { .. } => Spec::read(),
         CommandCall::SpaceSettings => Spec::read(),
+        // Reading the Space summary records nothing and needs no capability.
+        CommandCall::SpaceInfo => Spec::read(),
         CommandCall::UserList => Spec::read(),
         CommandCall::UsageSummary(_) => Spec::read(),
         CommandCall::QuotaStatus => Spec::read(),

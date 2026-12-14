@@ -115,13 +115,28 @@ async fn the_gateway_role_reads_every_lease_but_cannot_read_space_events() {
     .execute(&admin)
     .await
     .unwrap();
-    let snapshot = neha_gateway::ClusterDirectory::snapshot(&directory)
+    let nodes = neha_gateway::ClusterDirectory::nodes_snapshot(&directory)
         .await
         .unwrap();
-    assert!(snapshot.active.is_empty());
-    assert_eq!(snapshot.by_id.len(), 2);
-    assert!(!snapshot.by_id[&spaces[0]].active);
-    assert!(!snapshot.by_id[&spaces[1]].active);
-    assert!(snapshot.nodes.is_empty());
+    assert!(
+        nodes.is_empty(),
+        "an unspecified Pod address is not routable"
+    );
+    for address in ["disabled", "deleted"] {
+        assert!(
+            neha_gateway::ClusterDirectory::lookup_space_by_address(&directory, address)
+                .await
+                .unwrap()
+                .is_none(),
+            "public routing must not find the {address} Space"
+        );
+    }
+    for space in spaces {
+        let placement = neha_gateway::ClusterDirectory::lookup_space_by_id(&directory, space)
+            .await
+            .unwrap()
+            .expect("internal control must still find the Space");
+        assert!(!placement.active);
+    }
     drop(pool);
 }

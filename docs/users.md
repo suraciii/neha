@@ -20,17 +20,17 @@ In a shared Space, open Settings → Space → **Members** to see each User's ro
 
 ## Invite someone
 
-An Admin opens **Members & invitations** and chooses **Invite member**. Choose **Shareable link** to make a link anyone who has it can use, or choose **By email** on a Hosted Deployment or **By username** on a Local Deployment to invite the one Account you name.
+An Admin opens **Members & invitations** and chooses **Invite member**. **Shareable link** makes a link anyone who has it can use. A Hosted Deployment that sends email or offers external sign-in also offers **By email** to invite the one Account you name; a Local Deployment, and a Hosted Deployment without email delivery or external sign-in, offers **Shareable link** only.
 
 **Shareable link** shows a one-time link and its QR code. Share the link or its QR code before choosing **Done**. The browser cannot show the link again after that. **Done** closes the result; **Revoke link** stops the link from admitting anyone else.
 
 Each link invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
 
-An optional note helps Admins tell invitations apart. It does not send the invitation or restrict who can use it. **Members & invitations** lists active links with their use limits and expiry, and direct invitations with their recipient and status. On a Hosted Deployment, an Operator switches Registration between **Invite only** and **Open registration** in the Console's **Administration** → **Registration**. The CLI equivalent is `neha operator admission --mode open|invite-only`.
+An optional note helps Admins tell invitations apart. It does not send the invitation or restrict who can use it. **Members & invitations** lists active links with their use limits and expiry, and, where the Deployment offers direct invitations, direct invitations with their recipient and status. On a Hosted Deployment, an Operator switches Registration between **Invite only** and **Open registration** in the Console's **Administration** (**Account invitations** on a multi-Space Deployment, **Access** on a single-Space Deployment). The CLI equivalent is `neha operator admission --mode open|invite-only`.
 
-A direct invitation admits exactly one Account and has no link or QR code. It names the recipient by email on a Hosted Deployment or by username on a Local Deployment. The invited Account sees the Space name, the inviter, the Member role, and the expiry after signing in: on a Hosted Deployment in the Console's **Invitations** page (`/console/invitations`), and on a Local Deployment through the CLI. In the Console, **Accept** joins the Space and opens it, and **Decline** removes the invitation from the received list; the CLI does the same with the commands below. A declined direct invitation stays in **Members & invitations** as declined, and a pending one can be revoked there.
+A direct invitation admits exactly one Account and has no link or QR code. A Hosted Deployment that sends email or offers external sign-in offers it and names the recipient by email. After verifying its email address, the invited Account sees the Space name, the inviter, the Member role, and the expiry in the Console's **Invitations** page (`/console/invitations`). In the Console, **Accept** joins the Space and opens it, and **Decline** removes the invitation from the received list; the CLI does the same with the commands below. When the Space already has a Member with the recipient's display name, accepting asks for another name for this Space; in the CLI, pass `--display-name <name>` to `neha invitation accept`. A declined direct invitation stays in **Members & invitations** as declined, and a pending one can be revoked there.
 
-On a Hosted Deployment, the Console's **Invitations** page lists received invitations above the link form on a multi-Space Deployment, and lists received invitations only on a single-Space Deployment. The Console navigation and the Account menu in a Space show how many invitations are waiting. When the Deployment sends email, an Account whose email is not verified is asked to verify it in **Account & security** before any invitation appears; nothing is shown or accepted until then.
+On a Hosted Deployment that sends email or offers external sign-in, the Console's **Invitations** page lists received invitations above the link form on a multi-Space Deployment, and lists received invitations only on a single-Space Deployment. The Console navigation and the Account menu in a Space show how many invitations are waiting. An Account whose email is not verified is asked to verify it in **Account & security** before any invitation appears; nothing is shown or accepted until then. A Hosted Deployment without email delivery or external sign-in offers link invitations only and shows no received-invitation inbox or verification prompt.
 
 You can also create the Space invitation from the CLI, with an optional note and, for a link, an optional `--max-uses` (`0` means unlimited):
 
@@ -40,25 +40,26 @@ target/debug/neha invitation create --for "Engineering" --max-uses 20
 target/debug/neha invitation create --to alice@example.com --for "Alice"
 ```
 
-`--to` takes an email address on a Hosted Deployment or a username on a Local Deployment. A direct invitation admits one Account, so `--to` cannot be combined with `--max-uses`. A link command prints the link once. List the invitations, including used, declined, expired and revoked ones, or revoke a pending one:
+`--to` takes an email address and is available only on a Hosted Deployment that sends email or offers external sign-in; a Local Deployment, or a Hosted Deployment without either, refuses it. A direct invitation admits one Account, so `--to` cannot be combined with `--max-uses`. A link command prints the link once, and in link mode its `--json` form includes the one-time link with the invitation metadata. List the invitations, including used, declined, expired, and revoked ones, with each invitation's kind and recipient, or revoke a pending one:
 
 ```bash
 target/debug/neha invitation list
 target/debug/neha invitation revoke <invitation-id>
 ```
 
-The invited Account lists and answers its received direct invitations from its own sign-in:
+The invited Account on a Hosted Deployment lists and answers its received direct invitations from its own sign-in:
 
 ```bash
 target/debug/neha invitation received
 target/debug/neha invitation received --json
 target/debug/neha invitation accept <invitation-id>
+target/debug/neha invitation accept <invitation-id> --display-name "Another name"
 target/debug/neha invitation decline <invitation-id>
 ```
 
-`received` lists the invitations addressed to the signed-in Account, and `--json` prints the same answer for scripts. `accept` joins the Space and selects it; `decline` removes the invitation. On a Hosted Deployment with email delivery, `received` asks for `neha email verify` when the email is unverified and prints no invitation. On a Local Deployment, sign in first with `neha login --url <origin> --name <username>`.
+`received` lists the invitations addressed to the signed-in Account, and `--json` prints the same answer for scripts. `accept` joins the Space and selects it; `--display-name` supplies another name for that Space when its display name is already taken; `decline` removes the invitation. When the email is unverified, `received` asks for `neha email verify` and prints no invitation. `accept` prints the Space and its public address rather than the one-time handoff URL; its `--json` answer carries only that public address.
 
-The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. On a multi-Space Hosted Deployment, a signed-in Account can also paste the link into the Console's **Invitations** page (`/console/invitations`); a single-Space Hosted Deployment shows only received invitations there, and the link opens at the deployment root. A used or revoked Space invitation admits no one.
+The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. On a multi-Space Hosted Deployment, a signed-in Account can also paste the link into the Console's **Invitations** page (`/console/invitations`); a single-Space Hosted Deployment has no link form there, and the link opens at the root origin. A used or revoked Space invitation admits no one.
 
 A Local Space's link works only from a device that can reach the machine that runs the Space.
 
@@ -102,18 +103,15 @@ The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot 
 
 A Bot on a Local Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on your machine and approves those actions themselves.
 
-## Let a Bot manage your Bots and Groups
+## Let your Primary Bot manage your Space
 
-The initial Neha Bot can help manage the Bots and Groups you own. Other Bots start with this capability off. In the browser, open the Bot's settings, expand **Advanced settings**, and turn on **Manage your Bots, Groups & Boards**. From the CLI:
+Your Primary Bot can help manage the Bots, Groups, and Boards you own. The capability belongs to the Primary Bot alone: it moves to whichever Bot you set as Primary, and sharing a Bot with another User never shares it. In the browser, open a Bot's settings, open **More actions**, and choose **Set as Primary Bot**. From the CLI:
 
 ```bash
-target/debug/neha bot set "$BOT_ID" --manage-bots on
-target/debug/neha bot set "$BOT_ID" --manage-bots off
+target/debug/neha bot primary set "$BOT_ID"
 ```
 
-The capability applies only when you are the Acting User. A Bot shared with someone else gets no management tools in that person's Chat. A Bot created through the management tools starts with the capability off, and those tools cannot turn it on.
-
-The Bot can list metadata and ask to create, update, or delete your Bots and to manage your Groups. A write shows an Approval first. Deletion and Model or thinking changes allow one action only. The tools never read private Chat Messages or private Memory.
+The Primary Bot can list metadata and ask to create, update, or delete your Bots and Boards and to manage your Groups. Routine organization in an attended private Chat you started may run without a card; in a Group, on a Board, or in a Run you did not start, a write shows an Approval first. Deleting a Bot or Board, changing instructions or Grants, and adding or removing a person always ask once, and those answers never become lasting rules; a Model or thinking change may run unasked in a clean attended private Chat, and when it asks its answer never becomes a lasting rule. The tools never read private Chat Messages or private Memory.
 
 ## Chat in a Group
 

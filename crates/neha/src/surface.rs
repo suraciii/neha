@@ -1369,6 +1369,8 @@ pub enum CommandCall {
     UserList,
     /// Reads the Space's settings.
     SpaceSettings,
+    /// Reads the Space's name, authoritative origin, and Computer support.
+    SpaceInfo,
     /// Changes the Space's settings. Only the Space Owner or an Admin may.
     SpaceUpdate {
         /// Whether a User who joins receives their first Bot.
@@ -2938,10 +2940,11 @@ pub struct BotUpdate {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<BotResponseMode>,
-    /// Whether the Bot may manage its owner's Bots and Groups.
+    /// The retired per-Bot management flag.
     ///
-    /// Only the owner changes this capability. A Bot's Space management tools
-    /// never carry it.
+    /// Space management belongs to the User's Primary Bot now; the Space
+    /// refuses an update that names this field. It stays on the wire so an old
+    /// client's request still deserializes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_bots: Option<bool>,
     /// Its new instructions; absent leaves them unchanged.

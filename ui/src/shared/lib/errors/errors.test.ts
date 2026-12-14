@@ -54,3 +54,52 @@ describe("credential field failures", () => {
     );
   });
 });
+
+describe("invitation refusals", () => {
+  it.each([
+    ["already_member", "This Account is already a Member of this Space."],
+    ["invitation_already_pending", "This Account already has a pending invitation to this Space."],
+    ["invitation_not_pending", "This invitation is no longer available. Ask for a new one."],
+    [
+      "membership_cleanup_pending",
+      "The previous membership is still being removed. Try again in a moment.",
+    ],
+    [
+      "name_taken",
+      "That display name is already used in this Space. Choose another and try again.",
+    ],
+    [
+      "email_unverified",
+      "Verify your email address in Account & security before using invitations.",
+    ],
+    [
+      "direct_invitations_unavailable",
+      "This Deployment does not offer direct invitations. Share an invitation link instead.",
+    ],
+    [
+      "invitation_limit_reached",
+      "This Space has reached its limit of pending direct invitations. Revoke one or wait for it to expire.",
+    ],
+  ])("names the %s refusal instead of the generic failure", (code, message) => {
+    expect(messageFor(new ApiError(409, code, "the Space refused it"))).toBe(message);
+  });
+
+  it("maps a Console-style structured error by code and keeps an unknown server sentence", () => {
+    class HostError extends Error {
+      constructor(
+        message: string,
+        readonly status: number,
+        readonly code: string,
+      ) {
+        super(message);
+        this.name = "HostError";
+      }
+    }
+    expect(messageFor(new HostError("conflict", 409, "already_member"))).toBe(
+      "This Account is already a Member of this Space.",
+    );
+    expect(messageFor(new HostError("the invitation list is not available", 400, "refused"))).toBe(
+      "the invitation list is not available",
+    );
+  });
+});

@@ -2,9 +2,9 @@
 
 This guide covers the multi-node Kubernetes deployment in
 [`deploy/k8s/overlays/cluster/`](../deploy/k8s/overlays/cluster/). The Cluster
-overlay runs stateless Gateway and Host replicas, three Space replicas, and one
-Kubernetes Supervisor. For a Hosted single-Space Cluster, use the adjacent
-`cluster-single` overlay: it keeps the
+overlay runs stateless Gateway and Host replicas, three Space replicas, and a
+two-replica active/standby Kubernetes Supervisor. For a Hosted single-Space
+Cluster, use the adjacent `cluster-single` overlay: it keeps the
 same stateless roles but sends `/api/host/*` to Host replicas and all other root
 traffic to the default Space Owner, on one domain. PostgreSQL holds the Record and the Space leases. An
 S3-compatible store holds File bytes. A deployment key-encryption key (KEK)
@@ -43,9 +43,59 @@ window to expire. A draining Pod keeps its Spaces until it releases them. The
 Watchdog unloads local Spaces after eight seconds without a successful
 heartbeat, before the database lease expires.
 
+## Supervisor high availability
+
+The Cluster overlay runs two `neha-supervisor` replicas with
+`NEHA_SUPERVISOR_LEADER_ELECTION=true`. The base, Kind, and production overlays
+keep one replica with `Recreate` and leave leader election off.
+
+The pair shares the statically declared `neha-supervisor-leader` Lease in
+`neha-system`. Because the Lease exists before the first start, the Supervisor
+ServiceAccount needs only `get`, `update`, and `patch` scoped by
+`resourceNames`; Kubernetes RBAC cannot scope `create` by `resourceNames` and
+would answer `403`. The Lease lasts 15 seconds, the Leader renews every three
+seconds, and a local Watchdog stops in-flight writes after eight seconds
+without a successful renewal. The Leader records `<pod_id>@<pod-ip>:8787` as
+the holder identity; the Downward API supplies `POD_IP` and
+`NEHA_POD_ADDR=$(POD_IP):8787`.
+
+Both replicas answer `/readyz` with `200` while their Reflector cache is synced
+and they are not draining, so both stay Ready for the rolling update and the
+PodDisruptionBudget. A Standby forwards API requests to the Leader's Pod address
+with the `X-Neha-Supervisor-Forwarded: 1` loop guard, and answers `503` with
+`Retry-After: 1` during an election or resync window. The
+`allow-supervisor-to-supervisor` and `allow-supervisor-from-supervisor` policies
+admit that forwarding on TCP 8787 only.
+
+The Cluster overlay sets `replicas: 2` with `RollingUpdate` (`maxSurge: 1`,
+`maxUnavailable: 0`) and a `PodDisruptionBudget` with `minAvailable: 1`. On
+termination Kubernetes marks the Pod `Terminating` and removes it from the
+Service `EndpointSlice`, runs the five-second `preStop` sleep, and then sends
+`SIGTERM`. The process sets draining so `/readyz` answers `503`, waits up to
+15 seconds for in-flight operations, releases the Lease so the Standby can take
+over, and exits within the 45-second grace period.
+
+The first Cluster upgrade from a Supervisor that does not participate in
+leader election must not roll with the Deployment: scale the old Supervisor to
+zero and wait for its Pods to be deleted before applying the overlay. See
+[Upgrading from a Supervisor without Leader Election](#upgrading-from-a-supervisor-without-leader-election).
+After both replicas run a leader-election build, later Supervisor updates use
+the rolling update and PDB.
+
+The Supervisor's `neha-workers` Role also grants `watch` on Pods, Jobs,
+PersistentVolumeClaims, and ConfigMaps so its Reflector cache replaces
+namespace-wide list calls. Secrets are not watched.
+
+`NEHA_POD_ADDR=$(POD_IP):8787` assumes an IPv4 Pod CIDR. Both the Supervisor and
+the Space Pod format addresses as `$(POD_IP):port` and parse them as socket
+addresses, so an IPv6 Pod CIDR needs `[$(POD_IP)]:8787` and
+`[$(POD_IP)]:7337` overrides in a deployment-owned patch.
+
 ## Prerequisites
 
 - Kubernetes 1.33 or later.
+- An IPv4 Pod CIDR for the default `$(POD_IP):port` Pod-address variables, or
+  deployment-owned patches that rewrite them to `[$(POD_IP)]:port` for IPv6.
 - PostgreSQL 17. Use a role that can create the schema for bootstrap and
   migration Jobs. Runtime Pods must use a different, non-owner role.
 - If a later release adds Chinese trigram acceleration, use a UTF-8 database
@@ -238,6 +288,9 @@ pick up the new limits.
    kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
    ```
 
+   The overlay also creates the `neha-supervisor-leader` Lease and its
+   `neha-system` Role and RoleBinding for leader election.
+
 6. Complete setup at the root domain. A single-Space Cluster prints a one-time
    `Setup: <root>/setup#<token>` line and creates the Operator Account with its
    default Space in one step. The multi-Space overlay keeps the Operator-token
@@ -298,6 +351,52 @@ everything the allowlists do not mention, and the audit rejects that render.
 `deploy/k8s/tests/audit.py` renders the composed overlay and asserts that
 Workers keep only those three destinations and that no rule permits a direct
 internet `ipBlock` or an SMTP port.
+
+## Cold-start add-ons (optional)
+
+The Cluster overlay can pre-pull the Worker image and keep warm placeholder
+capacity on the Worker node pool. The manifests live in
+[`deploy/k8s/overlays/cluster/saas-addons/`](../deploy/k8s/overlays/cluster/saas-addons/)
+and are not part of the default Cluster render. Apply them after the Cluster
+overlay:
+
+```bash
+kubectl apply -k deploy/k8s/overlays/cluster/saas-addons
+```
+
+Or add the directory to a deployment-owned kustomization together with the
+Cluster overlay. The add-ons are:
+
+| Object | Effect |
+| --- | --- |
+| `DaemonSet neha-worker-image-prepull` | Runs the Worker image as `/bin/sleep infinity` on each selected node, so kubelet pulls `NEHA_WORKER_IMAGE` on node join and `IfNotPresent` Worker Pods reuse it |
+| `PriorityClass neha-worker-overprovision` (`-10`) and `Deployment neha-worker-overprovision` | Runs pause Pods that reserve the same requests as one Worker, so a real Worker can preempt a placeholder and take its reserved slot instead of waiting for a new node, when a placeholder is already scheduled on the Worker node pool |
+
+Both Pods run in `neha-workers` and satisfy its `restricted` PodSecurity
+profile: non-root with an explicit non-zero numeric `runAsUser`, no privilege
+escalation, all capabilities dropped,
+`RuntimeDefault` seccomp, a read-only root filesystem, and explicit
+request/limit values for cpu, memory, and ephemeral-storage inside the
+LimitRange. They carry no `neha.worker=1` label, so the Worker NetworkPolicies
+and the Space ingress selector ignore them, and they need no network access.
+
+Size the overprovision `replicas` to 10-20% of the Worker slot capacity of the
+node pool. Each placeholder requests one Worker slot (`250m` CPU, `512Mi`
+memory, `1Gi` ephemeral-storage, matching the Supervisor defaults), so update
+the placeholder requests when the `NEHA_WORKER_*` requests change. Add the
+Worker node pool's `nodeSelector` and taint tolerations to both templates, and
+keep the prepull image equal to `NEHA_WORKER_IMAGE` in
+`supervisor-patch.yaml` and `space-patch.yaml`. `deploy/k8s/tests/audit.py`
+rejects a mismatched Worker image, a missing `restricted` field, a missing
+explicit resource, an over-limit placeholder, and any add-on Pod that a Worker
+allow policy would select.
+
+Cold-start latency also depends on the Worker image size, the StorageClass, the
+sandbox RuntimeClass, and the Model provider. Measure wake latency in the
+target cluster before you rely on a bound; the add-ons can reduce image-pull
+and node-scale waiting when the prepull DaemonSet has run and warm placeholders
+are scheduled on the target node pool, and they do not change the other
+components.
 
 ## External sign-in
 
@@ -395,7 +494,8 @@ The same Host, Gateway, Space, and Supervisor images also run a Hosted
 single-Space Deployment. Apply
 [`deploy/k8s/overlays/cluster-single/`](../deploy/k8s/overlays/cluster-single/)
 instead of the multi-Space Cluster overlay. It keeps the Cluster
-NetworkPolicies, health probes, PodDisruptionBudgets, and Space rolling update
+NetworkPolicies, health probes, PodDisruptionBudgets, the two-replica
+active/standby Supervisor with its leader Lease, and the Space rolling update
 with a full-replica surge and zero unavailable replicas. It requires no
 `NEHA_MASTER_KEY`.
 
@@ -639,10 +739,16 @@ start the new image before the expand Job commits.
    kubectl -n neha-system rollout status deployment/neha-gateway --timeout=300s
    ```
 
-   The Deployments keep `maxUnavailable: 0` and surge a full replica set
-   (`maxSurge: 100%`), and an old Space Pod keeps serving until its drain
-   finishes. Measure the seamless-release gates below while clients stay
-   connected and Runs are in flight.
+   The Space, Host, and Gateway Deployments keep `maxUnavailable: 0` and surge
+   a full replica set (`maxSurge: 100%`); the Supervisor rolls with
+   `maxSurge: 1` and `maxUnavailable: 0`, so one replica stays Ready under the
+   PDB. An old Space Pod keeps serving until its drain finishes. Measure the
+   seamless-release gates below while clients stay connected and Runs are in
+   flight.
+
+   If the running Supervisor predates leader election, do not roll it this way:
+   scale it to zero before applying the overlay as described in
+   [Upgrading from a Supervisor without Leader Election](#upgrading-from-a-supervisor-without-leader-election).
 
 5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
    the retired Space tables (the 7 Space-local identity tables and any
@@ -693,6 +799,49 @@ A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
 writes after another Owner takes over. Confirm no old Pod remains scheduled
 before running a destructive contract that drops a column or table.
 
+### Upgrading from a Supervisor without Leader Election
+
+The first Cluster upgrade from a Supervisor build that predates leader election
+is not a rolling update. The old single-replica Supervisor does not read the
+Lease, keeps its `/healthz` readiness probe `Ready` during a rollout, and clears
+intent annotations without comparing the exact timestamp. With `RollingUpdate`
+(`maxSurge: 1`), applying the Cluster overlay starts a new election-enabled Pod
+before the old Pod terminates: the new Pod can acquire
+`neha-supervisor-leader` and write while the old Pod also writes, and the
+`neha-supervisor` Service selects both Pods. The two writers are not fenced
+from each other, so concurrent creates, patches, deletes, and intent-annotation
+clears can race on Worker Pods, PVCs, Jobs, and ConfigMaps.
+
+Scale the old Supervisor to zero and wait for its Pod to disappear before
+applying the new template:
+
+```bash
+kubectl -n neha-system scale deployment/neha-supervisor --replicas=0
+kubectl -n neha-system wait --for=delete pod \
+  -l app.kubernetes.io/name=neha-supervisor-k8s -n neha-system --timeout=90s
+kubectl apply -k deploy/k8s/overlays/cluster
+kubectl -n neha-system rollout status deployment/neha-supervisor --timeout=300s
+```
+
+`maxUnavailable: 0` and the `PodDisruptionBudget` govern rolling updates and
+eviction; an explicit `scale --replicas=0` sets the Deployment replicas directly
+and is not blocked by either. Wait for the Pod deletion rather than for the
+Deployment, then apply the overlay so the static Lease, the `neha-system` Role
+and RoleBinding, and the two-replica template exist before any new Pod starts.
+The `cluster-single` overlay uses the same procedure.
+
+If the same release also changes the Space protocol or `NEHA_WORKER_IMAGE`, roll
+the Space to the new build and wait before applying the overlay that starts the
+new Supervisor; the Space-before-Supervisor rule from step 4 still applies.
+
+This step is needed only for the first upgrade from a pre-election Supervisor.
+Once both replicas run a build that participates in the Lease, later Supervisor
+updates use `RollingUpdate` and the PDB normally. The same scale-to-zero step is
+required before rolling back to a pre-election build.
+`deploy/k8s/chaos.sh` exercises only the PR-2-to-PR-2 Supervisor rolling update,
+where both Pods participate in the Lease; it does not exercise this first
+migration.
+
 ### Seamless release gates
 
 A release is seamless when a client never sees it. The gates replace the former
@@ -720,10 +869,12 @@ The Space Pod template sets `terminationGracePeriodSeconds: 150` and a five
 second `preStop` sleep for that handover. The `maxUnavailable: 0` rolling update
 with `maxSurge: 100%` keeps a ready Owner throughout.
 
-Every stateless Deployment surges a full replica set before it removes one. On a
-large cluster, lower `maxSurge` to `25%`-`50%` when the surge would exceed
-PostgreSQL `max_connections`: every Space replica holds a connection pool, so
-count the new Pods against the database limit. Keep `maxUnavailable: 0`.
+Gateway, Host, and Space Deployments surge a full replica set before they
+remove one; the Supervisor surges one Pod (`maxSurge: 1`) with
+`maxUnavailable: 0`. On a large cluster, lower `maxSurge` to `25%`-`50%` when
+the surge would exceed PostgreSQL `max_connections`: every Space replica holds
+a connection pool, so count the new Pods against the database limit. Keep
+`maxUnavailable: 0`.
 
 When Kubernetes terminates a Gateway or Host Pod, it marks the Pod `Terminating`
 and removes it from Service `EndpointSlice`s before sending `SIGTERM`; the
@@ -747,10 +898,11 @@ systemd-managed Standalone Space needs `TimeoutStopSec=150`; the default
 
 ### Drain a node
 
-The Cluster overlay includes PodDisruptionBudgets for Gateway, Host, and Space.
-Keep one Gateway and one Host replica available and at least two Space replicas
-during a planned drain. The Supervisor has no PDB because it must remain a
-single writer.
+The Cluster overlay includes PodDisruptionBudgets for Gateway, Host, Space, and
+Supervisor. Keep one Gateway, one Host, at least two Space replicas, and one
+Supervisor replica available during a planned drain. The Supervisor PDB keeps
+the Standby Ready, so a drain can move one replica at a time while the surviving
+Pod holds or acquires the Lease.
 
 ```bash
 kubectl drain <node> --ignore-daemonsets --delete-emptydir-data --timeout=300s
@@ -791,6 +943,18 @@ Alert on heartbeat failures, Watchdog fences, repeated lease acquisition, and
 fencing rejections. A fencing rejection on an old Owner is expected during a
 takeover; the same rejection on the current Owner is not.
 
+Read the Supervisor leader Lease to find the active replica:
+
+```bash
+kubectl -n neha-system get lease neha-supervisor-leader -o yaml
+```
+
+`spec.holderIdentity` names the current Leader. Alert when neither replica is
+Ready, when the holder changes repeatedly, or when both replicas answer `/readyz`
+with `503` because their Reflector cache is not synced. The Supervisor writes
+structured `tracing` records for Reflector sync time and leader changes to its
+Pod logs.
+
 Use PostgreSQL for the current placement and expiry state:
 
 ```sql
@@ -810,6 +974,31 @@ Also monitor pending Worker Pods and PVCs, reset Jobs, stale
 `neha.purged=true` ConfigMaps.
 
 ## Troubleshoot
+
+### The Supervisor does not become Ready
+
+Check both Supervisor Pods and the Lease:
+
+```bash
+kubectl -n neha-system get pods -l app.kubernetes.io/name=neha-supervisor-k8s
+kubectl -n neha-system get lease neha-supervisor-leader -o yaml
+kubectl -n neha-system logs deployment/neha-supervisor --tail=100
+```
+
+A `403` on the Lease `get`, `update`, or `patch` means the
+`neha-supervisor-leader` Role or RoleBinding is missing; re-apply the Cluster
+overlay. A `403` on `watch` for Pods, Jobs, PersistentVolumeClaims, or
+ConfigMaps means the `neha-workers` Role is stale. A `/readyz` answer of `503`
+on both replicas while the Lease has a holder means the Reflector cache has not
+finished its initial sync.
+
+### The Supervisor Leader keeps moving
+
+Read `spec.holderIdentity` from the Lease and the `tracing` leader-change lines
+in both Supervisor Pod logs. Repeated changes point to API server latency,
+clock skew between nodes, or a Watchdog that cannot renew within eight seconds.
+Confirm the Supervisor can reach the API server through
+`allow-supervisor-apiserver` and that the nodes run NTP.
 
 ### A Space returns 421 or a client cannot connect
 

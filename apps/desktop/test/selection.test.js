@@ -11,7 +11,10 @@ const {
   emptyRemoteAccess,
   evictionVictim,
   hasOtherViewOnHost,
+  healModel,
   isDirectSubdomainOf,
+  isSingleOriginRoot,
+  isSpaceToRootTarget,
   nextAfterRemoval,
   savedRootFor,
   singleOriginRootFor,
@@ -608,6 +611,58 @@ test("refuses every root login target without a verified root or outside canonic
   }
 });
 
+test("isSpaceToRootTarget allows only clean root-origin Console and auth entry targets", () => {
+  const root = "https://example.com";
+  for (const target of [
+    "https://example.com/login?space=acme",
+    "https://example.com/console",
+    "https://example.com/console/",
+    "https://example.com/console/spaces",
+    "https://example.com/console/account",
+    "https://example.com/console/admin/accounts",
+    "https://example.com/console.html",
+    "https://example.com/host.html",
+    "https://example.com/admin",
+    "https://example.com/admin/accounts",
+    "https://example.com/account",
+    "https://example.com/your-spaces",
+    "https://example.com/space-invite#secret",
+    "https://example.com/invite/#secret",
+    "https://example.com/device",
+  ]) {
+    assert.equal(isSpaceToRootTarget(root, target), true, target);
+  }
+  for (const target of [
+    "https://example.com/",
+    "https://example.com/chat",
+    "https://example.com/console-other",
+    "https://example.com/administrator",
+    "https://example.com/account-extra",
+    "https://example.com/login",
+    "https://example.com/login?space=",
+    "https://example.com/login?space=acme#fragment",
+    "https://user:secret@example.com/console/account",
+    "https://user@example.com/console/account",
+    "https://acme.example.com/console/account",
+    "https://evil.com/account",
+    "http://example.com/account",
+    "https://example.com:8443/account",
+    "not a url",
+  ]) {
+    assert.equal(isSpaceToRootTarget(root, target), false, target);
+  }
+  assert.equal(isSpaceToRootTarget(null, "https://example.com/account"), false);
+  assert.equal(isSpaceToRootTarget("https://example.com/console", "https://example.com/account"), false);
+  assert.equal(
+    isSpaceToRootTarget("http://localhost:7337", "http://localhost:7337/login?space=acme"),
+    true,
+  );
+  assert.equal(
+    isSpaceToRootTarget("http://localhost:7337", "http://localhost:7337/console/account"),
+    true,
+  );
+});
+
 test("savedRootFor returns a root only for verified subdomain remotes, never by DNS guessing", () => {
   let model = withLocal(emptyModel(), { localComputer: false });
   // Pre-PR5 3-label remote without addressMode has no guessed root.
@@ -918,6 +973,88 @@ test("one root's catalog leaves another root's Spaces alone", () => {
     ["https://studio.two.example.net/"],
   );
   assert.deepEqual(model.roots, ["https://one.example.com", "https://two.example.net"]);
+});
+
+test("a SingleOrigin deployment's catalog never becomes a default subdomain Space", () => {
+  const singleSpace = "https://neha.example.com";
+  const polluted = readModel({
+    version: 3,
+    roots: [singleSpace],
+    remotes: [
+      { url: `${singleSpace}/`, addressMode: "single_origin" },
+      {
+        url: "https://default.neha.example.com/",
+        name: "Owner",
+        catalog: true,
+        addressMode: "subdomain",
+        rootOrigin: singleSpace,
+      },
+    ],
+    last: "https://default.neha.example.com",
+  });
+  assert.equal(isSingleOriginRoot(polluted, singleSpace), true);
+  assert.equal(isSingleOriginRoot(polluted, "https://example.com"), false);
+
+  const merged = mergeCatalog(polluted, singleSpace, [
+    { address: "default", name: "Owner", url: `${singleSpace}/` },
+  ]);
+  assert.deepEqual(merged.remotes, [{ url: `${singleSpace}/`, addressMode: "single_origin" }]);
+  assert.deepEqual(merged.roots, []);
+  assert.equal(merged.last, singleSpace);
+  assert.equal(
+    JSON.stringify(serialize(merged)).includes("default.neha.example.com"),
+    false,
+  );
+
+  // The deployment config marked the root single-origin even before a Space
+  // was saved; its default catalog row still never becomes a subdomain.
+  const configured = mergeCatalog(
+    { ...emptyModel(), roots: ["https://example.com"] },
+    "https://example.com",
+    [{ address: "default", name: "Owner" }],
+    { singleOrigin: true },
+  );
+  assert.deepEqual(configured.remotes, []);
+  assert.deepEqual(configured.roots, []);
+
+  // An ordinary multi-space deployment may name a Space `default`.
+  const ordinary = mergeCatalog(emptyModel(), "https://example.com", [
+    { address: "default", name: "Default space" },
+  ]);
+  assert.equal(
+    addressOf(ordinary, "https://default.example.com"),
+    "https://default.example.com/",
+  );
+});
+
+test("healModel drops stale SingleOrigin roots and default-subdomain rows", () => {
+  const singleSpace = "https://neha.example.com";
+  const legacy = readModel({
+    version: 3,
+    roots: [singleSpace, "https://example.com"],
+    remotes: [
+      { url: `${singleSpace}/`, addressMode: "single_origin" },
+      {
+        url: "https://default.neha.example.com/",
+        name: "Owner",
+        catalog: true,
+        addressMode: "subdomain",
+        rootOrigin: singleSpace,
+      },
+      { url: "https://acme.example.com/", addressMode: "subdomain", rootOrigin: "https://example.com" },
+    ],
+    last: "https://default.neha.example.com",
+  });
+  const healed = healModel(legacy);
+  assert.deepEqual(
+    healed.remotes.map((entry) => entry.url),
+    [`${singleSpace}/`, "https://acme.example.com/"],
+  );
+  assert.deepEqual(healed.roots, ["https://example.com"]);
+  assert.equal(healed.last, singleSpace);
+  assert.equal(healModel(healed), healed, "a clean model keeps its identity");
+  const empty = emptyModel();
+  assert.equal(healModel(empty), empty);
 });
 
 test("only visited deployment roots carry the catalog Session", () => {

@@ -23,9 +23,10 @@ use super::{
     DELETED_SPACE_RETENTION, DepartLockedOutcome, HostAccount, HostError, HostMaintenanceLock,
     HostSession, HostSpace, HostSpaceDirectoryLock, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, HostSpaceTransferLock, HostStore,
-    SpaceInvitationKind, SpaceInvitationLookup, SpaceLeave, StorePool, hash_token, normalize_email,
-    normalize_invitation_label, normalize_username, random_token, space_invitation_code_purpose,
-    space_invitation_token, validate_space_invitation_max_uses,
+    MAX_PENDING_DIRECT_INVITATIONS, SpaceInvitationKind, SpaceInvitationLookup, SpaceLeave,
+    StorePool, hash_token, normalize_email, normalize_invitation_label, normalize_username,
+    random_token, space_invitation_code_purpose, space_invitation_token,
+    validate_space_invitation_max_uses,
 };
 
 /// The columns every `HostSpace` read expects.
@@ -69,6 +70,35 @@ fn push_space_invitation_where<'a>(q: &mut Sql<'a>, invitation: &'a SpaceInvitat
             q.push("id = ").bind(*invitation_id);
         }
     }
+}
+
+/// Appends the predicates every received-inbox read shares: the invitation is
+/// a live direct invitation for `recipient`'s current Membership state.
+///
+/// A recipient who is already an active Member of the Space, or whose prior
+/// Membership ended at or after the invitation was made, cannot act on it.
+fn push_received_invitation_where(q: &mut Sql<'_>, now: i64) {
+    q.push(
+        " AND i.token_hash IS NULL \
+           AND i.declined_at IS NULL AND i.revoked_at IS NULL AND i.used_at IS NULL \
+           AND i.expires_at > ",
+    )
+    .bind(now)
+    .push(
+        " AND (i.max_uses = 0 OR i.use_count < i.max_uses) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM host_accounts r \
+             WHERE (r.email = i.recipient_identifier OR r.username = i.recipient_identifier) \
+               AND ( \
+                 r.id = s.owner_account_id \
+                 OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = i.space_id \
+                            AND m.account_id = r.id AND m.left_at IS NULL) \
+                 OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = i.space_id \
+                            AND m.account_id = r.id AND m.left_at IS NOT NULL \
+                            AND m.left_at >= i.created_at) \
+               ) \
+           )",
+    );
 }
 
 impl HostStore {
@@ -2098,10 +2128,13 @@ impl HostStore {
             let mut exec = tx.exec();
             let mut lock_space = exec.sql();
             lock_space
-                .push("SELECT id FROM host_spaces WHERE id = ")
+                .push("SELECT status FROM host_spaces WHERE id = ")
                 .bind(space_id)
                 .for_update();
-            if exec.fetch_optional(lock_space).await?.is_none() {
+            let Some(locked) = exec.fetch_optional(lock_space).await? else {
+                return Err(HostError::Invitation("the Space is no longer available"));
+            };
+            if locked.col_str(0)? != "active" {
                 return Err(HostError::Invitation("the Space is no longer available"));
             }
             let mut allowed_q = exec.sql();
@@ -2138,6 +2171,23 @@ impl HostStore {
                     return Ok(invitation);
                 }
             }
+            let mut member_q = exec.sql();
+            member_q
+                .push(
+                    "SELECT 1 FROM host_accounts a \
+                     WHERE (a.email = ",
+                )
+                .bind(recipient)
+                .push(" OR a.username = ")
+                .bind(recipient)
+                .push(") AND (a.id = (SELECT owner_account_id FROM host_spaces WHERE id = ")
+                .bind(space_id)
+                .push(") OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = ")
+                .bind(space_id)
+                .push(" AND m.account_id = a.id AND m.left_at IS NULL))");
+            if exec.fetch_optional(member_q).await?.is_some() {
+                return Err(HostError::RecipientAlreadyMember);
+            }
             let mut pending_q = exec.sql();
             pending_q
                 .push(
@@ -2155,6 +2205,23 @@ impl HostStore {
                 .push(" AND (max_uses = 0 OR use_count < max_uses)");
             if exec.fetch_optional(pending_q).await?.is_some() {
                 return Err(HostError::InvitationAlreadyPending);
+            }
+            let mut limit_q = exec.sql();
+            limit_q
+                .push(
+                    "SELECT COUNT(*) FROM space_invitations \
+                     WHERE space_id = ",
+                )
+                .bind(space_id)
+                .push(
+                    " AND token_hash IS NULL AND used_at IS NULL AND revoked_at IS NULL \
+                       AND declined_at IS NULL AND expires_at > ",
+                )
+                .bind(now)
+                .push(" AND (max_uses = 0 OR use_count < max_uses)");
+            let pending = exec.fetch_i64(limit_q).await?;
+            if pending >= i64::from(MAX_PENDING_DIRECT_INVITATIONS) {
+                return Err(HostError::InvitationLimitReached);
             }
             let id = requested_id.unwrap_or_default();
             let expires_at = now
@@ -2241,16 +2308,9 @@ impl HostStore {
              JOIN host_accounts a ON a.id = i.created_by \
              WHERE i.recipient_identifier = ",
         )
-        .bind(recipient)
-        .push(
-            " AND i.declined_at IS NULL AND i.revoked_at IS NULL AND i.used_at IS NULL \
-              AND i.expires_at > ",
-        )
-        .bind(now)
-        .push(
-            " AND (i.max_uses = 0 OR i.use_count < i.max_uses) \
-              ORDER BY i.created_at DESC, i.id DESC",
-        );
+        .bind(recipient);
+        push_received_invitation_where(&mut q, now);
+        q.push(" ORDER BY i.created_at DESC, i.id DESC");
         let rows = exec.fetch_all(q).await?;
         rows.iter()
             .map(received_space_invitation_from_row)
@@ -2272,13 +2332,8 @@ impl HostStore {
              JOIN host_spaces s ON s.id = i.space_id AND s.status = 'active' \
              WHERE i.recipient_identifier = ",
         )
-        .bind(recipient)
-        .push(
-            " AND i.declined_at IS NULL AND i.revoked_at IS NULL AND i.used_at IS NULL \
-              AND i.expires_at > ",
-        )
-        .bind(now)
-        .push(" AND (i.max_uses = 0 OR i.use_count < i.max_uses)");
+        .bind(recipient);
+        push_received_invitation_where(&mut q, now);
         let count = exec.fetch_i64(q).await?;
         Ok(u32::try_from(count).unwrap_or(0))
     }
@@ -2621,9 +2676,17 @@ impl HostStore {
             if exec.fetch_optional(space_q).await?.is_none() {
                 return Err(HostError::Invitation("no such Space"));
             }
+            let mut account_q = exec.sql();
+            account_q
+                .push("SELECT 1 FROM host_accounts WHERE id = ")
+                .bind(account_id)
+                .push(" AND status = 'active'");
+            if exec.fetch_optional(account_q).await?.is_none() {
+                return Err(HostError::Invitation("the Account is no longer available"));
+            }
             let member = space_membership_in(&mut exec, invitation.space_id, account_id).await?;
             if invitation.used_at.is_some() {
-                if invitation.used_by == Some(account_id) {
+                if invitation.used_by == Some(account_id) && member.is_some() {
                     return Ok((invitation, false));
                 }
                 return Err(HostError::InvitationNotPending);
@@ -2716,7 +2779,7 @@ impl HostStore {
     pub async fn decline_received_space_invitation(
         &self,
         invitation_id: Id,
-        _account_id: Id,
+        account_id: Id,
         recipient: &str,
     ) -> Result<(), HostError> {
         let mut tx = self.begin_write().await?;
@@ -2742,6 +2805,22 @@ impl HostStore {
                 return Err(HostError::Invitation(
                     "the invitation is not valid or has expired",
                 ));
+            }
+            let mut space_q = exec.sql();
+            space_q
+                .push("SELECT status FROM host_spaces WHERE id = ")
+                .bind(invitation.space_id)
+                .push(" AND status = 'active'");
+            if exec.fetch_optional(space_q).await?.is_none() {
+                return Err(HostError::Invitation("no such Space"));
+            }
+            let mut account_q = exec.sql();
+            account_q
+                .push("SELECT 1 FROM host_accounts WHERE id = ")
+                .bind(account_id)
+                .push(" AND status = 'active'");
+            if exec.fetch_optional(account_q).await?.is_none() {
+                return Err(HostError::Invitation("the Account is no longer available"));
             }
             if invitation.declined_at.is_some() {
                 return Ok(());
@@ -3297,4 +3376,26 @@ async fn set_space_member_subjects_in(
         updated += usize::try_from(rows).unwrap_or(0);
     }
     Ok(updated)
+}
+
+#[cfg(test)]
+impl HostStore {
+    /// Writes a recipient identifier onto an existing link invitation so the
+    /// contract tests can prove the received inbox ignores bearer-token rows.
+    pub(crate) async fn set_space_invitation_recipient_for_test(
+        &self,
+        invitation_id: Id,
+        recipient: &str,
+    ) -> Result<(), HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.push("UPDATE space_invitations SET recipient_identifier = ")
+            .bind(recipient)
+            .push(" WHERE id = ")
+            .bind(invitation_id);
+        exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }

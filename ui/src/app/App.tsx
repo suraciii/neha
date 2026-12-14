@@ -595,7 +595,6 @@ export default function App() {
     updateBotAccess,
     resetWorkspace,
     saveBotModel,
-    setManageBots,
     setPrimaryBot,
     selectChat,
     setFullAccess,
@@ -1802,7 +1801,6 @@ export default function App() {
                                 onPicture={saveBotPicture}
                                 onAccess={(access) => updateBotAccess(access)}
                                 onPrimaryBot={(bot) => setPrimaryBot(bot)}
-                                onManageBots={(on) => setManageBots(on)}
                                 onResponseMode={(mode) => setResponseMode(mode)}
                                 onManagePlugins={() => openPluginsTab("added")}
                                 onOpenChannels={() => {

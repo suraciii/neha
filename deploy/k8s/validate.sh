@@ -40,6 +40,16 @@ for overlay in kind production cluster cluster-single; do
   fi
 done
 
+echo "==> render saas-addons"
+"$kubectl_bin" kustomize "$root/overlays/cluster/saas-addons" > "$tmp/saas-addons.yaml"
+if command -v "$kubeconform_bin" >/dev/null; then
+  echo "==> kubeconform -strict saas-addons"
+  "$kubeconform_bin" -strict -summary -kubernetes-version 1.33.0 \
+    -schema-location default "$tmp/saas-addons.yaml"
+else
+  echo "==> kubeconform not found; strict schema validation skipped"
+fi
+
 for manifest in "$root/overlays/cluster/jobs/expand/job.yaml" "$root/overlays/cluster/jobs/contract/job.yaml"; do
   "$python_bin" - "$manifest" <<'PY'
 import sys
@@ -59,7 +69,7 @@ done
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/expand" > "$tmp/cluster-expand.yaml"
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/contract" > "$tmp/cluster-contract.yaml"
 
-"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-single.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" <<'PY'
+"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-single.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" "$tmp/saas-addons.yaml" <<'PY'
 import sys
 
 import yaml
@@ -92,6 +102,7 @@ cluster = load(sys.argv[3])
 cluster_single = load(sys.argv[4])
 cluster_expand = load(sys.argv[5])
 cluster_contract = load(sys.argv[6])
+addons = load(sys.argv[7])
 
 assert not any(document["kind"] == "Job" for document in cluster)
 for name in ("neha-host", "neha-space"):
@@ -166,11 +177,11 @@ for documents in (kind, production):
             verbs[resource] = set(rule["verbs"])
             assert rule["apiGroups"] == (["batch"] if resource == "jobs" else [""])
     assert verbs == {
-        "configmaps": {"create", "get", "list", "patch"},
-        "persistentvolumeclaims": {"create", "delete", "get", "list", "patch"},
+        "configmaps": {"create", "get", "list", "patch", "watch"},
+        "persistentvolumeclaims": {"create", "delete", "get", "list", "patch", "watch"},
         "secrets": {"create", "delete", "get", "list", "patch"},
-        "pods": {"create", "delete", "get", "list"},
-        "jobs": {"create", "delete", "get", "list"},
+        "pods": {"create", "delete", "get", "list", "watch"},
+        "jobs": {"create", "delete", "get", "list", "watch"},
     }, verbs
 
     account = one(documents, "ServiceAccount", "neha-supervisor", "neha-system")
@@ -194,7 +205,7 @@ for documents in (kind, production):
     pod = supervisor["spec"]["template"]["spec"]
     assert pod["automountServiceAccountToken"] is True
     assert pod["serviceAccountName"] == "neha-supervisor"
-    assert pod["terminationGracePeriodSeconds"] >= 40
+    assert pod["terminationGracePeriodSeconds"] == 45
     assert pod["securityContext"]["runAsNonRoot"] is True
     assert pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
     container = pod["containers"][0]
@@ -231,6 +242,42 @@ for documents in (kind, production):
             container["livenessProbe"],
         )
     )
+    assert container["startupProbe"]["httpGet"]["path"] == "/healthz"
+    assert container["livenessProbe"]["httpGet"]["path"] == "/healthz"
+    assert container["readinessProbe"]["httpGet"] == {
+        "path": "/readyz",
+        "port": "http",
+    }
+    assert container["readinessProbe"]["periodSeconds"] == 2
+    assert container["readinessProbe"]["failureThreshold"] == 1
+    assert container["lifecycle"]["preStop"]["exec"]["command"] == [
+        "/bin/sleep",
+        "5",
+    ]
+    assert settings["NEHA_POD_ADDR"] == "$(POD_IP):8787"
+    assert any(
+        entry["name"] == "POD_IP"
+        and entry["valueFrom"]["fieldRef"]["fieldPath"] == "status.podIP"
+        for entry in container["env"]
+    )
+    assert "NEHA_SUPERVISOR_LEADER_ELECTION" not in settings, (
+        "only the Cluster overlays enable Supervisor leader election"
+    )
+    assert not any(document["kind"] == "Lease" for document in documents)
+    assert not any(
+        document["kind"] in {"Role", "RoleBinding"}
+        and document["metadata"].get("namespace") == "neha-system"
+        for document in documents
+    )
+    for name in (
+        "allow-supervisor-to-supervisor",
+        "allow-supervisor-from-supervisor",
+    ):
+        assert not any(
+            document["kind"] == "NetworkPolicy"
+            and document["metadata"]["name"] == name
+            for document in documents
+        ), name
 
     space = one(documents, "Deployment", "neha-space", "neha-system")
     assert space["spec"]["replicas"] == 1
@@ -398,11 +445,88 @@ assert all(
     )
 )
 
-for name, minimum in (("neha-gateway", 1), ("neha-host", 1), ("neha-space", 2)):
+supervisor = one(cluster, "Deployment", "neha-supervisor", "neha-system")
+assert supervisor["spec"]["replicas"] == 2
+assert supervisor["spec"]["strategy"]["type"] == "RollingUpdate"
+assert supervisor["spec"]["strategy"]["rollingUpdate"] == {
+    "maxSurge": 1,
+    "maxUnavailable": 0,
+}
+supervisor_pod = supervisor["spec"]["template"]["spec"]
+assert supervisor_pod["terminationGracePeriodSeconds"] == 45
+supervisor_container = supervisor_pod["containers"][0]
+supervisor_env = env(supervisor_container)
+assert supervisor_env["NEHA_POD_ADDR"] == "$(POD_IP):8787"
+assert supervisor_env["NEHA_SUPERVISOR_LEADER_ELECTION"] == "true"
+assert supervisor_container["readinessProbe"]["httpGet"] == {
+    "path": "/readyz",
+    "port": "http",
+}
+assert supervisor_container["readinessProbe"]["periodSeconds"] == 2
+assert supervisor_container["readinessProbe"]["failureThreshold"] == 1
+assert supervisor_container["lifecycle"]["preStop"]["exec"]["command"] == [
+    "/bin/sleep",
+    "5",
+]
+
+lease = one(cluster, "Lease", "neha-supervisor-leader", "neha-system")
+assert lease["apiVersion"] == "coordination.k8s.io/v1"
+assert lease["spec"]["leaseDurationSeconds"] == 15
+leader_role = one(cluster, "Role", "neha-supervisor-leader", "neha-system")
+assert leader_role["rules"] == [
+    {
+        "apiGroups": ["coordination.k8s.io"],
+        "resources": ["leases"],
+        "resourceNames": ["neha-supervisor-leader"],
+        "verbs": ["get", "update", "patch"],
+    }
+]
+leader_binding = one(cluster, "RoleBinding", "neha-supervisor-leader", "neha-system")
+assert leader_binding["roleRef"] == {
+    "apiGroup": "rbac.authorization.k8s.io",
+    "kind": "Role",
+    "name": "neha-supervisor-leader",
+}
+assert leader_binding["subjects"] == [
+    {
+        "kind": "ServiceAccount",
+        "name": "neha-supervisor",
+        "namespace": "neha-system",
+    }
+]
+
+supervisor_peer = {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "neha-supervisor-k8s"}}}
+supervisor_egress = one(
+    cluster, "NetworkPolicy", "allow-supervisor-to-supervisor", "neha-system"
+)
+assert supervisor_egress["spec"]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-supervisor-k8s"
+}
+assert supervisor_egress["spec"]["policyTypes"] == ["Egress"]
+assert supervisor_egress["spec"]["egress"] == [
+    {"to": [supervisor_peer], "ports": [{"protocol": "TCP", "port": 8787}]}
+]
+supervisor_ingress = one(
+    cluster, "NetworkPolicy", "allow-supervisor-from-supervisor", "neha-system"
+)
+assert supervisor_ingress["spec"]["podSelector"]["matchLabels"] == {
+    "app.kubernetes.io/name": "neha-supervisor-k8s"
+}
+assert supervisor_ingress["spec"]["policyTypes"] == ["Ingress"]
+assert supervisor_ingress["spec"]["ingress"] == [
+    {"from": [supervisor_peer], "ports": [{"protocol": "TCP", "port": 8787}]}
+]
+
+for name, selector, minimum in (
+    ("neha-gateway", "neha-gateway", 1),
+    ("neha-host", "neha-host", 1),
+    ("neha-space", "neha-space", 2),
+    ("neha-supervisor", "neha-supervisor-k8s", 1),
+):
     budget = one(cluster, "PodDisruptionBudget", name, "neha-system")
     assert budget["spec"]["minAvailable"] == minimum
     assert budget["spec"]["selector"]["matchLabels"] == {
-        "app.kubernetes.io/name": name
+        "app.kubernetes.io/name": selector
     }
 
 ingress = one(cluster, "Ingress", "neha-gateway", "neha-system")
@@ -490,6 +614,80 @@ assert cluster_object_store["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] == 
 assert cluster_object_store["spec"]["egress"][0]["ports"] == [
     {"protocol": "TCP", "port": 443}
 ]
+
+for label, documents in (
+    ("kind", kind),
+    ("production", production),
+    ("cluster", cluster),
+    ("cluster-single", cluster_single),
+):
+    assert not any(document["kind"] == "DaemonSet" for document in documents), (
+        f"{label} must not include the optional prepull DaemonSet"
+    )
+    assert not any(
+        document["kind"] == "PriorityClass"
+        or (
+            document["kind"] == "Deployment"
+            and document["metadata"]["name"] == "neha-worker-overprovision"
+        )
+        for document in documents
+    ), f"{label} must not include the optional overprovision objects"
+
+prepull = one(addons, "DaemonSet", "neha-worker-image-prepull", "neha-workers")
+prepull_pod = prepull["spec"]["template"]["spec"]
+assert prepull["spec"]["template"]["metadata"]["labels"].get("neha.worker") is None
+assert prepull_pod["automountServiceAccountToken"] is False
+assert prepull_pod["securityContext"]["runAsNonRoot"] is True
+assert prepull_pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+prepull_container = prepull_pod["containers"][0]
+assert prepull_container["image"] == supervisor_env["NEHA_WORKER_IMAGE"]
+assert prepull_container["securityContext"]["allowPrivilegeEscalation"] is False
+assert prepull_container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+assert prepull_container["securityContext"]["readOnlyRootFilesystem"] is True
+assert set(prepull_container["resources"]["requests"]) == {
+    "cpu",
+    "memory",
+    "ephemeral-storage",
+}
+assert set(prepull_container["resources"]["limits"]) == {
+    "cpu",
+    "memory",
+    "ephemeral-storage",
+}
+
+overprovision = one(
+    addons, "Deployment", "neha-worker-overprovision", "neha-workers"
+)
+overprovision_pod = overprovision["spec"]["template"]["spec"]
+assert overprovision["spec"]["replicas"] >= 1
+assert overprovision["spec"]["template"]["metadata"]["labels"].get(
+    "neha.worker"
+) is None
+assert overprovision_pod["priorityClassName"] == "neha-worker-overprovision"
+assert overprovision_pod["automountServiceAccountToken"] is False
+assert overprovision_pod["securityContext"]["runAsNonRoot"] is True
+overprovision_container = overprovision_pod["containers"][0]
+assert "pause" in overprovision_container["image"]
+assert overprovision_container["securityContext"][
+    "allowPrivilegeEscalation"
+] is False
+assert overprovision_container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+assert overprovision_container["securityContext"]["readOnlyRootFilesystem"] is True
+assert set(overprovision_container["resources"]["requests"]) == {
+    "cpu",
+    "memory",
+    "ephemeral-storage",
+}
+assert set(overprovision_container["resources"]["limits"]) == {
+    "cpu",
+    "memory",
+    "ephemeral-storage",
+}
+overprovision_priority = one(
+    addons, "PriorityClass", "neha-worker-overprovision"
+)
+assert overprovision_priority["value"] == -10
+assert overprovision_priority["globalDefault"] is False
 
 single_gateway = one(cluster_single, "Deployment", "neha-gateway", "neha-system")
 single_gateway_env = env(single_gateway["spec"]["template"]["spec"]["containers"][0])

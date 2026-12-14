@@ -100,3 +100,9 @@ test("both message tables name the same messages with the same kinds", () => {
   // An unknown locale reads as English rather than throwing.
   assert.equal(messages("fr-FR"), english);
 });
+
+test("the Chinese native menus use the same Space term as the rest of the product", () => {
+  const chinese = messages("zh-CN");
+  assert.equal(chinese.menuSpaces, "Space");
+  assert.equal(chinese.menuYourSpaces, "你的 Space");
+});

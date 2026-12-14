@@ -47,7 +47,9 @@ const members: SpaceMember[] = users.map((user, index) => ({
   is_operator: user.role === "owner",
   has_authenticator: user.authenticator,
 }));
-const deployment: DeploymentConfig = {
+type TestDeployment = DeploymentConfig & { direct_invitations?: boolean };
+
+const deployment: TestDeployment = {
   initialized: true,
   ux_mode: "single",
   address_mode: "single_origin",
@@ -63,6 +65,7 @@ const deployment: DeploymentConfig = {
   password_login: true,
   external_providers: [],
   account: null,
+  direct_invitations: false,
 };
 const bot: Bot = {
   id: "b1",
@@ -450,6 +453,7 @@ describe("SettingsDialog section boundaries", () => {
     const link = view.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
     expect(link?.getAttribute("href")).toBe("https://neha.test/console/account");
     expect(link?.textContent).toContain("Account & security in Console");
+    expect(link?.hasAttribute("target")).toBe(false);
     expect(view.baseElement.querySelector('[name="current_password"]')).toBeNull();
     expect(api.passkeys).not.toHaveBeenCalled();
   });
@@ -668,10 +672,14 @@ describe("SettingsDialog section boundaries", () => {
     ).toHaveLength(1);
   });
 
-  it("labels the direct invitation form from the deployment's email requirement", () => {
-    const hosted = renderDialog("members", {
-      state: { deployment: { ...deployment, require_email: true } },
-    });
+  it("labels the direct invitation form by email only when the Deployment offers direct invitations", () => {
+    const directDeployment: TestDeployment = {
+      ...deployment,
+      deployment_mode: "standalone",
+      require_email: true,
+      direct_invitations: true,
+    };
+    const hosted = renderDialog("members", { state: { deployment: directDeployment } });
     flush(() => fireEvent.click(button(hosted.baseElement, "Invite member")));
     flush(() => fireEvent.click(button(hosted.baseElement, "By email")));
     expect(
@@ -684,11 +692,10 @@ describe("SettingsDialog section boundaries", () => {
       state: { deployment: { ...deployment, require_email: false } },
     });
     flush(() => fireEvent.click(button(local.baseElement, "Invite member")));
-    flush(() => fireEvent.click(button(local.baseElement, "By username")));
-    expect(
-      local.baseElement.querySelector('input[name="invite_recipient"]')?.getAttribute("type"),
-    ).toBe("text");
-    expect(screen.getByRole("textbox", { name: "Username" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "By username" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "By email" })).toBeNull();
+    expect(screen.queryByText("Invitation kind")).toBeNull();
+    expect(screen.getByLabelText("Uses")).toBeTruthy();
   });
 
   it("disarms destructive actions when the section changes", () => {
@@ -1164,7 +1171,8 @@ describe("SettingsDialog section boundaries", () => {
     const ownerLink = ownerView.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
     expect(ownerLink?.getAttribute("href")).toBe("https://neha.test/console/account");
     expect(ownerLink?.textContent).toContain("Account & security in Console");
-    expect(ownerLink?.getAttribute("target")).toBe("_blank");
+    expect(ownerLink?.hasAttribute("target")).toBe(false);
+    expect(ownerLink?.hasAttribute("rel")).toBe(false);
 
     expect(screen.getByText("Core Space")).toBeTruthy();
     flush(() => fireEvent.click(screen.getByRole("button", { name: "Edit" })));

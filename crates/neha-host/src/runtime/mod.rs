@@ -852,6 +852,47 @@ impl RunningHosting {
         self.hosting.maintenance_round().await
     }
 
+    /// Creates one Space invitation link as the root Account a cookie names.
+    ///
+    /// Integration tests use this in place of the removed duplicate Host route
+    /// so a stateless Host still exercises its remote InvitationRefresh.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn create_space_invitation_for_test(
+        &self,
+        root_cookie: &str,
+        space_id: impl std::fmt::Display,
+        label: Option<&str>,
+    ) -> Result<serde_json::Value, HostingError> {
+        let space_id: Id = space_id
+            .to_string()
+            .parse()
+            .map_err(|_| HostingError::NotFound("no such Space"))?;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_str(&self.hosting.cp.config.domain).map_err(|_| {
+                HostingError::Message("the deployment domain is not a valid Host".to_owned())
+            })?,
+        );
+        headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str(root_cookie)
+                .map_err(|_| HostingError::Unauthorized("a session is required"))?,
+        );
+        let (account, _) = self
+            .hosting
+            .cp
+            .session_from_cookie(&headers)
+            .await
+            .ok_or(HostingError::Unauthorized("a session is required"))?;
+        let (url, invitation) = self
+            .hosting
+            .cp
+            .create_space_invitation_idempotent(&account, space_id, label, 1, None)
+            .await?;
+        Ok(serde_json::json!({"url": url, "invitation": invitation}))
+    }
+
     /// Stops the listener and every Space this deployment opened.
     pub async fn shutdown(self) {
         // Readiness answers 503 from this instant and the scanners stop, before

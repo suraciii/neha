@@ -5,10 +5,9 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::BodyExt as _;
-use http_body_util::Full;
 use kube::Client;
 use serde_json::{Value, json};
 use tower::service_fn;
@@ -17,6 +16,7 @@ use tower::service_fn;
 pub struct RecordedRequest {
     pub method: String,
     pub path: String,
+    pub query: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +32,12 @@ struct Barrier {
     release: Arc<Notify>,
 }
 
+struct WatchSubscription {
+    resource: &'static str,
+    selector: BTreeMap<String, String>,
+    tx: tokio::sync::mpsc::UnboundedSender<Bytes>,
+}
+
 #[derive(Default)]
 struct State {
     objects: BTreeMap<String, Value>,
@@ -39,14 +45,23 @@ struct State {
     patches: Vec<Value>,
     conflicts: VecDeque<(String, ConflictMode)>,
     create_failures: VecDeque<String>,
+    patch_failures: VecDeque<String>,
     deferred_deletes: Vec<Barrier>,
     delayed_posts: Vec<Barrier>,
     patch_barriers: Vec<Barrier>,
+    update_barriers: Vec<Barrier>,
+    after_update_barriers: Vec<Barrier>,
+    denied_update_holders: Vec<String>,
+    update_conflicts: VecDeque<String>,
     intent_patch_barriers: Vec<(Barrier, String)>,
+    intent_clear_barriers: Vec<(Barrier, String)>,
     next_resource_version: u64,
     next_generated_name: u64,
     next_uid: u64,
     barriers: Vec<Barrier>,
+    watchers: Vec<WatchSubscription>,
+    watch_events_enabled: bool,
+    watch_rejections: BTreeMap<String, u16>,
 }
 
 /// The mock API server and its inspectable object store.
@@ -62,6 +77,7 @@ impl MockK8s {
         Self {
             state: Arc::new(Mutex::new(State {
                 next_resource_version: 1,
+                watch_events_enabled: true,
                 ..State::default()
             })),
         }
@@ -89,14 +105,15 @@ impl MockK8s {
             .and_then(Value::as_str)
             .expect("seeded objects have a name")
             .to_owned();
-        metadata.insert("namespace".to_owned(), json!("neha-workers"));
+        metadata.insert("namespace".to_owned(), json!(resource_namespace(resource)));
         state.next_uid += 1;
         metadata.insert("uid".to_owned(), json!(format!("uid-{}", state.next_uid)));
         let version = state.next_resource_version;
         state.next_resource_version += 1;
         metadata.insert("resourceVersion".to_owned(), json!(version.to_string()));
         set_type_meta(resource, &mut object);
-        state.objects.insert(key(resource, &name), object);
+        state.objects.insert(key(resource, &name), object.clone());
+        broadcast(&mut state, resource, "ADDED", &object);
     }
 
     /// Returns one stored object.
@@ -126,11 +143,30 @@ impl MockK8s {
 
     /// Removes one object without recording an API delete.
     pub fn remove(&self, resource: &str, name: &str) {
+        let mut state = self.state.lock().expect("mock Kubernetes state");
+        if let Some(object) = state.objects.remove(&key(resource, name)) {
+            broadcast(&mut state, resource, "DELETED", &object);
+        }
+    }
+
+    /// Forgets every request recorded so far.
+    pub fn clear_requests(&self) {
         self.state
             .lock()
             .expect("mock Kubernetes state")
-            .objects
-            .remove(&key(resource, name));
+            .requests
+            .clear();
+    }
+
+    /// Stops delivering watch events while keeping the watch stream open.
+    ///
+    /// This simulates a lagging watch so a test can prove that freshly written
+    /// labeled objects are visible through authoritative label queries.
+    pub fn suppress_watch_events(&self) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .watch_events_enabled = false;
     }
 
     /// Returns the requests the client made, in order.
@@ -177,6 +213,111 @@ impl MockK8s {
             .lock()
             .expect("mock Kubernetes state")
             .create_failures
+            .push_back(resource.to_owned());
+    }
+
+    /// Makes the next patch of one resource fail with a backend error.
+    pub fn fail_next_patch(&self, resource: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .patch_failures
+            .push_back(resource.to_owned());
+    }
+
+    /// Rejects watch requests for one resource with `status`; lists still work.
+    pub fn reject_watch_requests(&self, resource: &str, status: u16) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .watch_rejections
+            .insert(resource.to_owned(), status);
+    }
+
+    /// Allows watch requests for one resource again.
+    pub fn accept_watch_requests(&self, resource: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .watch_rejections
+            .remove(resource);
+    }
+
+    /// Ends every watch of one resource with a `410 Gone` error event.
+    pub fn expire_watches(&self, resource: &str) {
+        let mut state = self.state.lock().expect("mock Kubernetes state");
+        let event = watch_error_event(410, "Expired", "too old resource version: 1 (2)");
+        let mut watchers = std::mem::take(&mut state.watchers);
+        watchers.retain(|watcher| {
+            if watcher.resource != resource {
+                return true;
+            }
+            if watcher.tx.is_closed() {
+                return false;
+            }
+            let _ = watcher.tx.send(event.clone());
+            false
+        });
+        state.watchers = watchers;
+    }
+
+    /// Closes every watch stream of one resource without an error event.
+    pub fn disconnect_watches(&self, resource: &str) {
+        let mut state = self.state.lock().expect("mock Kubernetes state");
+        state
+            .watchers
+            .retain(|watcher| watcher.resource != resource);
+    }
+
+    /// Pauses the next matching update (PUT) before the mock applies it.
+    pub fn pause_before_update(&self, resource: &str, name: &str) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .update_barriers
+            .push(Barrier {
+                resource: resource.to_owned(),
+                name: Some(name.to_owned()),
+                reached: Arc::clone(&reached),
+                release: Arc::clone(&release),
+            });
+        (reached, release)
+    }
+
+    /// Applies the next matching update (PUT), then delays its response.
+    pub fn pause_after_update(&self, resource: &str, name: &str) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .after_update_barriers
+            .push(Barrier {
+                resource: resource.to_owned(),
+                name: Some(name.to_owned()),
+                reached: Arc::clone(&reached),
+                release: Arc::clone(&release),
+            });
+        (reached, release)
+    }
+
+    /// Fails updates whose `spec.holderIdentity` names one holder.
+    pub fn deny_updates_for_holder(&self, holder: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .denied_update_holders
+            .push(holder.to_owned());
+    }
+
+    /// Makes the next update of one resource conflict after bumping its version.
+    pub fn conflict_next_update(&self, resource: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .update_conflicts
             .push_back(resource.to_owned());
     }
 
@@ -239,6 +380,31 @@ impl MockK8s {
         (reached, release)
     }
 
+    /// Pauses a PATCH only when it clears (nulls) the named annotation.
+    pub fn pause_before_intent_clear(
+        &self,
+        resource: &str,
+        name: &str,
+        annotation: &str,
+    ) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .intent_clear_barriers
+            .push((
+                Barrier {
+                    resource: resource.to_owned(),
+                    name: Some(name.to_owned()),
+                    reached: Arc::clone(&reached),
+                    release: Arc::clone(&release),
+                },
+                annotation.to_owned(),
+            ));
+        (reached, release)
+    }
+
     /// Defers one delete after marking the object terminating.
     pub fn defer_next_delete(&self, resource: &str, name: &str) -> (Arc<Notify>, Arc<Notify>) {
         let reached = Arc::new(Notify::new());
@@ -261,12 +427,33 @@ impl MockK8s {
         let mut state = self.state.lock().expect("mock Kubernetes state");
         let version = state.next_resource_version;
         state.next_resource_version += 1;
-        let object = state
-            .objects
-            .get_mut(&key(resource, name))
-            .expect("status target exists");
-        object["status"] = status;
-        object["metadata"]["resourceVersion"] = json!(version.to_string());
+        let updated = {
+            let object = state
+                .objects
+                .get_mut(&key(resource, name))
+                .expect("status target exists");
+            object["status"] = status;
+            object["metadata"]["resourceVersion"] = json!(version.to_string());
+            object.clone()
+        };
+        broadcast(&mut state, resource, "MODIFIED", &updated);
+    }
+
+    /// Replaces one object's spec and advances its `resourceVersion`.
+    pub fn update_spec(&self, resource: &str, name: &str, spec: Value) {
+        let mut state = self.state.lock().expect("mock Kubernetes state");
+        let version = state.next_resource_version;
+        state.next_resource_version += 1;
+        let updated = {
+            let object = state
+                .objects
+                .get_mut(&key(resource, name))
+                .expect("spec target exists");
+            object["spec"] = spec;
+            object["metadata"]["resourceVersion"] = json!(version.to_string());
+            object.clone()
+        };
+        broadcast(&mut state, resource, "MODIFIED", &updated);
     }
 
     /// Updates one metadata annotation and advances `resourceVersion`.
@@ -274,12 +461,16 @@ impl MockK8s {
         let mut state = self.state.lock().expect("mock Kubernetes state");
         let version = state.next_resource_version;
         state.next_resource_version += 1;
-        let object = state
-            .objects
-            .get_mut(&key(resource, name))
-            .expect("annotation target exists");
-        object["metadata"]["annotations"][annotation_key] = json!(value);
-        object["metadata"]["resourceVersion"] = json!(version.to_string());
+        let updated = {
+            let object = state
+                .objects
+                .get_mut(&key(resource, name))
+                .expect("annotation target exists");
+            object["metadata"]["annotations"][annotation_key] = json!(value);
+            object["metadata"]["resourceVersion"] = json!(version.to_string());
+            object.clone()
+        };
+        broadcast(&mut state, resource, "MODIFIED", &updated);
     }
 
     /// Replaces one object's labels and advances `resourceVersion`.
@@ -287,12 +478,16 @@ impl MockK8s {
         let mut state = self.state.lock().expect("mock Kubernetes state");
         let version = state.next_resource_version;
         state.next_resource_version += 1;
-        let object = state
-            .objects
-            .get_mut(&key(resource, name))
-            .expect("label target exists");
-        object["metadata"]["labels"] = labels;
-        object["metadata"]["resourceVersion"] = json!(version.to_string());
+        let updated = {
+            let object = state
+                .objects
+                .get_mut(&key(resource, name))
+                .expect("label target exists");
+            object["metadata"]["labels"] = labels;
+            object["metadata"]["resourceVersion"] = json!(version.to_string());
+            object.clone()
+        };
+        broadcast(&mut state, resource, "MODIFIED", &updated);
     }
 
     /// Pauses the next matching GET after it has captured the object.
@@ -336,10 +531,7 @@ impl Default for MockK8s {
     }
 }
 
-async fn handle(
-    state: Arc<Mutex<State>>,
-    request: Request<kube::client::Body>,
-) -> Response<Full<Bytes>> {
+async fn handle(state: Arc<Mutex<State>>, request: Request<kube::client::Body>) -> Response<Body> {
     let (parts, body) = request.into_parts();
     let bytes = body.collect().await.expect("request body").to_bytes();
     let body = if bytes.is_empty() {
@@ -356,6 +548,7 @@ async fn handle(
         .push(RecordedRequest {
             method: parts.method.to_string(),
             path: path.clone(),
+            query: query.clone(),
         });
     let Some((resource, name)) = route(&path) else {
         return status_response(StatusCode::NOT_FOUND, "NotFound", "unknown route");
@@ -364,6 +557,24 @@ async fn handle(
         Method::GET => {
             if let Some(name) = name {
                 read_object(&state, resource, name).await
+            } else if is_watch(query.as_deref()) {
+                let rejection = state
+                    .lock()
+                    .expect("mock Kubernetes state")
+                    .watch_rejections
+                    .get(resource)
+                    .copied();
+                if let Some(code) = rejection {
+                    let status =
+                        StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                    let reason = if status == StatusCode::FORBIDDEN {
+                        "Forbidden"
+                    } else {
+                        "InternalError"
+                    };
+                    return status_response(status, reason, "injected watch failure");
+                }
+                watch_objects(&state, resource, query.as_deref())
             } else {
                 list_objects(&state, resource, query.as_deref()).await
             }
@@ -379,6 +590,10 @@ async fn handle(
             )
             .await
         }
+        Method::PUT => {
+            let name = name.expect("update names an object");
+            replace_object(Arc::clone(&state), resource, name, body).await
+        }
         Method::DELETE => {
             delete_object(
                 &state,
@@ -392,6 +607,87 @@ async fn handle(
     }
 }
 
+fn is_watch(query: Option<&str>) -> bool {
+    query.is_some_and(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "watch" && (value == "true" || value == "1"))
+    })
+}
+
+fn watch_objects(
+    state: &Arc<Mutex<State>>,
+    resource: &'static str,
+    query: Option<&str>,
+) -> Response<Body> {
+    let selector = label_selector(query.unwrap_or_default());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+    state
+        .lock()
+        .expect("mock Kubernetes state")
+        .watchers
+        .push(WatchSubscription {
+            resource,
+            selector,
+            tx,
+        });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|bytes| (Ok::<Bytes, std::io::Error>(bytes), rx))
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(stream))
+        .expect("watch response builder")
+}
+
+fn watch_error_event(code: u16, reason: &str, message: &str) -> Bytes {
+    let event = json!({
+        "type": "ERROR",
+        "object": {
+            "apiVersion": "v1",
+            "kind": "Status",
+            "metadata": {},
+            "status": "Failure",
+            "message": message,
+            "reason": reason,
+            "code": code,
+        }
+    });
+    Bytes::from(format!("{event}\n"))
+}
+
+fn broadcast(state: &mut State, resource: &str, event: &str, object: &Value) {
+    if !state.watch_events_enabled {
+        return;
+    }
+    let labels = object["metadata"]["labels"].as_object();
+    let watchers = std::mem::take(&mut state.watchers);
+    state.watchers = watchers
+        .into_iter()
+        .filter(|watcher| {
+            if watcher.tx.is_closed() {
+                return false;
+            }
+            if watcher.resource != resource {
+                return true;
+            }
+            let matches = watcher.selector.iter().all(|(key, value)| {
+                labels
+                    .and_then(|labels| labels.get(key))
+                    .and_then(Value::as_str)
+                    == Some(value.as_str())
+            });
+            if !matches {
+                return true;
+            }
+            let line = format!("{}\n", json!({ "type": event, "object": object }));
+            watcher.tx.send(Bytes::from(line)).is_ok()
+        })
+        .collect();
+}
+
 fn route(path: &str) -> Option<(&'static str, Option<&str>)> {
     let segments: Vec<&str> = path
         .split('/')
@@ -400,6 +696,7 @@ fn route(path: &str) -> Option<(&'static str, Option<&str>)> {
     let (index, resource) = segments.iter().enumerate().find_map(|(index, segment)| {
         let resource = match *segment {
             "configmaps" => "configmaps",
+            "leases" => "leases",
             "persistentvolumeclaims" => "persistentvolumeclaims",
             "secrets" => "secrets",
             "pods" => "pods",
@@ -411,7 +708,7 @@ fn route(path: &str) -> Option<(&'static str, Option<&str>)> {
     Some((resource, segments.get(index + 1).copied()))
 }
 
-async fn read_object(state: &Mutex<State>, resource: &str, name: &str) -> Response<Full<Bytes>> {
+async fn read_object(state: &Mutex<State>, resource: &str, name: &str) -> Response<Body> {
     let response = {
         let state = state.lock().expect("mock Kubernetes state");
         match state.objects.get(&key(resource, name)) {
@@ -423,11 +720,7 @@ async fn read_object(state: &Mutex<State>, resource: &str, name: &str) -> Respon
     response
 }
 
-async fn list_objects(
-    state: &Mutex<State>,
-    resource: &str,
-    query: Option<&str>,
-) -> Response<Full<Bytes>> {
+async fn list_objects(state: &Mutex<State>, resource: &str, query: Option<&str>) -> Response<Body> {
     let response = {
         let state = state.lock().expect("mock Kubernetes state");
         let selector = label_selector(query.unwrap_or_default());
@@ -477,7 +770,7 @@ async fn create_object(
     state: Arc<Mutex<State>>,
     resource: &str,
     mut object: Value,
-) -> Response<Full<Bytes>> {
+) -> Response<Body> {
     let (name, delayed) = {
         let mut state = state.lock().expect("mock Kubernetes state");
         if state
@@ -547,7 +840,7 @@ fn commit_created_object(
     resource: &str,
     name: &str,
     mut object: Value,
-) -> Response<Full<Bytes>> {
+) -> Response<Body> {
     let mut state = state.lock().expect("mock Kubernetes state");
     if state.objects.contains_key(&key(resource, name)) {
         return status_response(
@@ -562,8 +855,9 @@ fn commit_created_object(
     let version = state.next_resource_version;
     state.next_resource_version += 1;
     object["metadata"]["resourceVersion"] = json!(version.to_string());
-    object["metadata"]["namespace"] = json!("neha-workers");
+    object["metadata"]["namespace"] = json!(resource_namespace(resource));
     state.objects.insert(key(resource, name), object.clone());
+    broadcast(&mut state, resource, "ADDED", &object);
     json_response(StatusCode::CREATED, object)
 }
 
@@ -573,12 +867,23 @@ async fn patch_object(
     name: &str,
     patch: Value,
     content_type: Option<&HeaderValue>,
-) -> Response<Full<Bytes>> {
-    state
-        .lock()
-        .expect("mock Kubernetes state")
-        .patches
-        .push(patch.clone());
+) -> Response<Body> {
+    {
+        let mut state = state.lock().expect("mock Kubernetes state");
+        state.patches.push(patch.clone());
+        if state
+            .patch_failures
+            .front()
+            .is_some_and(|target| target == resource)
+        {
+            state.patch_failures.pop_front();
+            return status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "InternalError",
+                "injected patch failure",
+            );
+        }
+    }
     wait_for_patch_barrier(state, resource, name, &patch).await;
     let mut state = state.lock().expect("mock Kubernetes state");
     let object_key = key(resource, name);
@@ -593,8 +898,9 @@ async fn patch_object(
         let version = state.next_resource_version;
         state.next_resource_version += 1;
         object["metadata"]["resourceVersion"] = json!(version.to_string());
-        object["metadata"]["namespace"] = json!("neha-workers");
+        object["metadata"]["namespace"] = json!(resource_namespace(resource));
         state.objects.insert(object_key, object.clone());
+        broadcast(&mut state, resource, "ADDED", &object);
         return json_response(StatusCode::CREATED, object);
     };
     if let Some(expected) = patch["metadata"]["resourceVersion"].as_str()
@@ -644,6 +950,7 @@ async fn patch_object(
     set_type_meta(resource, &mut updated);
     bump_resource_version(&mut updated, &mut state.next_resource_version);
     state.objects.insert(object_key, updated.clone());
+    broadcast(&mut state, resource, "MODIFIED", &updated);
     json_response(StatusCode::OK, updated)
 }
 
@@ -665,6 +972,25 @@ async fn wait_for_patch_barrier(state: &Mutex<State>, resource: &str, name: &str
         barrier.release.notified().await;
         return;
     }
+    let clear_barrier = {
+        let mut state = state.lock().expect("mock Kubernetes state");
+        let position = state
+            .intent_clear_barriers
+            .iter()
+            .position(|(barrier, annotation)| {
+                barrier.resource == resource
+                    && barrier.name.as_deref() == Some(name)
+                    && patch["metadata"]["annotations"]
+                        .get(annotation)
+                        .is_some_and(Value::is_null)
+            });
+        position.map(|position| state.intent_clear_barriers.remove(position).0)
+    };
+    if let Some(barrier) = clear_barrier {
+        barrier.reached.notify_one();
+        barrier.release.notified().await;
+        return;
+    }
     let barrier = {
         let mut state = state.lock().expect("mock Kubernetes state");
         let position = state.patch_barriers.iter().position(|barrier| {
@@ -678,12 +1004,91 @@ async fn wait_for_patch_barrier(state: &Mutex<State>, resource: &str, name: &str
     }
 }
 
+async fn wait_for_update_barrier(state: &Mutex<State>, resource: &str, name: &str) {
+    let barrier = {
+        let mut state = state.lock().expect("mock Kubernetes state");
+        let position = state.update_barriers.iter().position(|barrier| {
+            barrier.resource == resource && barrier.name.as_deref() == Some(name)
+        });
+        position.map(|position| state.update_barriers.remove(position))
+    };
+    if let Some(barrier) = barrier {
+        barrier.reached.notify_one();
+        barrier.release.notified().await;
+    }
+}
+
+async fn replace_object(
+    state: Arc<Mutex<State>>,
+    resource: &str,
+    name: &str,
+    mut object: Value,
+) -> Response<Body> {
+    wait_for_update_barrier(&state, resource, name).await;
+    let (response, after_update) = {
+        let mut state = state.lock().expect("mock Kubernetes state");
+        if let Some(holder) = object["spec"]["holderIdentity"].as_str()
+            && state
+                .denied_update_holders
+                .iter()
+                .any(|denied| denied == holder)
+        {
+            return status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "InternalError",
+                "injected holder update failure",
+            );
+        }
+        if state
+            .update_conflicts
+            .front()
+            .is_some_and(|target| target == resource)
+        {
+            state.update_conflicts.pop_front();
+            let version = state.next_resource_version;
+            state.next_resource_version += 1;
+            if let Some(current) = state.objects.get_mut(&key(resource, name)) {
+                current["metadata"]["resourceVersion"] = json!(version.to_string());
+            }
+            return status_response(StatusCode::CONFLICT, "Conflict", "injected update conflict");
+        }
+        let object_key = key(resource, name);
+        let Some(current) = state.objects.get(&object_key).cloned() else {
+            return status_response(StatusCode::NOT_FOUND, "NotFound", "object not found");
+        };
+        let expected = object["metadata"]["resourceVersion"].as_str();
+        if expected.is_none() || expected != current["metadata"]["resourceVersion"].as_str() {
+            return status_response(StatusCode::CONFLICT, "Conflict", "resourceVersion changed");
+        }
+        if object["metadata"]["uid"].is_null() {
+            object["metadata"]["uid"] = current["metadata"]["uid"].clone();
+        }
+        object["metadata"]["namespace"] = json!(resource_namespace(resource));
+        set_type_meta(resource, &mut object);
+        bump_resource_version(&mut object, &mut state.next_resource_version);
+        state.objects.insert(object_key, object.clone());
+        broadcast(&mut state, resource, "MODIFIED", &object);
+        let after_update = {
+            let position = state.after_update_barriers.iter().position(|barrier| {
+                barrier.resource == resource && barrier.name.as_deref() == Some(name)
+            });
+            position.map(|position| state.after_update_barriers.remove(position))
+        };
+        (json_response(StatusCode::OK, object), after_update)
+    };
+    if let Some(barrier) = after_update {
+        barrier.reached.notify_one();
+        barrier.release.notified().await;
+    }
+    response
+}
+
 async fn delete_object(
     state: &Mutex<State>,
     resource: &str,
     name: &str,
     options: Value,
-) -> Response<Full<Bytes>> {
+) -> Response<Body> {
     let (response, deferred) = {
         let mut state = state.lock().expect("mock Kubernetes state");
         let object_key = key(resource, name);
@@ -715,11 +1120,16 @@ async fn delete_object(
             }),
         );
         if let Some(barrier) = deferred {
-            state.objects.get_mut(&object_key).expect("object exists")["metadata"]["deletionTimestamp"] =
-                json!("2026-12-05T00:00:00Z");
+            let updated = {
+                let object = state.objects.get_mut(&object_key).expect("object exists");
+                object["metadata"]["deletionTimestamp"] = json!("2026-12-05T00:00:00Z");
+                object.clone()
+            };
+            broadcast(&mut state, resource, "MODIFIED", &updated);
             (response, Some(barrier))
         } else {
-            state.objects.remove(&object_key);
+            let removed = state.objects.remove(&object_key).expect("object exists");
+            broadcast(&mut state, resource, "DELETED", &removed);
             (response, None)
         }
     };
@@ -760,6 +1170,7 @@ fn set_type_meta(resource: &str, object: &mut Value) {
         "secrets" => ("v1", "Secret"),
         "pods" => ("v1", "Pod"),
         "jobs" => ("batch/v1", "Job"),
+        "leases" => ("coordination.k8s.io/v1", "Lease"),
         _ => panic!("unknown mock resource {resource}"),
     };
     object["apiVersion"] = json!(api_version);
@@ -773,7 +1184,16 @@ fn list_type(resource: &str) -> (&'static str, &'static str) {
         "secrets" => ("v1", "SecretList"),
         "pods" => ("v1", "PodList"),
         "jobs" => ("batch/v1", "JobList"),
+        "leases" => ("coordination.k8s.io/v1", "LeaseList"),
         _ => panic!("unknown mock resource {resource}"),
+    }
+}
+
+fn resource_namespace(resource: &str) -> &'static str {
+    if resource == "leases" {
+        "neha-system"
+    } else {
+        "neha-workers"
     }
 }
 
@@ -796,17 +1216,17 @@ fn key(resource: &str, name: &str) -> String {
     format!("{resource}/{name}")
 }
 
-fn json_response(status: StatusCode, body: Value) -> Response<Full<Bytes>> {
+fn json_response(status: StatusCode, body: Value) -> Response<Body> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(
+        .body(Body::from(
             serde_json::to_vec(&body).expect("JSON response"),
-        )))
+        ))
         .expect("response builder")
 }
 
-fn status_response(status: StatusCode, reason: &str, message: &str) -> Response<Full<Bytes>> {
+fn status_response(status: StatusCode, reason: &str, message: &str) -> Response<Body> {
     json_response(
         status,
         json!({

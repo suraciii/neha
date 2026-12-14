@@ -30,3 +30,14 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: neha-space
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: neha-supervisor
+  namespace: neha-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neha-supervisor-k8s

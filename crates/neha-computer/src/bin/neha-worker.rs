@@ -10,9 +10,10 @@
 //! `neha task list [--json]`, `neha task get <id> [--tail <n>] [--json]`, and
 //! `neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]` (see
 //! `specs/client/cli.md` for the scoped Bot shell boundary), plus
-//! `neha guide [<name>]`, which prints the read-only guides compiled into this
-//! build. The same binary with no command, or with `worker` /
-//! `computer worker`, runs the Computer channel daemon the Supervisor starts.
+//! `neha guide [<name-or-reference>]`, which prints the read-only guides
+//! compiled into this build. The same binary with no command, or with
+//! `worker` / `computer worker`, runs the Computer channel daemon the
+//! Supervisor starts.
 //!
 //! It links only `neha`, `reqwest`, and this crate's daemon; the argument
 //! surface is deliberately the Bot command contracts, not a second copy of the
@@ -78,7 +79,7 @@ enum Command {
     Worker,
     /// Print the command list and exit without starting anything.
     Help,
-    /// `neha guide [<name>]`.
+    /// `neha guide [<name-or-reference>]`.
     Guide { name: Option<String> },
     /// `neha library list [--json]`.
     LibraryList { json: bool },
@@ -359,7 +360,7 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
     }
 }
 
-/// Parses `guide [<name>]`.
+/// Parses `guide [<name-or-reference>]`.
 fn guide(args: &[String]) -> Result<Command> {
     if wants_help(args) || args.first().map(String::as_str).is_some_and(is_help_word) {
         print_guide_help();
@@ -381,42 +382,27 @@ fn guide(args: &[String]) -> Result<Command> {
         index += 1;
     }
     if let Some(name) = name.as_deref() {
-        find_guide(name)?;
+        find_topic(name)?;
     }
     Ok(Command::Guide { name })
 }
 
-/// Returns the guide with this exact name.
-fn find_guide(name: &str) -> Result<&'static guides::Guide> {
-    guides::get(name).ok_or_else(|| {
+/// Resolves the guide or reference with this exact name.
+fn find_topic(name: &str) -> Result<guides::GuideTopic> {
+    guides::find_topic(name).ok_or_else(|| {
         anyhow!(
-            "unknown guide {name:?}; the guides are {}",
-            guides::GUIDES
-                .iter()
-                .map(|guide| guide.name)
-                .collect::<Vec<_>>()
-                .join(", ")
+            "unknown guide or reference {name:?}; use one of: {}",
+            guides::topic_names().join(", ")
         )
     })
 }
 
-/// The text `neha guide` prints: every guide's index line, or one body.
+/// The text `neha guide` prints: the index, or one guide or reference.
 fn guide_text(name: Option<&str>) -> Result<String> {
     let Some(name) = name else {
-        let mut text = String::new();
-        for guide in guides::GUIDES {
-            text.push_str(guide.name);
-            text.push_str(" — ");
-            text.push_str(guide.description);
-            text.push('\n');
-        }
-        return Ok(text);
+        return Ok(guides::index_text());
     };
-    let mut text = find_guide(name)?.body.to_owned();
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    Ok(text)
+    Ok(guides::topic_text(find_topic(name)?))
 }
 
 /// Parses `library list [--json]`.
@@ -806,14 +792,19 @@ fn print_library_help() {
 
 /// Prints the `guide` command's syntax.
 fn print_guide_help() {
-    println!("neha guide [<name>]");
+    println!("neha guide [<name-or-reference>]");
     println!();
-    println!("  <name>  print one built-in guide; omit it to list them all:");
+    println!(
+        "  <name-or-reference>  print the built-in guide or one reference; omit it to list them:"
+    );
     for guide in guides::GUIDES {
         println!("          {}  {}", guide.name, guide.description);
+        for reference in guide.references {
+            println!("            {}: {}", reference.name, reference.description);
+        }
     }
     println!();
-    println!("  The guides are compiled into this build, so reading one contacts no Space.");
+    println!("  The guide is compiled into this build, so reading it contacts no Space.");
 }
 
 /// Prints the `file` command's syntax.
@@ -880,7 +871,7 @@ fn print_help() {
     println!("  neha-worker                    run the Computer worker daemon");
     println!("  neha-worker worker             run the Computer worker daemon");
     println!("  neha-worker computer worker    run the Computer worker daemon");
-    println!("  neha guide [<name>]");
+    println!("  neha guide [<name-or-reference>]");
     println!("  neha library list [--json]");
     println!("  neha file get <id> [--out <path>]");
     println!("  neha chat send --file <path> [--chat <id>] [text]");
@@ -967,55 +958,85 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_guide_command_takes_an_optional_built_in_name() {
+    fn a_bot_guide_command_takes_an_optional_guide_or_reference() {
         assert!(matches!(
             parse("neha-worker", &args("guide")).unwrap(),
             Command::Guide { name: None }
         ));
-        let Command::Guide { name } =
-            parse("neha-worker", &args("guide neha:collaboration")).unwrap()
-        else {
-            panic!("a guide name");
-        };
-        assert_eq!(name.as_deref(), Some("neha:collaboration"));
+        for accepted in ["neha:doc", "computers", "collaboration", "primary-bot"] {
+            let Command::Guide { name } =
+                parse("neha-worker", &args(&format!("guide {accepted}"))).unwrap()
+            else {
+                panic!("a guide or reference name");
+            };
+            assert_eq!(name.as_deref(), Some(accepted));
+        }
 
         for line in [
             "guide neha:missing",
-            "guide collaboration",
+            "guide missing",
             "guide one two",
             "guide --unknown",
         ] {
             assert!(parse("neha-worker", &args(line)).is_err(), "{line}");
         }
-        // The refusal names every guide the shell may ask for.
+        // The refusal names the guide and every reference the shell may ask for.
         let error = parse("neha-worker", &args("guide neha:missing"))
             .err()
             .expect("an unknown guide");
-        for guide in neha::guides::GUIDES {
-            assert!(error.to_string().contains(guide.name), "{error}");
+        let text = error.to_string();
+        assert!(text.contains(neha::guides::DOC.name), "{error}");
+        for reference in neha::guides::DOC.references {
+            assert!(text.contains(reference.name), "{error}");
         }
     }
 
     #[test]
     fn a_bot_guide_prints_the_index_and_each_embedded_body() {
         let index = guide_text(None).unwrap();
+        assert_eq!(index, neha::guides::index_text());
         let lines: Vec<&str> = index.lines().collect();
-        assert_eq!(lines.len(), neha::guides::GUIDES.len());
-        for (line, guide) in lines.iter().zip(neha::guides::GUIDES) {
-            assert_eq!(*line, format!("{} — {}", guide.name, guide.description));
+        assert_eq!(lines.len(), 1 + neha::guides::DOC.references.len() + 1);
+        assert_eq!(
+            lines[0],
+            format!(
+                "{} — {}",
+                neha::guides::DOC.name,
+                neha::guides::DOC.description
+            )
+        );
+        for (line, reference) in lines[1..].iter().zip(neha::guides::DOC.references) {
+            assert_eq!(
+                *line,
+                format!("  {}: {}", reference.name, reference.description)
+            );
         }
-        for guide in neha::guides::GUIDES {
-            let text = guide_text(Some(guide.name)).unwrap();
+        assert!(lines.last().unwrap().contains("neha guide"), "{index}");
+
+        let guide = guide_text(Some("neha:doc")).unwrap();
+        assert!(guide.starts_with(neha::guides::DOC.body));
+        for reference in neha::guides::DOC.references {
             assert!(
-                text.starts_with(guide.body),
+                guide.contains(&format!(
+                    "- {}: {}\n",
+                    reference.name, reference.description
+                )),
+                "{} is listed",
+                reference.name
+            );
+        }
+        for reference in neha::guides::DOC.references {
+            let text = guide_text(Some(reference.name)).unwrap();
+            assert!(
+                text.starts_with(reference.body),
                 "{} keeps its body",
-                guide.name
+                reference.name
             );
             assert_eq!(
                 text.len(),
-                guide.body.len() + usize::from(!guide.body.ends_with('\n')),
+                reference.body.len() + usize::from(!reference.body.ends_with('\n')),
                 "{} gains at most its newline",
-                guide.name
+                reference.name
             );
         }
         assert!(guide_text(Some("neha:missing")).is_err());

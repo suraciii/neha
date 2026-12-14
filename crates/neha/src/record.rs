@@ -1527,9 +1527,10 @@ pub struct BotCreated {
     /// How it answers unaddressed Group Messages.
     #[serde(default)]
     pub response_mode: crate::surface::BotResponseMode,
-    /// Whether its owner lets it manage the owner's Bots and Groups.
+    /// The retired per-Bot management flag, kept for historical records.
     ///
-    /// A record written before the capability reads as off.
+    /// It no longer grants Space management, which follows the owner's Primary
+    /// Bot. A record written before the field reads as false.
     #[serde(default)]
     pub manage_bots: bool,
     /// The lasting instructions its owner gave it; absent means none.
@@ -1627,10 +1628,11 @@ pub struct BotUpdated {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<crate::surface::BotResponseMode>,
-    /// Whether its owner lets it manage the owner's Bots and Groups.
+    /// The retired per-Bot management flag, kept for historical records.
     ///
-    /// Absent leaves the capability unchanged, so an old update never turns it
-    /// on or off.
+    /// It no longer grants Space management, which follows the owner's Primary
+    /// Bot. Absent leaves the stored field unchanged, so an old update still
+    /// replays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_bots: Option<bool>,
     /// Its new instructions; absent leaves them unchanged.

@@ -2714,6 +2714,12 @@ fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
     })
 }
 
+/// Points the acting User's Primary Bot at `bot`, which carries the Space
+/// management capability.
+fn user_primary_bot_set(bot: Id) -> CommandCall {
+    CommandCall::UserPrimaryBotSet { bot: Some(bot) }
+}
+
 /// Returns a distinct machine token so a Space can pair several fakes.
 fn machine_token_n(seed: u8) -> String {
     URL_SAFE_NO_PAD.encode([seed; 32])

@@ -676,6 +676,10 @@ fn local_workspace_rollback(
 /// the caller's entry point. A tap on a Bot the caller cannot own answers as
 /// if it did not exist, like every other off-limits Bot. An old client's
 /// `None` writes no pointer, and the resolver chooses the first owned Bot.
+///
+/// The Primary Bot is its owner's single Space manager, so a switch holds the
+/// management lock with the approvals lock through the ownership re-check and
+/// the append.
 pub(crate) async fn user_primary_bot_set(
     context: &CommandContext<'_>,
     account: &Account,
@@ -686,6 +690,11 @@ pub(crate) async fn user_primary_bot_set(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
+    // Switching the Primary Bot changes who may manage the Space, so it must
+    // not land inside a management write that already passed its authority
+    // check. Management ranks before Approvals in the global lock order, and
+    // both stay held through the ownership re-check and the append.
+    let _management = context.locks.management().await;
     // A Bot's delete holds this lock while it reads the Bot and appends its
     // end, so the check below cannot admit a pointer to a Bot that is gone by
     // the time the pointer lands.
@@ -1017,8 +1026,9 @@ pub(crate) async fn bot_delete_inner(
         outcome.queued = finish_deleted_bot(context, &boards, bot).await?;
         return Ok(outcome);
     }
-    // Deleting a management-capable Bot waits for a management write that
-    // already passed its check; the tool's own delete holds the lock already.
+    // Deleting a Bot that may be its owner's Primary Bot waits for a
+    // management write that already passed its check; the tool's own delete
+    // holds the lock already.
     let _management = if context.management_held {
         None
     } else {
@@ -1673,11 +1683,20 @@ pub(crate) async fn bot_update(
             .owned_bot(update.bot, account.id)
             .ok_or_else(|| ApiError::not_found("no such Bot"))?;
     }
-    // Taking the management capability away waits for a management write that
-    // already passed its check, so the two cannot interleave.
-    let _management = if !context.management_held
-        && (update.manage_bots == Some(false) || update.model.is_some())
-    {
+    // `manage_bots` stays on the wire so clients written before the change
+    // still parse, but the per-Bot capability is retired: management belongs
+    // to the owner's Primary Bot. Refuse it before the other checks so an
+    // update carrying only the retired field says why it cannot land rather
+    // than reporting an empty change. A replay already answered above.
+    if update.manage_bots.is_some() {
+        return Err(ApiError::invalid_argument(
+            "Space management belongs to the User's Primary Bot; use user_primary_bot_set to choose a different Primary Bot instead of setting manage_bots",
+        ));
+    }
+    // A management write holds this lock across its authority check and its
+    // append. An update that names a Model waits for it so the two cannot
+    // interleave; the retired `manage_bots` field no longer takes it.
+    let _management = if !context.management_held && update.model.is_some() {
         Some(context.locks.management().await)
     } else {
         None
@@ -1857,7 +1876,6 @@ struct ChangeShape {
     grant_changes: usize,
     /// The Model or thinking level changes, by choice or by reset.
     selection: bool,
-    management: bool,
     response_mode: bool,
     renamed: bool,
     instructions: bool,
@@ -1872,7 +1890,6 @@ impl ChangeShape {
             && !self.picture
             && self.grant_changes == 0
             && !self.selection
-            && !self.management
             && !self.response_mode
             && !self.renamed
             && !self.instructions
@@ -1989,7 +2006,6 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
             || update.thinking.is_some()
             || update.reset_model
             || update.reset_thinking,
-        management: update.manage_bots.is_some(),
         response_mode: update.response_mode.is_some(),
         renamed: name.is_some(),
         instructions: instructions.is_some(),
@@ -2362,10 +2378,6 @@ fn plan_update(
         bot.response_mode = response_mode;
         data["response_mode"] = json!(response_mode);
     }
-    if let Some(manage_bots) = update.manage_bots {
-        bot.manage_bots = manage_bots;
-        data["manage_bots"] = json!(manage_bots);
-    }
     if let Some(instructions) = &checked.instructions {
         match instructions {
             Some(text) => {
@@ -2726,7 +2738,8 @@ mod tests {
         .await
     }
 
-    fn model_update(bot: Id, model: Id) -> BotUpdate {
+    /// A Bot update that names no change yet.
+    fn empty_update(bot: Id) -> BotUpdate {
         BotUpdate {
             description: None,
             clear_description: false,
@@ -2741,7 +2754,7 @@ mod tests {
             read_grant_add: None,
             read_grant_remove: None,
             grant_remove: None,
-            model: Some(model),
+            model: None,
             thinking: None,
             reset_model: false,
             reset_thinking: false,
@@ -2750,6 +2763,13 @@ mod tests {
             instructions: None,
             clear_instructions: false,
             computer: None,
+        }
+    }
+
+    fn model_update(bot: Id, model: Id) -> BotUpdate {
+        BotUpdate {
+            model: Some(model),
+            ..empty_update(bot)
         }
     }
 
@@ -2855,6 +2875,147 @@ mod tests {
             updated.result["model"],
             json!(selections.enabled_beside_paused)
         );
+    }
+
+    /// A Space where one owner has two Bots, so it has a Primary Bot and
+    /// another.
+    async fn space_with_two_owned_bots() -> (DisabledSelections, Id, Id) {
+        let selections = space_with_disabled_selections().await;
+        let mut bots = Vec::new();
+        for fingerprint in ["create:first", "create:second"] {
+            let created = create_bot(
+                &selections.space,
+                &selections.owner,
+                Some(selections.active),
+                fingerprint,
+            )
+            .await
+            .unwrap();
+            bots.push(serde_json::from_value::<Id>(created.result["bot"]["id"].clone()).unwrap());
+        }
+        let second = bots.pop().expect("the second Bot");
+        let first = bots.pop().expect("the first Bot");
+        (selections, first, second)
+    }
+
+    #[tokio::test]
+    async fn bot_update_refuses_the_retired_manage_bots_toggle() {
+        let selections = space_with_disabled_selections().await;
+        let created = create_bot(
+            &selections.space,
+            &selections.owner,
+            Some(selections.active),
+            "create:retired-manage",
+        )
+        .await
+        .unwrap();
+        let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+
+        // The field alone names no other change, so the refusal must come
+        // before the empty-update check.
+        let error = bot_update(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "update:retired-manage".to_owned(),
+            BotUpdate {
+                manage_bots: Some(true),
+                ..empty_update(bot)
+            },
+        )
+        .await
+        .err()
+        .expect("the retired toggle is refused");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(
+            error
+                .message()
+                .contains("belongs to the User's Primary Bot")
+                && error.message().contains("user_primary_bot_set"),
+            "the refusal points at the Primary Bot instead: {error}"
+        );
+        let state = selections.space.plane.state.read().unwrap();
+        assert!(
+            !state.bots[&bot].manage_bots,
+            "the refused update writes nothing to the Bot"
+        );
+    }
+
+    #[tokio::test]
+    async fn switching_the_primary_bot_moves_space_management() {
+        let (selections, first, second) = space_with_two_owned_bots().await;
+        let initial = selections
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .primary_bot(selections.owner.id)
+            .expect("an owner with a Bot has a Primary Bot");
+        let other = if initial == first { second } else { first };
+        {
+            let state = selections.space.plane.state.read().unwrap();
+            assert!(state.manages_space(initial, selections.owner.id));
+            assert!(!state.manages_space(other, selections.owner.id));
+        }
+
+        user_primary_bot_set(
+            &selections.space.context(),
+            &selections.owner,
+            Id::new(),
+            "primary:switch".to_owned(),
+            Some(other),
+        )
+        .await
+        .unwrap();
+
+        let state = selections.space.plane.state.read().unwrap();
+        assert_eq!(state.primary_bot(selections.owner.id), Some(other));
+        assert!(state.manages_space(other, selections.owner.id));
+        assert!(
+            !state.manages_space(initial, selections.owner.id),
+            "the old Primary Bot loses management"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_primary_bot_manages_even_when_a_historical_record_says_so() {
+        let (selections, first, second) = space_with_two_owned_bots().await;
+        let primary = selections
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .primary_bot(selections.owner.id)
+            .expect("an owner with a Bot has a Primary Bot");
+        let other = if primary == first { second } else { first };
+
+        // A record written before the capability moved to the Primary Bot can
+        // still say `manage_bots: true` for another Bot. Replay keeps the
+        // field, but it cannot make that Bot a manager.
+        selections
+            .space
+            .record(
+                Id::new(),
+                "historical-manage-bots",
+                vec![EventDraft::new(
+                    EventKind::BotUpdated,
+                    Author::User(selections.owner.id),
+                    json!({"bot": other, "manage_bots": true}),
+                )],
+                json!({}),
+            )
+            .await;
+
+        let state = selections.space.plane.state.read().unwrap();
+        assert!(
+            state.bots[&other].manage_bots,
+            "the historical field still replays"
+        );
+        assert!(!state.bots[&primary].manage_bots);
+        assert!(!state.manages_space(other, selections.owner.id));
+        assert!(state.manages_space(primary, selections.owner.id));
     }
 
     async fn primary_space(

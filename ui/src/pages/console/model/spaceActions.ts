@@ -1,4 +1,4 @@
-//! Creating, renaming, opening and removing Spaces, and the dialogs that do it.
+//! Creating, opening, and removing Spaces, and the dialogs that do it.
 
 import { type Accessor, createSignal, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
@@ -26,8 +26,6 @@ export interface SpaceActionDeps {
 export function createSpaceActions(deps: SpaceActionDeps) {
   const [spaceName, setSpaceName] = createSignal("");
   const [spaceAddress, setSpaceAddress] = createSignal("");
-  const [renaming, setRenaming] = createSignal<string | null>(null);
-  const [renameTo, setRenameTo] = createSignal("");
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
 
@@ -47,12 +45,6 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     return ok === true;
   }
 
-  function rename(space: Space) {
-    if (deps.busy() || !deps.ownsSpace(space) || space.status !== "active") return;
-    setRenaming(space.id);
-    setRenameTo(space.name);
-  }
-
   function requestDeleteSpace(space: Space, trigger: HTMLButtonElement) {
     if (deps.busy() || !deps.ownsSpace(space)) return;
     deps.refs.deleteTrigger = trigger;
@@ -62,7 +54,6 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   function spaceDeleted(space: Space) {
     deps.setSpaces((current) => current.filter((entry) => entry.id !== space.id));
     deps.setAdminSpaces((current) => current.filter((entry) => entry.id !== space.id));
-    if (renaming() === space.id) setRenaming(null);
     setDeletingSpace(null);
     deps.setNotice(t("console.space_delete.deleted", { name: space.name }));
     queueMicrotask(() => deps.refs.spacesHeading?.focus());
@@ -84,16 +75,6 @@ export function createSpaceActions(deps: SpaceActionDeps) {
         : t("console.space_leave.left", { name: space.name }),
     );
     queueMicrotask(() => deps.refs.spacesHeading?.focus());
-  }
-
-  function submitRename(event: SubmitEvent, space: Space) {
-    event.preventDefault();
-    if (deps.busy() || !deps.ownsSpace(space) || space.status !== "active") return;
-    void deps.withBusy(async () => {
-      await call("PATCH", `/api/host/spaces/${space.id}`, { name: renameTo().trim() });
-      setRenaming(null);
-      await deps.loadSpaces();
-    });
   }
 
   function open(space: Space) {
@@ -121,21 +102,15 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     setSpaceName,
     spaceAddress,
     setSpaceAddress,
-    renaming,
-    setRenaming,
-    renameTo,
-    setRenameTo,
     deletingSpace,
     setDeletingSpace,
     leavingSpace,
     setLeavingSpace,
     create,
-    rename,
     requestDeleteSpace,
     spaceDeleted,
     requestLeaveSpace,
     spaceLeft,
-    submitRename,
     open,
     openSettings,
   };

@@ -185,9 +185,6 @@ const app = {
   "boards.canvasEmpty.edit": "Write this Board's shared goals, specs, and notes here.",
   "boards.canvasLocked": "Archived Boards are read-only. Restore the Board to edit the Canvas.",
   "boards.canvasReadOnly": "A Board Post or Manage member edits the Canvas.",
-  "boot.offline.local.text":
-    "The computer running this Space may be offline or asleep. Wake it, make sure Neha is running, and try again.",
-  "boot.offline.local.title": "This computer cannot be reached.",
   "boot.offline.text": "Check the connection and try again.",
   "boot.offline.title": "This Space cannot be reached.",
   "boot.opening": "Opening the Space…",
@@ -326,10 +323,6 @@ const app = {
   "bot.library.retry": "Try again",
   "bot.library.unpin": "Unpin {name}",
   "bot.loading": "Loading the Bot…",
-  "bot.manage.error": "The Bot management setting could not be changed.",
-  "bot.manage.label": "Manage your Bots, Groups & Boards",
-  "bot.manage.note":
-    "Allow this Bot to manage the other Bots you own and the Groups and Boards you manage; it reads Boards you can read and routes to Boards where you may post. When off, it has no management tools. It cannot delete itself or manage a shared Bot.",
   "bot.memory.add": "Add memory",
   "bot.memory.add.hint": "Applies in your Chat with the Bot.",
   "bot.memory.author.bot": "Bot",
@@ -419,7 +412,8 @@ const app = {
   "bot.sidebar.schedule.error": "Could not update scheduled tasks.",
   "bot.primary.error": "The Primary Bot could not be changed.",
   "bot.primary.label": "Primary Bot",
-  "bot.primary.note": "Keep this Bot first in the roster and open its Chat first on a wide screen.",
+  "bot.primary.note":
+    "Keep this Bot first in the roster, open its Chat first, and let it manage your Bots, Groups, and Boards.",
   "bot.primary.set": "Set as Primary Bot",
   "bot.response.all": "All Messages",
   "bot.response.group": "Group response mode",
@@ -880,6 +874,7 @@ const app = {
   "computer.state.starting": "Setting up",
   "computer.work.title": "Current work",
   "connection.reconnecting": "Reconnecting to the Space…",
+  "console.invitations.pending.aria": "Invitations, {count} pending",
   "device.unavailable.sub": "On a hosted Space, run {command} on the terminal instead.",
   "error.fileTooLarge": "{name} is larger than {limit}.",
   "error.upload": "The file could not be uploaded. Try again.",
@@ -1653,6 +1648,8 @@ const app = {
     "This Computer has not reported how it isolates Bots yet.",
   "settings.computers.empty.title": "No Computer added yet",
   "settings.computers.empty.body": "Add a computer to let your Bots run there.",
+  "settings.computers.intro":
+    "Run a Bot in the Space (Hosted), on this computer (Local), or on a server you reach over SSH.",
   "settings.computers.pair.commandHint": "Run this command on the Computer you want to add.",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
@@ -2072,6 +2069,7 @@ const app = {
     "Runtime and cost only. Conversations and files stay private.",
   "settings.spaceUsage.byComputer.title": "Space Computers",
   "settings.spaceUsage.clearConfirm": "Confirm unlimited",
+  "settings.spaceUsage.col.actions": "Actions",
   "settings.spaceUsage.credit.detail": "{spent} spent of {granted} granted",
   "settings.spaceUsage.credit.remaining": "{remaining} remaining",
   "settings.spaceUsage.credit.split": "Models {models} · Computers {computers}",
@@ -2265,6 +2263,7 @@ const app = {
   "spaces.hosted.subtitle": "{host} · {role}",
   "spaces.hosted.yourSpaces": "Your Spaces",
   "spaces.join.action": "Continue",
+  "spaces.join.error": "Paste a Space or Account invitation link from {domain}.",
   "spaces.join.placeholder": "Paste an invitation link",
   "title.space": "{label} — Neha",
   "title.space.waiting": "({count}) {label} — Neha",

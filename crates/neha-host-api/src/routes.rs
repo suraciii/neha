@@ -24,6 +24,13 @@ pub struct DeploymentConfig {
     pub require_email: bool,
     pub email_delivery: bool,
     pub email_otp_enabled: bool,
+    /// Whether this Deployment offers direct (named-recipient) Space
+    /// invitations. Optional on the wire so an N-1 client still decodes; a
+    /// server that predates the field sends none, which clients read as false
+    /// and keep the shareable-link-only form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub direct_invitations: Option<bool>,
     pub registration_mode: RegistrationMode,
     pub default_space_quota: u32,
     /// Whether the deployment grants a new Account an initial credit once it
@@ -550,13 +557,32 @@ pub enum EnterDestination {
 /// An absent body and `{}` both mean the Space's root, so a client that
 /// predates the field keeps its old behavior. Unknown fields are refused so a
 /// misspelled destination never silently opens the root.
-#[derive(Clone, Copy, Debug, Default, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct EnterSpaceRequest {
     /// Where the handoff should land; absent means the Space's root.
     #[serde(default)]
     pub destination: EnterDestination,
+    /// The local display name to use when the Account's default name is taken.
+    #[serde(default)]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+}
+
+/// The optional body of a received direct invitation's accept request.
+///
+/// An absent body and `{}` both keep the Account's default Space display name,
+/// so a client that predates the field keeps its old behavior. Unknown fields
+/// are refused so a misspelled field never silently falls back to the default.
+#[derive(Clone, Debug, Default, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(deny_unknown_fields)]
+pub struct AcceptReceivedSpaceInvitationRequest {
+    /// The local display name to use when the default one is taken.
+    #[serde(default)]
+    #[ts(optional)]
+    pub display_name: Option<String>,
 }
 
 /// The QR link a desktop hands to a phone.

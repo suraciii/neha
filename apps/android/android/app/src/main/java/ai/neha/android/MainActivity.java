@@ -77,6 +77,17 @@ public class MainActivity extends BridgeActivity {
         "(function(){try{return typeof window.nehaChooserBack==='function'" +
         "&&window.nehaChooserBack()===true;}catch(e){return false;}})()";
 
+    // Whether the Console page in the Space WebView has an entry behind it.
+    // The Navigation API sees same-document pushState entries exactly; older
+    // WebViews fall back to the session history length. The shell evaluates
+    // this before stepping the Console's own history, so a deep link with no
+    // entry behind it returns to the Space root instead of leaving for the
+    // chooser.
+    private static final String CONSOLE_BACK_JS =
+        "(function(){try{var n=window.navigation;" +
+        "if(n&&typeof n.canGoBack==='boolean')return n.canGoBack;" +
+        "return history.length>1;}catch(e){return false;}})()";
+
     private WebView local;
     private WebView space;
     private AppUpdater updater;
@@ -915,6 +926,32 @@ public class MainActivity extends BridgeActivity {
                         String shown = space.getUrl();
                         if (shown == null) {
                             finish();
+                            return;
+                        }
+                        SpaceList list = new SpaceStore(MainActivity.this).spaces();
+                        String activeOrigin = list.activeOrigin();
+                        SpaceBootstrap bootstrap = list.bootstrapOf(activeOrigin);
+                        if (SpaceBootstrap.isConsolePage(activeOrigin, bootstrap, shown)) {
+                            // The Hosted Console keeps its route in history state
+                            // (often null) and its sections as same-document
+                            // entries, so the Space's root-state contract does not
+                            // describe it. Step the Console's own history first;
+                            // with no entry behind it, return to the Space root
+                            // rather than leaving for the chooser.
+                            String consoleUrl = shown;
+                            space.evaluateJavascript(
+                                CONSOLE_BACK_JS,
+                                value -> {
+                                    if (space == null || !consoleUrl.equals(space.getUrl())) return;
+                                    if ("true".equals(value)) {
+                                        space.evaluateJavascript("history.back()", null);
+                                    } else if (activeOrigin != null) {
+                                        space.loadUrl(activeOrigin + "/");
+                                    } else {
+                                        showChooser();
+                                    }
+                                }
+                            );
                             return;
                         }
                         // The client keeps its phone routes as history state, not

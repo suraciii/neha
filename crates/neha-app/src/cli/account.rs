@@ -70,8 +70,8 @@ pub(super) enum InvitationCommand {
         /// A short label naming who the invitation is for, shown by `list`.
         #[arg(long = "for")]
         r#for: Option<String>,
-        /// Send a one-Account invitation to this email address or username.
-        #[arg(long, value_name = "EMAIL_OR_USERNAME")]
+        /// Send a one-Account invitation to this email address (Hosted deployments only).
+        #[arg(long, value_name = "EMAIL")]
         to: Option<String>,
         /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
         /// A direct invitation admits one Account, so it takes no `--max-uses`.
@@ -98,6 +98,9 @@ pub(super) enum InvitationCommand {
     Accept {
         /// The invitation identifier from `neha invitation received`.
         invitation: String,
+        /// The display name to use in the Space when your usual one is taken.
+        #[arg(long, value_name = "NAME")]
+        display_name: Option<String>,
         /// Print the deployment's JSON answer instead of lines.
         #[arg(long)]
         json: bool,
@@ -1434,6 +1437,24 @@ fn read_secret(prompt: &str, variable: &str) -> Result<String> {
     rpassword::prompt_password(prompt).context("cannot read the password")
 }
 
+/// The JSON answer `neha invitation create --json` prints.
+#[derive(serde::Serialize)]
+struct CreatedSpaceInvitationAnswer<'a> {
+    /// The one-time link; absent for a direct invitation or an idempotent replay.
+    url: Option<&'a str>,
+    /// The invitation's secret-free metadata.
+    invitation: &'a SpaceDirectoryInvitation,
+}
+
+/// The JSON answer `neha invitation accept --json` prints.
+#[derive(serde::Serialize)]
+struct AcceptedSpaceInvitationAnswer<'a> {
+    /// The Space the Account joined, with its public URL.
+    space: &'a host::SpaceView,
+    /// The public Space address, never the one-time handoff URL.
+    url: String,
+}
+
 pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
     match command {
         InvitationCommand::Create {
@@ -1443,7 +1464,7 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             json,
         } => {
             if to.as_deref().is_some_and(|to| to.trim().is_empty()) {
-                bail!("--to needs an email address or username");
+                bail!("--to needs an email address");
             }
             if to.is_some() && max_uses != 1 {
                 bail!("a direct invitation admits one Account; leave out --max-uses");
@@ -1454,9 +1475,15 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 .map(str::trim)
                 .filter(|label| !label.is_empty());
             let (url, invitation) =
-                host::create_space_invitation(&credential, label, max_uses, to.as_deref()).await?;
+                host::create_space_invitation(&credential, label, max_uses, to.as_deref())
+                    .await
+                    .map_err(invitation_refusal)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&invitation)?);
+                let answer = CreatedSpaceInvitationAnswer {
+                    url: url.as_deref(),
+                    invitation: &invitation,
+                };
+                println!("{}", serde_json::to_string_pretty(&answer)?);
                 return Ok(());
             }
             if let Some(url) = url {
@@ -1494,19 +1521,32 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             } else {
                 for invitation in invitations {
                     let label = invitation.label.as_deref().unwrap_or("");
+                    let kind = if invitation.kind.is_empty() {
+                        "link"
+                    } else {
+                        invitation.kind.as_str()
+                    };
+                    let recipient = invitation
+                        .recipient
+                        .as_deref()
+                        .map(crate::cli::escape_text)
+                        .map(|recipient| format!("  recipient {recipient}"))
+                        .unwrap_or_default();
                     let uses = if invitation.max_uses == 0 {
                         format!("{}/unlimited", invitation.use_count)
                     } else {
                         format!("{}/{}", invitation.use_count, invitation.max_uses)
                     };
                     println!(
-                        "{}{}  {}  uses {}  created {}  expires {}",
+                        "{}{}  {}{}  {}  uses {}  created {}  expires {}",
                         invitation.id,
                         if label.is_empty() {
                             String::new()
                         } else {
                             format!(" for {}", crate::cli::escape_text(label))
                         },
+                        crate::cli::escape_text(kind),
+                        recipient,
                         invitation.status,
                         uses,
                         instant(Some(invitation.created_at)),
@@ -1551,15 +1591,29 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 );
             }
         }
-        InvitationCommand::Accept { invitation, json } => {
+        InvitationCommand::Accept {
+            invitation,
+            display_name,
+            json,
+        } => {
+            if display_name
+                .as_deref()
+                .is_some_and(|name| name.trim().is_empty())
+            {
+                bail!("--display-name needs a name");
+            }
+            let requested_name = display_name.as_deref().map(str::trim);
             let invitation = invitation
                 .parse::<Id>()
                 .context("an invitation identifier looks like an Id")?;
             let mut credential = HostCredential::load()?;
-            let accepted =
-                host::accept_received_space_invitation(&credential, &invitation.to_string())
-                    .await
-                    .map_err(invitation_refusal)?;
+            let accepted = host::accept_received_space_invitation(
+                &credential,
+                &invitation.to_string(),
+                requested_name,
+            )
+            .await
+            .map_err(invitation_refusal)?;
             host::remember_accepted_space(&mut credential, &accepted).context(
                 "the invitation was accepted, but the Space could not be saved; run `neha space list`",
             )?;
@@ -1576,15 +1630,20 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 entry.local_user_id = Some(selected.account.id.to_string());
                 credential.save()?;
             }
+            let public_url = host::accepted_space_url(&accepted)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&accepted)?);
+                let answer = AcceptedSpaceInvitationAnswer {
+                    space: &accepted.space,
+                    url: public_url,
+                };
+                println!("{}", serde_json::to_string_pretty(&answer)?);
             } else {
                 println!(
                     "Joined {} ({}).",
                     crate::cli::escape_text(&accepted.space.space.name),
                     crate::cli::escape_text(&accepted.space.space.address)
                 );
-                println!("URL: {}", accepted.url);
+                println!("URL: {}", crate::cli::escape_text(&public_url));
             }
         }
         InvitationCommand::Decline { invitation } => {
@@ -1606,10 +1665,47 @@ fn invitation_refusal(error: anyhow::Error) -> anyhow::Error {
     let Some(refusal) = error.downcast_ref::<host::HostRefusal>() else {
         return error;
     };
-    if refusal.is_email_unverified() {
-        return error.context(
-            "verify your email address first with `neha email verify`, then run this command again",
-        );
+    match refusal.code() {
+        "email_unverified" => {
+            return error.context(
+                "verify your email address first with `neha email verify`, then run this command again",
+            );
+        }
+        "name_taken" => {
+            return error.context(
+                "that display name is already taken in this Space; retry with `neha invitation accept <id> --display-name <name>`",
+            );
+        }
+        "invitation_not_pending" => {
+            return error
+                .context("the invitation is no longer pending; run `neha invitation received`");
+        }
+        "membership_cleanup_pending" => {
+            return error.context(
+                "your previous Membership in this Space is still being cleaned up; wait a moment and run this command again",
+            );
+        }
+        "already_member" => {
+            return error.context(
+                "that Account is already a Member of this Space; run `neha space list` to open it",
+            );
+        }
+        "invitation_already_pending" => {
+            return error.context(
+                "an invitation for that recipient is already pending; revoke it with `neha invitation revoke <id>` or wait for the recipient to answer",
+            );
+        }
+        "direct_invitations_unavailable" => {
+            return error.context(
+                "this deployment cannot send direct invitations; create an invitation link instead with `neha invitation create`",
+            );
+        }
+        "invitation_limit_reached" => {
+            return error.context(
+                "this Space has reached its limit of pending direct invitations; wait for one to be accepted, declined, or expired",
+            );
+        }
+        _ => {}
     }
     if refusal.is_unauthorized() {
         return error.context(

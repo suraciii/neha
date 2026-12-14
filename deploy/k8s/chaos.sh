@@ -1586,8 +1586,9 @@ for document in documents:
     if kind in {"Deployment", "Job"}:
         if kind == "Deployment" and metadata.get("name") == "neha-supervisor":
             # The disposable harness and Model live on the control plane; keep
-            # the single Supervisor writer there too, so draining a Worker node
-            # exercises the Space handover without taking the Supervisor with it.
+            # both Supervisor replicas (Leader and Standby) there too, so
+            # draining a Worker node exercises the Space handover without taking
+            # the Supervisor with it.
             pod_spec = document["spec"]["template"]["spec"]
             pod_spec["nodeSelector"] = {
                 "node-role.kubernetes.io/control-plane": ""
@@ -1720,13 +1721,58 @@ for name in ("neha-gateway", "neha-host", "neha-space"):
     ], name
 space = deployments["neha-space"]["spec"]["template"]["spec"]
 assert space["terminationGracePeriodSeconds"] == 150
+supervisor_deployment = deployments["neha-supervisor"]
+assert supervisor_deployment["spec"]["replicas"] == 2
+assert supervisor_deployment["spec"]["strategy"]["type"] == "RollingUpdate"
+assert supervisor_deployment["spec"]["strategy"]["rollingUpdate"] == {
+    "maxSurge": 1,
+    "maxUnavailable": 0,
+}
+supervisor_pod = supervisor_deployment["spec"]["template"]["spec"]
+assert supervisor_pod["terminationGracePeriodSeconds"] == 45
+supervisor_container = supervisor_pod["containers"][0]
+assert supervisor_container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+assert supervisor_container["readinessProbe"]["periodSeconds"] == 2
+assert supervisor_container["readinessProbe"]["failureThreshold"] == 1
+assert supervisor_container["lifecycle"]["preStop"]["exec"]["command"] == [
+    "/bin/sleep",
+    "5",
+]
 supervisor = deployments["neha-supervisor"]["spec"]["template"]["spec"]["containers"][0]
 supervisor_env = {entry["name"]: entry.get("value", "") for entry in supervisor["env"]}
 assert supervisor["image"] == expected_supervisor
+assert supervisor_env["NEHA_POD_ADDR"] == "$(POD_IP):8787"
+assert supervisor_env["NEHA_SUPERVISOR_LEADER_ELECTION"] == "true"
 assert supervisor_env["NEHA_WORKER_IMAGE"] == expected_worker
 assert supervisor_env["NEHA_CLEANUP_IMAGE"] == expected_worker
 assert supervisor_env["NEHA_WORKER_STORAGE_CLASS"] == "standard"
 assert supervisor_env["NEHA_WORKER_RUNTIME_CLASS"] == ""
+leases = [document for document in documents if document.get("kind") == "Lease"]
+assert len(leases) == 1, leases
+assert leases[0]["metadata"]["name"] == "neha-supervisor-leader"
+assert leases[0]["metadata"]["namespace"] == "neha-system"
+assert leases[0]["spec"]["leaseDurationSeconds"] == 15
+leader_role = next(
+    document
+    for document in documents
+    if document.get("kind") == "Role"
+    and document["metadata"]["name"] == "neha-supervisor-leader"
+    and document["metadata"]["namespace"] == "neha-system"
+)
+assert leader_role["rules"] == [
+    {
+        "apiGroups": ["coordination.k8s.io"],
+        "resources": ["leases"],
+        "resourceNames": ["neha-supervisor-leader"],
+        "verbs": ["get", "update", "patch"],
+    }
+]
+assert any(
+    document.get("kind") == "PodDisruptionBudget"
+    and document["metadata"]["name"] == "neha-supervisor"
+    and document["spec"]["minAvailable"] == 1
+    for document in documents
+), "the chaos Cluster render must include the Supervisor PDB"
 space_env = {
     entry["name"]: entry.get("value", "")
     for entry in deployments["neha-space"]["spec"]["template"]["spec"]["containers"][0]["env"]
@@ -2950,15 +2996,20 @@ run_round() {
     >> "$run_tmp/round-windows.csv"
 }
 
+# The chaotic rolling update below starts and ends on the PR-2
+# leader-election build: both Supervisor Pods participate in the Lease, so the
+# Supervisor rolling update is safe. It does not cover the first migration
+# from a pre-election Supervisor, which requires scaling the old Deployment to
+# zero first (see docs/cluster.md).
 run_edge_overlap() {
   local rollout_fn=$1
   local edge_run
   # Wait for the Space-rollout foreground Run to complete on the new Owner so
   # `edge_run` enters its slow Model call immediately rather than queueing
   # behind it, then overlap `edge_run` (plus the continuous WS writer, HTTP
-  # sampler, and surviving Worker Pod) across the Supervisor Recreate, Host,
-  # and Gateway rollouts, finishing with a Bot CLI callback through the new
-  # Gateway.
+  # sampler, and surviving Worker Pod) across the Supervisor rolling update,
+  # Host, and Gateway rollouts, finishing with a Bot CLI callback through the
+  # new Gateway.
   wait_run_state cli "$round_foreground" "$run_tmp/$round_label-foreground-done.json" done
   edge_run=$(send_run cli "$bot_foreground" \
     "CHAOS_EDGE: $round_label CHAOS_SLOW_MS: $edge_model_ms CHAOS_SHELL: printf 'chaos-edge-callback\n' > /workspace/chaos-edge.txt && neha chat send --file /workspace/chaos-edge.txt 'chaos-edge-callback' && echo chaos-edge-ok")

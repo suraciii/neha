@@ -1,4 +1,4 @@
-//! The Cluster routing directory and its short-lived in-memory snapshot.
+//! The Cluster routing directory and its test fixture.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -35,7 +35,11 @@ pub struct SpacePlacement {
     pub active: bool,
 }
 
-/// One consistent routing directory read.
+/// A complete routing directory fixture.
+///
+/// The Gateway itself reads membership and Space placement separately; this
+/// shape remains the configuration input for `MemoryDirectory` so tests can
+/// provide a full routing picture at once.
 #[derive(Clone, Debug, Default)]
 pub struct ClusterSnapshot {
     /// Publicly routable Spaces keyed by their lowercase subdomain address.
@@ -68,8 +72,32 @@ impl ClusterSnapshot {
 
 /// The read-only Cluster directory used by the Gateway.
 pub trait ClusterDirectory: Send + Sync {
-    /// Reads one consistent membership and placement snapshot.
-    fn snapshot(&self) -> BoxFuture<'_, Result<ClusterSnapshot, DirectoryError>>;
+    /// Reads the live Cluster membership snapshot.
+    ///
+    /// This is the small `cluster_nodes` table, refreshed periodically by the
+    /// Gateway, and backs the `/readyz` freshness gate.
+    fn nodes_snapshot(&self) -> BoxFuture<'_, Result<Vec<ClusterNode>, DirectoryError>>;
+
+    /// Looks up one publicly routable Space by its subdomain address.
+    ///
+    /// Implementations must only return active, non-deleted Spaces and may use
+    /// the unique `host_spaces.address` index. The optional owner is resolved
+    /// against the live membership snapshot.
+    fn lookup_space_by_address<'a>(
+        &'a self,
+        address: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>>;
+
+    /// Looks up one Space by its immutable identifier for internal control.
+    ///
+    /// Implementations must **not** filter on `deleted_at` or `status`: a
+    /// disabled or soft-deleted Space that still has a lease holder must remain
+    /// routable for `/internal/spaces/{id}/freeze` and `/stop-workers` so its
+    /// owner Pod can drain it.
+    fn lookup_space_by_id(
+        &self,
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<SpacePlacement>, DirectoryError>>;
 }
 
 /// A deterministic directory for tests.
@@ -78,6 +106,8 @@ pub trait ClusterDirectory: Send + Sync {
 pub struct MemoryDirectory {
     snapshot: std::sync::RwLock<ClusterSnapshot>,
     reads: std::sync::atomic::AtomicUsize,
+    address_reads: std::sync::atomic::AtomicUsize,
+    id_reads: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(feature = "test-support")]
@@ -87,18 +117,60 @@ impl MemoryDirectory {
         *self.snapshot.write().expect("directory lock") = snapshot;
     }
 
-    /// Returns the number of directory snapshots read through this fixture.
+    /// Returns the number of membership snapshots read through this fixture.
     #[must_use]
     pub fn reads(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns the number of address lookups served by this fixture.
+    #[must_use]
+    pub fn address_reads(&self) -> usize {
+        self.address_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns the number of identifier lookups served by this fixture.
+    #[must_use]
+    pub fn id_reads(&self) -> usize {
+        self.id_reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
 #[cfg(feature = "test-support")]
 impl ClusterDirectory for MemoryDirectory {
-    fn snapshot(&self) -> BoxFuture<'_, Result<ClusterSnapshot, DirectoryError>> {
+    fn nodes_snapshot(&self) -> BoxFuture<'_, Result<Vec<ClusterNode>, DirectoryError>> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let snapshot = self.snapshot.read().expect("directory lock").clone();
-        Box::pin(async move { Ok(snapshot) })
+        let nodes = self.snapshot.read().expect("directory lock").nodes.clone();
+        Box::pin(async move { Ok(nodes) })
+    }
+
+    fn lookup_space_by_address<'a>(
+        &'a self,
+        address: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+        self.address_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let placement = self
+            .snapshot
+            .read()
+            .expect("directory lock")
+            .space(address)
+            .cloned();
+        Box::pin(async move { Ok(placement) })
+    }
+
+    fn lookup_space_by_id(
+        &self,
+        id: Id,
+    ) -> BoxFuture<'_, Result<Option<SpacePlacement>, DirectoryError>> {
+        self.id_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let placement = self
+            .snapshot
+            .read()
+            .expect("directory lock")
+            .space_by_id(id)
+            .cloned();
+        Box::pin(async move { Ok(placement) })
     }
 }

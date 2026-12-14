@@ -125,6 +125,7 @@ const UNIT_COMMAND_NAMES = [
   "plugin_list",
   "user_list",
   "space_settings",
+  "space_info",
   "notification_list",
   "preference_list",
   "quota_status",

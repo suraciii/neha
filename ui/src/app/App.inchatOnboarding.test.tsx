@@ -47,7 +47,6 @@ function seedPreSetupNeha(ownerId = space.account.id) {
   space.bot.name = "Neha";
   space.bot.owner = ownerId;
   space.bot.model = null;
-  space.bot.manage_bots = true;
   space.bot.access = { kind: "owner_only" };
   const baseChat = space.chats[0];
   if (!baseChat) throw new Error("expected default fake chat");

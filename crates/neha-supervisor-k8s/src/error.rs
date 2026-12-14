@@ -25,6 +25,12 @@ pub enum Error {
     /// The HTTP request budget expired while the operation continues.
     #[error("request budget exhausted; the operation continues")]
     RequestBudgetExhausted,
+    /// This Supervisor is not the live Leader and cannot serve mutations.
+    #[error("this Supervisor is not the live Leader; retry")]
+    NotLeader,
+    /// A bounded Supervisor read did not finish within its request budget.
+    #[error("the Supervisor request timed out; retry")]
+    RequestTimeout,
     /// The named Worker does not exist.
     #[error("{0}")]
     NotFound(String),
@@ -50,6 +56,8 @@ impl Error {
             Self::UnresolvedOperation => StatusCode::SERVICE_UNAVAILABLE,
             Self::PreparationTimeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::RequestBudgetExhausted => StatusCode::SERVICE_UNAVAILABLE,
+            Self::NotLeader => StatusCode::SERVICE_UNAVAILABLE,
+            Self::RequestTimeout => StatusCode::SERVICE_UNAVAILABLE,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Kubernetes(_) => StatusCode::BAD_GATEWAY,
@@ -65,11 +73,19 @@ impl IntoResponse for Error {
             (status, axum::Json(json!({ "error": self.to_string() }))).into_response();
         if matches!(
             self,
-            Self::UnresolvedOperation | Self::PreparationTimeout | Self::RequestBudgetExhausted
+            Self::UnresolvedOperation
+                | Self::PreparationTimeout
+                | Self::RequestBudgetExhausted
+                | Self::RequestTimeout
         ) {
             response.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
                 axum::http::HeaderValue::from_static("5"),
+            );
+        } else if matches!(self, Self::NotLeader) {
+            response.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("1"),
             );
         }
         response
@@ -93,6 +109,26 @@ mod tests {
     #[test]
     fn an_exhausted_request_budget_is_retryable() {
         let response = Error::RequestBudgetExhausted.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers().get(axum::http::header::RETRY_AFTER),
+            Some(&axum::http::HeaderValue::from_static("5"))
+        );
+    }
+
+    #[test]
+    fn a_non_leader_is_retryable_in_one_second() {
+        let response = Error::NotLeader.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers().get(axum::http::header::RETRY_AFTER),
+            Some(&axum::http::HeaderValue::from_static("1"))
+        );
+    }
+
+    #[test]
+    fn a_timed_out_request_is_retryable() {
+        let response = Error::RequestTimeout.into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.headers().get(axum::http::header::RETRY_AFTER),

@@ -25,7 +25,7 @@ The default Watcher interval is 15 minutes.
 
 ## Manage Automations
 
-Choose **Workspace navigation → Automations** beside your name in the roster to see every Automation you can read, grouped by Bot. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
+Choose **Space navigation → Automations** beside your name in the roster to see every Automation you can read, grouped by Bot. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
 
 On the **Activity** tab, the Chat overview shows the Bot's Automations when the Bot has any, with an add action beside the heading. Each row shows its name, when it runs, and its next run. Only its creator and the Bot's owner can pause or resume it with the switch; another reader sees the switch disabled. The add action writes an opening into the Chat's message box and keeps the text already there; you finish it and send it, and Neha sends nothing for you. With no Automations, the tab offers a new Automation and a shortcut to Memory.
 

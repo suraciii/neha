@@ -300,40 +300,48 @@ async fn space_settings_members_invitations_and_authenticator_reset_follow_host_
         json!(0)
     );
 
+    // Authenticator reset belongs to the Console for Operators only; the old
+    // Space-scoped route is gone.
     assert_eq!(
         space_post(
             &fixture,
             &host,
             &owner_space_cookie,
-            &format!("/api/space/members/{owner_local_id}/reset-authenticator"),
-            None,
-        )
-        .await
-        .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        space_post(
-            &fixture,
-            &host,
-            &admin_cookie,
             &format!("/api/space/members/{member_local_id}/reset-authenticator"),
             None,
         )
         .await
         .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .post(
+                &format!(
+                    "/api/host/admin/accounts/{}/reset-authenticator",
+                    member_account.id
+                ),
+                DOMAIN,
+                Some(&member_root),
+                json!({}),
+            )
+            .await
+            .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        space_post(
-            &fixture,
-            &host,
-            &owner_space_cookie,
-            &format!("/api/space/members/{member_local_id}/reset-authenticator"),
-            None,
-        )
-        .await
-        .status(),
+        fixture
+            .post(
+                &format!(
+                    "/api/host/admin/accounts/{}/reset-authenticator",
+                    member_account.id
+                ),
+                DOMAIN,
+                Some(&owner_cookie),
+                json!({}),
+            )
+            .await
+            .status(),
         StatusCode::NO_CONTENT
     );
     assert!(
@@ -1214,13 +1222,29 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
         .await
         .remove(&space_key);
 
-    let revoke = format!("/api/host/spaces/{space_id}/space-invitations/{invitation_id}/revoke");
-    let revoked = fixture
-        .post(&revoke, DOMAIN, Some(&owner_cookie), json!({}))
-        .await;
-    let revoked_status = revoked.status();
-    let revoked_body = revoked.text().await.expect("the revoke answer");
-    assert_eq!(revoked_status, StatusCode::NO_CONTENT, "{revoked_body}");
+    // Revoking while the Space runtime is cold appends no event until the
+    // Space opens again.
+    let owner_account = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .account_by_email("owner@example.com")
+        .await
+        .expect("the Owner lookup")
+        .expect("the Owner")
+        .0;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .revoke_space_invitation(
+            &owner_account,
+            space_key,
+            invitation_id.parse().expect("an invitation id"),
+        )
+        .await
+        .expect("the offline revoke");
     let (_, _) = fixture.enter_space(&owner_cookie, space_id, address).await;
     let runtime = open_runtime(&fixture, space_key).await;
     let revoke_events = runtime
@@ -1466,6 +1490,58 @@ async fn role_and_transfer_events_sync_the_directory_and_sync_failure_is_retryab
     );
 }
 
+#[tokio::test]
+async fn legacy_duplicate_space_routes_and_space_authenticator_reset_are_gone() {
+    let fixture = Fixture::start().await;
+    let owner_cookie = fixture.set_up().await;
+    let (space_id, _address, host, owner_space_cookie) =
+        open_settings_space(&fixture, &owner_cookie, "Removed Routes").await;
+    let member_id = Id::new();
+    let invitation_id = Id::new();
+    for (method, path) in [
+        ("GET", format!("/api/host/spaces/{space_id}/members")),
+        (
+            "POST",
+            format!("/api/host/spaces/{space_id}/members/{member_id}/remove"),
+        ),
+        (
+            "GET",
+            format!("/api/host/spaces/{space_id}/members/{member_id}/remove-impact"),
+        ),
+        ("POST", format!("/api/host/spaces/{space_id}/invitations")),
+        (
+            "GET",
+            format!("/api/host/spaces/{space_id}/space-invitations"),
+        ),
+        (
+            "POST",
+            format!("/api/host/spaces/{space_id}/space-invitations/{invitation_id}/revoke"),
+        ),
+    ] {
+        let response = if method == "GET" {
+            fixture.get(&path, DOMAIN, Some(&owner_cookie)).await
+        } else {
+            fixture
+                .post(&path, DOMAIN, Some(&owner_cookie), json!({}))
+                .await
+        };
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+    }
+    assert_eq!(
+        space_post(
+            &fixture,
+            &host,
+            &owner_space_cookie,
+            &format!("/api/space/members/{member_id}/reset-authenticator"),
+            None,
+        )
+        .await
+        .status(),
+        StatusCode::NOT_FOUND,
+        "the Space-scoped Authenticator reset route is gone"
+    );
+}
+
 #[cfg(feature = "postgres")]
 mod remote_refresh_tests {
     use super::*;
@@ -1581,7 +1657,7 @@ mod remote_refresh_tests {
             .create_operator_token(&crate::store::hash_token(&setup_token), expires)
             .await
             .expect("the Operator token");
-        let (_owner, session_token) = space
+        let (owner_account, session_token) = space
             .running
             .hosting
             .cp
@@ -1725,15 +1801,13 @@ mod remote_refresh_tests {
             .filter(|event| event.kind == EventKind::InvitationChanged)
             .count();
 
-        let invitation = host
-            .root_post(
-                &format!("/api/host/spaces/{space_id}/invitations"),
-                Some(&owner_cookie),
-                json!({"label": "Remote"}),
-            )
-            .await;
-        assert_eq!(invitation.status(), StatusCode::OK);
-        let invitation = invitation.json::<Value>().await.expect("the invitation");
+        let (_, invitation) = host
+            .running
+            .hosting
+            .cp
+            .create_space_invitation_idempotent(&owner_account, space_key, Some("Remote"), 1, None)
+            .await
+            .expect("the remote invitation");
         assert!(
             space
                 .running
@@ -1773,19 +1847,12 @@ mod remote_refresh_tests {
             "the remote control appends a refresh"
         );
         invitation_event(&mut socket).await;
-        let revoked = host
-            .root_post(
-                &format!(
-                    "/api/host/spaces/{space_id}/space-invitations/{}/revoke",
-                    invitation["invitation"]["id"]
-                        .as_str()
-                        .expect("an invitation id")
-                ),
-                Some(&owner_cookie),
-                json!({}),
-            )
-            .await;
-        assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+        host.running
+            .hosting
+            .cp
+            .revoke_space_invitation(&owner_account, space_key, invitation.id)
+            .await
+            .expect("the remote revoke");
         invitation_event(&mut socket).await;
         // Both refreshes arrived on this same still-open socket.
     }

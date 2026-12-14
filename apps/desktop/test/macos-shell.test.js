@@ -302,7 +302,7 @@ test("buildMenuTemplate localizes labels for zh-CN", () => {
   }));
   assert.deepEqual(
     menu.map((item) => item.label ?? item.role),
-    ["Neha", "Spaces", "本地计算机", "远程访问", "editMenu", "窗口"],
+    ["Neha", "Space", "本地计算机", "远程访问", "editMenu", "窗口"],
   );
   assert.equal(menu[0].submenu[0].label, "关于 Neha");
   assert.equal(menu[0].submenu[1].label, "关闭窗口时退出");

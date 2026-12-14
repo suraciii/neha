@@ -9,6 +9,7 @@ import {
   SpaceInviteView,
 } from "@/shared/authentication";
 import { t } from "@/shared/i18n";
+import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { watchSystemTheme } from "@/shared/lib/theme";
@@ -17,11 +18,11 @@ import Brand from "@/shared/ui/Brand";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { createAdminActions } from "../model/adminActions";
 import { createAdminBillingActions } from "../model/adminBillingActions";
+import { activeAdminTab, adminTabs, defaultAdminTab } from "../model/adminTabs";
 import {
   type ConsoleSection,
   consoleHref,
   isConsolePath,
-  ownsBareConsolePath,
   readConsoleAddress,
 } from "../model/consoleRoute";
 import { createEmailVerification } from "../model/emailVerification";
@@ -43,6 +44,7 @@ import {
 } from "../model/hostLocation";
 import type {
   Account,
+  AdminTab,
   Config,
   ConsoleCapabilities,
   Invitation,
@@ -135,6 +137,7 @@ export default function ConsoleApp() {
   const joinRefs: JoinRefs = {};
   const spaceActionRefs: SpaceActionRefs = {};
   let emailCodeInput: HTMLInputElement | undefined;
+  let reloadInvitationsInbox: (() => Promise<void>) | undefined;
 
   const {
     email,
@@ -187,7 +190,6 @@ export default function ConsoleApp() {
     setAdminSystem,
     loadingSystem,
     adminTab,
-    setAdminTab,
     armedAccount,
     setArmedAccount,
     armedResetAuthenticator,
@@ -232,8 +234,7 @@ export default function ConsoleApp() {
   // upgrade, and knows no Console section it may not show.
   function capabilitiesOf(value: Config | null): ConsoleCapabilities | null {
     if (!value) return null;
-    const declared = (value as Config & { console?: ConsoleCapabilities | null }).console;
-    if (declared) return declared;
+    if (value.console) return value.console;
     const single = value.ux_mode === "single";
     const operator = value.account?.is_operator === true;
     return {
@@ -247,24 +248,34 @@ export default function ConsoleApp() {
         sessions: true,
         devices: true,
       },
-      administration: operator
+      ...(operator
         ? {
-            accounts: true,
-            admission: true,
-            account_invitations: !single,
-            spaces: !single,
-            models: !single,
-            credits: !single,
-            hosted_compute: !single,
-            system: true,
+            administration: {
+              accounts: true,
+              admission: true,
+              account_invitations: !single,
+              spaces: !single,
+              models: !single,
+              credits: !single,
+              hosted_compute: !single,
+              system: true,
+            },
           }
-        : null,
+        : {}),
     };
   }
   const capabilities = (): ConsoleCapabilities | null => capabilitiesOf(config());
   const defaultSection = (value: Config | null = config()): ConsoleSection =>
     capabilitiesOf(value)?.default_section ?? "spaces";
   const isOperator = () => capabilities()?.administration != null;
+
+  function adminTabsFor(value: Config | null): AdminTab[] {
+    return adminTabs(capabilitiesOf(value)?.administration);
+  }
+
+  function adminTabFor(value: Config | null = config()): AdminTab {
+    return activeAdminTab(capabilitiesOf(value)?.administration, adminTab());
+  }
 
   const navigate = (path: string, replace = false): void => {
     if (replace) window.history.replaceState(null, "", path);
@@ -301,23 +312,16 @@ export default function ConsoleApp() {
   };
 
   function openSection(next: ConsoleSection): void {
-    navigate(next === "admin" ? consoleHref("admin", adminTab()) : consoleHref(next));
+    navigate(next === "admin" ? consoleHref("admin", adminTabFor()) : consoleHref(next));
   }
 
-  function handleSelectAdminTab(tab: Parameters<typeof selectAdminTab>[0]) {
+  function handleSelectAdminTab(tab: AdminTab) {
+    if (!adminTabsFor(config()).includes(tab)) return;
     selectAdminTab(tab);
     const href = consoleHref("admin", tab);
     if (window.location.pathname !== href) window.history.replaceState(null, "", href);
     adminBilling.disarmBilling();
-    if (tab === "models") void adminBilling.loadAdminModels();
-    if (tab === "credits") {
-      void adminBilling.loadAdminCredits();
-      void adminBilling.loadAdminUsage();
-    }
-    if (tab === "system") {
-      void loadAdminSystem();
-      if (singleSpace()) void adminBilling.loadBillingConfig();
-    }
+    void ensureAdminTabLoaded(tab, config());
   }
 
   async function saveAdmission(mode: RegistrationMode, defaultSpaceQuota: number): Promise<void> {
@@ -405,6 +409,10 @@ export default function ConsoleApp() {
     setEmailVerificationError,
     setConfig,
     setAdminAccounts,
+    refreshConfig,
+    onVerified: async () => {
+      if (section() === "invitations") await reloadInvitationsInbox?.();
+    },
     resetEmailVerification,
     setNotice,
     refs: {
@@ -422,6 +430,133 @@ export default function ConsoleApp() {
     setEmailCodeSent(false);
     setEmailCodeBusy(null);
     setEmailVerificationError(null);
+  }
+
+  function errorText(reason: unknown): string {
+    if (reason instanceof HostError) return messageFor(reason);
+    return reason instanceof Error && reason.message !== ""
+      ? reason.message
+      : t("console.error.generic");
+  }
+
+  async function refreshConfig(): Promise<Config> {
+    const value = await call<Config>("GET", "/api/host/config");
+    setConfig(value);
+    return value;
+  }
+
+  // A sign-out or account switch must never leave the previous Account's
+  // capabilities or Administration data in memory.
+  function clearConfigAccount(): void {
+    setConfig((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        account: null,
+        console: current.console
+          ? {
+              ...current.console,
+              administration: undefined,
+              invitations: { ...current.console.invitations, pending_count: 0 },
+            }
+          : current.console,
+      };
+    });
+  }
+
+  function clearConsoleData(): void {
+    resetEmailVerification();
+    setSpaces([]);
+    setInvitations([]);
+    setGenerated(null);
+    resetCopy();
+    setArmedRevoke(null);
+    setAdminAccounts([]);
+    setAdminSpaces([]);
+    setAdminSystem(null);
+    adminBilling.resetAdminBilling();
+    setArmedAccount(null);
+    setArmedResetAuthenticator(null);
+    setArmedSpace(null);
+    setArmedReleaseAddress(null);
+  }
+
+  async function ensureAdminTabLoaded(
+    tab: AdminTab,
+    configValue: Config | null = config(),
+  ): Promise<void> {
+    const administration = capabilitiesOf(configValue)?.administration;
+    if (!administration) return;
+    const requests: Promise<unknown>[] = [];
+    switch (tab) {
+      case "invitations":
+        if (administration.account_invitations) requests.push(loadInvitations());
+        break;
+      case "accounts":
+        if (administration.accounts) requests.push(loadAdminAccounts());
+        break;
+      case "spaces":
+        if (administration.spaces) requests.push(loadAdminSpaces());
+        break;
+      case "models":
+        if (administration.models) requests.push(adminBilling.loadAdminModels());
+        break;
+      case "credits":
+        if (administration.credits) {
+          requests.push(adminBilling.loadAdminCredits(), adminBilling.loadAdminUsage());
+        }
+        break;
+      case "system":
+        if (administration.system) {
+          requests.push(loadAdminSystem());
+          if (singleSpace()) requests.push(adminBilling.loadBillingConfig());
+        }
+        break;
+      case "access":
+        // Admission settings arrive with the Deployment config.
+        break;
+    }
+    try {
+      await Promise.all(requests);
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+  }
+
+  // Entering Administration (first load, navigation, or popstate) loads the
+  // visible tab; an address naming a tab this Account lacks falls back to the
+  // first tab the capabilities offer.
+  function settleAdminSection(
+    activeSection: ConsoleSection | null,
+    requestedTab: AdminTab | null,
+  ): void {
+    if (activeSection !== "admin" || account() === null) return;
+    const configValue = config();
+    const administration = capabilitiesOf(configValue)?.administration;
+    if (!administration) return;
+    const available = adminTabs(administration);
+    if (available.length === 0) return;
+    const resolved =
+      requestedTab === null
+        ? defaultAdminTab(administration)
+        : activeAdminTab(administration, requestedTab);
+    if (adminTab() !== resolved) selectAdminTab(resolved);
+    // A bare `/console/admin` keeps its address; a tab this Account lacks
+    // moves to the first tab it may open.
+    if (requestedTab !== null) {
+      const href = consoleHref("admin", resolved);
+      if (window.location.pathname !== href) window.history.replaceState(null, "", href);
+    }
+    void ensureAdminTabLoaded(resolved, configValue);
+  }
+
+  // A failed Space return that started at `/` or `/login` leaves the reader on
+  // a bare entry path; open the Deployment's default Console section instead.
+  function settleBarePath(): void {
+    const path = window.location.pathname.replace(/\/+$/, "") || "/";
+    if (path !== "/" && path !== "/login") return;
+    window.history.replaceState(null, "", consoleHref(defaultSection()));
+    syncRoute();
   }
 
   function syncRoute() {
@@ -445,24 +580,25 @@ export default function ConsoleApp() {
     const current = address.canonical === null ? address : readConsoleAddress();
     setSection(current.section);
     if (current.adminTab !== null) selectAdminTab(current.adminTab);
+    settleAdminSection(current.section, current.adminTab);
   }
 
   async function load() {
     setLoading(true);
     setError(null);
     try {
-      const value = await call<Config>("GET", "/api/host/config");
+      const value = await refreshConfig();
       // A Local Deployment has no Console. An old bookmark to its entry file
       // still reaches this bundle on the Space origin; return to the Space.
       if (value.deployment_mode === "local") {
         browserLocation.replace("/");
         return;
       }
-      setConfig(value);
       if (new URLSearchParams(window.location.search).get("notice") === "leave_pending") {
         setNotice(t("console.notice.leave_pending"));
       }
       resetEmailVerification();
+      syncRoute();
       const entry = consoleEntryTarget(value);
       if (entry !== null) {
         window.history.replaceState(null, "", entry);
@@ -474,27 +610,13 @@ export default function ConsoleApp() {
         if (device()) return;
       }
       if (value.account && !spaceJoining() && !resetting() && !device()) {
-        await enterReturnSpace(value.account, value.ux_mode, value);
-        // A signed-in visit to the root sign-in page (a failed Space return
-        // lands there) opens the Deployment's default Console section.
-        const path = window.location.pathname.replace(/\/+$/, "") || "/";
-        if (path === "/login") {
-          window.history.replaceState(null, "", consoleHref(defaultSection(value)));
-          syncRoute();
-        }
+        await enterReturnSpace();
+        settleBarePath();
       } else {
-        setSpaces([]);
-        setInvitations([]);
-        setGenerated(null);
-        setAdminAccounts([]);
-        setAdminSpaces([]);
-        setAdminSystem(null);
-        setArmedAccount(null);
-        setArmedSpace(null);
-        setArmedReleaseAddress(null);
+        clearConsoleData();
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+      setError(errorText(reason));
     } finally {
       setLoading(false);
     }
@@ -505,7 +627,13 @@ export default function ConsoleApp() {
   // is canonicalized even while signed out, so signing in returns to it.
   function consoleEntryTarget(value: Config): string | null {
     const path = window.location.pathname.replace(/\/+$/, "") || "/";
-    if (path === "/") return consoleHref(defaultSection(value));
+    if (path === "/") {
+      // A browser sent to the root to sign in for one Space names it in
+      // `?space=` (with `failed=1` after a failed handoff). Keep that address
+      // so enterReturnSpace can consume it after signing in.
+      if (returnSpaceId() !== "") return null;
+      return consoleHref(defaultSection(value));
+    }
     if (!isConsolePath(path)) return null;
     const address = readConsoleAddress();
     if (address.section === null) return consoleHref(defaultSection(value));
@@ -528,30 +656,9 @@ export default function ConsoleApp() {
     setSpaces(value.spaces);
   }
 
-  async function loadAccountData(
-    value: Account,
-    availableSpaces?: Space[],
-    uxMode: Config["ux_mode"] | undefined = config()?.ux_mode,
-    configValue: Config | null = config(),
-  ) {
+  async function loadAccountData(availableSpaces?: Space[]) {
     if (availableSpaces !== undefined) setSpaces(availableSpaces);
-    const single = uxMode === "single";
     const requests = availableSpaces === undefined ? [loadSpaces()] : [];
-    if (section() === "admin" && value.is_operator) {
-      const administration = capabilitiesOf(configValue)?.administration;
-      requests.push(loadAdminAccounts());
-      if (administration?.system === true) requests.push(loadAdminSystem());
-      if (administration?.account_invitations === true) {
-        requests.push(loadInvitations(), loadAdminSpaces());
-      }
-      if (configValue?.address_mode === "single_origin") {
-        requests.push(adminBilling.loadBillingConfig());
-      }
-      if (adminTab() === "models") requests.push(adminBilling.loadAdminModels());
-      if (adminTab() === "credits") {
-        requests.push(adminBilling.loadAdminCredits(), adminBilling.loadAdminUsage());
-      }
-    }
     await Promise.all(requests);
   }
 
@@ -564,23 +671,19 @@ export default function ConsoleApp() {
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   }
 
-  async function enterReturnSpace(
-    value: Account,
-    uxMode?: Config["ux_mode"],
-    configValue: Config | null = config(),
-  ) {
+  async function enterReturnSpace() {
     const spaceId = returnSpaceId();
     if (!spaceId || returnFailed()) {
       const failed = returnFailed();
       clearSpaceReturn();
       setError(failed ? t("console.login.return_failed") : null);
-      await loadAccountData(value, undefined, uxMode, configValue);
+      await loadAccountData();
       return;
     }
     if (tookReturnAttempt(spaceId)) {
       clearSpaceReturn();
       setError(t("console.login.return_failed"));
-      await loadAccountData(value, undefined, uxMode, configValue);
+      await loadAccountData();
       return;
     }
     setReturning(true);
@@ -593,15 +696,15 @@ export default function ConsoleApp() {
         availableSpaces = answer.spaces;
         target = availableSpaces.find((space) => space.id === spaceId);
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+        setError(errorText(reason));
         clearSpaceReturn();
-        await loadAccountData(value, undefined, uxMode, configValue);
+        await loadAccountData();
         return;
       }
       if (!target) {
         setError(t("console.login.return_unavailable"));
         clearSpaceReturn();
-        await loadAccountData(value, availableSpaces, uxMode, configValue);
+        await loadAccountData(availableSpaces);
         return;
       }
       try {
@@ -611,85 +714,88 @@ export default function ConsoleApp() {
         );
         browserLocation.assign(answer.url);
       } catch (reason) {
-        setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+        setError(errorText(reason));
         clearSpaceReturn();
-        await loadAccountData(value, availableSpaces, uxMode, configValue);
+        await loadAccountData(availableSpaces);
       }
     } finally {
       setReturning(false);
     }
   }
 
+  // After a sign-in or setup the Control Plane's fresh answer is the only
+  // source of capabilities and pending counts; an unreachable re-read falls
+  // back to the topology, never to the signed-out snapshot's Console block.
+  async function latestConfig(
+    fallbackAccount: Account,
+    initialized?: boolean,
+  ): Promise<Config | null> {
+    try {
+      return await refreshConfig();
+    } catch (reason) {
+      setError(errorText(reason));
+      const current = config();
+      const next = current
+        ? {
+            ...current,
+            ...(initialized === undefined ? {} : { initialized }),
+            account: fallbackAccount,
+            console: undefined,
+          }
+        : null;
+      setConfig(next);
+      return next;
+    }
+  }
+
   async function afterLogin(value: Account) {
-    const current = config();
-    const next = current ? { ...current, account: value } : null;
-    setConfig(next);
     resetEmailVerification();
+    const next = await latestConfig(value);
+    let routeSettled = false;
     if (loginReturnTo() !== "") {
       window.history.replaceState(null, "", loginReturnTo());
       syncRoute();
+      routeSettled = true;
       if (device()) return;
     }
     if (returnSpaceId() !== "") {
-      await enterReturnSpace(value, next?.ux_mode, next);
+      await enterReturnSpace();
+      settleBarePath();
       return;
     }
     if (next === null) return;
     const entry = consoleEntryTarget(next);
     if (entry !== null) {
       window.history.replaceState(null, "", entry);
-      syncRoute();
+      routeSettled = false;
     }
-    await loadAccountData(value, undefined, next.ux_mode, next);
+    if (!routeSettled) syncRoute();
+    await loadAccountData();
   }
 
   async function afterSetup(value: HostAccount) {
-    const current = config();
-    const next = current ? { ...current, initialized: true, account: value } : null;
-    setConfig(next);
+    resetEmailVerification();
+    const next = await latestConfig(value, true);
     if (next === null) return;
     const entry = consoleEntryTarget(next);
-    if (entry !== null) {
-      window.history.replaceState(null, "", entry);
-      syncRoute();
-    }
-    await loadAccountData(value, undefined, next.ux_mode, next);
+    if (entry !== null) window.history.replaceState(null, "", entry);
+    syncRoute();
+    await loadAccountData();
   }
 
   function logout() {
     void withBusy(async () => {
       await call("POST", "/api/host/logout", {});
-      setConfig((current) => (current ? { ...current, account: null } : current));
-      resetEmailVerification();
-      setSpaces([]);
-      setInvitations([]);
-      setGenerated(null);
-      resetCopy();
-      setArmedRevoke(null);
-      setAdminAccounts([]);
-      setAdminSpaces([]);
-      setAdminSystem(null);
-      adminBilling.resetAdminBilling();
-      setArmedAccount(null);
-      setArmedResetAuthenticator(null);
-      setArmedSpace(null);
-      setArmedReleaseAddress(null);
+      clearConfigAccount();
+      clearConsoleData();
     });
   }
 
   function signedOut() {
-    setConfig((current) => (current ? { ...current, account: null } : current));
-    setSpaces([]);
-    setSessionsCleared();
+    clearConfigAccount();
+    clearConsoleData();
     window.history.replaceState(null, "", "/login");
     syncRoute();
-  }
-
-  function setSessionsCleared() {
-    setInvitations([]);
-    setGenerated(null);
-    setAdminAccounts([]);
-    setAdminSpaces([]);
   }
 
   function joinInvitation(url: string) {
@@ -737,9 +843,7 @@ export default function ConsoleApp() {
           ? t("console.admin.accounts.freeze_incomplete")
           : reason instanceof HostError && reason.status === 503
             ? t("console.error.generic")
-            : reason instanceof Error
-              ? reason.message
-              : t("console.error.generic"),
+            : errorText(reason),
       );
       if (reason instanceof HostError && reason.code === "freeze_incomplete") {
         void loadAdminAccounts().catch(() => undefined);
@@ -938,7 +1042,7 @@ export default function ConsoleApp() {
               {(item) => (
                 <a
                   class="console__nav-item"
-                  href={consoleHref(item.section, item.section === "admin" ? adminTab() : null)}
+                  href={consoleHref(item.section, item.section === "admin" ? adminTabFor() : null)}
                   aria-current={section() === item.section ? "page" : undefined}
                   onClick={(event) => {
                     if (
@@ -1150,7 +1254,11 @@ export default function ConsoleApp() {
                       capabilities={value()}
                       rootOrigin={known().root_origin}
                       onJoin={joinInvitation}
+                      onOpenAccount={() => openSection("account")}
                       onPendingCount={setInvitationsPendingCount}
+                      onReload={(reload) => {
+                        reloadInvitationsInbox = reload;
+                      }}
                     />
                   )}
                 </Show>
@@ -1174,6 +1282,7 @@ export default function ConsoleApp() {
                         singleSpace={singleSpace()}
                         adminTab={adminTab()}
                         onTab={handleSelectAdminTab}
+                        onOpenAccount={() => openSection("account")}
                         adminAccounts={adminAccounts()}
                         adminSpaces={adminSpaces()}
                         adminSystem={adminSystem()}

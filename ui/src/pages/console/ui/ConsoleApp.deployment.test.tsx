@@ -193,6 +193,7 @@ function mockHostApi(options: {
   receivedInvitationsCode?: string;
   receivedInvitationsGate?: Promise<void>;
   receivedAcceptStatus?: number;
+  receivedAcceptNameTaken?: boolean;
   receivedAcceptUrl?: string;
   receivedDeclineStatus?: number;
 }) {
@@ -310,7 +311,10 @@ function mockHostApi(options: {
           : { console: options.consoleCapabilities }),
       });
     }
-    if (path === "/api/host/login") return answer(options.loginAccount);
+    if (path === "/api/host/login") {
+      if (options.loginAccount) account = options.loginAccount;
+      return answer(options.loginAccount);
+    }
     if (path === "/api/host/email/verify/request") {
       if (emailVerificationRequestFailures > 0) {
         emailVerificationRequestFailures -= 1;
@@ -334,7 +338,8 @@ function mockHostApi(options: {
       }
       const current = options.account ?? options.loginAccount;
       if (!current) throw new Error("email verification requires an Account");
-      return answer({ ...current, email_verified: true });
+      account = { ...current, email_verified: true };
+      return answer(account);
     }
     if (path === "/api/host/invitations/verify") {
       return answer({ verification_required: options.emailVerification ?? false });
@@ -624,6 +629,14 @@ function mockHostApi(options: {
             "invitation_not_pending",
           );
         }
+        if (options.receivedAcceptNameTaken) {
+          const body = init?.body
+            ? (JSON.parse(String(init.body)) as { display_name?: string })
+            : {};
+          if (typeof body.display_name !== "string") {
+            return failure(409, "that display name is already used in this Space", "name_taken");
+          }
+        }
         receivedInvitations = receivedInvitations.filter((entry) => entry.id !== id);
         return answer({
           space: {
@@ -653,6 +666,11 @@ function mockHostApi(options: {
       }
     }
     if (path === "/api/host/invitations") return answer({ invitations: [] });
+    if (path === "/api/host/me") {
+      return answer({ ...(account ?? options.loginAccount), has_authenticator: false });
+    }
+    if (path === "/api/host/sessions") return answer([]);
+    if (path === "/api/host/passkeys") return answer([]);
     if (path === "/api/host/admin/accounts") return answer({ accounts });
     if (
       path.startsWith("/api/host/admin/accounts/") &&
@@ -1217,7 +1235,6 @@ describe("ConsoleApp Space invitation management", () => {
     ).toBe(`Leave Space ${space.name}`);
     expect(buttonByText(row, "Invite")).toBeUndefined();
     expect(buttonByText(row, "Members")).toBeUndefined();
-    expect(buttonByText(row, "Rename")).toBeUndefined();
     expect(buttonByText(row, "Delete Space")).toBeUndefined();
     // A Member has no administration actions, so there is no ellipsis to open.
     expect(row.querySelector('[aria-haspopup="menu"]')).toBeNull();
@@ -1271,16 +1288,6 @@ describe("ConsoleApp Space deletion", () => {
     );
     return { trigger, dialog };
   }
-
-  it("leaves a Space's name to its own Settings instead of Your Spaces", async () => {
-    mockHostApi({ account, quota: 1, spaces: [space] });
-    const view = render(() => <ConsoleApp />);
-
-    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const row = spaceRowByText(view.baseElement, space.name);
-    expect(rowAction(row, "Rename")).toBeUndefined();
-    expect(row.querySelector(".host__rename")).toBeNull();
-  });
 
   it("shows the Owner a named Delete Space action", async () => {
     mockHostApi({ account, quota: 1, spaces: [space] });
@@ -1742,6 +1749,80 @@ describe("ConsoleApp Space return", () => {
     ).toBe(false);
     expect(window.location.search).toBe("");
   });
+
+  it("enters a root-requested Space directly without replacing the entry first", async () => {
+    window.history.replaceState(null, "", "/?space=space-1");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 1,
+      spaces: [space],
+      spaceEnterUrl: handoffUrl,
+    });
+    render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/host/config",
+      "/api/host/spaces",
+      "/api/host/spaces/space-1/enter",
+    ]);
+  });
+
+  it("keeps ?space= on the root entry while signed out and enters it after sign-in", async () => {
+    window.history.replaceState(null, "", "/?space=space-1");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      loginAccount: account,
+      quota: 1,
+      spaces: [space],
+      spaceEnterUrl: handoffUrl,
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(window.location.pathname).toBe("/");
+    expect(window.location.search).toBe("?space=space-1");
+
+    const form = formWithInput(view.baseElement, 'input[autocomplete="current-password"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: account.email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config")).toHaveLength(
+      2,
+    );
+  });
+
+  it("shows a failed root return on Your Spaces instead of retrying the handoff", async () => {
+    window.history.replaceState(null, "", "/?space=space-1&failed=1");
+    const fetchSpy = mockHostApi({ account, quota: 1, spaces: [space] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("alert").textContent).toContain(
+      "The Space could not finish signing you in.",
+    );
+    expect(window.location.pathname).toBe("/console/spaces");
+    expect(window.location.search).toBe("");
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
+    ).toBe(false);
+  });
 });
 
 describe("ConsoleApp email verification", () => {
@@ -1989,13 +2070,16 @@ describe("ConsoleApp administration", () => {
       "System",
     ]);
     expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/admin/accounts",
-      expect.objectContaining({ method: "GET" }),
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) => String(url) === "/api/host/invitations" && init?.method === "GET",
+      ),
+    ).toBe(true);
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/accounts")).toBe(
+      false,
     );
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/host/admin/spaces",
-      expect.objectContaining({ method: "GET" }),
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/spaces")).toBe(
+      false,
     );
 
     flush(() =>
@@ -2005,11 +2089,25 @@ describe("ConsoleApp administration", () => {
     );
     await waitFor(() => expect(tabs[1]?.getAttribute("aria-selected")).toBe("true"));
     expect(document.activeElement).toBe(tabs[1]);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) => String(url) === "/api/host/admin/accounts" && init?.method === "GET",
+        ),
+      ).toBe(true),
+    );
     flush(() =>
       fireEvent.keyDown(required(tabs[1], "the Accounts tab is missing"), { key: "End" }),
     );
     await waitFor(() => expect(tabs[5]?.getAttribute("aria-selected")).toBe("true"));
     expect(document.activeElement).toBe(tabs[5]);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) => String(url) === "/api/host/admin/system" && init?.method === "GET",
+        ),
+      ).toBe(true),
+    );
   });
 
   it("refuses a non-Operator without requesting Admin data", async () => {
@@ -2026,6 +2124,84 @@ describe("ConsoleApp administration", () => {
     for (const [url] of fetchSpy.mock.calls) {
       expect(String(url)).not.toContain("/api/host/admin/");
     }
+  });
+
+  it("loads each Administration tab's data when entered from Your Spaces", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Administration" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/admin/invitations"));
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) => String(url) === "/api/host/invitations" && init?.method === "GET",
+        ),
+      ).toBe(true),
+    );
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/accounts")).toBe(
+      false,
+    );
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/spaces")).toBe(
+      false,
+    );
+
+    const tabs: [string, string, string][] = [
+      ["Accounts", "accounts", "/api/host/admin/accounts"],
+      ["Spaces", "spaces", "/api/host/admin/spaces"],
+      ["Models", "models", "/api/host/admin/models"],
+      ["Credits", "credits", "/api/host/admin/credits"],
+      ["System", "system", "/api/host/admin/system"],
+    ];
+    for (const [label, tab, endpoint] of tabs) {
+      flush(() => fireEvent.click(view.getByRole("tab", { name: label })));
+      await waitFor(() => expect(window.location.pathname).toBe(`/console/admin/${tab}`));
+      await waitFor(() =>
+        expect(
+          fetchSpy.mock.calls.some(
+            ([url, init]) => String(url) === endpoint && init?.method === "GET",
+          ),
+        ).toBe(true),
+      );
+      expect(view.getByRole("tab", { name: label }).getAttribute("aria-selected")).toBe("true");
+    }
+  });
+
+  it("loads the Administration tab named by a history entry", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1 });
+    const view = render(() => <ConsoleApp />);
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+
+    window.history.pushState(null, "", "/console/admin/accounts");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await waitFor(() =>
+      expect(view.getByRole("tab", { name: "Accounts" }).getAttribute("aria-selected")).toBe(
+        "true",
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) => String(url) === "/api/host/admin/accounts" && init?.method === "GET",
+        ),
+      ).toBe(true),
+    );
+
+    window.history.pushState(null, "", "/console/admin/spaces");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await waitFor(() =>
+      expect(view.getByRole("tab", { name: "Spaces" }).getAttribute("aria-selected")).toBe("true"),
+    );
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(
+          ([url, init]) => String(url) === "/api/host/admin/spaces" && init?.method === "GET",
+        ),
+      ).toBe(true),
+    );
   });
 
   it("confirms Account disable and resume PATCHes and updates the row", async () => {
@@ -2678,6 +2854,7 @@ describe("ConsoleApp administration", () => {
     const view = render(() => <ConsoleApp />);
 
     await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    expect(window.location.pathname).toBe("/console/admin");
     const tabs = [...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(["Accounts", "Access", "System"]);
     expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
@@ -2702,6 +2879,34 @@ describe("ConsoleApp administration", () => {
     flush(() => fireEvent.click(view.getByRole("tab", { name: "System" })));
     await waitFor(() => expect(view.baseElement.textContent).toContain("Hosted Compute"));
     expect(view.baseElement.textContent).toContain("$0.50/hr");
+  });
+
+  it("lets a single-Space Operator open Account & security from the verification banner", async () => {
+    window.history.replaceState(null, "", "/admin");
+    mockHostApi({
+      account: { ...operator, email_verified: false },
+      quota: 0,
+      uxMode: "single",
+      addressMode: "single_origin",
+      deploymentMode: "standalone",
+      emailVerification: true,
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    const banner = required(
+      view.baseElement.querySelector<HTMLElement>(".banner[role='status']"),
+      "the verification banner is missing",
+    );
+    const action = required(banner.querySelector("a"), "the Verify email link is missing");
+    expect(action.getAttribute("href")).toBe("/console/account");
+    expect(action.textContent?.trim()).toBe("Verify email");
+
+    flush(() => fireEvent.click(action));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/account"));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
+    );
   });
 });
 
@@ -2978,7 +3183,8 @@ describe("Console navigation", () => {
     expect(window.location.pathname).toBe("/console/spaces");
 
     flush(() => fireEvent.click(view.getByRole("link", { name: "Administration" })));
-    await waitFor(() => expect(window.location.pathname).toBe("/console/admin/invitations"));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/admin/accounts"));
+    expect(view.getByRole("tab", { name: "Accounts" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("shows only the sections the Control Plane offers", async () => {
@@ -3093,6 +3299,55 @@ describe("Console navigation", () => {
     expect(view.getByRole("link", { name: /^Invitations/ }).textContent).not.toContain("2");
   });
 
+  it("retries a received invitation acceptance with a chosen display name after name_taken", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 0,
+      consoleCapabilities: declared({
+        invitations: { received: true, can_join_by_link: false, pending_count: 1 },
+      }),
+      receivedInvitations: [received()],
+      receivedAcceptNameTaken: true,
+      receivedAcceptUrl: "https://work.example.test/__auth?code=handoff-code",
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        required(
+          buttonByText(invitationRow(view, "Work"), "Accept"),
+          "the Accept action is missing",
+        ),
+      ),
+    );
+
+    const nameInput = await waitFor(() => view.getByLabelText("Display name in this Space"));
+    expect(view.getByText("Choose another display name")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.input(nameInput, { target: { value: "Ada H" } }));
+    flush(() => fireEvent.submit(nameInput.closest("form") as HTMLFormElement));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://work.example.test/__auth?code=handoff-code"),
+    );
+    await waitFor(() => expect(view.queryByText("Work")).toBeNull());
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toBe("Invitations"),
+    );
+    const acceptCalls = fetchSpy.mock.calls.filter(
+      ([url, init]) =>
+        String(url) === "/api/host/space-invitations/received/inv-1/accept" &&
+        init?.method === "POST",
+    );
+    expect(acceptCalls).toHaveLength(2);
+    expect(acceptCalls[0]?.[1]?.body).toBeUndefined();
+    expect(JSON.parse(String(acceptCalls[1]?.[1]?.body))).toEqual({ display_name: "Ada H" });
+  });
+
   it("declines a received invitation and updates the nav count", async () => {
     window.history.replaceState(null, "", "/console/invitations");
     const assign = mockLocationAssign();
@@ -3144,7 +3399,9 @@ describe("Console navigation", () => {
     await waitFor(() =>
       expect(view.getByRole("heading", { name: "Received invitations" })).toBeTruthy(),
     );
-    const link = await waitFor(() => view.getByRole("link", { name: "Verify email in Account" }));
+    const link = await waitFor(() =>
+      view.getByRole("link", { name: "Verify email in Account & security" }),
+    );
     expect(link.getAttribute("href")).toBe("/console/account");
     expect(view.baseElement.textContent).toContain(
       "Verify your email address before accepting Space invitations.",
@@ -3153,6 +3410,14 @@ describe("Console navigation", () => {
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/received"),
     ).toBe(true);
+
+    // The link moves to Account & security inside the Console instead of
+    // loading the Console again.
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/account"));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
+    );
   });
 
   it("keeps Invitations visible for a SingleOrigin Space that receives invitations", async () => {

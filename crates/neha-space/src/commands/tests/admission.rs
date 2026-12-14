@@ -11,8 +11,8 @@ fn the_command_spec_classifies_every_variant_once() {
     // prove an arm was not duplicated or dropped without updating this pin.
     assert_eq!(
         super::super::admission::SPEC_READ_ARMS,
-        65,
-        "reads include Board Library"
+        66,
+        "reads include Board Library and Space Info"
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,

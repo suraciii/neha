@@ -1612,37 +1612,10 @@ async fn a_subagent_delivery_taints_the_run_that_reads_it() {
     running.shutdown().await;
 }
 
-/// Enables the Space management tools for one test Bot.
-async fn enable_management(socket: &mut Socket, bot: Id) {
-    command(
-        socket,
-        Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            response_mode: None,
-            manage_bots: Some(true),
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
+/// Makes one test Bot the acting User's Primary Bot, which carries Space
+/// management.
+async fn make_primary(socket: &mut Socket, bot: Id) {
+    command(socket, Id::new(), user_primary_bot_set(bot)).await;
 }
 
 /// A tainted attended Run's routine management write asks for review, and a
@@ -1665,7 +1638,7 @@ async fn a_tainted_attended_run_reviews_a_routine_management_write() {
     .await;
     command(&mut socket, Id::new(), provider_add_review(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
-    enable_management(&mut socket, bot).await;
+    make_primary(&mut socket, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -1721,7 +1694,7 @@ async fn a_tainted_attended_run_keeps_a_review_card_under_a_lasting_allow() {
     .await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
-    enable_management(&mut socket, bot).await;
+    make_primary(&mut socket, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -1865,7 +1838,7 @@ async fn a_tainted_minimal_run_keeps_the_reviewed_management_card() {
     .await;
     command(&mut socket, Id::new(), provider_add_review(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
-    enable_management(&mut socket, bot).await;
+    make_primary(&mut socket, bot).await;
     command(
         &mut socket,
         Id::new(),
@@ -1932,7 +1905,7 @@ async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery 
     let (base, provider_task, gates, _recorded) = gated_provider(script).await;
     command(&mut socket, Id::new(), provider_add(base)).await;
     let (bot, chat, _computer) = create_bot(&mut socket).await;
-    enable_management(&mut socket, bot).await;
+    make_primary(&mut socket, bot).await;
     command(
         &mut socket,
         Id::new(),

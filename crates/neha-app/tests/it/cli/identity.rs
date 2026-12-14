@@ -516,7 +516,26 @@ fn local_setup_invites_a_account_and_switches_roles_without_email() {
         .find_map(|line| line.strip_prefix("Invitation: "))
         .expect("the one-time Space invitation");
     assert!(invitation.contains("/space-invite#"), "{invitation}");
-    assert!(run(&home, &owner, &["invitation", "list"]).contains("Teammate"));
+    let listed = run(&home, &owner, &["invitation", "list"]);
+    let row = listed
+        .lines()
+        .find(|line| line.contains("Teammate"))
+        .unwrap_or_else(|| panic!("the link invitation is listed:\n{listed}"));
+    assert!(row.contains("link"), "{row}");
+    let created_json = run(
+        &home,
+        &owner,
+        &["invitation", "create", "--for", "JSON Link", "--json"],
+    );
+    let answer: Value = serde_json::from_str(&created_json).expect("the link invitation JSON");
+    assert!(
+        answer["url"]
+            .as_str()
+            .is_some_and(|url| url.contains("/space-invite#")),
+        "a link invitation keeps its one-time URL in --json: {answer}"
+    );
+    assert_eq!(answer["invitation"]["kind"], "link");
+    assert_eq!(answer["invitation"]["label"], "JSON Link");
 
     run(&home, &member, &["join", invitation, "--name", "Teammate"]);
     let who = run(&home, &member, &["whoami"]);
@@ -547,7 +566,7 @@ fn local_setup_invites_a_account_and_switches_roles_without_email() {
 }
 
 #[test]
-fn local_setup_sends_a_direct_invitation_without_a_link() {
+fn local_setup_refuses_direct_invitations_with_a_link_hint() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("owner").join("credential.json");
@@ -555,31 +574,32 @@ fn local_setup_sends_a_direct_invitation_without_a_link() {
     let setup = setup.expect("the one-time Setup link");
     run(&home, &credential, &["join", &setup, "--name", "Owner"]);
 
-    let created = run(
+    let refused = cli(
         &home,
         &credential,
         &["invitation", "create", "--to", "Ghost", "--json"],
     );
-    let invitation: Value = serde_json::from_str(&created).expect("the invitation JSON");
-    assert_eq!(invitation["kind"], "direct", "{invitation}");
-    assert_eq!(
-        invitation["recipient"], "ghost",
-        "the Space normalizes the recipient; the CLI sends it verbatim: {invitation}"
-    );
-    assert_eq!(invitation["status"], "pending");
-    assert_eq!(invitation["max_uses"], 1);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        !created.contains("space-invite#"),
-        "a direct invitation has no link: {created}"
+        stderr.contains("direct_invitations_unavailable"),
+        "{stderr}"
     );
+    assert!(
+        stderr.contains("direct invitations are not available on this deployment"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("create an invitation link instead"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("space-invite#"), "{stderr}");
 
-    let listed = run(&home, &credential, &["invitation", "list"]);
-    let id = invitation["id"].as_str().expect("the invitation id");
-    let row = listed
-        .lines()
-        .find(|line| line.starts_with(id))
-        .expect("the direct invitation is listed");
-    assert!(row.contains("pending"), "{row}");
+    assert_eq!(
+        run(&home, &credential, &["invitation", "list"]).trim(),
+        "No invitations yet."
+    );
 
     let received = run(&home, &credential, &["invitation", "received", "--json"]);
     let inbox: Value = serde_json::from_str(&received).expect("the inbox JSON");

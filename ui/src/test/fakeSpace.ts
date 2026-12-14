@@ -3811,10 +3811,6 @@ export class FakeCommands {
           known.full_access = asked.full_access;
           changed.full_access = asked.full_access;
         }
-        if (typeof asked.manage_bots === "boolean") {
-          known.manage_bots = asked.manage_bots;
-          changed.manage_bots = known.manage_bots;
-        }
         if ("model" in asked) {
           known.model = (asked.model as string | null) ?? null;
           changed.model = known.model;
@@ -5553,6 +5549,7 @@ export class FakeCommands {
           | "group_threads_list"
           | "group_canvas_save"
           | "computer_add"
+          | "space_info"
           | "computer_grant_add"
           | "computer_grant_remove"
           | "conversation_list"

@@ -191,7 +191,7 @@ pub(crate) fn memory_prompt_for(
 }
 
 /// The File and CLI skill the system prompt carries.
-const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: use the shell (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`); read `neha:cli-context` for the full list. A Message with a File carries a `[File id=<uuid> ...]` line naming its id. A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update it with `--page <id>`, and keep CSS and scripts inline because a Page loads nothing from the network.";
+const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: use the shell (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`); read `neha:doc` reference `collaboration` for the full list. A Message with a File carries a `[File id=<uuid> ...]` line naming its id. A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update it with `--page <id>`, and keep CSS and scripts inline because a Page loads nothing from the network.";
 
 /// The Group reading guidance the system prompt carries.
 ///
@@ -243,12 +243,12 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
 const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_type_secret` on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
 
 /// The management guidance added only when this Run offers the Space tools.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: the `space_*` tools inspect the acting User's Bots, Groups, and Boards and route work. Read the `neha:space-management` guide before you use them; it holds the routing rules and the approval boundary.";
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: the `space_*` tools inspect the acting User's Bots, Groups, and Boards and route work. Read the `neha:doc` reference `primary-bot` before you use them; it holds the routing rules and the approval boundary.";
 
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
 const TOKEN_SECRET_PROMPT: &str = " These commands already have NEHA_BOT_TOKEN, NEHA_SPACE_URL, and NEHA_CHAT; never print the token or put it in a file.";
-const HANDOFF_PROMPT: &str = " In this Group, ordinary final text posts in the current Thread and naming another Bot does not wake it. To hand the next stage to exactly one Bot, call handoff_to_bot with {\"to\":\"<bot id or exact Bot name>\",\"text\":\"...\"}; after a successful handoff end your turn. For parallel or multi-stage work use Board Tasks with task_create, not handoff chains. Read the `neha:collaboration` guide for the loop limit and handoff rules.";
+const HANDOFF_PROMPT: &str = " In this Group, ordinary final text posts in the current Thread and naming another Bot does not wake it. To hand the next stage to exactly one Bot, call handoff_to_bot with {\"to\":\"<bot id or exact Bot name>\",\"text\":\"...\"}; after a successful handoff end your turn. For parallel or multi-stage work use Board Tasks with task_create, not handoff chains. Read the `neha:doc` reference `collaboration` for the loop limit and handoff rules.";
 
 /// The File guidance a Subagent reads. A Subagent may take a File the User
 /// sent, but it cannot post a Message or a Page: its answer goes to the parent
@@ -1560,23 +1560,58 @@ pub(crate) fn guide_scene(
     }
 }
 
-/// The built-in guides this scene exposes, in index order.
-pub(crate) fn guides_for(scene: GuideScene) -> Vec<&'static neha::guides::Guide> {
-    let mut guides = Vec::new();
-    if !scene.subagent && (scene.threaded || scene.manages_space) {
-        guides.push(&neha::guides::COLLABORATION);
+/// Whether this scene may read one named reference of one built-in guide.
+///
+/// The one authority for what the Skills index advertises and what the
+/// `skill` tool answers: a hidden reference is absent from both.
+fn reference_visible(
+    scene: GuideScene,
+    guide: &neha::guides::Guide,
+    reference: &neha::guides::GuideReference,
+) -> bool {
+    match (guide.name, reference.name) {
+        // Every non-Subagent may read which Computer to pick and how to pair.
+        ("neha:doc", "computers") => !scene.subagent,
+        // An SSH host has no `neha` CLI, so only a Group or management Run
+        // there still needs the collaboration and handoff rules.
+        ("neha:doc", "collaboration") => {
+            !scene.ssh || (!scene.subagent && (scene.threaded || scene.manages_space))
+        }
+        // Only the acting User's Primary Bot is offered the Space tools.
+        ("neha:doc", "primary-bot") => !scene.subagent && scene.manages_space,
+        _ => false,
     }
-    if !scene.subagent && scene.manages_space {
-        guides.push(&neha::guides::SPACE_MANAGEMENT);
-    }
-    // An SSH Computer has no Neha CLI; the Space-side tools are the only path.
-    if !scene.ssh {
-        guides.push(&neha::guides::CLI_CONTEXT);
-    }
-    guides
 }
 
-/// Whether this Run may load one named built-in guide.
+/// The references of one built-in guide this scene may read, in guide order.
+pub(crate) fn visible_references(
+    scene: GuideScene,
+    guide: &neha::guides::Guide,
+) -> Vec<&'static neha::guides::GuideReference> {
+    guide
+        .references
+        .iter()
+        .filter(|reference| reference_visible(scene, guide, reference))
+        .collect()
+}
+
+/// The built-in guides this scene exposes, in index order.
+///
+/// `neha:doc` is the single Skills entry point, so it is visible when at least
+/// one of its references is; a Run never sees an index with nothing to load.
+pub(crate) fn guides_for(scene: GuideScene) -> Vec<&'static neha::guides::Guide> {
+    if visible_references(scene, &neha::guides::DOC).is_empty() {
+        Vec::new()
+    } else {
+        vec![&neha::guides::DOC]
+    }
+}
+
+/// Whether this Run may load one named built-in guide or reference.
+///
+/// A guide name answers whether at least one of its references is visible; a
+/// reference name answers whether that reference is visible. The `skill` tool
+/// uses this same authority to decide what it may return.
 pub(crate) fn guide_visible(
     state: &State,
     bot: Id,
@@ -1585,9 +1620,15 @@ pub(crate) fn guide_visible(
     chat: Option<Id>,
     name: &str,
 ) -> bool {
-    guides_for(guide_scene(state, bot, acting, run, chat))
-        .iter()
-        .any(|guide| guide.name == name)
+    let scene = guide_scene(state, bot, acting, run, chat);
+    if let Some(guide) = neha::guides::get(name) {
+        return !visible_references(scene, guide).is_empty();
+    }
+    neha::guides::GUIDES.iter().any(|guide| {
+        visible_references(scene, guide)
+            .iter()
+            .any(|reference| reference.name == name)
+    })
 }
 
 /// Returns the tools a Bot may call, and the skills it may load.
@@ -1729,25 +1770,55 @@ mod tests {
     fn the_management_prompt_points_at_the_guide_with_the_approval_boundary() {
         // The constant is an anchor; the guide is the one authority for the
         // routine/sensitive split and the tools' ceiling.
-        assert!(SPACE_MANAGEMENT_PROMPT.contains("neha:space-management"));
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("neha:doc"));
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("primary-bot"));
         assert!(
             SPACE_MANAGEMENT_PROMPT.len() <= 300,
             "the anchor stays short: {}",
             SPACE_MANAGEMENT_PROMPT.len()
         );
-        let guide = neha::guides::SPACE_MANAGEMENT.body;
-        assert!(guide.contains("may run unasked"));
-        assert!(guide.contains("always asks once"));
-        assert!(guide.contains("never becomes a lasting rule"));
-        assert!(guide.contains("cannot change Space roles"));
+        let guide = neha::guides::get_reference(&neha::guides::DOC, "primary-bot")
+            .expect("the primary-bot reference");
+        // Markdown wraps at prose width, so compare across line breaks.
+        let guide = guide.body.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "may run unasked",
+            "always asks once",
+            "never becomes a lasting rule",
+            "cannot change Space roles",
+        ] {
+            assert!(
+                guide.contains(phrase),
+                "the guide states {phrase:?}: {guide}"
+            );
+        }
         assert!(!SPACE_MANAGEMENT_PROMPT.contains("may run unasked"));
+    }
+
+    #[test]
+    fn the_prompt_anchors_name_the_neha_doc_references() {
+        for (anchor, reference) in [
+            (SPACE_MANAGEMENT_PROMPT, "primary-bot"),
+            (HANDOFF_PROMPT, "collaboration"),
+            (FILE_SKILL_PROMPT, "collaboration"),
+        ] {
+            assert!(
+                anchor.contains("neha:doc"),
+                "the anchor names the guide: {anchor}"
+            );
+            assert!(
+                anchor.contains(reference),
+                "the anchor names the {reference} reference: {anchor}"
+            );
+        }
     }
 
     #[test]
     fn the_static_prompt_constants_shrink_by_at_least_forty_percent() {
         // The four direct-injected blocks this PR replaced, measured at
         // `ac02989cb~1`: SPACE_MANAGEMENT_PROMPT 956, HANDOFF_PROMPT 898,
-        // FILE_SKILL_PROMPT 419, PAGE_SKILL_PROMPT 494.
+        // FILE_SKILL_PROMPT 419, PAGE_SKILL_PROMPT 494. The anchors now point
+        // at `neha:doc` references and still stay under 60% of those bytes.
         const BEFORE: usize = 956 + 898 + 419 + 494;
         let after = SPACE_MANAGEMENT_PROMPT.len() + HANDOFF_PROMPT.len() + FILE_SKILL_PROMPT.len();
         assert!(
@@ -1764,6 +1835,8 @@ mod tests {
                 .map(|guide| guide.name)
                 .collect::<Vec<_>>()
         };
+        // The single `neha:doc` index line is offered whenever at least one
+        // reference is visible to the Run.
         assert_eq!(
             names(GuideScene {
                 threaded: false,
@@ -1771,7 +1844,16 @@ mod tests {
                 subagent: false,
                 ssh: false,
             }),
-            vec!["neha:cli-context"]
+            vec!["neha:doc"]
+        );
+        assert_eq!(
+            names(GuideScene {
+                threaded: true,
+                manages_space: false,
+                subagent: false,
+                ssh: false,
+            }),
+            vec!["neha:doc"]
         );
         assert_eq!(
             names(GuideScene {
@@ -1780,13 +1862,10 @@ mod tests {
                 subagent: false,
                 ssh: false,
             }),
-            vec![
-                "neha:collaboration",
-                "neha:space-management",
-                "neha:cli-context"
-            ]
+            vec!["neha:doc"]
         );
-        // A Subagent reads the CLI guide only; management is never its job.
+        // A Subagent on a normal Computer may still read collaboration;
+        // management is never its job.
         assert_eq!(
             names(GuideScene {
                 threaded: true,
@@ -1794,9 +1873,9 @@ mod tests {
                 subagent: true,
                 ssh: false,
             }),
-            vec!["neha:cli-context"]
+            vec!["neha:doc"]
         );
-        // An SSH Computer has no `neha` binary to read the CLI guide with.
+        // An SSH Computer has no `neha` binary, so only `computers` stays.
         assert_eq!(
             names(GuideScene {
                 threaded: true,
@@ -1804,19 +1883,71 @@ mod tests {
                 subagent: false,
                 ssh: true,
             }),
-            vec!["neha:collaboration"]
+            vec!["neha:doc"]
+        );
+        // A Subagent on an SSH Computer has no visible reference at all.
+        assert!(
+            names(GuideScene {
+                threaded: true,
+                manages_space: true,
+                subagent: true,
+                ssh: true,
+            })
+            .is_empty()
         );
     }
 
     #[test]
-    fn a_group_run_offers_the_guides_and_the_skill_tool() {
+    fn references_follow_the_run_scene() {
+        let refs = |scene| {
+            visible_references(scene, &neha::guides::DOC)
+                .into_iter()
+                .map(|reference| reference.name)
+                .collect::<Vec<_>>()
+        };
+        let scene = |threaded, manages_space, subagent, ssh| GuideScene {
+            threaded,
+            manages_space,
+            subagent,
+            ssh,
+        };
+        assert_eq!(
+            refs(scene(false, false, false, false)),
+            ["computers", "collaboration"]
+        );
+        assert_eq!(
+            refs(scene(true, false, false, false)),
+            ["computers", "collaboration"]
+        );
+        assert_eq!(
+            refs(scene(true, true, false, false)),
+            ["computers", "collaboration", "primary-bot"]
+        );
+        assert_eq!(refs(scene(true, true, true, false)), ["collaboration"]);
+        // A private-Chat SSH Run with no management role reads only computers;
+        // a threaded SSH Run still learns the collaboration and handoff rules.
+        assert_eq!(refs(scene(false, false, false, true)), ["computers"]);
+        assert_eq!(
+            refs(scene(true, false, false, true)),
+            ["computers", "collaboration"]
+        );
+        // An SSH manager is offered collaboration and primary-bot even in a
+        // private Chat, where only the Primary Bot reads them.
+        assert_eq!(
+            refs(scene(false, true, false, true)),
+            ["computers", "collaboration", "primary-bot"]
+        );
+        let none: Vec<&str> = Vec::new();
+        assert_eq!(refs(scene(true, true, true, true)), none);
+    }
+
+    #[test]
+    fn a_group_run_offers_the_guide_and_the_skill_tool() {
         let mut fixture = fixture(true, false);
         fixture
             .state
-            .bots
-            .get_mut(&fixture.bot)
-            .unwrap()
-            .manage_bots = true;
+            .primary_bots
+            .insert(fixture.owner, fixture.bot);
         let state = crate::state::SharedState::from_state(fixture.state.clone());
         let (tools, text) = run_tools_and_skills(
             &state,
@@ -1833,31 +1964,39 @@ mod tests {
                 .any(|tool| tool.name == neha_loop::tools::SKILL),
             "a guide makes the skill tool worth offering"
         );
-        for guide in [
-            "neha:collaboration",
-            "neha:space-management",
-            "neha:cli-context",
-        ] {
-            assert!(text.contains(guide), "{guide} is in the index: {text}");
-        }
+        let expected = format!(
+            "- {}: {}",
+            neha::guides::DOC.name,
+            neha::guides::DOC.description
+        );
+        let guide_lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("- neha:"))
+            .collect();
+        assert_eq!(
+            guide_lines,
+            vec![expected.as_str()],
+            "the Skills index carries exactly one guide line: {text}"
+        );
+        assert!(text.contains(SPACE_MANAGEMENT_PROMPT), "{text}");
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("neha:doc"));
+        assert!(SPACE_MANAGEMENT_PROMPT.contains("primary-bot"));
         assert!(
-            !text.contains("# neha:collaboration"),
+            !text.contains("# neha:doc"),
             "only the index line enters the prompt; the body loads on demand"
         );
     }
 
     #[test]
-    fn a_subagent_is_offered_only_the_cli_guide() {
+    fn a_subagent_prompt_drops_the_management_anchor() {
         let mut fixture = fixture(true, false);
         fixture
             .state
-            .bots
-            .get_mut(&fixture.bot)
-            .unwrap()
-            .manage_bots = true;
+            .primary_bots
+            .insert(fixture.owner, fixture.bot);
         fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
         let state = crate::state::SharedState::from_state(fixture.state.clone());
-        let (_tools, text) = run_tools_and_skills(
+        let (tools, skills) = run_tools_and_skills(
             &state,
             fixture.bot,
             fixture.owner,
@@ -1866,9 +2005,105 @@ mod tests {
             Some(fixture.run),
             Some(fixture.chat),
         );
-        assert!(text.contains("neha:cli-context"), "{text}");
-        assert!(!text.contains("- neha:collaboration:"), "{text}");
-        assert!(!text.contains("- neha:space-management:"), "{text}");
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name == neha_loop::tools::SKILL),
+            "the Subagent still gets the skill tool for its visible guide"
+        );
+        assert!(skills.contains("- neha:doc:"), "{skills}");
+        assert!(
+            skills.contains(SPACE_MANAGEMENT_PROMPT),
+            "the shared skills text carries the anchor before the Subagent filter"
+        );
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Scout",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            &skills,
+            "",
+            &[],
+        );
+        assert!(prompt.contains("- neha:doc:"), "{prompt}");
+        assert!(!prompt.contains(SPACE_MANAGEMENT_PROMPT), "{prompt}");
+        assert!(!prompt.contains("Space management:"), "{prompt}");
+        assert!(
+            !prompt.contains("primary-bot"),
+            "a Subagent reads no management reference: {prompt}"
+        );
+    }
+
+    #[test]
+    fn every_guide_body_fits_and_names_only_real_tools() {
+        // A bare backticked word in a guide is either a built-in tool or one
+        // of these product and argument terms. Anything else that looks like
+        // an identifier must be a real tool, so a renamed or misspelled tool
+        // cannot drift out of the manual unnoticed.
+        const NON_TOOL_TERMS: &[&str] = &[
+            "neha",
+            "codex",
+            "claude",
+            "name",
+            "reference",
+            "origin",
+            "computers",
+            "hosted",
+            "local",
+            "ssh",
+            "available",
+            "public_hosts_only",
+            "refusal_reason",
+            "computer",
+            "ephemeral_only",
+            "manage_bots",
+        ];
+        let mut texts = Vec::new();
+        for guide in neha::guides::GUIDES {
+            texts.push((guide.name.to_owned(), guide.body));
+            for reference in guide.references {
+                texts.push((format!("{}#{}", guide.name, reference.name), reference.body));
+            }
+        }
+        for (name, body) in texts {
+            assert!(
+                body.len() <= 8192,
+                "{name} is {} bytes, over 8192",
+                body.len()
+            );
+            for span in code_spans(body) {
+                // Command lines, paths, and punctuation carry words that are
+                // not tool names; only a bare lowercase identifier is checked.
+                if span.is_empty()
+                    || !span.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+                {
+                    continue;
+                }
+                assert!(
+                    neha_loop::tools::NAMES.contains(&span) || NON_TOOL_TERMS.contains(&span),
+                    "{name} names {span:?}, which is neither a built-in tool nor an allowed term"
+                );
+            }
+        }
+    }
+
+    /// The inline code spans of one Markdown text, in order.
+    fn code_spans(text: &str) -> Vec<&str> {
+        let mut spans = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('`') {
+            rest = &rest[start + 1..];
+            let Some(end) = rest.find('`') else {
+                break;
+            };
+            spans.push(&rest[..end]);
+            rest = &rest[end + 1..];
+        }
+        spans
     }
 
     /// Applies one event to a fresh State the way the projection does.
