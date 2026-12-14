@@ -10,83 +10,102 @@
     }
   }
 
-  /* The Run's live row. It is one line in the stream — the state, the plan's
-   progress or the step, and the tools — that opens in place to show the work.
-   It is a row, not a card: no border, no surface of its own. The component owns
-   these styles; the tokens they use live in styles.css. */
-
-  /* The Run's activity is an inline card in the reference's language: a white
-   surface, one hairline border, and the collapsible row as its head. The
-   head starts folded, so the card reads as one quiet line until the reader
-   opens it. */
-
+  /* Keep the picture and the current action together at the start of the
+     reading column. Only the expanded details need the rest of its width. */
   .activity {
     display: flex;
     flex-direction: column;
+    flex-shrink: 0;
     min-width: 0;
-    overflow: hidden;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
+  }
+
+  .activity__summary {
+    display: flex;
   }
 
   .activity__head {
-    display: flex;
+    display: inline-flex;
+    align-self: flex-start;
     align-items: center;
     gap: var(--sp-2);
-    width: 100%;
+    max-width: 100%;
     min-width: 0;
-    min-height: 46px;
-    padding: 8px 12px;
-    text-align: left;
-    color: var(--ink-2);
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
+    border-radius: var(--r-md);
+    color: var(--ink-4);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    text-align: start;
     transition:
-      background 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft);
   }
 
-  .activity__head:hover {
+  button.activity__head:hover {
+    color: var(--ink-2);
     background: var(--ink-hover-soft);
   }
 
-  /* The open card separates its row from the work under it with one hairline,
-   the way the reference's inline cards separate their parts. */
-
-  .activity__head[aria-expanded="true"] {
-    border-bottom: 1px solid var(--line-soft);
-  }
-
-  .activity__head:active {
-    transform: translateY(1px);
-  }
-
-  .activity__head .bav,
-  .activity__head .icon,
-  .activity__head .work-bars {
+  .activity__head .icon {
     flex: none;
   }
 
   .activity__head .bav {
-    --bav-size: 22px;
+    --bav-size: 28px;
   }
 
-  .activity__head .work-bars {
-    margin-top: 0;
-  }
-
-  .activity__title {
-    flex: none;
-    font-size: var(--text-md);
-    font-weight: 500;
-    color: var(--ink-2);
+  .activity__title,
+  .activity__bot,
+  .activity__history {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .activity__bot {
-    flex: none;
-    color: var(--ink-3);
+  .activity__history {
     font-size: var(--text-sm);
+  }
+
+  /* A quiet sweep through the words keeps even a still Bot picture looking
+     active. Both ends of the sweep use readable text colors. */
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    @supports (background-clip: text) {
+      .activity--working .activity__title {
+        background-image: linear-gradient(
+          100deg,
+          var(--ink-4) 35%,
+          var(--ink) 50%,
+          var(--ink-4) 65%
+        );
+        background-size: 240% 100%;
+        background-clip: text;
+        color: transparent;
+        animation: activity-sweep 2.4s ease-in-out infinite;
+      }
+    }
+  }
+
+  @keyframes activity-sweep {
+    from {
+      background-position: 110% 0;
+    }
+    to {
+      background-position: -10% 0;
+    }
+  }
+
+  .activity__bot {
+    max-width: 32%;
+    color: var(--ink-2);
     font-weight: 500;
+  }
+
+  .activity--failed .activity__title,
+  .activity--stopped .activity__title {
+    flex-shrink: 0;
+    max-width: 50%;
   }
 
   .activity--failed .activity__title {
@@ -100,58 +119,13 @@
     color: var(--ink-3);
   }
 
-  /* The tools the Run used, named once each. They take the rest of the row, so
-   the line reads as what the Bot is doing now. */
-
-  .activity__tools {
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink-4);
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-  }
-
-  /* When a running Computer action waits for a sleeping Hosted Computer to
-   come up, name the wake calmly in plain prose instead of code font. */
-
-  .activity__waking {
-    min-width: 0;
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .activity__waking-banner {
-    margin: 0;
-    padding: 4px 12px 6px 40px;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.4;
-    overflow-wrap: anywhere;
-  }
-
-  .activity__head[aria-expanded="false"] + .activity__waking-banner {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .activity__head[aria-expanded="true"] + .activity__waking-banner {
-    border-bottom: 1px solid var(--line-soft);
-  }
-
   /* A Run with a plan states how much of it is done: the bar shows the share and
    the count beside it says the numbers, so progress never rests on color. */
 
   .activity__progress {
     display: block;
-    flex: 1;
+    width: 64px;
     min-width: 24px;
-    max-width: 180px;
     height: 3px;
     overflow: hidden;
     border-radius: 999px;
@@ -179,11 +153,6 @@
     width: 15px;
     height: 15px;
     color: var(--ink-4);
-    transition: transform 140ms var(--ease-soft);
-  }
-
-  .activity__head[aria-expanded="false"] .activity__chev {
-    transform: rotate(-90deg);
   }
 
   /* What the Run did, under the row it belongs to. The work is indented to the
@@ -254,10 +223,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--ink-2);
-    font-family: var(--font-mono);
   }
 
   .activity__note {
+    min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -385,6 +355,11 @@
       transform 140ms var(--ease-soft);
   }
 
+  .activity-page .activity__details {
+    margin: 0;
+    padding-inline: 0;
+  }
+
   .activity__details:hover:not(:disabled) {
     background: var(--ink-hover-soft);
     color: var(--ink);
@@ -394,94 +369,90 @@
     transform: translateY(1px);
   }
 
-  /* The indicator that the Run is working: three bars that rise, so the row
-   reads as live even when its words do not change. */
-
-  .work-bars {
-    display: flex;
-    gap: 3px;
-    align-items: flex-end;
-    height: 16px;
-  }
-
-  .work-bars i {
-    display: block;
-    width: 3px;
-    height: 14px;
-    border-radius: 2px;
-    background: var(--accent-2);
-    transform-origin: bottom;
-    transform: scaleY(0.35);
-    animation: bars 1.15s ease-in-out infinite;
-  }
-
-  .work-bars i:nth-child(2) {
-    animation-delay: 0.16s;
-  }
-
-  .work-bars i:nth-child(3) {
-    animation-delay: 0.32s;
-  }
-
-  @keyframes bars {
-    0%,
-    100% {
-      transform: scaleY(0.3);
-      opacity: 0.45;
-    }
-    50% {
-      transform: scaleY(1);
-      opacity: 1;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .work-bars i {
-      animation: none;
-      opacity: 0.85;
-      transform: scaleY(0.55);
-    }
-
-    .work-bars i:nth-child(2) {
-      transform: scaleY(0.9);
-    }
-
-    .work-bars i:nth-child(3) {
-      transform: scaleY(0.4);
-    }
-  }
-
   @media (max-width: 560px) {
     .activity__steps,
     .activity__plan,
     .activity__label,
     .activity__files,
-    .activity__reason,
-    .activity__waking-banner {
+    .activity__reason {
       padding-left: 26px;
-      /* The card keeps its own gutter on the text side: the phone's narrow
-       column had the words running into the border. */
-      padding-right: 12px;
     }
 
     .activity__details {
       margin-left: 18px;
-      margin-right: 12px;
-    }
-
-    .activity__progress {
-      max-width: 120px;
     }
   }
 
+  .activity-page {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-overlay);
+    background: var(--bg);
+    color: var(--ink);
+  }
+
+  .activity-page .page__head {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
+  }
+
+  .activity-page .page__body {
+    display: flex;
+    flex-direction: column;
+    padding-block: var(--sp-5) calc(var(--sp-6) + var(--safe-bottom));
+  }
+
+  .activity-page__heading,
+  .activity-page .activity__label {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 0 0 var(--sp-2);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .activity-page__heading > span {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+  }
+
+  .activity-page .activity__plan,
+  .activity-page .activity__steps,
+  .activity-page .activity__files,
+  .activity-page .activity__reason,
+  .activity-page .usage-counts {
+    padding: 0 0 var(--sp-5);
+  }
+
+  .activity-page .activity__plan-entry,
+  .activity-page .activity__step {
+    min-height: var(--h-ctl-sm);
+    padding-block: var(--sp-1);
+    font-size: var(--text-md);
+  }
+
+  .activity-page .activity__plan-entry--doing {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .activity-page .activity__step {
+    flex-wrap: wrap;
+  }
+
   @media (max-width: 900px) {
-    /* The phone's inline cards take the reference's 16px corner. */
-    .activity {
-      border-radius: 16px;
+    .activity-page {
+      position: fixed;
+      height: var(--viewport-height, 100%);
+      min-height: 0;
     }
 
-    .activity__details {
-      min-height: var(--h-ctl-md);
+    .activity-page .page__head {
+      padding-top: calc(var(--sp-2) + var(--safe-top));
     }
   }
 }

@@ -135,7 +135,8 @@ describe("App Run details", () => {
 
     const entries = view.baseElement.querySelectorAll<HTMLButtonElement>(".chat__run-entry");
     expect(entries).toHaveLength(1);
-    expect(entries[0]?.textContent).toBe("View process");
+    expect(entries[0]?.getAttribute("aria-label")).toBe("View process");
+    expect(entries[0]?.getAttribute("title")).toBe("View process");
     expect(entries[0]?.closest("[data-message]")?.getAttribute("data-message")).toBe("m3");
     const trigger = entries[0];
     if (!trigger) throw new Error("no View process entry");
@@ -432,7 +433,7 @@ describe("App Run details", () => {
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
-    expect(element(view, ".chat__run-entry").textContent).toBe("查看过程");
+    expect(element(view, ".chat__run-entry").getAttribute("aria-label")).toBe("查看过程");
     await openBotPanel(view);
     await openBotTab(view, "activity");
     await waitFor(() =>

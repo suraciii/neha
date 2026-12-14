@@ -1,4 +1,13 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type {
   BotPicture,
   Computer,
@@ -10,19 +19,37 @@ import type {
 import { t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState } from "@/shared/lib/computerState";
+import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
+import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { hasUsage } from "@/shared/lib/usage";
+import { createNarrowViewport } from "@/shared/lib/viewport";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
+import PageHeader from "@/shared/ui/PageHeader";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import { isComputerTool } from "../model/computer";
-import { planProgress, runFailure, usedTools } from "../model/runs";
+import { planProgress, runFailure, runningTool, usedTools } from "../model/runs";
 import "./ActivityCard.css";
+
+export interface ActivityTarget {
+  run: string;
+  thread?: string;
+  message?: string;
+}
+
+export interface ActivityNavigation {
+  selected: () => ActivityTarget | null;
+  open: (target: ActivityTarget, trigger: HTMLElement) => void;
+  close: () => void;
+}
 
 interface ActivityCardProps {
   activity: RunActivity;
+  navigation?: ActivityNavigation;
+  thread?: string;
   botName: string;
   botPicture?: BotPicture | null;
   // The Chat's Files, so a produced File can name itself.
@@ -72,11 +99,51 @@ function planStateOf(state: PlanState): string {
   return t("chat.activity.plan.pending");
 }
 
-// What the followed Run is doing: one live row the User can open. It never
-// shows a tool's arguments; it names the state, the plan and its progress or
-// the step and tools, how each action ended, and the Files the Run produced. It
-// starts folded, so the stream stays calm while the Run works, and a failed Run
-// opens itself to show its reason.
+// Live activity uses only the projection already visible in Chat. It never
+// requests the opt-in trace, which can contain reasoning and tool arguments.
+export function ActivityPage(props: {
+  botName: string;
+  botPicture?: BotPicture | null;
+  onClose: () => void;
+  children: JSX.Element;
+}) {
+  const id = createUniqueId();
+  const modal = createNarrowViewport();
+  let root: HTMLDivElement | undefined;
+  let back: HTMLButtonElement | undefined;
+  onSettled(() => {
+    back?.focus({ preventScroll: true });
+    return openCoveredLayer({ id: "run-activity", close: props.onClose }, root);
+  });
+  createEffect(modal, (narrow) => {
+    if (narrow) return holdFocusIn({ panel: () => root, fallback: () => back });
+  });
+  return (
+    <div
+      ref={root}
+      class="activity-page page"
+      role="dialog"
+      aria-modal={modal() ? "true" : undefined}
+      aria-labelledby={id}
+    >
+      <PageHeader
+        titleId={id}
+        title={t("runDetails.title")}
+        sub={props.botName}
+        start={<BotAvatar name={props.botName} picture={props.botPicture} size="md" />}
+        backLabel={t("common.back")}
+        backRef={(element) => {
+          back = element;
+        }}
+        onBack={props.onClose}
+      />
+      <div class="page__body">{props.children}</div>
+    </div>
+  );
+}
+
+// Keep a failure's reason visible in the stream. During work the same details
+// open on their own page without displacing the draft or the last Message.
 export default function ActivityCard(props: ActivityCardProps) {
   const [opened, setOpened] = createSignal(false);
   // A failed Run opens itself: its reason is what the User came to read.
@@ -87,35 +154,28 @@ export default function ActivityCard(props: ActivityCardProps) {
     },
   );
 
-  const expanded = () => opened();
   // The plan the Run holds now, and how far it has come. Its entries are the
   // whole list, oldest first, so the count and the bar follow the record's
   // newest write; the Computer panel reads the same count.
   const plan = () => props.activity.plan;
-  const progress = () => planProgress(plan());
+  const progress = createMemo(() => planProgress(plan()));
   const done = () => progress().done;
   const total = () => progress().total;
   // The share of the bar to fill. A plan with no entry has nothing to show, so
   // the bar only renders for one with entries.
   const percent = () => (total() === 0 ? 0 : Math.round((done() / total()) * 100));
-  // A Run with a plan states its progress instead of its step: the plan is the
-  // better answer to how far the work has come.
-  const title = () => {
-    const label = props.stopped
-      ? t("chat.stopped")
-      : props.failed
-        ? t("chat.failed")
-        : t("chat.working");
-    if (total() > 0) return label;
-    const step = props.activity.step;
-    return step > 0 ? `${label} · ${t("chat.activity.step", { count: step })}` : label;
-  };
   // Why the Run failed: its own reason, else the last action that failed.
   const reason = () => runFailure(props.activity);
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
   const needsModelsSettings = () => failureLooksLikeModel(reason());
   const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
+  const hasActivity = () =>
+    total() > 0 ||
+    props.activity.actions.length > 0 ||
+    props.activity.files.length > 0 ||
+    !!usage() ||
+    !!reason();
 
   // The Hosted Computer one running action is waiting to wake, when any.
   const wakingTargetOf = (action: ToolAction): Computer | null => {
@@ -151,6 +211,40 @@ export default function ActivityCard(props: ActivityCardProps) {
     return t("chat.activity.waking", { computer: name });
   };
 
+  // Name the work in progress, not the history of tools that already finished.
+  // The plan can say more about the task than the underlying tool does.
+  const working = () => !props.failed && !props.stopped;
+  const onPage = () => {
+    const selected = props.navigation?.selected();
+    return (
+      working() &&
+      selected?.run === props.activity.run &&
+      !selected.message &&
+      selected.thread === props.thread
+    );
+  };
+  function open(trigger: HTMLButtonElement) {
+    if (!working()) setOpened(!opened());
+    else if (!hasActivity() && props.onOpenRun) props.onOpenRun(props.activity.run, trigger);
+    else props.navigation?.open({ run: props.activity.run, thread: props.thread }, trigger);
+  }
+  const title = createMemo(() => {
+    if (working()) {
+      const doing = plan().find((entry) => entry.state === "doing");
+      const focus = wakingLabel() || doing?.title.trim() || runningTool(props.activity.actions);
+      if (focus) return focus;
+    }
+    const label = props.stopped
+      ? t("chat.stopped")
+      : props.failed
+        ? t("chat.failed")
+        : t("chat.working");
+    const step = props.activity.step;
+    return total() === 0 && step > 0
+      ? `${label} · ${t("chat.activity.step", { count: step })}`
+      : label;
+  });
+
   // The machine one action ran on, when it is not Home. A Chat whose page has
   // not said where Home is leaves the row alone: prefixing every Computer
   // action would put a machine name back on the everyday line.
@@ -161,96 +255,78 @@ export default function ActivityCard(props: ActivityCardProps) {
     return computerNameOf(target, props.computers, props.computerNames);
   };
 
-  return (
-    <article
-      class={`activity activity--${props.stopped ? "stopped" : props.failed ? "failed" : "working"}`}
-      aria-live="polite"
-    >
-      <button
-        class="activity__head"
-        type="button"
-        aria-expanded={expanded() ? "true" : "false"}
-        onClick={() => setOpened(!opened())}
-      >
-        {/* The picture is decorative: the row sits inside the Bot's Chat, whose
-            header names the Bot, and this button's own name is the Run's
-            state. The picture never carries the Bot's identity alone. */}
-        <BotAvatar
-          name={props.botName}
-          picture={props.botPicture}
-          state={props.failed ? "blocked" : props.stopped ? "idle" : "working"}
-          pose={props.failed || props.stopped ? "still" : "front"}
-          showDot={false}
-          size="sm"
-        />
-        <Show when={props.showBot}>
-          <span class="activity__bot">{props.botName}</span>
-        </Show>
-        <Show when={!props.failed && !props.stopped}>
-          <span class="work-bars" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-        </Show>
-        <Show when={props.failed}>
-          <Icon name="alert" size="sm" />
-        </Show>
-        <Show when={props.stopped}>
-          <Icon name="stop" size="sm" />
-        </Show>
-        <span class="activity__title">{title()}</span>
-        <Show
-          when={total() > 0}
-          fallback={
-            <Show
-              when={wakingLabel()}
-              fallback={<span class="activity__tools">{usedTools(props.activity.actions)}</span>}
-            >
-              {(waking) => <span class="activity__waking">{waking()}</span>}
-            </Show>
-          }
-        >
-          <span
-            class="activity__progress"
-            role="progressbar"
-            aria-label={t("chat.activity.plan")}
-            aria-valuemin={0}
-            aria-valuemax={total()}
-            aria-valuenow={done()}
-            aria-valuetext={t("chat.activity.progress", { done: done(), total: total() })}
-          >
-            <span class="activity__progress-fill" style={{ width: `${percent()}%` }} />
-          </span>
-          <span class="activity__count">
-            {t("chat.activity.plan.count", { done: done(), total: total() })}
-          </span>
-        </Show>
-        <Icon name="chevron-down" size="sm" class="activity__chev" />
-      </button>
-      <Show when={total() > 0 && wakingLabel()}>
-        {(waking) => <p class="activity__waking-banner">{waking()}</p>}
+  const Summary = () => (
+    <>
+      <BotAvatar
+        name={props.botName}
+        picture={props.botPicture}
+        state={props.failed ? "blocked" : props.stopped ? "idle" : "working"}
+        pose={working() ? "front" : "still"}
+        showDot={false}
+        size="sm"
+      />
+      <Show when={props.showBot}>
+        <span class="activity__bot">{props.botName}</span>
       </Show>
-      <Show when={expanded()}>
-        <Show when={total() > 0}>
-          <ol class="activity__plan" aria-label={t("chat.activity.plan")}>
-            <For each={plan()}>
-              {(entry) => (
-                <li class={`activity__plan-entry activity__plan-entry--${entry.state}`}>
-                  <span class="activity__plan-mark" aria-hidden="true">
-                    <Show when={entry.state === "done"} fallback={<i class="activity__plan-dot" />}>
-                      <Icon name="check" size="sm" />
-                    </Show>
-                  </span>
-                  <span class="activity__plan-title">{entry.title}</span>
-                  <span class="activity__plan-state">{planStateOf(entry.state)}</span>
-                </li>
-              )}
-            </For>
-          </ol>
-          <Show when={props.activity.actions.length > 0}>
-            <p class="activity__label">{t("chat.activity.actions")}</p>
-          </Show>
+      <Show when={props.failed}>
+        <Icon name="alert" size="sm" />
+      </Show>
+      <Show when={props.stopped}>
+        <Icon name="stop" size="sm" />
+      </Show>
+      <span class="activity__title" title={title()}>
+        {title()}
+      </span>
+      <Show when={!working() && total() === 0 && props.activity.actions.length > 0}>
+        <span class="activity__history">{usedTools(props.activity.actions)}</span>
+      </Show>
+      <Show when={total() > 0}>
+        <span
+          class="activity__progress"
+          role="progressbar"
+          aria-label={t("chat.activity.plan")}
+          aria-valuemin={0}
+          aria-valuemax={total()}
+          aria-valuenow={done()}
+          aria-valuetext={t("chat.activity.progress", { done: done(), total: total() })}
+        >
+          <span class="activity__progress-fill" style={{ width: `${percent()}%` }} />
+        </span>
+        <span class="activity__count">
+          {t("chat.activity.plan.count", { done: done(), total: total() })}
+        </span>
+      </Show>
+    </>
+  );
+
+  const Details = () => (
+    <>
+      <Show when={total() > 0}>
+        <Show when={working()}>
+          <h2 class="activity-page__heading">
+            {t("chat.activity.plan")}
+            <span>{t("chat.activity.progress", { done: done(), total: total() })}</span>
+          </h2>
+        </Show>
+        <ol class="activity__plan" aria-label={t("chat.activity.plan")}>
+          <For each={plan()}>
+            {(entry) => (
+              <li class={`activity__plan-entry activity__plan-entry--${entry.state}`}>
+                <span class="activity__plan-mark" aria-hidden="true">
+                  <Show when={entry.state === "done"} fallback={<i class="activity__plan-dot" />}>
+                    <Icon name="check" size="sm" />
+                  </Show>
+                </span>
+                <span class="activity__plan-title">{entry.title}</span>
+                <span class="activity__plan-state">{planStateOf(entry.state)}</span>
+              </li>
+            )}
+          </For>
+        </ol>
+      </Show>
+      <Show when={props.activity.actions.length > 0}>
+        <Show when={working() || total() > 0}>
+          <p class="activity__label">{t("chat.activity.actions")}</p>
         </Show>
         <ol class="activity__steps">
           <For each={props.activity.actions}>
@@ -295,42 +371,90 @@ export default function ActivityCard(props: ActivityCardProps) {
             )}
           </For>
         </ol>
-        <Show when={usage()}>
-          {(usage) => (
-            <section class="activity__usage" aria-label={t("usage.title")}>
-              <p class="activity__label">{t("usage.title")}</p>
-              <UsageCounts usage={usage()} />
-            </section>
-          )}
-        </Show>
-        <Show when={props.activity.files.length > 0}>
-          <div class="activity__files">
-            <For each={props.activity.files}>
-              {(id) => <FileCard id={id} file={props.files[id] ?? null} />}
-            </For>
-          </div>
-        </Show>
-        <Show when={reason()}>
-          {(why) => <p class="activity__reason">{t("chat.activity.reason", { reason: why() })}</p>}
-        </Show>
-        <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
+      </Show>
+      <Show when={usage()}>
+        {(usage) => (
+          <section class="activity__usage" aria-label={t("usage.title")}>
+            <p class="activity__label">{t("usage.title")}</p>
+            <UsageCounts usage={usage()} />
+          </section>
+        )}
+      </Show>
+      <Show when={props.activity.files.length > 0}>
+        <div class="activity__files">
+          <For each={props.activity.files}>
+            {(id) => <FileCard id={id} file={props.files[id] ?? null} />}
+          </For>
+        </div>
+      </Show>
+      <Show when={reason()}>
+        {(why) => <p class="activity__reason">{t("chat.activity.reason", { reason: why() })}</p>}
+      </Show>
+      <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
+        <button
+          class="activity__details"
+          type="button"
+          onClick={() => props.onOpenSettingsModels?.()}
+        >
+          {t("runDetails.openModels")}
+        </button>
+      </Show>
+      <Show when={props.onOpenRun}>
+        <button
+          class="activity__details"
+          type="button"
+          onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
+        >
+          {t(working() ? "runDetails.viewProcess" : "runDetails.viewDetails")}
+        </button>
+      </Show>
+    </>
+  );
+
+  return (
+    <article
+      class={`activity activity--${props.stopped ? "stopped" : props.failed ? "failed" : "working"}`}
+    >
+      <div class="activity__summary" aria-live="polite">
+        <Show
+          when={(hasActivity() && (!working() || !!props.navigation)) || !!props.onOpenRun}
+          fallback={
+            <div class="activity__head">
+              <Summary />
+            </div>
+          }
+        >
           <button
-            class="activity__details"
+            class="activity__head"
             type="button"
-            onClick={() => props.onOpenSettingsModels?.()}
+            aria-haspopup={working() ? "dialog" : undefined}
+            aria-expanded={working() ? undefined : opened() ? "true" : "false"}
+            onClick={(event) => open(event.currentTarget)}
           >
-            {t("runDetails.openModels")}
+            <Summary />
+            <Icon
+              name={!working() && opened() ? "chevron-down" : "chevron-right"}
+              size="sm"
+              class="activity__chev"
+            />
           </button>
         </Show>
-        <Show when={props.onOpenRun}>
-          <button
-            class="activity__details"
-            type="button"
-            onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
+      </div>
+      <Show when={!working() && opened()}>
+        <Details />
+      </Show>
+      <Show when={onPage() && props.navigation}>
+        {(navigation) => (
+          <ActivityPage
+            botName={props.botName}
+            botPicture={props.botPicture}
+            onClose={navigation().close}
           >
-            {t("runDetails.viewDetails")}
-          </button>
-        </Show>
+            <Show when={hasActivity() || props.onOpenRun} fallback={<p class="muted">{title()}</p>}>
+              <Details />
+            </Show>
+          </ActivityPage>
+        )}
       </Show>
     </article>
   );

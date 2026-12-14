@@ -63,6 +63,16 @@ function cardText(view: View): string {
   return view.container.querySelector(".activity")?.textContent ?? "";
 }
 
+// The card's one line: what the Run works on now, or how it ended.
+function title(view: View): string {
+  return view.container.querySelector(".activity__title")?.textContent ?? "";
+}
+
+// The tools a stopped or failed Run names beside its state.
+function history(view: View): string | null {
+  return view.container.querySelector(".activity__history")?.textContent ?? null;
+}
+
 function stepRows(view: View): string[] {
   return Array.from(view.container.querySelectorAll(".activity__step")).map(
     (row) => row.textContent ?? "",
@@ -78,9 +88,9 @@ function usageRows(view: View): { label: string; value: string }[] {
   );
 }
 
-// The card starts folded, so a test that reads its steps opens it first.
-function openCard(view: View) {
-  const head = element<HTMLButtonElement>(view, ".activity__head");
+// Files and Usage can make a plain status expandable after the Run starts.
+async function openCard(view: View) {
+  const head = await waitFor(() => element<HTMLButtonElement>(view, "button.activity__head"));
   if (head.getAttribute("aria-expanded") !== "true") flush(() => fireEvent.click(head));
 }
 
@@ -131,9 +141,9 @@ describe("App run activity", () => {
       usage: usageOf({ output: 999 }),
       tool_calls: [],
     });
-    await waitFor(() => expect(cardText(view)).toContain("Step 1"));
+    await waitFor(() => expect(title(view)).toBe("Working · Step 1"));
 
-    openCard(view);
+    await openCard(view);
     await waitFor(() =>
       expect(usageRows(view)).toEqual([
         { label: "Uncached input", value: "1,234 tokens" },
@@ -176,7 +186,7 @@ describe("App run activity", () => {
       usage: usageOf({ uncached_input: 1_000, output: 10 }),
       tool_calls: [],
     });
-    openCard(view);
+    await openCard(view);
     await waitFor(() => expect(usageRows(view)[0]?.value).toBe("1,000 tokens"));
     const second = usageOf({ cache_read: 200, output: 5 });
     space.runs["r1"].usage = usageOf({ uncached_input: 1_000, cache_read: 200, output: 15 });
@@ -188,7 +198,7 @@ describe("App run activity", () => {
       usage: second,
     });
     record("neha.run.step", { run: "r1", step: 2, usage: second, tool_calls: [] });
-    await waitFor(() => expect(cardText(view)).toContain("Step 2"));
+    await waitFor(() => expect(title(view)).toBe("Working · Step 2"));
     await waitFor(() =>
       expect(usageRows(view).map((row) => row.value)).toEqual([
         "1,000 tokens",
@@ -205,7 +215,7 @@ describe("App run activity", () => {
       "the Provider is not reachable",
       usageOf({ uncached_input: 1_500, cache_read: 200, output: 20, reasoning: 2 }),
     );
-    await waitFor(() => expect(cardText(view)).toContain("Failed"));
+    await waitFor(() => expect(title(view)).toBe("Failed · Step 2"));
     expect(usageRows(view).map((row) => row.value)).toEqual([
       "1,500 tokens",
       "200 tokens",
@@ -237,7 +247,7 @@ describe("App run activity", () => {
       usage: usageOf({ output: 20 }),
     });
 
-    openCard(view);
+    await openCard(view);
     await waitFor(() =>
       expect(usageRows(view).map((row) => row.value)).toEqual([
         "0 tokens",
@@ -265,7 +275,7 @@ describe("App run activity", () => {
       usage: usageOf({ output: 30 }),
       tool_calls: [],
     });
-    openCard(view);
+    await openCard(view);
     await waitFor(() =>
       expect(usageRows(view).map((row) => row.value)).toEqual([
         "0 tokens",
@@ -323,7 +333,7 @@ describe("App run activity", () => {
     const view = await openChat();
     await waitFor(() => expect(space.runShows).toContain("r1"));
     await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeTruthy());
-    openCard(view);
+    await openCard(view);
     const values = () => usageRows(view).map((row) => row.value);
     expect(values()).toEqual(["0 tokens", "0 tokens", "0 tokens", "30 tokens", "0 tokens"]);
   });
@@ -344,7 +354,7 @@ describe("App run activity", () => {
       usage: usageOf({ output: 30 }),
       tool_calls: [],
     });
-    openCard(view);
+    await openCard(view);
     await waitFor(() =>
       expect(usageRows(view).map((row) => row.value)).toEqual([
         "0 tokens",
@@ -439,26 +449,19 @@ describe("App run activity", () => {
     await waitFor(() => expect(space.runShows.length).toBe(before + 2));
   });
 
-  it("omits Usage when all five counters are zero", async () => {
+  it("offers no disclosure until a Run has details", async () => {
     workingChat();
     const view = await openChat();
     record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
-    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    await waitFor(() => expect(title(view)).toBe("Working"));
+    expect(view.container.querySelector(".activity button")).toBeNull();
     record("neha.run.step", { run: "r1", step: 1, usage: usageOf(), tool_calls: [] });
-    await waitFor(() => expect(cardText(view)).toContain("Step 1"));
+    await waitFor(() => expect(title(view)).toBe("Working · Step 1"));
 
-    openCard(view);
-    expect(view.container.querySelector(".activity__usage")).toBeNull();
-  });
-
-  it("omits Usage when the Run reported none", async () => {
-    workingChat();
-    const view = await openChat();
-    record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
-    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
-
-    openCard(view);
-    expect(view.container.querySelector(".activity__usage")).toBeNull();
+    // A step alone or a zero Usage total gives the reader nothing to expand.
+    expect(view.container.querySelector(".activity button")).toBeNull();
+    expect(view.container.querySelector(".activity [aria-expanded]")).toBeNull();
+    expect(view.container.querySelector(".activity__chev")).toBeNull();
   });
 
   it("names the steps and tools of the Run the page follows", async () => {
@@ -481,18 +484,12 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi > a.txt" },
     });
-    await waitFor(() => expect(cardText(view)).toContain("Shell command"));
-    // The card stays folded, and its one line names the work.
-    expect(element<HTMLButtonElement>(view, ".activity__head").getAttribute("aria-expanded")).toBe(
-      "false",
-    );
-    expect(cardText(view)).toContain("Working");
-    expect(cardText(view)).toContain("Step 1");
-    expect(cardText(view)).toContain("Shell command");
-    openCard(view);
+    await waitFor(() => expect(cardText(view)).toBe("Shell command"));
+    await openCard(view);
     expect(stepRows(view)).toEqual(["Step 1Shell commandRunning"]);
 
-    // The action ends, and the card says how.
+    // The action ends: the line goes back to the state and the step, and the
+    // tool it used lives only in the opened step.
     record("neha.action.finished", {
       run: "r1",
       step: 1,
@@ -503,8 +500,11 @@ describe("App run activity", () => {
       error: null,
     });
     await waitFor(() => expect(stepRows(view)).toEqual(["Step 1Shell commandSucceeded"]));
+    expect(title(view)).toBe("Working · Step 1");
+    expect(history(view)).toBeNull();
 
-    // A second step's action fails, which the card names without its arguments.
+    // A second step's action runs, and the line names it instead of the tool the
+    // Run finished. It then fails, which the card names without its arguments.
     record("neha.run.step", { run: "r1", step: 2, usage: null, tool_calls: [] });
     record("neha.action.started", {
       run: "r1",
@@ -513,6 +513,7 @@ describe("App run activity", () => {
       tool: "write_file",
       arguments: { path: "notes/a.txt" },
     });
+    await waitFor(() => expect(title(view)).toBe("Write file"));
     record("neha.action.finished", {
       run: "r1",
       step: 2,
@@ -522,16 +523,17 @@ describe("App run activity", () => {
       output: null,
       error: "the folder is not granted",
     });
-    await waitFor(() => expect(stepRows(view)).toHaveLength(2));
+    await waitFor(() => expect(stepRows(view)[1]).toContain("Failed"));
     expect(stepRows(view)[1]).toContain("Step 2");
     expect(stepRows(view)[1]).toContain("Write file");
-    expect(stepRows(view)[1]).toContain("Failed");
+    expect(title(view)).toBe("Working · Step 2");
+    expect(history(view)).toBeNull();
     // A tool's arguments never reach the surface.
     expect(cardText(view)).not.toContain("printf hi > a.txt");
     expect(cardText(view)).not.toContain("notes/a.txt");
   });
 
-  it("starts folded and opens on request", async () => {
+  it("opens live activity on a separate page and returns to the same draft", async () => {
     workingChat();
     const view = await openChat();
     record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
@@ -543,27 +545,31 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(cardText(view)).toContain("Shell command"));
-    const head = element<HTMLButtonElement>(view, ".activity__head");
+    await waitFor(() => expect(title(view)).toBe("Shell command"));
+    const head = element<HTMLButtonElement>(view, "button.activity__head");
 
-    // The stream stays calm: one line, with the state, the step, and the tools.
-    // A Run with no plan keeps that line and shows no progress bar.
-    expect(head.getAttribute("aria-expanded")).toBe("false");
+    // The stream stays calm: one line naming the action in flight, with no
+    // "Working" or step beside it and no progress bar for a Run with no plan.
+    expect(head.getAttribute("aria-haspopup")).toBe("dialog");
     expect(view.container.querySelector(".activity__steps")).toBeNull();
-    expect(cardText(view)).toContain("Working");
-    expect(cardText(view)).toContain("Step 1");
-    expect(cardText(view)).toContain("Shell command");
-    expect(element(view, ".activity__title").textContent).toBe("Working · Step 1");
+    expect(cardText(view)).not.toContain("Working");
+    expect(cardText(view)).not.toContain("Step 1");
     expect(view.container.querySelector(".activity__progress")).toBeNull();
     expect(view.container.querySelector(".activity__count")).toBeNull();
 
+    const field = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(field, { target: { value: "My next question" } }));
     flush(() => fireEvent.click(head));
-    expect(head.getAttribute("aria-expanded")).toBe("true");
-    expect(view.container.querySelector(".activity__steps")).toBeTruthy();
+    const page = view.getByRole("dialog", { name: "Run details" });
+    expect(page.querySelector(".activity__steps")).toBeTruthy();
+    expect(field.closest("[inert]")).toBeTruthy();
+    expect(space.frames.some((frame) => frame.name === "run_trace")).toBe(false);
     expect(stepRows(view)).toEqual(["Step 1Shell commandRunning"]);
 
-    flush(() => fireEvent.click(head));
-    expect(head.getAttribute("aria-expanded")).toBe("false");
+    flush(() => fireEvent.click(element(view, ".activity-page .page__back")));
+    await waitFor(() => expect(document.activeElement).toBe(head));
+    expect(field.closest("[inert]")).toBeNull();
+    expect(field.value).toBe("My next question");
     expect(view.container.querySelector(".activity__steps")).toBeNull();
   });
 
@@ -592,9 +598,9 @@ describe("App run activity", () => {
       file: "f1",
       run: "r1",
     });
-    // The File names itself once the Chat reads the record again.
-    await waitFor(() => expect(view.container.querySelector(".activity__tools")).toBeTruthy());
-    openCard(view);
+    // The File names itself once the Chat reads the record again; it is the
+    // detail that makes the card openable.
+    await openCard(view);
     await waitFor(() => expect(view.container.querySelector(".activity .file-card")).toBeTruthy());
     expect(element(view, ".activity .file-card").textContent).toContain("report.pdf");
     expect(element(view, ".activity .file-card").getAttribute("href")).toBe("/api/files/f1");
@@ -612,7 +618,7 @@ describe("App run activity", () => {
     space.activeRuns["h1"] = "r1";
     const view = await openChat();
     await waitFor(() => expect(space.runShows).toContain("r1"));
-    openCard(view);
+    await openCard(view);
     expect(stepRows(view)).toEqual(["Step 1Shell commandUnknown"]);
 
     // The record says the action ended, and the card takes that word.
@@ -638,7 +644,7 @@ describe("App run activity", () => {
     const view = await openChat();
     await waitFor(() => expect(space.runShows).toContain("r1"));
 
-    openCard(view);
+    await openCard(view);
     await waitFor(() => expect(view.container.querySelector(".activity__image")).toBeTruthy());
     const image = element<HTMLImageElement>(view, ".activity__image");
     expect(image.getAttribute("src")).toBe("/api/runs/r1/actions/act1/image");
@@ -662,7 +668,7 @@ describe("App run activity", () => {
       image: "ab".repeat(32),
     });
 
-    openCard(view);
+    await openCard(view);
     await waitFor(() => expect(view.container.querySelector(".activity__image")).toBeTruthy());
     const image = element<HTMLImageElement>(view, ".activity__image");
     expect(image.getAttribute("src")).toBe("/api/runs/r1/actions/act1/image");
@@ -692,6 +698,8 @@ describe("App run activity", () => {
     expect(element<HTMLButtonElement>(view, ".activity__head").getAttribute("aria-expanded")).toBe(
       "true",
     );
+    expect(title(view)).toBe("Failed");
+    expect(history(view)).toBeNull();
     expect(element(view, ".chat__state--failed").textContent).toBe("Failed");
     // The Run is over, so the composer opens again.
     await waitFor(() =>
@@ -720,17 +728,22 @@ describe("App run activity", () => {
       output: null,
       error: "the shell is not reachable",
     });
-    await waitFor(() => expect(cardText(view)).toContain("Shell command"));
-    openCard(view);
+    // The tool ended before the Run failed, so the line already went back to
+    // the state and the step; the tool it used is only in the opened steps.
+    await waitFor(() => expect(title(view)).toBe("Working · Step 1"));
+    expect(history(view)).toBeNull();
+    await openCard(view);
     expect(stepRows(view)).toEqual(["Step 1Shell commandFailed"]);
 
     // The Run fails: the card opens itself, because the reason is why it failed.
     failRun("r1", { id: "m2", text: "I could not finish this." }, "the shell is not reachable");
-    await waitFor(() => expect(cardText(view)).toContain("Failed"));
+    await waitFor(() => expect(title(view)).toBe("Failed · Step 1"));
     expect(element<HTMLButtonElement>(view, ".activity__head").getAttribute("aria-expanded")).toBe(
       "true",
     );
     expect(element(view, ".activity__reason").textContent).toContain("the shell is not reachable");
+    // A failed Run with no plan still names the tools it used beside its state.
+    expect(history(view)).toBe("Shell command");
     // The Chat reads the record again, and the Bot's failure Message is in the
     // stream, in its place.
     await waitFor(() => expect(view.container.querySelectorAll(".chat__text")).toHaveLength(2));
@@ -775,12 +788,15 @@ describe("App run activity", () => {
       tool: "shell",
       arguments: { command: "printf hi" },
     });
-    await waitFor(() => expect(cardText(view)).toContain("Shell command"));
+    await waitFor(() => expect(title(view)).toBe("Shell command"));
 
     flush(() => setLocale("zh-CN"));
-    expect(cardText(view)).toContain("正在处理");
-    expect(cardText(view)).toContain("第 1 步");
-    openCard(view);
+    // The action in flight is named in the reader's language, and it is the
+    // only thing the line says: no state or step sits beside it.
+    expect(title(view)).toBe("终端命令");
+    expect(cardText(view)).not.toContain("正在处理");
+    expect(cardText(view)).not.toContain("第 1 步");
+    await openCard(view);
     expect(stepRows(view)).toEqual(["第 1 步终端命令进行中"]);
 
     record("neha.action.finished", {
@@ -793,6 +809,8 @@ describe("App run activity", () => {
       error: null,
     });
     await waitFor(() => expect(stepRows(view)).toEqual(["第 1 步终端命令成功"]));
+    expect(title(view)).toBe("正在处理 · 第 1 步");
+    expect(history(view)).toBeNull();
   });
 
   it("shows the reopened Run's authoritative total and refreshes it after a step", async () => {
@@ -826,7 +844,7 @@ describe("App run activity", () => {
     const view = await openChat();
     await waitFor(() => expect(space.runShows).toContain("r1"));
 
-    openCard(view);
+    await openCard(view);
     expect(stepRows(view)).toEqual(["Step 1Shell commandSucceeded", "Step 2Read fileSucceeded"]);
     expect(usageRows(view).map((row) => row.value)).toEqual([
       "1,000 tokens",
@@ -849,7 +867,7 @@ describe("App run activity", () => {
       usage: usageOf({ cache_write: 300, output: 7 }),
       tool_calls: [],
     });
-    await waitFor(() => expect(cardText(view)).toContain("Step 3"));
+    await waitFor(() => expect(title(view)).toBe("Working · Step 3"));
     await waitFor(() =>
       expect(usageRows(view).map((row) => row.value)).toEqual([
         "1,000 tokens",
@@ -892,7 +910,10 @@ describe("App run activity", () => {
       { chat: "h1", message: "m9", text: "have a look at this", file: "f9", run: "r1" },
       { kind: "user", id: "u2" },
     );
-    openCard(view);
+    await drain();
+    // Nothing on the Run's card came from the User's File: the row has no
+    // detail to open and never names it.
+    expect(view.container.querySelector(".activity button")).toBeNull();
     expect(view.container.querySelector(".activity .file-card")).toBeNull();
     expect(cardText(view)).not.toContain("notes.txt");
   });
@@ -903,18 +924,17 @@ describe("App run activity", () => {
     record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
     record("neha.run.step", { run: "r1", step: 1, usage: null, tool_calls: [] });
-    await waitFor(() => expect(cardText(view)).toContain("Step 1"));
+    await waitFor(() => expect(title(view)).toBe("Working · Step 1"));
     expect(view.container.querySelector(".activity__progress")).toBeNull();
 
     // A plan with nothing done still shows its bar and its count.
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 0) });
     await waitFor(() => expect(element(view, ".activity__count").textContent).toBe("0 / 7"));
     const head = element<HTMLButtonElement>(view, ".activity__head");
-    expect(head.getAttribute("aria-expanded")).toBe("false");
-    expect(element(view, ".activity__title").textContent).toBe("Working");
-    // The plan replaces the step and the tools on the title row.
+    expect(head.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(title(view)).toBe("Line 1");
+    // The plan replaces the step on the title row.
     expect(cardText(view)).not.toContain("Step 1");
-    expect(view.container.querySelector(".activity__tools")).toBeNull();
     const bar = element(view, ".activity__progress");
     expect(bar.getAttribute("role")).toBe("progressbar");
     expect(bar.getAttribute("aria-label")).toBe("Plan");
@@ -929,6 +949,8 @@ describe("App run activity", () => {
     // A later write replaces the whole plan, and the bar follows it.
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 3) });
     await waitFor(() => expect(element(view, ".activity__count").textContent).toBe("3 / 7"));
+    // The line names the plan entry the Run is on, not a bare state.
+    expect(title(view)).toBe("Line 4");
     expect(element(view, ".activity__progress").getAttribute("aria-valuenow")).toBe("3");
     expect(element(view, ".activity__progress").getAttribute("aria-valuetext")).toBe("3 of 7 done");
     expect(element<HTMLElement>(view, ".activity__progress-fill").style.width).toBe("43%");
@@ -937,7 +959,7 @@ describe("App run activity", () => {
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: [] });
     await waitFor(() => expect(view.container.querySelector(".activity__progress")).toBeNull());
     expect(view.container.querySelector(".activity__count")).toBeNull();
-    expect(cardText(view)).toContain("Step 1");
+    expect(title(view)).toBe("Working · Step 1");
   });
 
   it("lists a plan's entries with their states before the actions", async () => {
@@ -963,8 +985,10 @@ describe("App run activity", () => {
       arguments: { command: "printf hi" },
     });
     await waitFor(() => expect(view.container.querySelector(".activity__progress")).toBeTruthy());
+    // The plan's current entry says more about the work than the tool does.
+    await waitFor(() => expect(title(view)).toBe("Write the report"));
 
-    openCard(view);
+    await openCard(view);
     expect(planRows(view)).toEqual([
       "Read the requestDone",
       "Write the reportIn progress",
@@ -1007,15 +1031,17 @@ describe("App run activity", () => {
     await waitFor(() => expect(element(view, ".activity__count").textContent).toBe("1 / 3"));
 
     failRun("r1", { id: "m2", text: "I could not finish this." }, "the shell is not reachable");
-    await waitFor(() => expect(cardText(view)).toContain("Failed"));
+    await waitFor(() => expect(title(view)).toBe("Failed"));
     // The card opens itself, and the plan it held is still there.
     expect(element<HTMLButtonElement>(view, ".activity__head").getAttribute("aria-expanded")).toBe(
       "true",
     );
-    expect(element(view, ".activity__title").textContent).toBe("Failed");
+    expect(view.container.querySelector(".chat__live")).toBeNull();
     expect(planRows(view)).toHaveLength(3);
     expect(element(view, ".activity__count").textContent).toBe("1 / 3");
-    expect(element(view, ".activity__reason").textContent).toContain("the shell is not reachable");
+    expect(element(view, ".chat__stream .activity__reason").textContent).toContain(
+      "the shell is not reachable",
+    );
   });
 
   it("restores a reopened Chat's plan from the Space's answer", async () => {
@@ -1038,7 +1064,10 @@ describe("App run activity", () => {
     // shows its progress and its lines.
     await waitFor(() => expect(element(view, ".activity__count").textContent).toBe("1 / 3"));
     expect(element(view, ".activity__progress").getAttribute("aria-valuemax")).toBe("3");
-    openCard(view);
+    // The plan's current entry is the line, so the restored Run says what it
+    // does rather than a bare "Working".
+    expect(title(view)).toBe("Write the report");
+    await openCard(view);
     expect(planRows(view)).toEqual([
       "Read the requestDone",
       "Write the reportIn progress",
@@ -1150,9 +1179,13 @@ describe("App run activity", () => {
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 5) });
     await waitFor(() => expect(states(view)).toEqual(["Working 5/7"]));
     space.releaseRunShow("r1");
-    await drain();
+    // The held answer decides when the stream may reveal itself: wait for the
+    // loading line to go before reading the card the late answer describes.
+    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
     expect(states(view)).toEqual(["Working 5/7"]);
-    expect(element(view, ".activity__count").textContent).toBe("5 / 7");
+    await waitFor(() =>
+      expect(view.container.querySelector(".activity__count")?.textContent).toBe("5 / 7"),
+    );
   });
 
   it("shows live wake status on ActivityCard while a running action waits on a Hosted Computer", async () => {
@@ -1173,10 +1206,8 @@ describe("App run activity", () => {
       computer: "p5",
     });
 
-    await waitFor(() =>
-      expect(element(view, ".activity__waking").textContent).toBe("Waking Default Computer…"),
-    );
-    openCard(view);
+    await waitFor(() => expect(title(view)).toBe("Waking Default Computer…"));
+    await openCard(view);
     expect(element(view, ".activity__status").textContent).toBe("Waking…");
 
     // Once the Hosted Computer comes online, the live wake message gives way to
@@ -1184,8 +1215,8 @@ describe("App run activity", () => {
     space.hostedComputer.online = true;
     space.hostedComputer.starting = false;
     emitComputerChanged("p5");
-    await waitFor(() => expect(view.container.querySelector(".activity__waking")).toBeNull());
-    expect(element(view, ".activity__tools").textContent).toBe("Shell command");
+    await waitFor(() => expect(title(view)).toBe("Shell command"));
+    expect(cardText(view)).not.toContain("Waking");
     expect(element(view, ".activity__status").textContent).toBe("Running");
   });
 });

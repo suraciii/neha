@@ -6,13 +6,11 @@
 //   1. register the Owner on a fresh NEHA_HOME;
 //   2. show a clear error for a base URL without /v1, then connect;
 //   3. send the first Chat message while the model writes a file;
-//   4. assert the finished Run's folded activity summary is visible;
+//   4. open the finished Run's activity from beside its reply;
 //   5. restart `neha serve` and assert the Chat survives;
 //   6. stop, `neha deployment backup` → verify → restore, and assert the
 //      restored deployment signs in with the same account.
 //
-// The provider connection probe and the folded Run summary arrive with their
-// own PRs; this script is the integration gate that proves them together.
 // `--server-only` runs steps 1, 5, and 6 through the same HTTP API and is the
 // fallback for an environment without a browser.
 import { spawn } from "node:child_process";
@@ -478,8 +476,7 @@ async function withBrowser(options, mock, home, username, password) {
           `text=${(await page.locator("body").innerText()).slice(0, 800)}`,
       );
     }
-    // The reply proves the Run finished with the file the model wrote; the
-    // folded summary is the release UX assertion that follows it.
+    // The reply proves the Run finished with the file the model wrote.
     try {
       await page
         .getByText(/I wrote smoke\.txt in the workspace/i)
@@ -491,26 +488,31 @@ async function withBrowser(options, mock, home, username, password) {
         `the Chat reply never arrived; text=${(await page.locator("body").innerText()).slice(-1500)}`,
       );
     }
-    const summary = page.locator(".chat__run-summary-line").first();
-    try {
-      await summary.waitFor({ timeout: 120_000 });
-    } catch {
-      await page.screenshot({ path: "/tmp/neha-smoke-summary.png", fullPage: true });
-      fail(
-        `the folded Run summary is missing; text=${(await page.locator("body").innerText()).slice(-1200)}`,
-      );
+    const turn = page.locator(".chat__turn", { hasText: /I wrote smoke\.txt in the workspace/i });
+    const bubble = turn.locator(".chat__bubble");
+    const copy = turn.getByRole("button", { name: "Copy message" });
+    const count = turn.getByRole("button", { name: /^1 action\b/i });
+    const reader = page.getByRole("dialog", { name: "Run details" });
+    if (await reader.isVisible()) fail("Run details opened without a request");
+    // A narrow screen must not turn the controls into a row under the reply.
+    const desktop = page.viewportSize();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await count.waitFor();
+    const box = await bubble.boundingBox();
+    for (const button of [copy, count]) {
+      const rect = await button.boundingBox();
+      if (!box || !rect || rect.x < box.x + box.width - 1 || rect.x + rect.width > 390 ||
+          Math.abs(rect.y + rect.height / 2 - box.y - box.height / 2) > 1) {
+        fail("Copy and the action count must sit beside the reply");
+      }
     }
-    const summaryText = (await summary.textContent())?.trim() ?? "";
-    if (!/action/i.test(summaryText)) fail(`the Run summary is not an action summary: ${summaryText}`);
-    if ((await summary.getAttribute("aria-expanded")) !== "false") {
-      fail("the finished Run's activity summary must be folded by default");
-    }
-    const reply = page.getByText(/I wrote smoke\.txt in the workspace/i);
-    if (!(await reply.count())) {
-      fail("the Chat did not show the file the model wrote");
-    }
+    await count.click();
+    await reader.getByText(/smoke\.txt/i).first().waitFor();
+    await reader.getByRole("button", { name: "Back" }).click();
+    await reader.waitFor({ state: "hidden" });
+    if (desktop) await page.setViewportSize(desktop);
     assertSmokeFile(home, "before the restart");
-    log(`folded Run summary visible: ${summaryText}`);
+    log("the action count beside the reply opened its Run details and returned to Chat");
     await page.waitForTimeout(500);
     const chatUrl = page.url();
 

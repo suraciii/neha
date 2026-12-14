@@ -709,7 +709,7 @@ describe("ChatView", () => {
     expect(opened).toBe(2);
   });
 
-  it("names the Run's current plan entry above the composer", () => {
+  it("keeps one current plan entry above the composer, outside scrolling history", () => {
     const activity: RunActivity = {
       run: "r1",
       bot: "b1",
@@ -721,29 +721,12 @@ describe("ChatView", () => {
       usage: null,
     };
     const working = view({ busy: true, status: "working", activity });
-    const focus = element(working.container, ".composer__focus");
-    // The strip names the plan entry the Bot is on, with its own picture, and
-    // stays a still summary: the Activity Card owns the live announcement.
-    expect(focus.textContent).toContain("整理马克思政治经济学知识");
-    expect(focus.querySelector(".bav")).toBeTruthy();
-    expect(focus.getAttribute("role")).toBeNull();
-
-    // Without a plan entry in progress, the step it holds is the honest focus.
-    const noPlan = view({
-      busy: true,
-      status: "working",
-      activity: { ...activity, step: 3, plan: [] },
-    });
-    expect(element(noPlan.container, ".composer__focus").textContent).toContain("Working · Step 3");
-
-    // A waiting Run is not working; the caption names the wait instead.
-    const waiting = view({ busy: true, status: "waiting", activity });
-    expect(waiting.container.querySelector(".composer__focus")).toBeNull();
-
-    // A Thread has no followed activity, so a bare "Working" line would only
-    // repeat its header.
-    const noActivity = view({ busy: true, status: "working", activity: null });
-    expect(noActivity.container.querySelector(".composer__focus")).toBeNull();
+    const focus = working.getByText("整理马克思政治经济学知识");
+    expect(focus.closest(".chat__stream")).toBeNull();
+    expect(focus.closest(".chat__live")).toBeTruthy();
+    const disclosure = working.getByRole("button", { name: /整理马克思政治经济学知识/ });
+    expect(disclosure.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(disclosure.querySelector(".bav")).toBeTruthy();
   });
 
   it("keeps a burst of turns under one centred time group", () => {
@@ -1187,7 +1170,7 @@ describe("ChatView", () => {
     expect(screen.container.querySelectorAll(".approval__actions")).toHaveLength(0);
   });
 
-  it("shows the Run's activity as one row whose name is its state", () => {
+  it("keeps a finished action in details, not in the live status", () => {
     const screen = view({
       messages: [message("please work", "user", "2026-01-01T09:00:00.000Z", "m1")],
       status: "working",
@@ -1216,11 +1199,12 @@ describe("ChatView", () => {
     // The Chat header names the Bot; the row names the Run's state instead of
     // repeating the Bot's identity.
     expect(row.textContent).not.toContain("Scout");
-    expect(element(screen.container, ".activity__title").textContent).toBe("Working · Step 2");
-    expect(element(screen.container, ".activity__tools").textContent).toBe("Shell command");
-    expect(element(screen.container, ".activity__head").getAttribute("aria-expanded")).toBe(
-      "false",
-    );
+    const disclosure = screen.getByRole("button", { name: "Working · Step 2" });
+    expect(row.textContent).not.toContain("Shell command");
+    flush(() => fireEvent.click(disclosure));
+    const page = screen.getByRole("dialog", { name: "Run details" });
+    expect(page.textContent).toContain("Shell command");
+    expect(page.textContent).toContain("Succeeded");
   });
 
   it("offers prompts only before drafting and focuses the suggested text without sending", () => {

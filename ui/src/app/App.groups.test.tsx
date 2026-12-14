@@ -2092,12 +2092,42 @@ describe("App Groups", () => {
         tool: index === 0 ? "shell" : "write_file",
       });
     }
-    const stream = element(view, ".chat__view .chat__stream");
-    await waitFor(() => expect(stream.querySelectorAll(".activity")).toHaveLength(2));
-    expect([...stream.querySelectorAll(".activity__bot")].map((node) => node.textContent)).toEqual([
-      "Scout",
-      "Quill",
-    ]);
+    await waitFor(() => {
+      const live = element(view, ".chat__view .chat__live");
+      expect([...live.querySelectorAll(".activity__bot")].map((node) => node.textContent)).toEqual([
+        "Scout",
+        "Quill",
+      ]);
+    });
+    const scout = view.getByRole("button", { name: /Scout.*Shell command/ });
+    flush(() => fireEvent.click(scout));
+    const page = view.getByRole("dialog", { name: "Run details" });
+    expect(page.textContent).toContain("Scout");
+    expect(page.textContent).not.toContain("Write file");
+    record("neha.action.finished", {
+      run: runs[0],
+      step: 1,
+      action: "act-0",
+      status: "succeeded",
+    });
+    await waitFor(() =>
+      expect(page.querySelector(".activity__status")?.textContent).toBe("Succeeded"),
+    );
+    record("neha.approval.requested", {
+      approval: "a-scout",
+      chat: "g1",
+      run: runs[0],
+      bot: "b1",
+      action: "act-next",
+      step: 2,
+      tool: "shell",
+      summary: "printf approved",
+      reason: "rule",
+    });
+    await waitFor(() => expect(page.isConnected).toBe(false));
+    expect(element(view, ".chat__live").textContent).toContain("Quill");
+    expect(element(view, ".chat__live").textContent).not.toContain("Scout");
+    expect(element(view, ".chat__stream").closest("[inert]")).toBeNull();
   });
 
   it("moves a Group's background Subagent to Waiting while it asks", async () => {
