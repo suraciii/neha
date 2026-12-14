@@ -21,11 +21,11 @@ use crate::blobs::Blobs;
 use crate::bot::expiry::Expiry;
 use crate::bot::run::RunDeps;
 use crate::bot::run::{
-    Compactor, Finished, McpCatalog, McpCredentialFuture, OfferedTools, PendingRun, PromptParts,
-    RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, StdioSpecFuture,
-    TrustedMcp, bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
-    discover_tools, exceeded_budget, execute_run, finish_completion, load_history_snapshot,
-    run_access, run_is_active, screens_offered,
+    Compactor, Finished, InstructionState, McpCatalog, McpCredentialFuture, OfferedTools,
+    PendingRun, PromptParts, RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder,
+    RunRuntime, StdioSpecFuture, TrustedMcp, bot_environment, build_history_from_snapshot,
+    cache_key_for_run, compact_history, discover_tools, exceeded_budget, execute_run,
+    finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
 };
 use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
@@ -316,8 +316,7 @@ pub(crate) async fn finish_quiet_run(
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
         trusted_mcp: TrustedMcp::default(),
         tainted,
-        frozen_instruction: None,
-        instruction_refresh: false,
+        instruction: InstructionState::default(),
     };
     let arguments = json!({"command": command});
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())

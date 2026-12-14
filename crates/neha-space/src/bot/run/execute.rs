@@ -41,7 +41,8 @@ use neha::diagnostics::scrub_error;
 
 use super::RunQueue;
 use super::journal::{
-    Compactor, ExposedMcpTool, McpCatalog, ReasoningRedactor, RunLog, RunRecorder, TrustedMcp,
+    Compactor, ExposedMcpTool, InstructionState, McpCatalog, ReasoningRedactor, RunLog,
+    RunRecorder, TrustedMcp,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
@@ -2256,8 +2257,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         trusted_mcp: TrustedMcp::default(),
         meter: review_meter,
         tainted,
-        frozen_instruction: None,
-        instruction_refresh: false,
+        instruction: InstructionState::default(),
     };
     let tools = offered.tools;
     let mcp = &offered.mcp;

@@ -3828,8 +3828,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         },
         trusted_mcp: crate::bot::run::TrustedMcp::default(),
         tainted: false,
-        frozen_instruction: None,
-        instruction_refresh: false,
+        instruction: crate::bot::run::InstructionState::default(),
     };
     let action = Id::new();
     recorder

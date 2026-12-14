@@ -509,8 +509,7 @@ pub(super) fn vault_recorder<'a>(
         ),
         trusted_mcp: crate::bot::run::TrustedMcp::default(),
         tainted: false,
-        frozen_instruction: None,
-        instruction_refresh: false,
+        instruction: crate::bot::run::InstructionState::default(),
     }
 }
 

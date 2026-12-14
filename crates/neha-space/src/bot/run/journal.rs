@@ -1154,6 +1154,46 @@ impl TrustedMcp {
     }
 }
 
+/// The system Message a Run sends, frozen for the Provider's cache.
+///
+/// Built once at Run start and kept byte-identical across steps; only a
+/// compaction, which cut away the history the instruction described, replaces
+/// it and asks the next request to carry the new bytes.
+#[derive(Default)]
+pub(crate) struct InstructionState {
+    frozen: Option<String>,
+    refresh: bool,
+}
+
+impl InstructionState {
+    fn is_set(&self) -> bool {
+        self.frozen.is_some()
+    }
+
+    fn set(&mut self, instruction: String) -> String {
+        self.frozen = Some(instruction.clone());
+        instruction
+    }
+
+    fn current(&self) -> String {
+        self.frozen.clone().unwrap_or_default()
+    }
+
+    fn replace(&mut self, instruction: String) -> String {
+        self.frozen = Some(instruction.clone());
+        self.refresh = true;
+        instruction
+    }
+
+    fn take_refreshed(&mut self) -> Option<String> {
+        if !self.refresh {
+            return None;
+        }
+        self.refresh = false;
+        self.frozen.clone()
+    }
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -1192,15 +1232,9 @@ pub(crate) struct RunRecorder<'a> {
     /// Run. Silent compaction Note flush is skipped once this is true, so
     /// untrusted text cannot persist into L0 memory without review.
     pub(crate) tainted: bool,
-    /// The system Message this Run sends.
-    ///
-    /// Built once at Run start and kept byte-identical across steps; only a
-    /// compaction, which replaces the history the prompt described, rebuilds
-    /// it.
-    pub(crate) frozen_instruction: Option<String>,
-    /// Whether a compaction rebuilt the frozen instruction for the next
-    /// request.
-    pub(crate) instruction_refresh: bool,
+    /// The system Message this Run sends, and whether a compaction asked the
+    /// next request to carry a rebuilt one.
+    pub(crate) instruction: InstructionState,
 }
 
 /// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
@@ -1622,20 +1656,17 @@ impl RunRecorder<'_> {
     /// memory: those results are in the history the Model already read, and a
     /// frozen prefix is what keeps the Provider's cache warm.
     pub(crate) fn start_instruction(&mut self) -> String {
-        if self.frozen_instruction.is_none() {
-            self.frozen_instruction = Some(self.fresh_instruction());
+        if self.instruction.is_set() {
+            return self.instruction.current();
         }
-
-        self.frozen_instruction.clone().unwrap_or_default()
+        let fresh = self.fresh_instruction();
+        self.instruction.set(fresh)
     }
 
     /// Rebuilds the frozen instruction after a compaction replaced history.
     pub(crate) fn refresh_instruction(&mut self) -> String {
         let refreshed = self.fresh_instruction();
-        self.frozen_instruction = Some(refreshed.clone());
-        self.instruction_refresh = true;
-
-        refreshed
+        self.instruction.replace(refreshed)
     }
 
     /// Rebuilds the Servers this Run already reached, once, before the first
@@ -1692,12 +1723,7 @@ impl Recorder for RunRecorder<'_> {
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The instruction was frozen at Run start; only a compaction, which
         // cut away the history it described, replaces it.
-        if !self.instruction_refresh {
-            return Ok(None);
-        }
-        self.instruction_refresh = false;
-
-        Ok(self.frozen_instruction.clone())
+        Ok(self.instruction.take_refreshed())
     }
 
     async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
@@ -5859,5 +5885,25 @@ mod trusted_mcp_tests {
         assert!(!trusted.observe(None, RecordedActionStatus::Succeeded));
         assert!(trusted.observe(Some(server), RecordedActionStatus::Succeeded));
         assert!(trusted.is_trusted(server));
+    }
+}
+
+#[cfg(test)]
+mod instruction_state_tests {
+    use super::InstructionState;
+
+    /// The instruction is frozen once set, and a compaction's replacement is
+    /// handed to exactly one next request.
+    #[test]
+    fn a_replacement_is_delivered_once() {
+        let mut state = InstructionState::default();
+        assert!(!state.is_set());
+        assert_eq!(state.set("first".to_owned()), "first");
+        assert_eq!(state.current(), "first");
+        assert_eq!(state.take_refreshed(), None);
+
+        assert_eq!(state.replace("second".to_owned()), "second");
+        assert_eq!(state.take_refreshed(), Some("second".to_owned()));
+        assert_eq!(state.take_refreshed(), None);
     }
 }
