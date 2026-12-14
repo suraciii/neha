@@ -147,8 +147,7 @@ pub struct Config {
     /// The default Space address that enables SingleOrigin root routing.
     ///
     /// The Gateway reads this mode from its deployment configuration, never from
-    /// a request header. The Space id and Owner still come from each Directory
-    /// snapshot.
+    /// a request header. The Space id and Owner still come from the Directory.
     pub single_space_address: Option<String>,
     /// The HMAC credential shared with Space Pods.
     pub secret: Vec<u8>,

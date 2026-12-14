@@ -163,6 +163,48 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: allow-supervisor-to-supervisor
+  namespace: neha-system
+# A Standby Supervisor forwards API requests directly to the Leader Pod's
+# pod_addr:8787 (see NEHA_POD_ADDR).
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-supervisor-k8s
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-supervisor-k8s
+      ports:
+        - protocol: TCP
+          port: 8787
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-supervisor-from-supervisor
+  namespace: neha-system
+# A Standby Supervisor forwards API requests directly to the Leader Pod's
+# pod_addr:8787 (see NEHA_POD_ADDR).
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-supervisor-k8s
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-supervisor-k8s
+      ports:
+        - protocol: TCP
+          port: 8787
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: allow-supervisor-to-gateway
   namespace: neha-system
 spec:

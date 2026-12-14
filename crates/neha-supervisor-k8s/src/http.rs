@@ -6,7 +6,8 @@
 //! read-only and therefore needs no epoch. Ports and Space addresses accept
 //! ASCII digits and letters only; Unicode decimal digits are rejected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::{Future, IntoFuture};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -29,8 +30,10 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::error::Error;
+use crate::leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderTarget, LeaderTasks};
 use crate::supervisor::{REQUEST_BUDGET, Supervisor};
 
 /// Tracks detached operations so shutdown can drain them.
@@ -97,6 +100,8 @@ impl TaskRegistry {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             if self.len() == 0 {
                 return 0;
             }
@@ -105,7 +110,7 @@ impl TaskRegistry {
                 return self.abort_and_await().await;
             }
             tokio::select! {
-                _ = changed => {}
+                _ = &mut changed => {}
                 _ = tokio::time::sleep_until(deadline) => {}
             }
         }
@@ -199,6 +204,166 @@ impl AppState {
     }
 }
 
+/// Maximum time the HTTP server may spend draining after a stop signal.
+pub const SHUTDOWN_HTTP_GRACE: Duration = Duration::from_secs(12);
+/// Maximum time accepted detached operations may drain after HTTP finishes.
+pub const SHUTDOWN_REGISTRY_DRAIN: Duration = Duration::from_secs(15);
+/// Overall budget covering the HTTP and registry shutdown phases.
+pub const SHUTDOWN_OVERALL_BUDGET: Duration = Duration::from_secs(27);
+
+/// Time budgets for the bounded Supervisor shutdown sequence.
+#[derive(Clone, Copy, Debug)]
+pub struct ShutdownBudget {
+    /// Time the HTTP server may spend draining after a stop signal.
+    pub http_grace: Duration,
+    /// Time accepted detached operations may drain after HTTP finishes.
+    pub registry_drain: Duration,
+    /// Overall budget covering the HTTP and registry phases.
+    pub overall: Duration,
+}
+
+impl Default for ShutdownBudget {
+    fn default() -> Self {
+        Self {
+            http_grace: SHUTDOWN_HTTP_GRACE,
+            registry_drain: SHUTDOWN_REGISTRY_DRAIN,
+            overall: SHUTDOWN_OVERALL_BUDGET,
+        }
+    }
+}
+
+/// What the bounded shutdown sequence observed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShutdownReport {
+    /// Whether the HTTP graceful phase hit its deadline and was aborted.
+    pub http_timed_out: bool,
+    /// Operations abandoned after the registry drain deadline.
+    pub abandoned_operations: usize,
+}
+
+/// The server and shutdown participants owned by the bounded shutdown path.
+pub struct SupervisorServer {
+    /// The bound HTTP listener for the Supervisor.
+    pub listener: tokio::net::TcpListener,
+    /// The Supervisor router.
+    pub app: Router,
+    /// The Supervisor shared with the handlers.
+    pub supervisor: Arc<Supervisor>,
+    /// The detached operation registry.
+    pub registry: Arc<TaskRegistry>,
+    /// Background Leader election and reconciliation tasks, when enabled.
+    pub leader_tasks: Option<LeaderTasks>,
+    /// The single-replica reconciliation loop, when enabled.
+    pub reconciliation: Option<JoinHandle<()>>,
+    /// The shutdown phase budgets.
+    pub budget: ShutdownBudget,
+}
+
+/// Serves the Supervisor and runs the bounded shutdown sequence.
+///
+/// The stop signal first marks the replica draining, then waits for HTTP
+/// connections up to the HTTP grace budget. A hung handler is dropped and its
+/// registered operations are aborted at that deadline. Accepted operations
+/// then drain within the remaining overall budget. Lease release and cache
+/// shutdown always run after that, so a hung read or lock holder cannot hold
+/// the leader Lease past the shutdown budget.
+pub async fn serve_with_shutdown(
+    server: SupervisorServer,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<ShutdownReport> {
+    let SupervisorServer {
+        listener,
+        app,
+        supervisor,
+        registry,
+        leader_tasks,
+        reconciliation,
+        budget,
+    } = server;
+    let drain = CancellationToken::new();
+    let drain_waiter = drain.clone();
+    let mut server = Box::pin(
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { drain_waiter.cancelled().await })
+            .into_future(),
+    );
+    let mut shutdown = std::pin::pin!(shutdown);
+    let mut http_deadline: Option<tokio::time::Instant> = None;
+    let mut shutdown_started: Option<tokio::time::Instant> = None;
+    let mut http_timed_out = false;
+    let server_result: Option<std::io::Result<()>> = loop {
+        if let Some(deadline) = http_deadline {
+            tokio::select! {
+                result = &mut server => break Some(result),
+                _ = tokio::time::sleep_until(deadline) => {
+                    http_timed_out = true;
+                    let pending = registry.len();
+                    tracing::error!(
+                        target: "neha::supervisor",
+                        event = "supervisor.shutdown_http_deadline",
+                        pending_operations = pending,
+                        "the HTTP server did not finish gracefully within the shutdown deadline; aborting in-flight work"
+                    );
+                    registry.abort_all();
+                    break None;
+                }
+            }
+        } else {
+            tokio::select! {
+                result = &mut server => break Some(result),
+                _ = &mut shutdown => {
+                    supervisor.begin_draining();
+                    tracing::info!(
+                        target: "neha::supervisor",
+                        event = "supervisor.draining",
+                        "the Supervisor is draining before shutdown"
+                    );
+                    let started = tokio::time::Instant::now();
+                    shutdown_started = Some(started);
+                    http_deadline = Some(started + budget.http_grace);
+                    drain.cancel();
+                }
+            }
+        }
+    };
+    drop(server);
+    let mut abandoned_operations = 0;
+    if !http_timed_out {
+        let drain_budget = match shutdown_started {
+            Some(started) => {
+                let remaining = (started + budget.overall)
+                    .saturating_duration_since(tokio::time::Instant::now());
+                budget.registry_drain.min(remaining)
+            }
+            None => budget.registry_drain,
+        };
+        abandoned_operations = registry.drain(drain_budget).await;
+    }
+    if abandoned_operations > 0 {
+        tracing::error!(
+            target: "neha::supervisor",
+            operations = abandoned_operations,
+            "Supervisor operations abandoned after the shutdown deadline"
+        );
+    }
+    supervisor.begin_draining();
+    if let Some(tasks) = leader_tasks {
+        tasks.shutdown(supervisor.leader()).await;
+    }
+    if let Some(reconciliation) = reconciliation {
+        reconciliation.abort();
+    }
+    supervisor.stop_cache();
+    let report = ShutdownReport {
+        http_timed_out,
+        abandoned_operations,
+    };
+    match server_result {
+        Some(result) => result.map(|()| report),
+        None => Ok(report),
+    }
+}
+
 /// Builds the Supervisor HTTP router.
 pub fn router(state: Arc<AppState>) -> Router {
     let protected = Router::new()
@@ -214,15 +379,156 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/spaces/{space_id}/workers",
             delete(delete_space_workers),
         )
-        .layer(from_fn_with_state(Arc::clone(&state), authorize));
+        .layer(from_fn_with_state(Arc::clone(&state), authorize))
+        .layer(from_fn_with_state(Arc::clone(&state), route_to_leader));
     Router::new()
         .route("/healthz", get(health))
+        .route("/readyz", get(readiness))
         .merge(protected)
         .with_state(state)
 }
 
 async fn health() -> Response {
     Json(json!({ "ok": true })).into_response()
+}
+
+async fn readiness(State(state): State<Arc<AppState>>) -> Response {
+    let ready = state.supervisor.cache_synced() && !state.supervisor.is_draining();
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(json!({ "ok": ready }))).into_response()
+}
+
+/// Refuses new work while draining and routes Standby requests to the Leader.
+///
+/// Every replica answers `/healthz` and `/readyz` locally. Mutating and read
+/// API routes are served by the ready Leader; a Standby transparently forwards
+/// them with the anti-loop header, and returns a retryable 503 when no ready
+/// Leader exists or when the request already came from another Supervisor.
+async fn route_to_leader(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let supervisor = &state.supervisor;
+    if supervisor.is_draining() {
+        return Error::NotLeader.into_response();
+    }
+    let leader = supervisor.leader();
+    if !leader.enabled() || leader.is_ready_leader() {
+        return next.run(request).await;
+    }
+    if request.headers().contains_key(FORWARDED_HEADER) {
+        return Error::NotLeader.into_response();
+    }
+    let Some(target) = leader.forward_target() else {
+        return Error::NotLeader.into_response();
+    };
+    match forward_to_leader(supervisor.leader().http_client(), &target, request).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.forward_failed",
+                leader_pod = target.pod_id(),
+                leader_addr = %target.addr(),
+                %error,
+                "a Standby could not forward a request to the Leader"
+            );
+            Error::NotLeader.into_response()
+        }
+    }
+}
+
+/// Forwards one HTTP request to the Leader Pod without following redirects.
+async fn forward_to_leader(
+    client: &reqwest::Client,
+    target: &LeaderTarget,
+    request: Request,
+) -> Result<Response, String> {
+    const MAX_FORWARD_BODY_BYTES: usize = 4 * 1024 * 1024;
+    let (parts, body) = request.into_parts();
+    let path = parts
+        .uri
+        .path_and_query()
+        .map_or("/", |query| query.as_str());
+    let body = axum::body::to_bytes(body, MAX_FORWARD_BODY_BYTES)
+        .await
+        .map_err(|error| format!("the request body could not be read: {error}"))?;
+    let mut headers = end_to_end_headers(&parts.headers);
+    headers.insert(
+        reqwest::header::HeaderName::from_static(FORWARDED_HEADER),
+        reqwest::header::HeaderValue::from_static(FORWARDED_VALUE),
+    );
+    let method = reqwest::Method::from_bytes(parts.method.as_str().as_bytes())
+        .map_err(|error| format!("the request method is invalid: {error}"))?;
+    let url = format!("http://{}{}", target.addr(), path);
+    let mut builder = client.request(method, url).headers(headers);
+    if !body.is_empty() {
+        builder = builder.body(body);
+    }
+    let response = builder
+        .send()
+        .await
+        .map_err(|error| format!("the Leader request failed: {error}"))?;
+    let status = StatusCode::from_u16(response.status().as_u16())
+        .map_err(|error| format!("the Leader returned an invalid status: {error}"))?;
+    let response_headers = response.headers().clone();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|error| format!("the Leader response body failed: {error}"))?;
+    let mut forwarded = Response::new(axum::body::Body::from(body));
+    *forwarded.status_mut() = status;
+    *forwarded.headers_mut() = end_to_end_headers(&response_headers);
+    Ok(forwarded)
+}
+
+/// Copies end-to-end headers, preserving repeated values and dropping
+/// hop-by-hop fields including those named by `Connection`.
+fn end_to_end_headers(source: &HeaderMap) -> HeaderMap {
+    let skipped = hop_by_hop_headers(source);
+    let mut headers = HeaderMap::new();
+    for (name, value) in source {
+        if skipped.contains(name.as_str()) {
+            continue;
+        }
+        headers.append(name.clone(), value.clone());
+    }
+    headers
+}
+
+fn hop_by_hop_headers(headers: &HeaderMap) -> HashSet<String> {
+    let mut names: HashSet<String> = [
+        "connection",
+        "content-length",
+        "host",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ]
+    .iter()
+    .map(|name| (*name).to_owned())
+    .collect();
+    for value in headers.get_all(axum::http::header::CONNECTION) {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        for token in value.split(',') {
+            let token = token.trim();
+            if !token.is_empty() {
+                names.insert(token.to_ascii_lowercase());
+            }
+        }
+    }
+    names
 }
 
 async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
@@ -413,11 +719,22 @@ async fn reset_status(
         .as_deref()
         .map(|value| identifier(value, "space_id"))
         .transpose()?;
-    let status = state
-        .supervisor
-        .reset_status(&computer, space_id.as_deref())
-        .await?;
-    Ok(Json(status).into_response())
+    let supervisor = Arc::clone(&state.supervisor);
+    spawn_operation(
+        &state,
+        "reset_status",
+        format!(
+            "computer={computer} space={}",
+            space_id.as_deref().unwrap_or("-")
+        ),
+        async move {
+            let status = supervisor
+                .reset_status(&computer, space_id.as_deref())
+                .await?;
+            Ok(Json(status).into_response())
+        },
+    )
+    .await
 }
 
 async fn delete_worker(
@@ -618,6 +935,33 @@ fn query_error(error: axum::extract::rejection::QueryRejection) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn end_to_end_headers_preserve_multi_values_and_drop_connection_named_fields() {
+        let mut source = HeaderMap::new();
+        source.append("x-multi", HeaderValue::from_static("one"));
+        source.append("x-multi", HeaderValue::from_static("two"));
+        source.insert("x-keep", HeaderValue::from_static("kept"));
+        source.insert("x-hop", HeaderValue::from_static("dropped"));
+        source.insert("keep-alive", HeaderValue::from_static("timeout=5"));
+        source.insert("connection", HeaderValue::from_static("x-hop, keep-alive"));
+        let copied = end_to_end_headers(&source);
+        let multi: Vec<&str> = copied
+            .get_all("x-multi")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        assert_eq!(multi, vec!["one", "two"]);
+        assert_eq!(
+            copied.get("x-keep").and_then(|value| value.to_str().ok()),
+            Some("kept")
+        );
+        assert!(copied.get("x-hop").is_none());
+        assert!(copied.get("connection").is_none());
+        assert!(copied.get("keep-alive").is_none());
+        assert!(copied.get("host").is_none());
+    }
 
     #[tokio::test]
     async fn graceful_drain_waits_for_an_accepted_operation() {

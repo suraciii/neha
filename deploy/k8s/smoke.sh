@@ -227,9 +227,10 @@ echo "==> Supervisor RBAC"
 : > "$evidence/supervisor-contract/rbac.txt"
 for resource in configmaps persistentvolumeclaims secrets pods jobs; do
   case "$resource" in
-    configmaps) allowed="create get list patch" ;;
-    persistentvolumeclaims|secrets) allowed="create delete get list patch" ;;
-    pods|jobs) allowed="create delete get list" ;;
+    configmaps) allowed="create get list patch watch" ;;
+    persistentvolumeclaims) allowed="create delete get list patch watch" ;;
+    secrets) allowed="create delete get list patch" ;;
+    pods|jobs) allowed="create delete get list watch" ;;
   esac
   for verb in create delete get list patch update watch deletecollection; do
     expected=no

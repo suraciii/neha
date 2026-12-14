@@ -4,6 +4,12 @@ metadata:
   name: neha-supervisor
   namespace: neha-system
 spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   template:
     spec:
       containers:
@@ -15,3 +21,5 @@ spec:
               value: registry.example.com/neha/neha-worker:dev
             - name: NEHA_CLEANUP_IMAGE
               value: registry.example.com/neha/neha-worker:dev
+            - name: NEHA_SUPERVISOR_LEADER_ELECTION
+              value: "true"

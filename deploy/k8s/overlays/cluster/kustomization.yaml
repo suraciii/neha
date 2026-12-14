@@ -9,6 +9,7 @@ resources:
   - ingress.yaml
   - network.yaml
   - pdb.yaml
+  - supervisor-leader.yaml
 
 images:
   - name: neha-space

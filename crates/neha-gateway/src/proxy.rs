@@ -41,12 +41,20 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::config::{Config, GatewayDatabaseConfig, forwarded_address, trusted_peer};
-use crate::directory::{ClusterDirectory, ClusterSnapshot, DirectoryError, SpacePlacement};
+use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
 use crate::rendezvous;
 
 const MAX_UNKNOWN_KEYS: usize = 4_096;
 const MAX_WAKE_ATTEMPTS: usize = 4;
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(5);
+const SPACE_CACHE_TTL: Duration = Duration::from_secs(30);
+const MAX_SPACE_CACHE_ENTRIES: usize = 65_536;
+/// How many oldest cached placements are evicted together when the cache is
+/// full, so a steady stream of new keys does not scan for one victim per key.
+const SPACE_CACHE_EVICT_BATCH: usize = 64;
+/// The least interval between membership refreshes forced by an unresolved
+/// Space owner, such as a cold Space on a newly registered Pod.
+const OWNER_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
 const TUNNEL_BUFFER: usize = 16 * 1024;
 const SNAPSHOT_GRACE: Duration = Duration::from_secs(15);
 /// The least interval between directory reads triggered by `421` answers.
@@ -121,9 +129,26 @@ impl RunningGateway {
         let aged = Instant::now() - age;
         *self.state.snapshot.write().expect("Gateway snapshot lock") = SnapshotCell {
             snapshot,
-            started_at: aged,
             fetched_at: aged,
         };
+    }
+
+    /// Ages every cached Space placement for deterministic cache-expiry tests.
+    #[cfg(feature = "test-support")]
+    pub fn age_space_cache_for_test(&self, age: Duration) {
+        self.state
+            .space_cache
+            .lock()
+            .expect("Gateway space cache")
+            .age(age);
+        let mut owner_refresh = self
+            .state
+            .owner_refresh
+            .lock()
+            .expect("Gateway owner refresh state");
+        if let Some(completed) = owner_refresh.last_completed.as_mut() {
+            *completed -= age;
+        }
     }
 
     /// Sets the minimum interval between `421`-triggered directory refreshes.
@@ -132,6 +157,21 @@ impl RunningGateway {
         self.state
             .misdirected_cooldown_ms
             .store(duration_millis(cooldown), Ordering::SeqCst);
+    }
+
+    /// Sets the minimum interval between membership refreshes triggered by an
+    /// unresolved Space owner.
+    #[cfg(feature = "test-support")]
+    pub fn set_owner_refresh_cooldown_for_test(&self, cooldown: Duration) {
+        self.state
+            .owner_refresh_cooldown_ms
+            .store(duration_millis(cooldown), Ordering::SeqCst);
+    }
+
+    /// Returns how many requests are waiting on the membership refresh lock.
+    #[cfg(feature = "test-support")]
+    pub fn refresh_waiters_for_test(&self) -> usize {
+        self.state.refresh_waiters.load(Ordering::SeqCst)
     }
 
     /// Sets the root-upstream connect retry delay for deterministic tests.
@@ -248,7 +288,7 @@ async fn start(
     let refresh = tokio::spawn(async move {
         loop {
             refresh_interval.tick().await;
-            if let Err(error) = refresh_state.refresh().await {
+            if let Err(error) = refresh_state.refresh_nodes().await {
                 tracing::warn!(
                     target: "neha::gateway",
                     event = "gateway.directory_refresh_failed",
@@ -268,16 +308,289 @@ async fn start(
 }
 
 struct SnapshotCell {
-    snapshot: Arc<ClusterSnapshot>,
-    /// When the directory read started, so a refresh that began before a `421`
-    /// cannot satisfy a post-`421` lookup.
-    started_at: Instant,
+    snapshot: Arc<NodeSnapshot>,
     fetched_at: Instant,
+}
+
+/// The live Pod membership used to resolve Space owners.
+struct NodeSnapshot {
+    nodes: Vec<ClusterNode>,
+}
+
+impl NodeSnapshot {
+    fn node(&self, addr: SocketAddr) -> Option<&ClusterNode> {
+        self.nodes.iter().find(|node| node.addr == addr)
+    }
 }
 
 struct CachedOwner {
     addr: SocketAddr,
     expires_at: Instant,
+}
+
+#[derive(Clone)]
+struct CachedPlacement {
+    placement: SpacePlacement,
+    started_at: Instant,
+    fetched_at: Instant,
+    expires_at: Instant,
+}
+
+impl CachedPlacement {
+    #[cfg(any(test, feature = "test-support"))]
+    fn age(&mut self, age: Duration) {
+        self.started_at -= age;
+        self.fetched_at -= age;
+        self.expires_at -= age;
+    }
+}
+
+/// Bounded, short-lived Space placements split by lookup key.
+///
+/// Public and SingleOrigin traffic looks up by address; internal control looks
+/// up by identifier without filtering deleted or disabled Spaces. Both tables
+/// expire entries after [`SPACE_CACHE_TTL`], and the cache holds at most
+/// [`MAX_SPACE_CACHE_ENTRIES`] entries across both tables. When full it first
+/// drops expired entries and then evicts a small batch of the oldest entries
+/// by fetch time, so an unbounded stream of addresses can never grow memory
+/// without bound and a burst of new keys does not discard every hot entry.
+#[derive(Default)]
+struct SpaceCache {
+    by_address: HashMap<String, CachedPlacement>,
+    by_id: HashMap<Id, CachedPlacement>,
+    /// Maps an id cached through its address back to that address, so a `421`
+    /// can evict exactly one Space from both tables.
+    addresses: HashMap<Id, String>,
+}
+
+impl SpaceCache {
+    fn peek_by_address(&mut self, address: &str, now: Instant) -> Option<CachedPlacement> {
+        if self
+            .by_address
+            .get(address)
+            .is_some_and(|entry| entry.expires_at <= now)
+        {
+            self.remove_address(address);
+            return None;
+        }
+        self.by_address.get(address).cloned()
+    }
+
+    fn peek_by_id(&mut self, id: Id, now: Instant) -> Option<CachedPlacement> {
+        if self
+            .by_id
+            .get(&id)
+            .is_some_and(|entry| entry.expires_at <= now)
+        {
+            self.by_id.remove(&id);
+            return None;
+        }
+        self.by_id.get(&id).cloned()
+    }
+
+    fn insert_address(
+        &mut self,
+        address: &str,
+        placement: SpacePlacement,
+        started_at: Instant,
+        fetched_at: Instant,
+        ttl: Duration,
+    ) {
+        let id = placement.id;
+        if let Some(previous) = self.by_address.remove(address) {
+            let previous_id = previous.placement.id;
+            if previous_id != id
+                && self
+                    .addresses
+                    .get(&previous_id)
+                    .is_some_and(|mapped| mapped.as_str() == address)
+            {
+                self.addresses.remove(&previous_id);
+            }
+        }
+        if let Some(previous) = self.addresses.get(&id).cloned()
+            && previous.as_str() != address
+        {
+            self.by_address.remove(&previous);
+        }
+        self.ensure_capacity(fetched_at);
+        self.by_address.insert(
+            address.to_owned(),
+            CachedPlacement {
+                placement,
+                started_at,
+                fetched_at,
+                expires_at: fetched_at + ttl,
+            },
+        );
+        self.addresses.insert(id, address.to_owned());
+    }
+
+    fn insert_id(
+        &mut self,
+        placement: SpacePlacement,
+        started_at: Instant,
+        fetched_at: Instant,
+        ttl: Duration,
+    ) {
+        let id = placement.id;
+        if !self.by_id.contains_key(&id) {
+            self.ensure_capacity(fetched_at);
+        }
+        if let Some(address) = self.addresses.get(&id).cloned() {
+            if placement.active {
+                if let Some(entry) = self.by_address.get_mut(&address) {
+                    entry.placement = placement.clone();
+                    entry.started_at = started_at;
+                    entry.fetched_at = fetched_at;
+                    entry.expires_at = fetched_at + ttl;
+                }
+            } else {
+                self.by_address.remove(&address);
+                self.addresses.remove(&id);
+            }
+        }
+        self.by_id.insert(
+            id,
+            CachedPlacement {
+                placement,
+                started_at,
+                fetched_at,
+                expires_at: fetched_at + ttl,
+            },
+        );
+    }
+
+    fn set_owner(&mut self, id: Id, owner: SocketAddr) {
+        if let Some(entry) = self.by_id.get_mut(&id) {
+            entry.placement.owner = Some(owner);
+        }
+        if let Some(address) = self.addresses.get(&id).cloned()
+            && let Some(entry) = self.by_address.get_mut(&address)
+        {
+            entry.placement.owner = Some(owner);
+        }
+    }
+
+    /// Drops one Space from both lookup tables without touching other Spaces.
+    fn invalidate(&mut self, id: Id, selector: SpaceSelector<'_>) {
+        if let SpaceSelector::Address(address) = selector
+            && let Some(entry) = self.by_address.remove(address)
+        {
+            let entry_id = entry.placement.id;
+            self.addresses.remove(&entry_id);
+            self.by_id.remove(&entry_id);
+        }
+        self.forget_id(id);
+    }
+
+    /// Drops an address lookup result that no longer resolves to an active Space.
+    fn forget_address(&mut self, address: &str) {
+        let id = self
+            .by_address
+            .remove(address)
+            .map(|entry| entry.placement.id)
+            .or_else(|| {
+                self.addresses
+                    .iter()
+                    .find_map(|(id, mapped)| (mapped.as_str() == address).then_some(*id))
+            });
+        let Some(id) = id else {
+            return;
+        };
+        if self
+            .addresses
+            .get(&id)
+            .is_some_and(|mapped| mapped.as_str() == address)
+        {
+            self.addresses.remove(&id);
+        }
+        self.by_id.remove(&id);
+    }
+
+    fn forget_id(&mut self, id: Id) {
+        self.by_id.remove(&id);
+        if let Some(address) = self.addresses.remove(&id) {
+            self.by_address.remove(&address);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_address.clear();
+        self.by_id.clear();
+        self.addresses.clear();
+    }
+
+    fn ensure_capacity(&mut self, now: Instant) {
+        if self.by_address.len() + self.by_id.len() < MAX_SPACE_CACHE_ENTRIES {
+            return;
+        }
+        self.prune_expired(now);
+        if self.by_address.len() + self.by_id.len() >= MAX_SPACE_CACHE_ENTRIES {
+            self.evict_oldest(SPACE_CACHE_EVICT_BATCH);
+        }
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        self.by_address.retain(|_, entry| entry.expires_at > now);
+        self.by_id.retain(|_, entry| entry.expires_at > now);
+        let by_address = &self.by_address;
+        self.addresses
+            .retain(|_, address| by_address.contains_key(address));
+    }
+
+    fn evict_oldest(&mut self, limit: usize) {
+        enum EntryKey {
+            Address(String),
+            Id(Id),
+        }
+        let mut candidates: Vec<(Instant, EntryKey)> =
+            Vec::with_capacity(self.by_address.len() + self.by_id.len());
+        for (address, entry) in &self.by_address {
+            candidates.push((entry.fetched_at, EntryKey::Address(address.clone())));
+        }
+        for (id, entry) in &self.by_id {
+            candidates.push((entry.fetched_at, EntryKey::Id(*id)));
+        }
+        let evict = limit.min(candidates.len());
+        if evict == 0 {
+            return;
+        }
+        if evict < candidates.len() {
+            candidates.select_nth_unstable_by_key(evict, |entry| entry.0);
+        }
+        for (_, key) in candidates.into_iter().take(evict) {
+            match key {
+                EntryKey::Address(address) => self.remove_address(&address),
+                EntryKey::Id(id) => {
+                    self.by_id.remove(&id);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn age(&mut self, age: Duration) {
+        for entry in self.by_address.values_mut() {
+            entry.age(age);
+        }
+        for entry in self.by_id.values_mut() {
+            entry.age(age);
+        }
+    }
+
+    fn remove_address(&mut self, address: &str) {
+        if let Some(entry) = self.by_address.remove(address) {
+            let id = entry.placement.id;
+            if self
+                .addresses
+                .get(&id)
+                .is_some_and(|mapped| mapped.as_str() == address)
+            {
+                self.addresses.remove(&id);
+            }
+        }
+    }
 }
 
 /// Cooldown state for `421`-triggered directory reads.
@@ -297,6 +610,19 @@ struct MisdirectedCooldown {
 struct FailedMisdirectedRefresh {
     attempted_at: Instant,
     message: String,
+}
+
+/// Single-flight state for membership refreshes forced by an unresolved owner.
+///
+/// `last_completed` is recorded after the attempt finishes (success or
+/// failure), so a slow directory read cannot outrun the cooldown and let
+/// queued or subsequent requests query again. Requests that were already
+/// waiting for `refresh_lock` reuse a completion that happened after they
+/// arrived.
+#[derive(Default)]
+struct OwnerRefreshState {
+    last_completed: Option<Instant>,
+    last_failure: Option<String>,
 }
 
 impl MisdirectedCooldown {
@@ -330,7 +656,10 @@ struct State {
     refresh_lock: tokio::sync::Mutex<()>,
     misdirected_cooldown: Mutex<MisdirectedCooldown>,
     misdirected_cooldown_ms: AtomicU64,
+    owner_refresh: Mutex<OwnerRefreshState>,
+    owner_refresh_cooldown_ms: AtomicU64,
     owners: Mutex<HashMap<Id, CachedOwner>>,
+    space_cache: Mutex<SpaceCache>,
     root_counter: AtomicUsize,
     root_retry_counter: AtomicU64,
     root_retry_delay_ms: AtomicU64,
@@ -341,6 +670,8 @@ struct State {
     draining: AtomicBool,
     #[cfg(feature = "test-support")]
     refresh_paused: AtomicBool,
+    #[cfg(feature = "test-support")]
+    refresh_waiters: AtomicUsize,
 }
 
 impl State {
@@ -352,8 +683,10 @@ impl State {
             domain: normalize_domain(&config.domain),
             ..config
         };
-        let started_at = Instant::now();
-        let snapshot = Arc::new(directory.snapshot().await?);
+        let snapshot = Arc::new(NodeSnapshot {
+            nodes: directory.nodes_snapshot().await?,
+        });
+        let fetched_at = Instant::now();
         let signature = GatewaySignature::new(config.secret.clone());
         let mut connector = HttpConnector::new();
         connector.set_connect_timeout(Some(config.connect_timeout));
@@ -368,13 +701,15 @@ impl State {
             client,
             snapshot: std::sync::RwLock::new(SnapshotCell {
                 snapshot,
-                started_at,
-                fetched_at: Instant::now(),
+                fetched_at,
             }),
             refresh_lock: tokio::sync::Mutex::new(()),
             misdirected_cooldown: Mutex::new(MisdirectedCooldown::default()),
             misdirected_cooldown_ms: AtomicU64::new(duration_millis(MISDIRECTED_REFRESH_COOLDOWN)),
+            owner_refresh: Mutex::new(OwnerRefreshState::default()),
+            owner_refresh_cooldown_ms: AtomicU64::new(duration_millis(OWNER_REFRESH_COOLDOWN)),
             owners: Mutex::new(HashMap::new()),
+            space_cache: Mutex::new(SpaceCache::default()),
             root_counter: AtomicUsize::new(0),
             root_retry_counter: AtomicU64::new(0),
             root_retry_delay_ms: AtomicU64::new(0),
@@ -385,10 +720,12 @@ impl State {
             draining: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
             refresh_paused: AtomicBool::new(false),
+            #[cfg(feature = "test-support")]
+            refresh_waiters: AtomicUsize::new(0),
         })
     }
 
-    fn snapshot(&self) -> Result<Arc<ClusterSnapshot>, StatusCode> {
+    fn snapshot(&self) -> Result<Arc<NodeSnapshot>, StatusCode> {
         let cell = self.snapshot.read().expect("Gateway snapshot lock");
         if snapshot_expired(cell.fetched_at, Instant::now()) {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
@@ -403,30 +740,23 @@ impl State {
             .fetched_at
     }
 
-    async fn fetch_and_install_snapshot(&self) -> Result<(), DirectoryError> {
-        #[cfg(feature = "test-support")]
-        if self.refresh_paused.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let started_at = Instant::now();
-        let snapshot = Arc::new(self.directory.snapshot().await?);
-        self.negative
-            .lock()
-            .expect("Gateway negative cache")
-            .invalidate_active(&snapshot);
+    async fn fetch_nodes(&self) -> Result<Arc<NodeSnapshot>, DirectoryError> {
+        let nodes = self.directory.nodes_snapshot().await?;
+        let snapshot = Arc::new(NodeSnapshot { nodes });
+        let fetched_at = Instant::now();
         self.misdirected_cooldown
             .lock()
             .expect("Gateway misdirected cooldown")
             .last_failure = None;
         *self.snapshot.write().expect("Gateway snapshot lock") = SnapshotCell {
-            snapshot,
-            started_at,
-            fetched_at: Instant::now(),
+            snapshot: Arc::clone(&snapshot),
+            fetched_at,
         };
-        Ok(())
+        Ok(snapshot)
     }
 
-    async fn refresh(&self) -> Result<(), DirectoryError> {
+    /// Refreshes the live Pod membership without dropping Space placements.
+    async fn refresh_nodes(&self) -> Result<(), DirectoryError> {
         #[cfg(feature = "test-support")]
         if self.refresh_paused.load(Ordering::SeqCst) {
             return Ok(());
@@ -436,47 +766,137 @@ impl State {
         if self.snapshot_fetched_at() > before {
             return Ok(());
         }
-        self.fetch_and_install_snapshot().await
+        self.fetch_nodes().await.map(|_| ())
     }
 
-    /// Refreshes the directory and answers the snapshot that follows.
+    /// Refreshes membership and drops cached placements for a manual refresh.
+    async fn refresh(&self) -> Result<(), DirectoryError> {
+        #[cfg(feature = "test-support")]
+        if self.refresh_paused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.refresh_nodes().await?;
+        self.space_cache
+            .lock()
+            .expect("Gateway space cache")
+            .clear();
+        self.negative
+            .lock()
+            .expect("Gateway negative cache")
+            .clear();
+        *self
+            .owner_refresh
+            .lock()
+            .expect("Gateway owner refresh state") = OwnerRefreshState::default();
+        Ok(())
+    }
+
+    fn peek_cached(&self, selector: SpaceSelector<'_>, now: Instant) -> Option<CachedPlacement> {
+        let mut cache = self.space_cache.lock().expect("Gateway space cache");
+        match selector {
+            SpaceSelector::Address(address) => cache.peek_by_address(address, now),
+            SpaceSelector::Id(id) => cache.peek_by_id(id, now),
+        }
+    }
+
+    fn cached_space(&self, selector: SpaceSelector<'_>, now: Instant) -> Option<SpacePlacement> {
+        self.peek_cached(selector, now).map(|entry| entry.placement)
+    }
+
+    /// Resolves one Space placement from the bounded cache or the directory.
     ///
-    /// A failed refresh is the caller's `503`; a refreshed but expired snapshot
-    /// keeps whatever status `snapshot` answers.
-    async fn refreshed_snapshot(&self) -> Result<Arc<ClusterSnapshot>, StatusCode> {
-        self.refresh()
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        self.snapshot()
+    /// A fresh lookup bypasses the cache and replaces (or removes) the cached
+    /// entry for its key. Address lookups only return active, non-deleted
+    /// Spaces; identifier lookups also return disabled and deleted Spaces so
+    /// internal control can drain their owners.
+    async fn lookup_space(
+        &self,
+        selector: SpaceSelector<'_>,
+        fresh: bool,
+    ) -> Result<Option<SpacePlacement>, DirectoryError> {
+        if !fresh && let Some(placement) = self.cached_space(selector, Instant::now()) {
+            return Ok(Some(placement));
+        }
+        let started_at = Instant::now();
+        let result = match selector {
+            SpaceSelector::Address(address) => {
+                self.directory.lookup_space_by_address(address).await
+            }
+            SpaceSelector::Id(id) => self.directory.lookup_space_by_id(id).await,
+        };
+        let fetched_at = Instant::now();
+        {
+            let mut cache = self.space_cache.lock().expect("Gateway space cache");
+            match selector {
+                SpaceSelector::Address(address) => match &result {
+                    Ok(Some(placement)) => cache.insert_address(
+                        address,
+                        placement.clone(),
+                        started_at,
+                        fetched_at,
+                        SPACE_CACHE_TTL,
+                    ),
+                    Ok(None) => cache.forget_address(address),
+                    Err(_) => {}
+                },
+                SpaceSelector::Id(id) => match &result {
+                    Ok(Some(placement)) => {
+                        cache.insert_id(placement.clone(), started_at, fetched_at, SPACE_CACHE_TTL)
+                    }
+                    Ok(None) => cache.forget_id(id),
+                    Err(_) => {}
+                },
+            }
+        }
+        if matches!(&result, Ok(Some(_)))
+            && let SpaceSelector::Address(address) = selector
+        {
+            self.negative
+                .lock()
+                .expect("Gateway negative cache")
+                .remove(address);
+        }
+        result
+    }
+
+    fn invalidate_cached_space(&self, selector: SpaceSelector<'_>, space_id: Id) {
+        self.space_cache
+            .lock()
+            .expect("Gateway space cache")
+            .invalidate(space_id, selector);
     }
 
     /// Reads the directory after a `421` without letting an unrelated Space,
-    /// Pod, or older background refresh suppress it.
+    /// Pod, or cached placement suppress it.
     ///
-    /// All directory reads serialize on `refresh_lock`. A snapshot whose read
-    /// started strictly after `misdirected_at`, or that arrived after
-    /// `before_snapshot` and already resolves this Space away from `answered`,
-    /// is reused without another query. Otherwise, a failed read is shared
-    /// globally for the cooldown so a failing database is never hammered, while
-    /// successful reads are rate-limited per `(space_id, answered)`.
+    /// All directory reads serialize on `refresh_lock`. A cached placement
+    /// whose read started strictly after `misdirected_at`, or that arrived
+    /// after `before_snapshot` and already resolves this Space away from
+    /// `answered`, is reused without another query. Otherwise the failing
+    /// Space's single cache key is evicted, membership is refreshed, and its
+    /// placement is read again. A failed read is shared globally for the
+    /// cooldown so a failing database is never hammered, while successful
+    /// reads are rate-limited per `(space_id, answered)`.
+    #[allow(clippy::too_many_arguments)]
     async fn refresh_after_misdirected(
         &self,
+        selector: SpaceSelector<'_>,
         space_id: Id,
         answered: SocketAddr,
         before_snapshot: Instant,
         misdirected_at: Instant,
         reported_owner: Option<SocketAddr>,
-    ) -> Result<(), DirectoryError> {
+    ) -> Result<Option<SpacePlacement>, DirectoryError> {
         #[cfg(feature = "test-support")]
         if self.refresh_paused.load(Ordering::SeqCst) {
-            return Ok(());
+            return Ok(self.cached_space(selector, Instant::now()));
         }
         let _refresh = self.refresh_lock.lock().await;
         let now = Instant::now();
         let cooldown = Duration::from_millis(self.misdirected_cooldown_ms.load(Ordering::SeqCst));
         let key = (space_id, answered);
 
-        {
+        let in_cooldown = {
             let mut state = self
                 .misdirected_cooldown
                 .lock()
@@ -487,35 +907,53 @@ impl State {
                 }
                 state.last_failure = None;
             }
-            if let Some(&last_success) = state.per_source.get(&key)
-                && now.saturating_duration_since(last_success) < cooldown
-            {
-                return Ok(());
+            state
+                .per_source
+                .get(&key)
+                .is_some_and(|&last_success| now.saturating_duration_since(last_success) < cooldown)
+        };
+        if in_cooldown {
+            return Ok(self.cached_space(selector, now));
+        }
+
+        if let Some(entry) = self.peek_cached(selector, now) {
+            if entry.started_at > misdirected_at {
+                return Ok(Some(entry.placement));
+            }
+            if entry.fetched_at > before_snapshot {
+                let snapshot = Arc::clone(
+                    &self
+                        .snapshot
+                        .read()
+                        .expect("Gateway snapshot lock")
+                        .snapshot,
+                );
+                if placement_resolves_misdirected(
+                    &entry.placement,
+                    &snapshot,
+                    answered,
+                    reported_owner,
+                ) {
+                    return Ok(Some(entry.placement));
+                }
             }
         }
 
-        {
-            let cell = self.snapshot.read().expect("Gateway snapshot lock");
-            if cell.started_at > misdirected_at {
-                return Ok(());
-            }
-            if cell.fetched_at > before_snapshot
-                && snapshot_resolves_misdirected(&cell.snapshot, space_id, answered, reported_owner)
-            {
-                return Ok(());
-            }
+        self.invalidate_cached_space(selector, space_id);
+        let result = async {
+            self.fetch_nodes().await?;
+            self.lookup_space(selector, true).await
         }
-
-        let result = self.fetch_and_install_snapshot().await;
+        .await;
         let finished_at = Instant::now();
         let mut state = self
             .misdirected_cooldown
             .lock()
             .expect("Gateway misdirected cooldown");
         match result {
-            Ok(()) => {
+            Ok(placement) => {
                 state.record_success(key, finished_at, cooldown);
-                Ok(())
+                Ok(placement)
             }
             Err(error) => {
                 state.last_failure = Some(FailedMisdirectedRefresh {
@@ -527,7 +965,86 @@ impl State {
         }
     }
 
-    /// Drops one Space's cached owner so the next route uses the snapshot.
+    /// Refreshes membership and re-reads one placement when its owner cannot be
+    /// resolved from the current node snapshot.
+    ///
+    /// Concurrent callers serialize on `refresh_lock` and share a completion
+    /// that happened after they started waiting. The cooldown is measured from
+    /// the end of the attempt (success or failure), so a slow directory read
+    /// cannot let queued or subsequent requests query again. Requests arriving
+    /// inside the cooldown reuse the cached result without a directory read.
+    async fn resolve_unresolved_owner(
+        &self,
+        selector: SpaceSelector<'_>,
+    ) -> Result<(Arc<NodeSnapshot>, Option<SpacePlacement>), DirectoryError> {
+        let expired_snapshot = || DirectoryError("the routing snapshot expired".to_owned());
+        #[cfg(feature = "test-support")]
+        if self.refresh_paused.load(Ordering::SeqCst) {
+            let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+            return Ok((snapshot, self.cached_space(selector, Instant::now())));
+        }
+        let requested_at = Instant::now();
+        #[cfg(feature = "test-support")]
+        self.refresh_waiters.fetch_add(1, Ordering::SeqCst);
+        let _refresh = self.refresh_lock.lock().await;
+        #[cfg(feature = "test-support")]
+        self.refresh_waiters.fetch_sub(1, Ordering::SeqCst);
+        let now = Instant::now();
+        let cooldown = Duration::from_millis(self.owner_refresh_cooldown_ms.load(Ordering::SeqCst));
+        enum Decision {
+            Refresh,
+            Reuse,
+            Fail(String),
+        }
+        let decision = {
+            let state = self
+                .owner_refresh
+                .lock()
+                .expect("Gateway owner refresh state");
+            let reusable = state.last_completed.is_some_and(|completed| {
+                completed >= requested_at || now.saturating_duration_since(completed) < cooldown
+            });
+            if reusable {
+                match state.last_failure.as_ref() {
+                    Some(message) => Decision::Fail(message.clone()),
+                    None => Decision::Reuse,
+                }
+            } else {
+                Decision::Refresh
+            }
+        };
+        match decision {
+            Decision::Fail(message) => Err(DirectoryError(message)),
+            Decision::Reuse => {
+                let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+                Ok((snapshot, self.cached_space(selector, now)))
+            }
+            Decision::Refresh => {
+                let result: Result<(Arc<NodeSnapshot>, Option<SpacePlacement>), DirectoryError> =
+                    async {
+                        self.fetch_nodes().await?;
+                        let placement = self.lookup_space(selector, true).await?;
+                        let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+                        Ok((snapshot, placement))
+                    }
+                    .await;
+                let completed_at = Instant::now();
+                let mut state = self
+                    .owner_refresh
+                    .lock()
+                    .expect("Gateway owner refresh state");
+                state.last_completed = Some(completed_at);
+                state.last_failure = match &result {
+                    Ok(_) => None,
+                    Err(error) => Some(error.0.clone()),
+                };
+                drop(state);
+                result
+            }
+        }
+    }
+
+    /// Drops one Space's cached owner so the next route reads its placement.
     fn forget_owner(&self, space: Id) {
         self.owners
             .lock()
@@ -545,7 +1062,7 @@ impl State {
         Duration::from_millis(ROOT_CONNECT_RETRY_BASE_MS + jitter % ROOT_CONNECT_RETRY_JITTER_MS)
     }
 
-    fn owner(&self, placement: &SpacePlacement, snapshot: &ClusterSnapshot) -> Option<SocketAddr> {
+    fn owner(&self, placement: &SpacePlacement, snapshot: &NodeSnapshot) -> Option<SocketAddr> {
         if let Some(cached) = self
             .owners
             .lock()
@@ -564,7 +1081,7 @@ impl State {
     fn remember_owner(
         &self,
         placement: &SpacePlacement,
-        snapshot: &ClusterSnapshot,
+        snapshot: &NodeSnapshot,
         addr: SocketAddr,
     ) {
         if snapshot.node(addr).is_none() {
@@ -633,9 +1150,9 @@ fn snapshot_expired(fetched_at: Instant, now: Instant) -> bool {
     now.saturating_duration_since(fetched_at) > SNAPSHOT_GRACE
 }
 
-fn snapshot_resolves_misdirected(
-    snapshot: &ClusterSnapshot,
-    space_id: Id,
+fn placement_resolves_misdirected(
+    placement: &SpacePlacement,
+    snapshot: &NodeSnapshot,
     answered: SocketAddr,
     reported_owner: Option<SocketAddr>,
 ) -> bool {
@@ -645,9 +1162,6 @@ fn snapshot_resolves_misdirected(
     {
         return false;
     }
-    let Some(placement) = snapshot.space_by_id(space_id) else {
-        return true;
-    };
     if !placement.active {
         return true;
     }
@@ -658,6 +1172,19 @@ fn snapshot_resolves_misdirected(
     }
 }
 
+/// Returns whether resolving a Space owner needs a membership refresh.
+///
+/// A named owner that is missing from the snapshot is a newly registered Pod;
+/// a cold Space with no usable Pod to wake is a snapshot that predates Pod
+/// registration. A cold Space with usable Pods already in the snapshot keeps
+/// its existing wake path without an extra directory read.
+fn owner_needs_node_refresh(placement: &SpacePlacement, snapshot: &NodeSnapshot) -> bool {
+    match placement.owner {
+        Some(owner) => snapshot.node(owner).is_none(),
+        None => rendezvous::select(&placement.id.to_string(), &snapshot.nodes).is_none(),
+    }
+}
+
 fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -665,7 +1192,7 @@ fn duration_millis(duration: Duration) -> u64 {
 /// Selects the highest-scoring live Pod, excluding the Pods already tried.
 fn rendezvous_excluding(
     space_id: &str,
-    snapshot: &ClusterSnapshot,
+    snapshot: &NodeSnapshot,
     exclude: &[SocketAddr],
 ) -> Option<SocketAddr> {
     let nodes: Vec<_> = snapshot
@@ -754,10 +1281,12 @@ impl NegativeCache {
         );
     }
 
-    fn invalidate_active(&mut self, snapshot: &ClusterSnapshot) {
-        for address in snapshot.active.keys() {
-            self.entries.remove(address);
-        }
+    fn remove(&mut self, address: &str) {
+        self.entries.remove(address);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
     }
 }
 
@@ -826,22 +1355,11 @@ async fn handle(
                     state.forward_root(request, peer).await
                 }
                 RequestTarget::SingleOriginSpace { address, is_api } => {
-                    if !is_api && !is_websocket_upgrade(request.headers()) {
-                        let placed = state.snapshot().ok().and_then(|snapshot| {
-                            snapshot.space(address).and_then(|space| space.owner)
-                        });
-                        let placed = if placed.is_some() {
-                            placed
-                        } else if state.refresh().await.is_ok() {
-                            state.snapshot().ok().and_then(|snapshot| {
-                                snapshot.space(address).and_then(|space| space.owner)
-                            })
-                        } else {
-                            None
-                        };
-                        if placed.is_none() {
-                            return state.forward_root(request, peer).await;
-                        }
+                    if !is_api
+                        && !is_websocket_upgrade(request.headers())
+                        && !state.single_origin_shell_has_owner(address).await
+                    {
+                        return state.forward_root(request, peer).await;
                     }
                     state
                         .space(
@@ -877,15 +1395,6 @@ enum SpaceSelector<'a> {
     Id(Id),
 }
 
-impl SpaceSelector<'_> {
-    fn lookup(self, snapshot: &ClusterSnapshot) -> Option<&SpacePlacement> {
-        match self {
-            Self::Address(address) => snapshot.space(address),
-            Self::Id(id) => snapshot.space_by_id(id),
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RouteKind {
     Public,
@@ -895,6 +1404,37 @@ enum RouteKind {
 }
 
 impl State {
+    /// Returns whether a SingleOrigin browser-shell request has a live default
+    /// Space owner in the current membership snapshot, and otherwise belongs
+    /// to the Host root origin.
+    ///
+    /// Unresolved owners use the same single-flight, completion-cooldown path
+    /// as public routing, so repeated root requests cannot bypass the refresh
+    /// budget.
+    async fn single_origin_shell_has_owner(&self, address: &str) -> bool {
+        let selector = SpaceSelector::Address(address);
+        if let Ok(snapshot) = self.snapshot()
+            && let Some(placement) = self.cached_space(selector, Instant::now())
+            && self.owner(&placement, &snapshot).is_some()
+        {
+            return true;
+        }
+        match self.resolve_unresolved_owner(selector).await {
+            Ok((snapshot, Some(placement))) => self.owner(&placement, &snapshot).is_some(),
+            _ => false,
+        }
+    }
+
+    fn allow_unknown(&self, request: &Request<Body>, peer: SocketAddr) -> bool {
+        let client_ip = forwarded(&self.config, peer, request.headers()).0;
+        self.unknown.lock().expect("Gateway unknown limiter").allow(
+            &state_host(request),
+            client_ip,
+            self.config.unknown_rate_limit,
+            self.config.unknown_rate_window,
+        )
+    }
+
     async fn internal(&self, request: Request<Body>, peer: SocketAddr) -> Response {
         if !trusted_peer(&self.config, peer.ip()) {
             return StatusCode::FORBIDDEN.into_response();
@@ -947,79 +1487,97 @@ impl State {
             Ok(snapshot) => snapshot,
             Err(status) => return status.into_response(),
         };
-        let mut placement = selector.lookup(&snapshot).cloned();
-        if placement.is_none()
-            && matches!(
-                route,
-                RouteKind::InternalActivation | RouteKind::InternalControl
-            )
-        {
-            snapshot = match self.refreshed_snapshot().await {
-                Ok(snapshot) => snapshot,
-                Err(status) => return status.into_response(),
-            };
-            placement = selector.lookup(&snapshot).cloned();
-        }
-        if placement.is_none() && route == RouteKind::PublicSingle {
+        let placement = match selector {
+            SpaceSelector::Address(address) => {
+                if let Some(placement) = self.cached_space(selector, Instant::now()) {
+                    Some(placement)
+                } else {
+                    let negative = route == RouteKind::Public
+                        && self
+                            .negative
+                            .lock()
+                            .expect("Gateway negative cache")
+                            .contains(address, Instant::now());
+                    if negative {
+                        if route == RouteKind::Public && !self.allow_unknown(&request, peer) {
+                            return rate_limited();
+                        }
+                        None
+                    } else {
+                        match self.lookup_space(selector, false).await {
+                            Ok(placement) => {
+                                if placement.is_none() && route == RouteKind::Public {
+                                    let allowed = self.allow_unknown(&request, peer);
+                                    self.negative
+                                        .lock()
+                                        .expect("Gateway negative cache")
+                                        .insert(address.to_owned(), Instant::now());
+                                    if !allowed {
+                                        return rate_limited();
+                                    }
+                                }
+                                placement
+                            }
+                            Err(_) => {
+                                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                            }
+                        }
+                    }
+                }
+            }
+            SpaceSelector::Id(_) => match self.lookup_space(selector, false).await {
+                Ok(placement) => placement,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            },
+        };
+        let Some(mut placement) = placement else {
             // The root origin is the deployment itself, not an unknown
             // subdomain. A missing default Space means setup or placement is
             // pending; it must not become a cacheable 404.
-            snapshot = match self.refreshed_snapshot().await {
-                Ok(snapshot) => snapshot,
-                Err(status) => return status.into_response(),
+            return if route == RouteKind::PublicSingle {
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
             };
-            placement = selector.lookup(&snapshot).cloned();
-            if placement.is_none() {
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
-            }
-        }
-        if placement.is_none() && route == RouteKind::Public {
-            let client_ip = forwarded(&self.config, peer, request.headers()).0;
-            if !self.unknown.lock().expect("Gateway unknown limiter").allow(
-                &state_host(&request),
-                client_ip,
-                self.config.unknown_rate_limit,
-                self.config.unknown_rate_window,
-            ) {
-                return rate_limited();
-            }
-            if let SpaceSelector::Address(address) = selector
-                && self
-                    .negative
-                    .lock()
-                    .expect("Gateway negative cache")
-                    .contains(address, Instant::now())
-            {
-                return StatusCode::NOT_FOUND.into_response();
-            }
-            snapshot = match self.refreshed_snapshot().await {
-                Ok(snapshot) => snapshot,
-                Err(status) => return status.into_response(),
-            };
-            placement = selector.lookup(&snapshot).cloned();
-            if placement.is_none()
-                && let SpaceSelector::Address(address) = selector
-            {
-                self.negative
-                    .lock()
-                    .expect("Gateway negative cache")
-                    .insert(address.to_owned(), Instant::now());
-            }
-        }
-        let Some(mut placement) = placement else {
-            return StatusCode::NOT_FOUND.into_response();
         };
         let mut owner = self.owner(&placement, &snapshot);
         if owner.is_none() && route == RouteKind::InternalControl {
-            snapshot = match self.refreshed_snapshot().await {
+            if self.refresh_nodes().await.is_err() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            match self.lookup_space(selector, true).await {
+                Ok(Some(current)) => placement = current,
+                Ok(None) => {}
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+            snapshot = match self.snapshot() {
                 Ok(snapshot) => snapshot,
                 Err(status) => return status.into_response(),
             };
-            placement = selector.lookup(&snapshot).cloned().unwrap_or(placement);
             owner = self.owner(&placement, &snapshot);
             if owner.is_none() {
                 return StatusCode::NO_CONTENT.into_response();
             }
+        }
+        if owner.is_none()
+            && route != RouteKind::InternalControl
+            && owner_needs_node_refresh(&placement, &snapshot)
+        {
+            let (next_snapshot, next_placement) =
+                match self.resolve_unresolved_owner(selector).await {
+                    Ok(resolved) => resolved,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+            snapshot = next_snapshot;
+            let Some(current) = next_placement else {
+                return if route == RouteKind::PublicSingle {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+            };
+            placement = current;
+            owner = self.owner(&placement, &snapshot);
         }
         if owner.is_none() && route == RouteKind::InternalActivation {
             let Some(node) = rendezvous::select(&placement.id.to_string(), &snapshot.nodes) else {
@@ -1033,7 +1591,7 @@ impl State {
                 "forwarding an internal activation to a cold Space"
             );
             return self
-                .forward_space(request, peer, &placement, node.addr, route)
+                .forward_space(request, peer, &placement, node.addr, route, selector)
                 .await;
         }
         let Some(owner) = owner else {
@@ -1044,24 +1602,28 @@ impl State {
                 Ok(host) => host,
                 Err(status) => return status.into_response(),
             };
-            match self.wake(node.addr, placement.id, &host, peer, &[]).await {
+            match self
+                .wake(selector, node.addr, placement.id, &host, peer, &[])
+                .await
+            {
                 WakeOutcome::Ready(addr) | WakeOutcome::Owner(addr) => {
                     if let Ok(current) = self.snapshot() {
                         self.remember_owner(&placement, &current, addr);
                     }
                     return self
-                        .forward_space(request, peer, &placement, addr, route)
+                        .forward_space(request, peer, &placement, addr, route, selector)
                         .await;
                 }
                 WakeOutcome::Failed(status) => return status.into_response(),
             }
         };
-        self.forward_space(request, peer, &placement, owner, route)
+        self.forward_space(request, peer, &placement, owner, route, selector)
             .await
     }
 
     async fn wake(
         &self,
+        selector: SpaceSelector<'_>,
         addr: SocketAddr,
         space_id: Id,
         host: &str,
@@ -1091,8 +1653,9 @@ impl State {
                 return WakeOutcome::Failed(StatusCode::BAD_GATEWAY);
             }
             let misdirected_at = Instant::now();
-            if self
+            let refreshed = match self
                 .refresh_after_misdirected(
+                    selector,
                     space_id,
                     node,
                     before_snapshot,
@@ -1100,16 +1663,15 @@ impl State {
                     reported,
                 )
                 .await
-                .is_err()
             {
-                return WakeOutcome::Failed(StatusCode::BAD_GATEWAY);
-            }
+                Ok(placement) => placement,
+                Err(_) => return WakeOutcome::Failed(StatusCode::BAD_GATEWAY),
+            };
             let Ok(snapshot) = self.snapshot() else {
                 return WakeOutcome::Failed(StatusCode::SERVICE_UNAVAILABLE);
             };
             let space_id_text = space_id.to_string();
-            if let Some(owner) = snapshot
-                .space_by_id(space_id)
+            if let Some(owner) = refreshed
                 .and_then(|placement| placement.owner)
                 .filter(|owner| snapshot.node(*owner).is_some() && !tried.contains(owner))
             {
@@ -1250,6 +1812,7 @@ impl State {
         placement: &SpacePlacement,
         addr: SocketAddr,
         route: RouteKind,
+        selector: SpaceSelector<'_>,
     ) -> Response {
         let (parts, body) = request.into_parts();
         let on_upgrade = parts.extensions.get::<HyperOnUpgrade>().cloned();
@@ -1307,7 +1870,7 @@ impl State {
                     Err(status) => return status.into_response(),
                 };
                 let target = match self
-                    .connection_retry_target(placement, addr, route, &host, peer)
+                    .connection_retry_target(selector, placement, addr, route, &host, peer)
                     .await
                 {
                     Ok(target) => target,
@@ -1355,6 +1918,10 @@ impl State {
             // spent on a handover.
             Some(owner) => {
                 self.remember_owner(placement, &current, owner);
+                self.space_cache
+                    .lock()
+                    .expect("Gateway space cache")
+                    .set_owner(placement.id, owner);
                 Ok(owner)
             }
             None => {
@@ -1368,6 +1935,7 @@ impl State {
                     Err(status) => return status.into_response(),
                 };
                 self.misdirected_target(
+                    selector,
                     placement,
                     answered,
                     before_snapshot,
@@ -1409,19 +1977,31 @@ impl State {
     }
 
     /// Recomputes one failed connection's destination from a fresh directory.
+    #[allow(clippy::too_many_arguments)]
     async fn connection_retry_target(
         &self,
+        selector: SpaceSelector<'_>,
         placement: &SpacePlacement,
         failed_addr: SocketAddr,
         route: RouteKind,
         host: &str,
         peer: SocketAddr,
     ) -> Result<SocketAddr, StatusCode> {
-        self.refresh().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        self.refresh_nodes()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let current = self.snapshot().map_err(|_| StatusCode::BAD_GATEWAY)?;
-        let current_placement = current
-            .space_by_id(placement.id)
-            .ok_or(StatusCode::BAD_GATEWAY)?;
+        let current_placement = match self
+            .lookup_space(selector, true)
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?
+        {
+            Some(placement) => placement,
+            None if matches!(route, RouteKind::Public | RouteKind::PublicSingle) => {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            None => return Err(StatusCode::BAD_GATEWAY),
+        };
         if !current_placement.active && matches!(route, RouteKind::Public | RouteKind::PublicSingle)
         {
             return Err(StatusCode::NOT_FOUND);
@@ -1434,12 +2014,13 @@ impl State {
                 self.forget_owner(placement.id);
                 return Err(StatusCode::BAD_GATEWAY);
             }
-            self.remember_owner(current_placement, &current, owner);
+            self.remember_owner(&current_placement, &current, owner);
             return Ok(owner);
         }
         self.forget_owner(placement.id);
         self.fallback_target(
-            current_placement,
+            selector,
+            &current_placement,
             &current,
             Some(failed_addr),
             route,
@@ -1457,6 +2038,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     async fn misdirected_target(
         &self,
+        selector: SpaceSelector<'_>,
         placement: &SpacePlacement,
         answered: SocketAddr,
         before_snapshot: Instant,
@@ -1466,19 +2048,25 @@ impl State {
         host: &str,
         peer: SocketAddr,
     ) -> Result<SocketAddr, StatusCode> {
-        self.refresh_after_misdirected(
-            placement.id,
-            answered,
-            before_snapshot,
-            misdirected_at,
-            reported_owner,
-        )
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let refreshed = self
+            .refresh_after_misdirected(
+                selector,
+                placement.id,
+                answered,
+                before_snapshot,
+                misdirected_at,
+                reported_owner,
+            )
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let current = self.snapshot().map_err(|_| StatusCode::BAD_GATEWAY)?;
-        let current_placement = current
-            .space_by_id(placement.id)
-            .ok_or(StatusCode::BAD_GATEWAY)?;
+        let current_placement = match refreshed {
+            Some(placement) => placement,
+            None if matches!(route, RouteKind::Public | RouteKind::PublicSingle) => {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            None => return Err(StatusCode::BAD_GATEWAY),
+        };
         if !current_placement.active && matches!(route, RouteKind::Public | RouteKind::PublicSingle)
         {
             return Err(StatusCode::NOT_FOUND);
@@ -1488,11 +2076,12 @@ impl State {
             .filter(|addr| current.node(*addr).is_some())
             && owner != answered
         {
-            self.remember_owner(current_placement, &current, owner);
+            self.remember_owner(&current_placement, &current, owner);
             return Ok(owner);
         }
         self.fallback_target(
-            current_placement,
+            selector,
+            &current_placement,
             &current,
             Some(answered),
             route,
@@ -1507,10 +2096,12 @@ impl State {
     /// Internal control has nothing to forward, activation picks the
     /// rendezvous Pod directly, and public traffic wakes it first. The Pod
     /// that failed is always excluded.
+    #[allow(clippy::too_many_arguments)]
     async fn fallback_target(
         &self,
+        selector: SpaceSelector<'_>,
         placement: &SpacePlacement,
-        current: &ClusterSnapshot,
+        current: &NodeSnapshot,
         exclude: Option<SocketAddr>,
         route: RouteKind,
         host: &str,
@@ -1527,7 +2118,7 @@ impl State {
                     rendezvous_excluding(&placement.id.to_string(), current, exclude.as_slice())
                         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
                 match self
-                    .wake(node, placement.id, host, peer, exclude.as_slice())
+                    .wake(selector, node, placement.id, host, peer, exclude.as_slice())
                     .await
                 {
                     WakeOutcome::Ready(addr) => {
@@ -1627,7 +2218,7 @@ impl State {
         }
     }
 
-    fn valid_owner(&self, headers: &HeaderMap, snapshot: &ClusterSnapshot) -> Option<SocketAddr> {
+    fn valid_owner(&self, headers: &HeaderMap, snapshot: &NodeSnapshot) -> Option<SocketAddr> {
         owner_addr_header(headers).filter(|addr| snapshot.node(*addr).is_some())
     }
 
@@ -2483,16 +3074,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        Config, CopyOutcome, FrameProgress, MAX_UNKNOWN_KEYS, NEGATIVE_CACHE_TTL, NegativeCache,
-        Replay, ReplayBody, SNAPSHOT_GRACE, State, UnknownLimiter, copy_to_client,
-        snapshot_expired,
+        Config, CopyOutcome, FrameProgress, MAX_SPACE_CACHE_ENTRIES, MAX_UNKNOWN_KEYS,
+        NEGATIVE_CACHE_TTL, NegativeCache, Replay, ReplayBody, SNAPSHOT_GRACE,
+        SPACE_CACHE_EVICT_BATCH, SPACE_CACHE_TTL, SpaceCache, SpaceSelector, State, UnknownLimiter,
+        copy_to_client, snapshot_expired,
     };
-    use crate::directory::{ClusterDirectory, ClusterSnapshot, DirectoryError};
+    use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
     use axum::body::Body;
     use futures_util::future::BoxFuture;
     use http_body::Body as _;
     use neha::id::Id;
-    use std::collections::HashMap;
     use std::future::poll_fn;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -2502,15 +3093,29 @@ mod tests {
     use tokio::time::Instant;
 
     struct CountingDirectory {
-        snapshot: Mutex<ClusterSnapshot>,
+        nodes: Mutex<Vec<ClusterNode>>,
         reads: AtomicUsize,
     }
 
     impl ClusterDirectory for CountingDirectory {
-        fn snapshot(&self) -> BoxFuture<'_, Result<ClusterSnapshot, DirectoryError>> {
+        fn nodes_snapshot(&self) -> BoxFuture<'_, Result<Vec<ClusterNode>, DirectoryError>> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            let snapshot = self.snapshot.lock().expect("directory lock").clone();
-            Box::pin(async move { Ok(snapshot) })
+            let nodes = self.nodes.lock().expect("directory lock").clone();
+            Box::pin(async move { Ok(nodes) })
+        }
+
+        fn lookup_space_by_address<'a>(
+            &'a self,
+            _address: &'a str,
+        ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn lookup_space_by_id(
+            &self,
+            _id: Id,
+        ) -> BoxFuture<'_, Result<Option<SpacePlacement>, DirectoryError>> {
+            Box::pin(async { Ok(None) })
         }
     }
 
@@ -2553,7 +3158,7 @@ mod tests {
     }
 
     #[test]
-    fn negative_cache_is_bounded_expires_and_invalidates_new_active_spaces() {
+    fn negative_cache_is_bounded_expires_and_removes_active_spaces() {
         let now = Instant::now();
         let mut cache = NegativeCache::default();
         for index in 0..MAX_UNKNOWN_KEYS {
@@ -2580,25 +3185,179 @@ mod tests {
         ));
 
         cache.insert("active-space".to_owned(), now);
-        let snapshot = ClusterSnapshot {
-            active: HashMap::from([(
-                "active-space".to_owned(),
-                crate::directory::SpacePlacement {
-                    id: Id::new(),
+        cache.remove("active-space");
+        assert!(!cache.contains("active-space", now));
+        cache.insert("cleared-space".to_owned(), now);
+        cache.clear();
+        assert!(!cache.contains("cleared-space", now));
+    }
+
+    #[test]
+    fn space_cache_is_bounded_expires_and_invalidates_only_one_space() {
+        let base = Instant::now();
+        let later = base + Duration::from_secs(1);
+        let mut cache = SpaceCache::default();
+        for index in 0..MAX_SPACE_CACHE_ENTRIES {
+            let fetched_at = base + Duration::from_nanos(index as u64);
+            cache.insert_address(
+                &format!("space-{index}"),
+                SpacePlacement {
+                    id: Id::from_deterministic(index as u64, &[]),
                     owner: None,
                     active: true,
                 },
-            )]),
-            ..ClusterSnapshot::default()
-        };
-        cache.invalidate_active(&snapshot);
-        assert!(!cache.contains("active-space", now));
+                base,
+                fetched_at,
+                SPACE_CACHE_TTL,
+            );
+        }
+        assert_eq!(cache.by_address.len(), MAX_SPACE_CACHE_ENTRIES);
+        assert!(
+            cache
+                .peek_by_address(&format!("space-{}", MAX_SPACE_CACHE_ENTRIES - 1), base)
+                .is_some()
+        );
+        cache.insert_address(
+            "new-space",
+            SpacePlacement {
+                id: Id::from_deterministic(MAX_SPACE_CACHE_ENTRIES as u64 + 1, &[]),
+                owner: None,
+                active: true,
+            },
+            base,
+            later,
+            SPACE_CACHE_TTL,
+        );
+        assert_eq!(
+            cache.by_address.len() + cache.by_id.len(),
+            MAX_SPACE_CACHE_ENTRIES - SPACE_CACHE_EVICT_BATCH + 1
+        );
+        assert!(cache.peek_by_address("space-0", later).is_none());
+        assert!(
+            cache
+                .peek_by_address(&format!("space-{SPACE_CACHE_EVICT_BATCH}"), later)
+                .is_some(),
+            "only the oldest batch is evicted"
+        );
+        assert!(cache.peek_by_address("new-space", later).is_some());
+        cache.age(Duration::from_secs(31));
+        let expired_at = later + SPACE_CACHE_TTL + Duration::from_millis(1);
+        assert!(cache.peek_by_address("new-space", expired_at).is_none());
+        cache.prune_expired(expired_at);
+        assert!(cache.by_address.is_empty());
+        assert!(cache.addresses.is_empty());
+
+        let mut by_id = SpaceCache::default();
+        for index in 0..MAX_SPACE_CACHE_ENTRIES {
+            let fetched_at = base + Duration::from_nanos(index as u64);
+            by_id.insert_id(
+                SpacePlacement {
+                    id: Id::from_deterministic(1_000_000 + index as u64, &[]),
+                    owner: None,
+                    active: true,
+                },
+                base,
+                fetched_at,
+                SPACE_CACHE_TTL,
+            );
+        }
+        assert_eq!(by_id.by_id.len(), MAX_SPACE_CACHE_ENTRIES);
+        let newest = Id::from_deterministic(2_000_000, &[]);
+        by_id.insert_id(
+            SpacePlacement {
+                id: newest,
+                owner: None,
+                active: true,
+            },
+            base,
+            later,
+            SPACE_CACHE_TTL,
+        );
+        assert_eq!(
+            by_id.by_address.len() + by_id.by_id.len(),
+            MAX_SPACE_CACHE_ENTRIES - SPACE_CACHE_EVICT_BATCH + 1
+        );
+        assert!(
+            by_id
+                .peek_by_id(Id::from_deterministic(1_000_000, &[]), base)
+                .is_none()
+        );
+        assert!(by_id.peek_by_id(newest, base).is_some());
+
+        let mut expired = SpaceCache::default();
+        let old = base - Duration::from_secs(60);
+        for index in 0..MAX_SPACE_CACHE_ENTRIES {
+            expired.insert_address(
+                &format!("old-{index}"),
+                SpacePlacement {
+                    id: Id::from_deterministic(4_000_000 + index as u64, &[]),
+                    owner: None,
+                    active: true,
+                },
+                old,
+                old,
+                Duration::from_secs(1),
+            );
+        }
+        expired.insert_address(
+            "fresh",
+            SpacePlacement {
+                id: Id::from_deterministic(5_000_000, &[]),
+                owner: None,
+                active: true,
+            },
+            base,
+            base,
+            SPACE_CACHE_TTL,
+        );
+        assert_eq!(expired.by_address.len(), 1);
+        assert!(expired.peek_by_address("fresh", base).is_some());
+
+        let first = Id::from_deterministic(3_000_000, &[]);
+        let second = Id::from_deterministic(3_000_001, &[]);
+        let mut single = SpaceCache::default();
+        single.insert_address(
+            "first",
+            SpacePlacement {
+                id: first,
+                owner: None,
+                active: true,
+            },
+            base,
+            base,
+            SPACE_CACHE_TTL,
+        );
+        single.insert_address(
+            "second",
+            SpacePlacement {
+                id: second,
+                owner: None,
+                active: true,
+            },
+            base,
+            base,
+            SPACE_CACHE_TTL,
+        );
+        single.insert_id(
+            SpacePlacement {
+                id: first,
+                owner: None,
+                active: true,
+            },
+            base,
+            base,
+            SPACE_CACHE_TTL,
+        );
+        single.invalidate(first, SpaceSelector::Address("first"));
+        assert!(single.peek_by_address("first", base).is_none());
+        assert!(single.peek_by_id(first, base).is_none());
+        assert!(single.peek_by_address("second", base).is_some());
     }
 
     #[tokio::test]
     async fn a_refresh_waiter_skips_the_directory_when_the_snapshot_advanced() {
         let directory = Arc::new(CountingDirectory {
-            snapshot: Mutex::new(ClusterSnapshot::default()),
+            nodes: Mutex::new(Vec::new()),
             reads: AtomicUsize::new(0),
         });
         let state = Arc::new(State::new(config(), directory.clone()).await.unwrap());

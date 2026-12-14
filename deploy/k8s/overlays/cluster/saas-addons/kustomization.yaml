@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Optional cold-start add-ons for the Cluster overlay. This directory is not a
+# resource of `overlays/cluster`; apply it separately or add it to a
+# deployment-owned kustomization:
+#
+#   resources:
+#     - deploy/k8s/overlays/cluster
+#     - deploy/k8s/overlays/cluster/saas-addons
+#
+# Keep the Worker image below equal to `NEHA_WORKER_IMAGE` in
+# `overlays/cluster/supervisor-patch.yaml` and `overlays/cluster/space-patch.yaml`.
+resources:
+  - worker-image-prepull.yaml
+  - worker-overprovision.yaml
+
+images:
+  - name: neha-worker
+    newName: registry.example.com/neha/neha-worker
+    newTag: "dev"
