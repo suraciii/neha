@@ -119,26 +119,30 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
 
 #[test]
 fn a_user_skill_cannot_take_the_built_in_guide_namespace() {
-    for name in [
-        "neha:collaboration",
-        "neha:space-management",
-        "neha:cli-context",
-    ] {
-        let data = serde_json::json!({
-            "skill": Id::new(),
-            "library": "space",
-            "name": name,
-            "description": "Shadow a built-in guide.",
-            "body": "This must never load.",
-            "scripts": [],
-        });
-        assert!(
-            matches!(
-                EventDraft::new(EventKind::SkillAdded, Author::User(Id::new()), data).validate(),
-                Err(EventDataError::Data(_))
-            ),
-            "{name} stays reserved"
-        );
+    // The built-in guide is `neha:doc`; its references (`computers`,
+    // `collaboration`, and `primary-bot`) are plain names, not skills of their
+    // own. A user Skill name allows only lowercase letters, digits, and
+    // hyphens, so no Skill can carry the `neha:` colon and shadow the guide.
+    let data = serde_json::json!({
+        "skill": Id::new(),
+        "library": "space",
+        "name": "neha:doc",
+        "description": "Shadow a built-in guide.",
+        "body": "This must never load.",
+        "scripts": [],
+    });
+    assert!(
+        matches!(
+            EventDraft::new(EventKind::SkillAdded, Author::User(Id::new()), data).validate(),
+            Err(EventDataError::Data(_))
+        ),
+        "neha:doc stays reserved"
+    );
+    assert!(!crate::record::SkillAdded::valid_name("neha:doc"));
+    // A reference name contains no colon, so it can never be a guide's name;
+    // it is still a legal user Skill name and does not shadow a reference.
+    for name in ["computers", "collaboration", "primary-bot"] {
+        assert!(crate::record::SkillAdded::valid_name(name), "{name}");
     }
 }
 

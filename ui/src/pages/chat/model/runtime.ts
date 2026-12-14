@@ -1289,10 +1289,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return botPage.updateBot({ response_mode: mode });
   }
 
-  async function setManageBots(on: boolean): Promise<boolean> {
-    return botPage.updateBot({ manage_bots: on });
-  }
-
   // Sends only what changed: a Bot without its own Model or level follows the
   // Space's default, and an absent field leaves the Bot's own choice alone.
   // Going back to the default is a field of its own, because an absent Model or
@@ -1672,7 +1668,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     saveBotModel,
     saveCredential,
     runStandingWork: standingWork.run,
-    setManageBots,
     screenOpen,
     selectChat,
     selectGroup,

@@ -257,7 +257,8 @@ async fn serve(
         | SpaceManagementCall::ListBoards
         | SpaceManagementCall::ReadBoard(_)
         | SpaceManagementCall::ReadContext(_)
-        | SpaceManagementCall::ListCapabilities => {
+        | SpaceManagementCall::ListCapabilities
+        | SpaceManagementCall::Info => {
             return Err(ApiError::internal(
                 "a read call reached the write dispatcher",
             ));
@@ -1147,6 +1148,17 @@ async fn read(
             check_authority_state(&state, log)?;
             Ok(list_capabilities(&state, log))
         }
+        SpaceManagementCall::Info => {
+            {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                check_authority_state(&state, log)?;
+            }
+            let info = crate::commands::space_info::space_info(&plane.context(action)).await;
+            serde_json::to_value(info).map_err(crate::commands::json_error)
+        }
         _ => Err(ApiError::internal(
             "a write call reached the read dispatcher",
         )),
@@ -1928,6 +1940,7 @@ pub(crate) fn summary_names(
         | SpaceManagementCall::ReadBoard(_)
         | SpaceManagementCall::ReadContext(_)
         | SpaceManagementCall::ListCapabilities
+        | SpaceManagementCall::Info
         | SpaceManagementCall::CreateGroup(_) => (None, None),
     }
 }

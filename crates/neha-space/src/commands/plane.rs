@@ -123,6 +123,9 @@ pub struct CommandPlane {
     pub(crate) quota_reservations: Arc<crate::billing::QuotaReservations>,
     pub(crate) browser_host: String,
     pub(crate) public_url: Option<String>,
+    /// The external HTTPS origin a Local Space also serves, when its operator
+    /// configured a trusted TLS proxy in front of it.
+    pub(crate) external_origin: Option<String>,
 }
 
 impl CommandPlane {
@@ -240,6 +243,7 @@ impl CommandPlane {
             signins: &self.signins,
             oauth: &self.oauth,
             browser_origin: self.browser_origin(),
+            external_origin: self.external_origin.clone(),
             authority: self.authority.as_ref(),
             directory: self.directory.as_ref(),
             space_id: &self.space_id,

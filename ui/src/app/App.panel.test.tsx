@@ -530,26 +530,19 @@ describe("the Bot details panel", () => {
     await drain();
   });
 
-  it("changes Manage Bots & Groups in advanced settings and shows the saved state", async () => {
-    space.bot.manage_bots = false;
+  it("offers no management switch and marks the Primary Bot in its menu", async () => {
+    space.primaryBot = space.bot.id;
     const view = await openChat();
     await openBotPanel(view);
     advanced(view);
-    const manage = element<HTMLInputElement>(view, 'input[name="bot_manage_bots"]');
-    expect(manage.checked).toBe(false);
-
-    flush(() => fireEvent.click(manage));
-    await waitFor(() =>
-      expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
-        { name: "bot_update", args: { bot: "b1", manage_bots: true } },
-      ]),
-    );
-    await waitFor(() => expect(manage.checked).toBe(true));
-    expect(space.bot.manage_bots).toBe(true);
-    await drain();
+    expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
+    expect(rosterRow(view, "Scout").querySelector("[data-primary-bot]")).toBeTruthy();
+    more(view);
+    expect(button(view, "Primary Bot").disabled).toBe(true);
+    expect(() => button(view, "Set as Primary Bot")).toThrow();
   });
 
-  it("keeps a refused Primary action available and puts a refused Manage switch back", async () => {
+  it("keeps a refused Primary action available", async () => {
     space.chats = [space.chat, space.otherChat];
     const view = await openChat();
     space.primaryBot = space.otherBot.id;
@@ -558,11 +551,8 @@ describe("the Bot details panel", () => {
       expect(rosterRow(view, "Quill").querySelector("[data-primary-bot]")).toBeTruthy(),
     );
     await openBotPanel(view);
-    advanced(view);
     more(view);
     const primary = button(view, "Set as Primary Bot");
-    const manage = element<HTMLInputElement>(view, 'input[name="bot_manage_bots"]');
-    expect(manage.checked).toBe(false);
 
     space.refuse.user_primary_bot_set = new Error("the Space said no");
     flush(() => fireEvent.click(primary));
@@ -573,16 +563,6 @@ describe("the Bot details panel", () => {
     );
     more(view);
     expect(button(view, "Set as Primary Bot").disabled).toBe(false);
-    fireEvent.keyDown(document, { key: "Escape" });
-
-    space.refuse.bot_update = new Error("the Space said no");
-    flush(() => fireEvent.click(manage));
-    await waitFor(() => expect(manage.checked).toBe(false));
-    await waitFor(() =>
-      expect(element(view, ".bot-panel").textContent).toContain(
-        "The Bot management setting could not be changed.",
-      ),
-    );
     await drain();
   });
 

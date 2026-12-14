@@ -53,12 +53,14 @@ pub const SPACE_UPDATE_BOARD: &str = "space_update_board";
 pub const SPACE_DELETE_BOARD: &str = "space_delete_board";
 /// Appends to or replaces a Board's Canvas, or creates a Task on one Board.
 pub const SPACE_ROUTE_TO_BOARD: &str = "space_route_to_board";
+/// Reports this Space's name, external origin, and supported Computer kinds.
+pub const SPACE_INFO: &str = "space_info";
 
 /// Every Space management tool, in offer order.
 ///
 /// A Run's declared tool list is append-only: a new tool joins the end of the
 /// family, so adding one never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 21] = [
+pub const SPACE_MANAGEMENT_NAMES: [&str; 22] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -80,6 +82,7 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 21] = [
     SPACE_READ_BOARD,
     SPACE_UPDATE_GROUP,
     SPACE_READ_CONTEXT,
+    SPACE_INFO,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -100,6 +103,7 @@ pub fn is_space_management_read(name: &str) -> bool {
             | SPACE_READ_BOARD
             | SPACE_READ_CONTEXT
             | SPACE_LIST_CAPABILITIES
+            | SPACE_INFO
     )
 }
 
@@ -125,6 +129,7 @@ impl SpaceManagementCall {
             Self::ReadBoard(_) => SPACE_READ_BOARD,
             Self::ReadContext(_) => SPACE_READ_CONTEXT,
             Self::ListCapabilities => SPACE_LIST_CAPABILITIES,
+            Self::Info => SPACE_INFO,
             Self::CreateBot(_) => SPACE_CREATE_BOT,
             Self::UpdateBot(_) => SPACE_UPDATE_BOT,
             Self::DeleteBot { .. } => SPACE_DELETE_BOT,
@@ -154,6 +159,7 @@ impl SpaceManagementCall {
                 | Self::ReadBoard(_)
                 | Self::ReadContext(_)
                 | Self::ListCapabilities
+                | Self::Info
         )
     }
 
@@ -221,6 +227,7 @@ impl SpaceManagementCall {
             | Self::ReadBoard(_)
             | Self::ReadContext(_)
             | Self::ListCapabilities
+            | Self::Info
             | Self::CreateBot(_)
             | Self::UpdateGroup(_)
             | Self::DeleteBoard { .. } => Vec::new(),
@@ -372,6 +379,8 @@ pub enum SpaceManagementCall {
     ReadContext(ReadContextArguments),
     /// Lists the Models, Skills, and MCP servers available to this Run.
     ListCapabilities,
+    /// Reports this Space's name, external origin, and supported Computers.
+    Info,
     /// Creates a Bot with management off on the owner's Space Computer.
     CreateBot(CreateBotArguments),
     /// Changes a Bot's name, Model, or thinking level.
@@ -1036,6 +1045,12 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        ToolSpec {
+            name: SPACE_INFO.to_owned(),
+            description: "Report this Space's name, external origin, and which Computer types it supports. This is read-only and never exposes credentials."
+                .to_owned(),
+            parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
     ]
 }
 
@@ -1064,14 +1079,16 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
         | SPACE_LIST_COMPUTERS
         | SPACE_LIST_GROUPS
         | SPACE_LIST_BOARDS
-        | SPACE_LIST_CAPABILITIES => {
+        | SPACE_LIST_CAPABILITIES
+        | SPACE_INFO => {
             parse_value::<super::EmptyArguments>(arguments)?;
             return Ok(match name {
                 SPACE_LIST_BOTS => SpaceManagementCall::ListBots,
                 SPACE_LIST_COMPUTERS => SpaceManagementCall::ListComputers,
                 SPACE_LIST_GROUPS => SpaceManagementCall::ListGroups,
                 SPACE_LIST_BOARDS => SpaceManagementCall::ListBoards,
-                _ => SpaceManagementCall::ListCapabilities,
+                SPACE_LIST_CAPABILITIES => SpaceManagementCall::ListCapabilities,
+                _ => SpaceManagementCall::Info,
             });
         }
         SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_value(arguments)?),
@@ -1366,6 +1383,11 @@ mod tests {
             .is_err()
         );
         assert!(parse(SPACE_CREATE_BOT, r#"{"name":"Scout","manage_bots":true}"#).is_err());
+        assert!(parse(SPACE_INFO, r#"{}"#).is_ok());
+        assert!(
+            parse(SPACE_INFO, r#"{"origin":"https://space.example.com"}"#).is_err(),
+            "space_info takes no arguments"
+        );
         assert!(
             parse(
                 SPACE_LIST_BOTS,
@@ -1664,6 +1686,7 @@ mod tests {
             (SPACE_LIST_COMPUTERS, json!({})),
             (SPACE_LIST_GROUPS, json!({})),
             (SPACE_LIST_CAPABILITIES, json!({})),
+            (SPACE_INFO, json!({})),
             (SPACE_CREATE_BOT, json!({"name": "Scout"})),
             (SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Pathfinder"})),
             (SPACE_DELETE_BOT, json!({"bot": bot})),
@@ -1729,6 +1752,7 @@ mod tests {
                 SPACE_READ_BOARD,
                 SPACE_UPDATE_GROUP,
                 SPACE_READ_CONTEXT,
+                SPACE_INFO,
             ]
         );
     }
@@ -1912,6 +1936,7 @@ mod tests {
             (SPACE_LIST_CAPABILITIES, json!({})),
             (SPACE_LIST_BOARDS, json!({})),
             (SPACE_READ_BOARD, json!({"board": board})),
+            (SPACE_INFO, json!({})),
         ] {
             let decoded = call(name, arguments);
             assert_eq!(
@@ -2044,5 +2069,29 @@ mod tests {
                 "{field} is offered"
             );
         }
+    }
+
+    #[test]
+    fn space_info_is_a_read_that_never_asks() {
+        let call = parse(SPACE_INFO, "{}").expect("space_info takes an empty object");
+        assert_eq!(call, SpaceManagementCall::Info);
+        assert_eq!(call.name(), SPACE_INFO);
+        assert!(call.is_read());
+        assert!(call.named_bots().is_empty());
+        assert!(is_space_management_read(SPACE_INFO));
+        assert!(!space_management_always_asks(&call));
+        assert_eq!(
+            space_management_risk(&call, false, false),
+            SpaceManagementRisk::Allow
+        );
+        assert!(space_management_lasting_scope(&call).is_none());
+        let spec = space_management_specs()
+            .into_iter()
+            .find(|spec| spec.name == SPACE_INFO)
+            .expect("the space_info tool has a schema");
+        assert_eq!(spec.parameters["properties"], json!({}));
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        assert_eq!(spec.parameters.get("required"), None);
+        assert!(spec.description.contains("read-only"));
     }
 }

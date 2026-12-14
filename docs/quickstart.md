@@ -134,7 +134,7 @@ A Bot uses the Space's default Model and thinking level. Choose its own with `--
 
 `neha bot create <name> --description "..."` gives a new Bot a one-line statement of what it does; `neha bot set <bot> --description "..."` changes it and `--clear-description` removes it. The Space refuses an empty description.
 
-The initial Neha Bot can manage the Bots and Groups you own. Other Bots start with that capability off; `neha bot set <bot> --manage-bots on|off` changes it. A write asks for Approval, and the tools never read another Bot's private Chat or Memory.
+Your Primary Bot manages the Space: it lists metadata and can create, update, or delete your Bots and manage your Groups and Boards. Routine changes in an attended private Chat you started may run without a card; deletion, instructions, Grants, adding or removing a person, and writes in a Group, Board, or Run you did not start ask for Approval. `neha bot primary set <bot>` makes another Bot the Primary Bot and moves management with it; sharing a Bot never shares management. The tools never read another Bot's private Chat or Memory.
 
 The output names the Bot, its Chat, and its Computer. Show them again, including the Computer's Workspace root:
 

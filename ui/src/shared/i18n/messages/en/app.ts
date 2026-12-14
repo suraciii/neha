@@ -322,10 +322,6 @@ const app = {
   "bot.library.retry": "Try again",
   "bot.library.unpin": "Unpin {name}",
   "bot.loading": "Loading the Bot…",
-  "bot.manage.error": "The Bot management setting could not be changed.",
-  "bot.manage.label": "Manage your Bots, Groups & Boards",
-  "bot.manage.note":
-    "Allow this Bot to manage the other Bots you own and the Groups and Boards you manage; it reads Boards you can read and routes to Boards where you may post. When off, it has no management tools. It cannot delete itself or manage a shared Bot.",
   "bot.memory.add": "Add memory",
   "bot.memory.add.hint": "Applies in your Chat with the Bot.",
   "bot.memory.author.bot": "Bot",
@@ -415,7 +411,8 @@ const app = {
   "bot.sidebar.schedule.error": "Could not update scheduled tasks.",
   "bot.primary.error": "The Primary Bot could not be changed.",
   "bot.primary.label": "Primary Bot",
-  "bot.primary.note": "Keep this Bot first in the roster and open its Chat first on a wide screen.",
+  "bot.primary.note":
+    "Keep this Bot first in the roster, open its Chat first, and let it manage your Bots, Groups, and Boards.",
   "bot.primary.set": "Set as Primary Bot",
   "bot.response.all": "All Messages",
   "bot.response.group": "Group response mode",
@@ -1624,6 +1621,8 @@ const app = {
     "This Computer has not reported how it isolates Bots yet.",
   "settings.computers.empty.title": "No Computer added yet",
   "settings.computers.empty.body": "Add a computer to let your Bots run there.",
+  "settings.computers.intro":
+    "Run a Bot in the Space (Hosted), on this computer (Local), or on a server you reach over SSH.",
   "settings.computers.pair.commandHint": "Run this command on the Computer you want to add.",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":

@@ -177,52 +177,59 @@ fn a_shared_only_user_has_no_primary_and_needs_a_chat_target() {
 }
 
 #[test]
-fn a_bot_owner_turns_space_management_on_and_off_from_the_cli() {
+fn a_bot_owner_cannot_toggle_space_management_from_the_cli() {
     let directory = tempfile::tempdir().unwrap();
-    let (server, url) = space_with_admin(directory.path(), None);
+    let (server, _url) = space_with_admin(directory.path(), None);
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
-    let bot = first_word(&field(
-        &run(&home, &credential, &["bot", "create", "Scout"]),
-        "Created Bot ",
-    ));
 
-    let on = run(
-        &home,
-        &credential,
-        &["bot", "set", &bot, "--manage-bots", "on"],
-    );
-    assert!(on.contains("manage Bots and Groups: on"), "{on}");
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(shown.contains("manage Bots and Groups: on"), "{shown}");
+    // The User's initial Neha is the Primary Bot as soon as the User joins, so
+    // it manages the Space without any enablement.
+    let initial = run(&home, &credential, &["bot", "primary"]);
+    assert!(initial.contains("Neha"), "{initial}");
+    let neha = first_word(&field(&initial, "Primary Bot: "));
+    let shown = run(&home, &credential, &["bot", "show", &neha]);
+    assert!(!shown.contains("manage Bots and Groups"), "{shown}");
     let listed = run(&home, &credential, &["bot", "list"]);
     let line = listed
         .lines()
-        .find(|line| line.contains("Scout"))
-        .expect("Scout is listed");
-    assert!(line.ends_with("manage"), "{line}");
+        .find(|line| line.contains(neha.as_str()))
+        .expect("Neha is listed");
+    assert!(line.ends_with("primary"), "{line}");
+    assert!(!line.contains("manage"), "{line}");
 
-    // The capability is projected from the record after a restart.
-    let port = space_port(&url);
+    // The per-Bot capability is retired: `--manage-bots` is no longer a `bot
+    // set` argument, so clap refuses it before any command runs.
+    for value in ["on", "off"] {
+        let refused = cli(
+            &home,
+            &credential,
+            &["bot", "set", &neha, "--manage-bots", value],
+        );
+        assert!(!refused.status.success(), "the retired flag is refused");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("--manage-bots"), "{stderr}");
+        assert!(
+            stderr.to_lowercase().contains("unexpected argument"),
+            "{stderr}"
+        );
+    }
+    let listed = run(&home, &credential, &["bot", "list"]);
+    let line = listed
+        .lines()
+        .find(|line| line.contains(neha.as_str()))
+        .expect("Neha is listed");
+    assert!(!line.contains("manage"), "{line}");
+
+    // `bot set` still names its remaining choices and no longer offers the
+    // retired flag.
+    let empty = cli(&home, &credential, &["bot", "set", &neha]);
+    assert!(!empty.status.success(), "an empty update is refused");
+    let stderr = String::from_utf8_lossy(&empty.stderr);
+    assert!(stderr.contains("--model"), "{stderr}");
+    assert!(!stderr.contains("--manage-bots"), "{stderr}");
+
     drop(server);
-    let (_server, _url, _invite) = serve_on(&home, port);
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(shown.contains("manage Bots and Groups: on"), "{shown}");
-
-    let off = run(
-        &home,
-        &credential,
-        &["bot", "set", &bot, "--manage-bots", "off"],
-    );
-    assert!(off.contains("manage Bots and Groups: off"), "{off}");
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(shown.contains("manage Bots and Groups: off"), "{shown}");
-    let listed = run(&home, &credential, &["bot", "list"]);
-    let line = listed
-        .lines()
-        .find(|line| line.contains("Scout"))
-        .expect("Scout is listed");
-    assert!(!line.ends_with("manage"), "{line}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

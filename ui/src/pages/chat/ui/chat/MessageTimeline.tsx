@@ -782,13 +782,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   }
                 >
                   <div class="chat__suggestions">
-                    <For
-                      each={
-                        props.bot?.manage_bots && props.bot.owner === props.account.id
-                          ? managerSuggestions
-                          : suggestions
-                      }
-                    >
+                    <For each={props.bot?.primary === true ? managerSuggestions : suggestions}>
                       {(suggestion) => {
                         const text = () => t(suggestion);
                         return (

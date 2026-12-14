@@ -1197,35 +1197,7 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            response_mode: None,
-            manage_bots: Some(true),
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
+    command(&mut socket, Id::new(), user_primary_bot_set(bot)).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
 
     let (task, _root, run) = create_assigned_task(&mut socket, group, bot, "create a bot").await;
@@ -1272,35 +1244,7 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
     ])
     .await;
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
-    command(
-        &mut socket,
-        Id::new(),
-        CommandCall::BotUpdate(BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            response_mode: None,
-            manage_bots: Some(true),
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
-    )
-    .await;
+    command(&mut socket, Id::new(), user_primary_bot_set(bot)).await;
     // An Allow rule the User wrote by hand must not answer a Run the Board
     // started: an unattended management write always asks.
     command(

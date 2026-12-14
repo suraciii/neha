@@ -89,17 +89,23 @@ asks for no approval.
 
 ## Built-in guides
 
-Neha embeds three read-only guides in every binary: `neha:collaboration` for
-working across Bots, `neha:space-management` for the `space_*` tools, and
-`neha:cli-context` for the read-only `neha` commands in a Bot shell. Run
-`neha guide` to list them, or `neha guide neha:collaboration` to print one.
-The command reads no credential and makes no request, so it also works in a
-Bot's shell.
+Neha embeds one read-only guide, `neha:doc`, in every binary, with three
+references: `computers` for choosing and connecting a Hosted, Local, or SSH
+Computer, `collaboration` for working across Bots and the read-only `neha`
+commands in a Bot shell, and `primary-bot` for the Space management tools and
+their approval boundary. Run `neha guide` to list the guide and its references,
+`neha guide neha:doc` to print the index with its full reference list, or
+`neha guide computers` (or another reference name) to print one reference. The
+command reads no credential and makes no request, so it also works in a Bot's
+shell.
 
-A Bot sees the guide that matches its situation in its Skills index and loads
-it with the `skill` tool. A user Skill cannot take a guide's name: skill names
-allow only lowercase letters, digits, and hyphens, so the `neha:` prefix is
-reserved for these built-ins.
+A Bot sees `neha:doc` in its Skills index when at least one reference matches
+its Run, and loads it with the `skill` tool. `skill(name="neha:doc")` returns
+the index and the references that Run may read;
+`skill(name="neha:doc", reference="computers")` returns one reference. A user
+Skill cannot take the guide's name: skill names allow only lowercase letters,
+digits, and hyphens, so the `neha:` prefix is reserved for the built-in guide,
+and references are plain names rather than Skills of their own.
 
 ## Plugin reference files
 

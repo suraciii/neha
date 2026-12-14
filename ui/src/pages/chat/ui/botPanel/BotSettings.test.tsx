@@ -16,7 +16,6 @@ interface Options {
   models?: Model[];
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
-  onManageBots?: (on: boolean) => Promise<boolean>;
   onRequestDelete?: () => void;
   onPrimaryBot?: (bot: string) => Promise<boolean>;
   standingSupported?: boolean;
@@ -52,7 +51,6 @@ function renderPanel(options: Options = {}) {
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
       onPrimaryBot={options.onPrimaryBot ?? answer}
-      onManageBots={options.onManageBots ?? answer}
       onAccess={() => {}}
       onResponseMode={answer}
       onManagePlugins={() => {}}
@@ -342,20 +340,35 @@ describe("the Bot settings home", () => {
     );
   });
 
-  it("saves the manage permission from Advanced settings", async () => {
-    const onManageBots = vi.fn(async () => true);
-    const view = renderPanel({ onManageBots });
+  it("explains beside the Bot that the Primary Bot manages the Space", () => {
+    const primary = renderPanel({ bot: { ...space.bot, primary: true } });
+    expect(primary.container.querySelector("[data-bot-primary-note]")?.textContent).toContain(
+      "let it manage your Bots, Groups, and Boards",
+    );
+    cleanup();
+    const other = renderPanel();
+    expect(other.container.querySelector("[data-bot-primary-note]")).toBeNull();
+  });
+
+  it("offers no management switch in Advanced settings and marks the Primary Bot in its menu", async () => {
+    const view = renderPanel({ bot: { ...space.bot, primary: true } });
     flush(() =>
       fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
     );
     await waitFor(() =>
       expect(view.container.querySelector("[data-bot-advanced-panel]")).toBeTruthy(),
     );
-    const manage = view.container.querySelector<HTMLInputElement>(
-      '[name="bot_manage_bots"]',
-    ) as HTMLInputElement;
-    expect(manage).toBeTruthy();
-    flush(() => fireEvent.click(manage));
-    await waitFor(() => expect(onManageBots).toHaveBeenCalledWith(true));
+    expect(view.container.querySelector('input[name="bot_manage_bots"]')).toBeNull();
+
+    const trigger = view.container.querySelector<HTMLButtonElement>("[data-bot-more] button");
+    flush(() => fireEvent.click(trigger as HTMLButtonElement));
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0),
+    );
+    const labels = [...view.baseElement.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent,
+    );
+    expect(labels).toContain("Primary Bot");
+    expect(labels).not.toContain("Set as Primary Bot");
   });
 });

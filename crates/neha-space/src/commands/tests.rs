@@ -18,6 +18,7 @@ mod provider_management;
 mod readers;
 mod runs;
 mod skill;
+mod space_info;
 mod ssh_computers;
 mod test_support;
 mod vault;

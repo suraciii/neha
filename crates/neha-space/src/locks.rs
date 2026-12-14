@@ -500,6 +500,13 @@ mod tests {
         })
         .await;
         command_root(async {
+            // Setting the Primary Bot holds the management lock across the
+            // approvals lock and its append.
+            let _management = locks.management().await;
+            let _approvals = locks.approvals().await;
+        })
+        .await;
+        command_root(async {
             // The pump chain: admit -> provider commit -> revoking -> gate.
             let revocations = tokio::sync::Mutex::new(());
             let _admit = runs.admit(bot).await;

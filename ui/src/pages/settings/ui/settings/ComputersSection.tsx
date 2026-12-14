@@ -2590,6 +2590,7 @@ export default function ComputersSection(
         aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
       >
         <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
+        <p class="settings-section__meta">{t("settings.computers.intro")}</p>
         <Show
           when={addOpen()}
           fallback={

@@ -484,26 +484,6 @@
     cursor: default;
   }
 
-  .bot-settings__row--manage {
-    align-items: flex-start;
-    padding-block: 12px;
-  }
-
-  .bot-settings__row--manage > .icon:first-child {
-    margin-top: 2px;
-  }
-
-  .bot-settings__row-text {
-    display: grid;
-    flex: 1;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .bot-settings__row-text .bot-settings__row-label {
-    flex: none;
-  }
-
   .bot-settings__row--switch .switch {
     flex: none;
   }
