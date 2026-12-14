@@ -41,7 +41,7 @@ use neha::diagnostics::scrub_error;
 
 use super::RunQueue;
 use super::journal::{
-    Compactor, ExposedMcpTool, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
+    Compactor, ExposedMcpTool, McpCatalog, ReasoningRedactor, RunLog, RunRecorder, TrustedMcp,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
@@ -2242,7 +2242,6 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
-    let trusted_mcp_servers = std::collections::HashSet::new();
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -2254,8 +2253,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         pending_takeover: None,
         recorded_takeover_wait: false,
         compactor,
-        trusted_mcp_servers,
-        trusted_mcp_servers_loaded: false,
+        trusted_mcp: TrustedMcp::default(),
         meter: review_meter,
         tainted,
         frozen_instruction: None,
