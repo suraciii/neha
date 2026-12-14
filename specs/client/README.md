@@ -10,18 +10,11 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browserâ€
 - **No client-side second Record**: Reading all persistent Space state from the Space's Record and projections prevents split-brain sync bugs; only personal UI preferences live locally in the browser.
 - **Calm, progressive surface**: Everyday Chat opens immediately; Boards, Plugins, Automations, Settings, and tool execution traces stay folded out of sight until asked for. Background processes appear only while they exist or run.
 - **One responsive client across desktop and phone**: Wide screens pair roster, conversation, and optional Computer panel. Narrow screens show one surface at a time with predictable Back unwinding.
-
-## Surfaces
-
-One browser client build serves two surfaces. Client remains the delivery layer for the Web, Desktop, Android, and CLI clients.
-
-- **Console**: The Control Plane's browser surface for every Account, showing Your Spaces, account and security settings, and received Space invitations.
-- **Console administration**: An Operator sees Administration for the Deployment. A Member sees none.
-- **Space client**: The work surface of one Space. It shows that Space's Chat, Boards, Settings, and Space-scoped administration.
-- **Administration is a capability**: The Console MAY hide a section. The server MUST still authorize every administrative command.
-- **One owner per object**: Account and Deployment settings belong to the Console; Space settings and Space administration belong to the Space.
+- **Console and Space client are separate surfaces**: One browser build serves both. The Console is the Control Plane's browser surface; a Space client owns one Space's work and administration.
+- **Multi-Space Console**: In a multi-Space Deployment every Account has a Console for Your Spaces, account and security, received invitations, and the accessible-Space directory.
 - **Link, do not duplicate**: The Console links to a Space's administration instead of duplicating it.
-- **Everyday Space first**: A single-origin Deployment opens its default Space directly. The Console remains reachable from the account menu.
+- **Administration is a capability**: In the Console, only an Operator sees Deployment Administration; a Member sees none. The server MUST still authorize every administrative command.
+- **Single-Space exception**: A single-Space Deployment opens its default Space directly. Its account settings remain in Settings, and it shows no Your Spaces.
 
 ## Principles
 
@@ -35,6 +28,7 @@ One browser client build serves two surfaces. Client remains the delivery layer 
 ## Gaps
 
 - Remote keyboard/mouse control is available only on worker-backed Hosted Computers; composed IME text input does not yet reach controlled Screens.
+- A general Console entry for every Deployment is not implemented; single-Space deployments keep account settings in Settings and show no Your Spaces.
 
 ## User stories
 
