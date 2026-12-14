@@ -63,6 +63,7 @@ import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { createComposer } from "./composer";
 import { createBotActions } from "./botActions";
+import { createCalibrationRuntime } from "./calibrationRuntime";
 import { createConversationRuntime } from "./conversationRuntime";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import { createDesktopNotifications } from "./desktopNotifications";
@@ -125,23 +126,6 @@ import { createVaultRuntime } from "./vaultRuntime";
 // agreed to. A client that names an older one cannot widen a Bot's access.
 const FULL_ACCESS_CONSENT = 1;
 
-// Whether a command failed because the Space predates it. An older Space
-// cannot name the command in its frame enum, so it rejects the frame before
-// dispatch; the page then falls back to the reads that Space does have.
-function isUnsupportedAttention(reason: unknown): boolean {
-  if (!(reason instanceof Error)) return false;
-  const code =
-    "code" in reason && typeof (reason as { code?: unknown }).code === "string"
-      ? (reason as { code: string }).code
-      : "";
-  return (
-    code === "protocol" ||
-    code === "not_found" ||
-    code === "invalid_argument" ||
-    code === "unsupported" ||
-    /not valid json|unknown command|not supported|unsupported/i.test(reason.message)
-  );
-}
 
 // Whether an event changed what a library view lists, or who may use it.
 function isLibraryEvent(kind: string): boolean {
@@ -863,6 +847,42 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const { openBotChat, selectConversation, selectChat, selectGroup, retireActiveChat, backToList, closeChat } =
     conversation;
 
+  const calibration = createCalibrationRuntime({
+    commands,
+    epochs,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    isBoardConversation,
+    readsConversation,
+    publishChatList,
+    restoreActiveBot,
+    seedGroups: (groups) => seedGroups(groups),
+    seedChat: (chat) => registry.seed(chat),
+    pendingUnknownUnread: () => pendingUnknownUnread,
+    clearPendingUnknownUnread: () => pendingUnknownUnread.clear(),
+    isSettled: runRuntime.isSettled,
+    noteRun,
+    isSubagentRun,
+    takeoverRevision: () => takeover.revision(),
+    takeoverRevisionOf: (run) => takeover.revisionOf(run),
+    vaultRevisionOf: (id) => vault.revisionOf(id),
+    vaultAnswered: (id) => vault.isAnswered(id),
+    readVault: () => vault.readVault(),
+    attentionUnsupported: () => scheduler.attentionUnsupported(),
+    markAttentionUnsupported: () => scheduler.markAttentionUnsupported(),
+    applyApprovalEvents: () => applyApprovalEvents(),
+    applyRequestEvents: () => applyRequestEvents(),
+    adoptVault: (list) => adoptVault(list),
+    pruneCalibrationRequests: (waiting, sent) => pruneCalibrationRequests(waiting, sent),
+    noteVaultRequest: (request) => noteVaultRequest(request),
+    activeConversation,
+    refreshActive,
+    followNamed: (run) => followNamed(run),
+    clearFollowed: () => clearFollowed(),
+  });
+  const { calibrate } = calibration;
+
   const groups = createGroupRuntime({
     commands,
     chat: chatState,
@@ -1175,420 +1195,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // and every approval and credential request that still waits. This calibrates
   // the whole attention list, not only the Chat on screen, because the events a
   // page missed can leave an answer waiting in any Chat.
-  async function calibrate() {
-    const session = epochs.session();
-    try {
-      let chats: Chat[];
-      try {
-        chats = await commands.command("chat_list");
-      } catch {
-        // A read that failed leaves the replayed events as the answer.
-        return;
-      }
-      if (session !== epochs.session()) return;
-      const refreshed = publishChatList(chats);
-      if (
-        refreshed !== undefined &&
-        refreshed.bot_usable !== false &&
-        chatState.activeBot === null
-      ) {
-        await restoreActiveBot(refreshed);
-        if (session !== epochs.session()) return;
-      }
-      let groups: Group[] = [];
-      let groupsRead = false;
-      try {
-        groups = await commands.command("group_list");
-        if (session !== epochs.session()) return;
-        seedGroups(groups);
-        updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
-        groupsRead = true;
-      } catch {
-        // A failed Group read leaves the live membership events as the answer.
-        // Its emptiness is not the Space saying the User left every Group.
-      }
-      // A resumed snapshot can carry a Group Message before the Group list.
-      // Now that the kind is known, an unread mark deferred for an unread
-      // Conversation can be applied; a Chat keeps the private-Chat rule.
-      if (groupsRead) {
-        for (const id of pendingUnknownUnread) {
-          if (groups.some((group) => group.id === id) && !readsConversation(id)) {
-            markUnread(setChatState, id);
-          }
-        }
-        pendingUnknownUnread.clear();
-      }
-      // A reset closes the socket and rejects its waiters; issuing the next
-      // read here would reconnect the signed-out page before the stale-write
-      // check below could stop it.
-      if (session !== epochs.session()) return;
-      // The Space's word about each Chat becomes part of the page's own
-      // projection of Runs, so a Run the page never saw an event for still
-      // counts: its Chat waits while it waits, and its end lands on the Chat it
-      // belongs to. A Run the page already heard end is not put back to work:
-      // an answer about the record as it was does not unmake the User's news.
-      for (const chat of chats) {
-        const run = chat.active_run;
-        if (!run || runRuntime.isSettled(run)) continue;
-        noteRun(run, chat.id);
-        // The Space's answer about a screen wait is the authority for a Chat
-        // the page has not read: it names the Run and why it waits, and a Run
-        // it no longer says waits keeps none.
-        setWait(setChatState, run, chat.waiting ?? null);
-        if (chat.status !== "working" && chat.status !== "waiting") continue;
-        seedRun(setChatState, chat.id, run, chat.status === "waiting" ? "waiting" : "running");
-        registry.seed(chat.id);
-      }
-      // A Group snapshot names every Run it follows, including Runs whose
-      // diagnostics belong to another member. They contribute to the Group's
-      // aggregate state without becoming readable or stoppable here.
-      for (const group of groups) {
-        for (const summary of group.active_runs) {
-          if (runRuntime.isSettled(summary.run)) continue;
-          noteRun(summary.run, group.id, summary.bot);
-          seedRun(
-            setChatState,
-            group.id,
-            summary.run,
-            summary.status === "waiting"
-              ? "waiting"
-              : summary.status === "queued"
-                ? "queued"
-                : "running",
-          );
-          registry.seed(group.id);
-        }
-      }
-      // The read cannot answer for a request that landed while it was in
-      // flight. Only what the page held before the read is retired by it; an
-      // item a live event added meanwhile stays until a later read settles it.
-      const knownQuestions = new Set(Object.keys(chatState.questions));
-      const knownTakeovers = new Set(
-        Object.entries(chatState.waits)
-          .filter(([, wait]) => wait.reason === "takeover" && wait.answer !== "not_now")
-          .map(([run]) => run),
-      );
-      // The identities the page held before this read. A write-back only
-      // retires these; an id a concurrent read added while the answer was in
-      // flight stays until a later authoritative answer names or retires it.
-      const knownAttention = {
-        questions: new Set(Object.keys(chatState.attention.questions)),
-        approvals: new Set(Object.keys(chatState.attention.approvals)),
-        requests: new Set(Object.keys(chatState.attention.requests)),
-        takeovers: new Set(Object.keys(chatState.attention.takeovers)),
-      };
-      // The global revision at the moment this read began. Comparing against it
-      // catches a confirmation or withdrawal of any Run during the read,
-      // including one that was already withdrawn before the read and therefore
-      // kept an old per-Run value.
-      const startTakeoverRevision = takeover.revision();
-      const takeoverChanged = (run: string) => takeover.revisionOf(run) > startTakeoverRevision;
-      // A Vault refresh may land while the attention answer is on its way; the
-      // revision snapshot must predate the await so that refresh's new request
-      // is not pruned by a read that never saw it.
-      const sentRequestRevisions = new Map(
-        Object.keys(chatState.requests).map((id) => [id, vault.revisionOf(id)]),
-      );
-      if (scheduler.attentionUnsupported()) {
-        await calibrateLegacy(groups, session);
-        return;
-      }
-      let attention: AttentionListResult;
-      try {
-        // One read names every request that waits for this User in every Chat
-        // and Group, so calibration hydrates one authoritative list instead of
-        // joining per-Conversation reads that miss the ones never opened.
-        attention = await commands.command("attention_list", undefined, undefined, undefined, {
-          certainOnFrameError: true,
-        });
-      } catch (reason) {
-        if (session !== epochs.session()) return;
-        if (isUnsupportedAttention(reason)) {
-          scheduler.markAttentionUnsupported();
-          await calibrateLegacy(groups, session);
-          return;
-        }
-        // A transient failure keeps the Runs hydrated above and the page's
-        // event state; only an answer from the Space may retire them.
-        if (activeConversation()) await refreshActive(activeConversation()!, epochs.run());
-        return;
-      }
-      if (session !== epochs.session()) return;
-      const items = attention.items;
-      // The one authoritative list hydrates every projection the attention
-      // entries, the waiting-Bot count, and the title read. Each item also
-      // places its Run, so a request in a Conversation the page never opened
-      // still shows its roster row waiting.
-      const fullCards: Approval[] = [];
-      const listedQuestions: QuestionView[] = [];
-      const listedRequests: VaultRequest[] = [];
-      const groupCards = new Map<string, GroupApproval[]>();
-      const boardCardIds = new Set<string>();
-      for (const item of items) {
-        if (item.approval) {
-          if ("chat" in item.approval) fullCards.push(item.approval);
-          if (item.conversation_kind === "group" || item.conversation_kind === "board") {
-            const cards = groupCards.get(item.conversation) ?? [];
-            cards.push(item.approval);
-            groupCards.set(item.conversation, cards);
-            if (item.conversation_kind === "board") boardCardIds.add(item.conversation);
-          }
-        }
-        if (item.question) listedQuestions.push(item.question);
-        if (item.request) listedRequests.push(item.request);
-        if (item.wait) {
-          if (runRuntime.isSettled(item.run)) continue;
-          // A Run confirmed or withdrawn while this answer was in flight keeps
-          // that newer projection; an older answer may not revive its wait.
-          if (takeoverChanged(item.run)) continue;
-          noteRun(item.run, item.conversation, item.bot);
-          if (!isSubagentRun(item.run)) {
-            seedRun(setChatState, item.conversation, item.run, "waiting");
-            registry.seed(item.conversation);
-          }
-          setWait(setChatState, item.run, item.wait);
-          continue;
-        }
-        if (runRuntime.isSettled(item.run)) continue;
-        noteRun(item.run, item.conversation, item.bot);
-        // A Subagent's wait belongs to its background line, not to the Chat's
-        // own state: the snapshot's background list already registered it.
-        if (isSubagentRun(item.run)) continue;
-        seedRun(setChatState, item.conversation, item.run, "waiting");
-        registry.seed(item.conversation);
-      }
-      rememberApprovalSeqs(setChatState, fullCards);
-      // The Space's answer is the authority: an Approval it no longer lists is
-      // answered, wherever the page last heard about it. A Group keeps the
-      // cards this page watched answer; the read only replaces the waiting
-      // ones. The listed Questions mark their answerability for the browser's
-      // own entry filter, and a Question no longer listed stops counting.
-      const listedQuestionIds = new Set(listedQuestions.map((question) => question.question));
-      const listedApprovalIds = new Set(
-        items.flatMap((item) => (item.approval ? [item.approval.approval] : [])),
-      );
-      const listedTakeoverRuns = new Set(items.flatMap((item) => (item.wait ? [item.run] : [])));
-      // The one answer replaces the whole identity table. An event that landed
-      // while the reads ran is replayed over this answer by the record feed,
-      // and its handler adds the identity the Space just sent.
-      const listedAttention: AttentionIdentities = {
-        questions: Object.fromEntries(listedQuestions.map((known) => [known.question, known.chat])),
-        approvals: Object.fromEntries(
-          items.flatMap((item) =>
-            item.approval ? [[item.approval.approval, item.conversation] as const] : [],
-          ),
-        ),
-        requests: Object.fromEntries(
-          listedRequests.map((request) => [request.request, request.chat]),
-        ),
-        takeovers: Object.fromEntries(
-          items.flatMap((item) => (item.wait ? [[item.run, item.conversation] as const] : [])),
-        ),
-      };
-      const groupIds = new Set(groups.map((group) => group.id));
-      // The Groups the answer names or the page already holds, so a failed
-      // Group read cannot empty the Cards and an item can rebuild one whose
-      // Card the page never saw.
-      const groupKeys = new Set([
-        ...groupIds,
-        ...Object.keys(chatState.groupApprovals),
-        ...groupCards.keys(),
-      ]);
-      setChatState((draft) => {
-        // Only the ids this page held before the read may be retired by it. An
-        // id a concurrent path added while the answer was in flight (a Vault
-        // refresh or a screen-wait read) survives; a later answer names it.
-        for (const kind of ["questions", "approvals", "requests", "takeovers"] as const) {
-          for (const id of knownAttention[kind]) {
-            if (kind === "takeovers" && takeoverChanged(id)) continue;
-            if (!(id in listedAttention[kind])) delete draft.attention[kind][id];
-          }
-          for (const [id, conversation] of Object.entries(listedAttention[kind])) {
-            if (kind === "takeovers" && takeoverChanged(id)) continue;
-            draft.attention[kind][id] = conversation;
-          }
-        }
-        // Every pending Approval, not only the ones in the new Group list: a
-        // Group the page left while offline is gone from the list, and its old
-        // Card must not keep counting.
-        for (const id of Object.keys(draft.pending)) {
-          if (!listedApprovalIds.has(id)) delete draft.pending[id];
-        }
-        for (const approval of fullCards) draft.pending[approval.approval] = approval;
-        for (const id of groupKeys) {
-          const merged = mergeGroupApprovals(
-            groupCards.get(id) ?? [],
-            draft.groupApprovals[id] ?? [],
-          );
-          const remaining = merged.filter(
-            (card) => !isWaitingApproval(card) || listedApprovalIds.has(card.approval),
-          );
-          // A Group the Space's new list no longer names, or one with no card
-          // left, keeps no projection at all. A failed Group read names no
-          // Group, so it leaves every Card where the attention answer put it.
-          if (
-            (groupsRead &&
-              !groupIds.has(id) &&
-              !boardCardIds.has(id) &&
-              !isBoardConversation(id)) ||
-            remaining.length === 0
-          ) {
-            delete draft.groupApprovals[id];
-          } else {
-            draft.groupApprovals[id] = remaining;
-          }
-        }
-        for (const [id, question] of Object.entries(draft.questions)) {
-          if (listedQuestionIds.has(id)) continue;
-          // A Question the record answered, closed, expired, or made
-          // unanswerable leaves the page's projection; one that landed while
-          // the read was in flight keeps its place.
-          if (
-            knownQuestions.has(id) &&
-            !question.decision &&
-            !question.expired &&
-            question.closed !== true
-          ) {
-            delete draft.questions[id];
-          }
-        }
-        draft.questions = mergeQuestions(listedQuestions, draft.questions);
-        // The Space's word about a screen wait is the authority: a takeover it
-        // no longer lists (answered, withdrawn, or no longer answerable) stops
-        // counting.
-        for (const [run, wait] of Object.entries(draft.waits)) {
-          if (wait.reason !== "takeover" || wait.answer === "not_now") continue;
-          if (takeoverChanged(run)) continue;
-          if (knownTakeovers.has(run) && !listedTakeoverRuns.has(run)) delete draft.waits[run];
-        }
-      });
-      applyApprovalEvents();
-      // Credential requests hydrate the same attention list: the Space names
-      // only the acting User's requests, even in a Group, so the map keeps the
-      // strict visibility the record gives them.
-      const waitingRequests = listedRequests.filter(
-        (request) => !isRequestAnswered(request) && !vault.isAnswered(request.request),
-      );
-      for (const request of waitingRequests) noteVaultRequest(request);
-      setChatState((draft) => {
-        for (const request of waitingRequests) draft.requests[request.request] = { ...request };
-      });
-      // The Space's answer is the authority: a request it no longer lists is
-      // answered. What landed while the read ran is replayed over it, so an ask
-      // the page already showed stays shown.
-      pruneCalibrationRequests(
-        waitingRequests.map((request) => request.request),
-        sentRequestRevisions,
-      );
-      applyRequestEvents();
-      // The Chat on screen takes the Space's word about itself over the copy it
-      // holds: the header, the badge and the composer read the same projection,
-      // and the page follows the Run the Space names for it — the one that
-      // works, not the one that queued behind it. The write is staged while the
-      // answer is read back, so the answer itself is what answers.
-      const current = activeConversation();
-      const answered = current
-        ? isGroup(current)
-          ? { ...current, ...groups.find((group) => group.id === current.id) }
-          : { ...current, ...chats.find((chat) => chat.id === current.id) }
-        : null;
-      if (answered) {
-        // The Space's word is the authority: when it names a Run other than the
-        // one the page follows, the page follows the one it names — the Run the
-        // User let work while the page was away, not the one it last heard
-        // about.
-        if (!isGroup(answered)) followNamed(answered.active_run);
-        // A Chat the Space says holds no Run and is idle keeps nothing: the page
-        // lets go of the follow, the place it held in the queue and the Runs it
-        // still holds, so the composer opens again — and a read that is still on
-        // its way about a Run the Space no longer names is dropped when it
-        // lands, because the version it was sent with is no longer the page's.
-        if (
-          (!isGroup(answered) ? answered.active_run === null : answered.active_runs.length === 0) &&
-          answered.status === "idle"
-        ) {
-          clearFollowed();
-          releaseRuns(setChatState, answered.id);
-        }
-        if (session !== epochs.session()) return;
-        if (isGroup(answered)) updateChat({ activeGroup: answered });
-        else updateChat({ activeChat: answered });
-        await refreshActive(answered, epochs.run());
-      }
-    } catch {
-      // A failed read leaves the replayed events as the answer.
-    }
-  }
 
   // An older Space has no attention_list. The previous client's two reads are
   // still the best answer it can give: approvals and credential requests stay
   // authoritative, while Questions and takeovers keep their event state.
-  async function calibrateLegacy(groups: Group[], session: number): Promise<void> {
-    // Each read commits on its own. A failed read leaves that class's old
-    // projections and identities alone; only an answer, including an empty
-    // one, is authoritative.
-    let approvals: GroupApproval[] | null = null;
-    try {
-      approvals = await commands.command("approval_list", {});
-    } catch {
-      // The read failed: the events and the last answer remain the page's word.
-    }
-    if (session !== epochs.session()) return;
-    const fullCards =
-      approvals?.filter((card): card is Approval => !isAudienceApproval(card)) ?? [];
-    const groupCards = new Map<string, GroupApproval[]>();
-    for (const card of approvals ?? []) {
-      if (!isAudienceApproval(card)) continue;
-      const conversation = approvalConversation(card);
-      const cards = groupCards.get(conversation) ?? [];
-      cards.push(card);
-      groupCards.set(conversation, cards);
-    }
-    if (approvals !== null) rememberApprovalSeqs(setChatState, fullCards);
-    const sentRequestRevisions = new Map(
-      Object.keys(chatState.requests).map((id) => [id, vault.revisionOf(id)]),
-    );
-    const vaultList = await vault.readVault();
-    if (session !== epochs.session()) return;
-    const waitingRequests =
-      vaultList?.requests.filter(
-        (request) => !isRequestAnswered(request) && !vault.isAnswered(request.request),
-      ) ?? [];
-    setChatState((draft) => {
-      if (approvals !== null) {
-        for (const id of Object.keys(draft.pending)) {
-          if (!fullCards.some((card) => card.approval === id)) delete draft.pending[id];
-        }
-        for (const card of fullCards) draft.pending[card.approval] = card;
-        for (const group of groups) {
-          draft.groupApprovals[group.id] = mergeGroupApprovals(
-            groupCards.get(group.id) ?? [],
-            draft.groupApprovals[group.id] ?? [],
-          );
-        }
-        draft.attention.approvals = Object.fromEntries(
-          approvals
-            .filter((card) => !isAudienceApproval(card) || card.can_answer === true)
-            .map((card) => [card.approval, approvalConversation(card)]),
-        );
-      }
-      if (vaultList !== null) {
-        draft.attention.requests = Object.fromEntries(
-          waitingRequests.map((request) => [request.request, request.chat]),
-        );
-      }
-    });
-    applyApprovalEvents();
-    if (vaultList !== null) {
-      adoptVault(vaultList);
-      pruneCalibrationRequests(
-        waitingRequests.map((request) => request.request),
-        sentRequestRevisions,
-      );
-      applyRequestEvents();
-    }
-    if (activeConversation()) await refreshActive(activeConversation()!, epochs.run());
-  }
 
   const groupEvents: GroupEventHost = {
     read: () => ({ groups: chatState.groups, activeGroup: chatState.activeGroup }),
