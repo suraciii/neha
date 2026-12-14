@@ -61,6 +61,7 @@ import { createBackgroundProjection } from "./backgroundProjection";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { createComposer } from "./composer";
+import { createConversationRuntime } from "./conversationRuntime";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import { createDesktopNotifications } from "./desktopNotifications";
 import type { GroupEventHost } from "./groupEvents";
@@ -754,6 +755,50 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive,
   });
   const { sendMessage } = composer;
+
+  const conversation = createConversationRuntime({
+    commands,
+    epochs,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    updateShell,
+    activeConversation,
+    isCurrentChat,
+    isMobile,
+    remember,
+    screenOf,
+    setView,
+    handOffChat: (chat) => paneHandoff.handOffChat(chat),
+    dropFollowed: runRuntime.dropFollowed,
+    clearUsage: () => runUsage.clear(),
+    clearActivities: reset,
+    forgetChat: (chat) => retention.forgetChat(chat),
+    noteConversationRead: (chat) => pendingUnknownUnread.delete(chat),
+    finishInitialOpen,
+    setFocus,
+    setFocusMessage,
+    readQuestions,
+    readChatVault,
+    adoptQuestions,
+    applyApprovalEvents,
+    applyRequestEvents,
+    noteThreads: (messages) => noteThreads(messages),
+    seedBackground,
+    seedChats: (chats) => seedChats(chats),
+    withCards: (chat, messages) => retention.withCards(chat, messages),
+    refreshOpenComputers,
+    refreshBots,
+    isSubagentRun,
+    noteRun,
+    holdChatRun,
+    restoreRun,
+    refreshActive,
+    settleCurrentRun,
+    computerChangeGeneration: () => computerChangeGeneration,
+  });
+  const { openBotChat, selectConversation, selectChat, selectGroup, retireActiveChat, backToList, closeChat } =
+    conversation;
 
   const groups = createGroupRuntime({
     commands,
@@ -2599,292 +2644,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // does, so a Chat this page has not read yet still opens by the identifier
   // the Bot carries: the reads answer with the record's own projection. A Chat
   // the Space refuses shows its refusal in the Chat's place.
-  async function openBotChat(bot: Bot, options: { leaveSettingsTo?: (chat: Chat) => void } = {}) {
-    const known = chatState.chats.find((chat) => chat.bot === bot.id);
-    setView("chats");
-    if (known !== undefined) {
-      options.leaveSettingsTo?.(known);
-      // Choosing a Chat is a step of its own: the phone's history gets an entry,
-      // so its system Back closes the Chat the way the page's own Back does.
-      remember({
-        chat: known.id,
-        view: "chats",
-        settings: false,
-        search: false,
-        section: null,
-        bot: null,
-      });
-      await selectChat(known);
-      return;
-    }
-    try {
-      const navigation = epochs.navigation();
-      const opened = await commands.command("chat_open", { bot: bot.id });
-      if (
-        navigation !== epochs.navigation() ||
-        !chatState.bots.some((known) => known.id === bot.id)
-      ) {
-        return;
-      }
-      const chat = opened.chat;
-      seedChats([chat]);
-      if (!chatState.chats.some((held) => held.id === chat.id)) {
-        updateChat({
-          chats: [...chatState.chats, chat].sort((left, right) => left.id.localeCompare(right.id)),
-        });
-      }
-      options.leaveSettingsTo?.(chat);
-      remember({
-        chat: chat.id,
-        view: "chats",
-        settings: false,
-        search: false,
-        section: null,
-        bot: null,
-      });
-      await selectChat(chat);
-    } catch (reason) {
-      // A Bot the Space no longer allows shows its refusal where the Chat would
-      // have been; reading the Bot list again takes the row off the roster, so
-      // a stale row cannot be pressed twice.
-      updateShell({ error: reason });
-      void refreshBots();
-    }
-  }
 
-  async function selectConversation(
-    conversation: Conversation,
-    focus?: string | null,
-    message?: string | null,
-    thread?: string | null,
-  ) {
-    // The Chat on screen keeps its view (and its apps' frames) until they close.
-    paneHandoff.handOffChat(conversation.id);
-    epochs.bumpRun();
-    const generation = epochs.run();
-    epochs.bumpNavigation();
-    const computerGeneration = computerChangeGeneration;
-    runRuntime.dropFollowed();
-    reset();
-    runUsage.clear();
-    // The reader left the Chat that was open: no read of it is on its way, so
-    // what the page kept live for it retires before the new Chat's read lands.
-    if (chatState.activeChat) retention.forgetChat(chatState.activeChat.id);
-    const group = isGroup(conversation) ? conversation : null;
-    const chat = isGroup(conversation) ? null : conversation;
-    updateChat({
-      activeChat: chat,
-      activeGroup: group,
-      messages: [],
-      conversationLoaded: false,
-      files: {},
-      approvals: [],
-      groupApprovals: chatState.groupApprovals,
-      credentials: [],
-      activeBot: null,
-      activeComputer: null,
-      submitting: false,
-      queue: null,
-      deciding: null,
-      answering: null,
-    });
-    updateShell({ error: null });
-    setFocus(focus ?? null);
-    setFocusMessage(message ?? null);
-    // Opening a Chat answers its new activity, and a deferred Group unread
-    // for this Conversation must not come back from calibration.
-    pendingUnknownUnread.delete(conversation.id);
-    setChatState((draft) => {
-      draft.unread[conversation.id] = false;
-    });
-    finishInitialOpen();
-    try {
-      let messages: Message[];
-      let approvals: GroupApproval[];
-      let answered: Conversation;
-      let files: FileSummary[] = [];
-      let bot: BotResult | null = null;
-      let vault: VaultList | null = null;
-      let questions: QuestionView[] | null = null;
-      if (isGroup(conversation)) {
-        const [read, cards, shown, listed, asked, requests] = await Promise.all([
-          commands.command("conversation_read", { conversation: conversation.id }),
-          commands.command("approval_list", { chat: conversation.id }),
-          commands.command("group_show", { group: conversation.id }),
-          commands.command("file_list", { chat: conversation.id }),
-          readQuestions(conversation.id),
-          readChatVault(conversation.id),
-        ]);
-        messages = read;
-        approvals = cards;
-        answered = { ...conversation, ...shown };
-        files = listed;
-        questions = asked;
-        vault = requests;
-      } else {
-        const [read, listed, cards, known, credentials, asked] = await Promise.all([
-          commands.command("chat_read", { chat: conversation.id }),
-          commands.command("file_list", { chat: conversation.id }),
-          commands.command("approval_list", { chat: conversation.id }),
-          conversation.bot_usable === false
-            ? Promise.resolve(null)
-            : commands.command("bot_show", { bot: conversation.bot }),
-          readChatVault(conversation.id),
-          readQuestions(conversation.id),
-        ]);
-        messages = read;
-        files = listed;
-        approvals = cards;
-        bot = known;
-        vault = credentials;
-        questions = asked;
-        answered = bot?.chat ? { ...conversation, ...bot.chat } : conversation;
-      }
-      if (generation !== epochs.run()) return;
-      const computerChanged = computerGeneration !== computerChangeGeneration;
-      // The answer about the Bot names its Chat too, and it is the newest word
-      // about what that Chat does: the page takes it over the list's copy, so
-      // the header, the badge and the composer all read the same projection.
-      const shown = retention.withCards(conversation.id, messages);
-      if (isGroup(answered)) noteThreads(shown);
-      // The Conversation's answer names every Subagent working in it: the page
-      // records those Runs and the titles their parents gave them before any
-      // live event can refer to one.
-      seedBackground(answered.id, answered.background);
-      const linked = message ? shown.find((known) => known.id === message) : undefined;
-      const deepThread = thread ?? (linked ? (linked.thread_id ?? linked.id) : null);
-      if (deepThread && isGroup(answered)) {
-        const state = {
-          ...(history.state ?? {}),
-          chat: answered.id,
-          nehaOverlay: { kind: "thread", thread: deepThread },
-        };
-        // The Group entry stays underneath the Thread on a phone, so one Back
-        // closes the Thread and returns to the Group instead of the roster.
-        if (isMobile()) history.pushState(state, "");
-        else history.replaceState(state, "");
-      }
-      if (questions) adoptQuestions(questions);
-      updateChat({
-        ...(isGroup(answered) ? { activeGroup: answered } : { activeChat: answered }),
-        messages: shown,
-        approvals: !isGroup(answered)
-          ? mergeApprovals(
-              approvals.filter((card): card is Approval => !isAudienceApproval(card)),
-              chatState.approvals,
-            )
-          : [],
-        activeBot: bot?.bot ?? null,
-        // A BotShow answer that started before an ephemeral Computer notice is
-        // older than that notice. Leave the snapshot empty until calibration
-        // rereads it rather than committing the stale answer.
-        activeComputer: computerChanged ? null : (bot?.computer ?? null),
-      });
-      rememberApprovalSeqs(
-        setChatState,
-        approvals.filter((card): card is Approval => !isAudienceApproval(card)),
-      );
-      if (computerChanged) void refreshOpenComputers();
-      applyApprovalEvents();
-      applyRequestEvents();
-      if (isGroup(answered)) {
-        setChatState((draft) => {
-          draft.groupApprovals[answered.id] = mergeGroupApprovals(
-            approvals,
-            draft.groupApprovals[answered.id] ?? [],
-          );
-          const listed = draft.groups.find((known) => known.id === answered.id);
-          draft.groups = listed
-            ? draft.groups.map((known) => (known.id === answered.id ? answered : known))
-            : [...draft.groups, answered];
-        });
-      }
-      if (vault) {
-        adoptChatCredentials(setChatState, vault.requests);
-        applyRequestEvents();
-      }
-      // The Cards are mounted now. A focus a link or notification named was set
-      // before this Chat's reads answered, so ask for it again while the Cards
-      // are here: a Card that was not in the stream at the first ask still
-      // takes the focus the notification promised.
-      if (focus) {
-        setFocus(null);
-        setFocus(focus);
-      }
-      if (message) {
-        setFocusMessage(null);
-        setFocusMessage(message);
-      }
-      // The Space's word about why this Chat waits for its screen, when it
-      // names a Run and a wait: the page renders the Card from the record and
-      // answers it against that Run. A Chat that no longer waits forgets one.
-      if (
-        !isGroup(answered) &&
-        answered.active_run !== null &&
-        !isSubagentRun(answered.active_run)
-      ) {
-        noteRun(answered.active_run, answered.id);
-        setWait(setChatState, answered.active_run, answered.waiting ?? null);
-      } else if (isGroup(answered)) {
-        for (const summary of answered.active_runs) {
-          noteRun(summary.run, answered.id, summary.bot);
-          holdChatRun(
-            answered.id,
-            summary.run,
-            summary.status === "waiting"
-              ? "waiting"
-              : summary.status === "queued"
-                ? "queued"
-                : "running",
-          );
-        }
-      }
-      mergeFiles(setChatState, files);
-      try {
-        const restored =
-          !isGroup(answered) && answered.bot_usable === false
-            ? true
-            : await restoreRun(answered, shown, generation);
-        if (!restored && isCurrentChat(conversation, generation)) {
-          // The Space named another Run while the first answer was in flight.
-          // Read the current projection instead of revealing a stream whose
-          // Activity was cleared or still belongs to the superseded Run.
-          const current = activeConversation();
-          if (current) await refreshActive(current, generation);
-          await settleCurrentRun(generation);
-        }
-      } finally {
-        if (isCurrentChat(conversation, generation)) {
-          // The Run card can arrive after the Message read. Publish the stream
-          // only when that first layout is complete, so its one landing does
-          // not need a second correction when the card appears.
-          updateChat({ conversationLoaded: true });
-        }
-      }
-    } catch (reason) {
-      if (isCurrentChat(conversation, generation)) {
-        updateChat({ conversationLoaded: true });
-        updateShell({ error: reason });
-      }
-    }
-  }
 
-  function selectChat(chat: Chat, focus?: string | null, message?: string | null) {
-    return selectConversation(chat, focus, message);
-  }
 
-  function selectGroup(group: Group, focus?: string | null, message?: string | null) {
-    setView("chats");
-    remember({
-      chat: group.id,
-      view: "chats",
-      settings: false,
-      search: false,
-      section: null,
-      bot: null,
-    });
-    return selectConversation(group, focus, message);
-  }
 
   // What a send left behind, so the composer knows whether to take its Message
   // back. A refusal, an upload that failed, and a reader who moved on before the
@@ -3091,47 +2853,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return null;
   }
 
-  function retireActiveChat() {
-    // The deleted Bot's Chat stops being readable even when another shell
-    // surface stays open. This retires the Conversation without changing the
-    // shell view or counting as the reader's navigation.
-    paneHandoff.handOffChat(null);
-    epochs.bumpRun();
-    runRuntime.dropFollowed();
-    reset();
-    if (chatState.activeChat) retention.forgetChat(chatState.activeChat.id);
-    updateChat({
-      activeChat: null,
-      activeGroup: null,
-      messages: [],
-      files: {},
-      approvals: [],
-      credentials: [],
-      activeBot: null,
-      activeComputer: null,
-      submitting: false,
-      queue: null,
-      deciding: null,
-      answering: null,
-    });
-  }
 
-  function backToList() {
-    // Leaving to the list is a switch too: the Chat's apps close before its view
-    // leaves, exactly as when another Chat takes the screen.
-    epochs.bumpNavigation();
-    retireActiveChat();
-    updateShell({ error: null });
-  }
 
   // The screen the User is on, as one history entry.
-  function closeChat() {
-    if (isMobile() && screenOf(history.state).chat !== null) {
-      history.back();
-      return;
-    }
-    backToList();
-  }
 
   // Reads the Bot and Chat lists again, so a rename, move, or sharing change
   // shows in the roster and in the Chat already open.
