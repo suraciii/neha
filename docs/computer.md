@@ -270,6 +270,8 @@ The Space creates that directory when the Bot first works there. A Space restart
 
 A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 
+In a Cluster deployment with S3 storage, a Hosted Computer that stays unused for the deployment's archive window has its Workspace archived and its volume released. The next wake restores the Workspace before the Worker starts. The Computer shows the starting state while it restores, and a client that knows the restore state says that it is restoring the Workspace.
+
 `neha computer reset <computer-id>` clears every Bot's directory in the Computer's Workspace: every file and folder inside the root is deleted, and the Workspace root stays. Only the Computer's owner can reset it, and only a Hosted Computer is reset.
 
 A run that is queued, running, or waiting refuses the reset with a conflict until it ends. A second reset of an empty Workspace succeeds, and a reset restores no file.
@@ -721,7 +723,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Local Computer paired to a Hosted Space can be revoked but not deleted; the Local Space's own machine cannot be unpaired. Re-pairing this machine's recorded default resumes it, while any other record stays offline and a new Computer takes the pairing.
 - An SSH Computer can be deleted, and its sealed credential goes with it. The Space refuses Delete while a Bot, a Grant, or a Run still uses it, and a User may own at most 20.
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
-- Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. Saving and restoring a Workspace are not available.
+- Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. A Hosted Computer's silent Workspace is archived and restored automatically; saving or restoring one by hand is not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - An SSH Computer has no Screen and no folder grants. A Bot there runs with the remote account's own rights, and a read-only one refuses every action that runs or writes.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.

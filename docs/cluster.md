@@ -23,8 +23,8 @@ them.
 | Gateway | Stream HTTP, WebSocket, Computer, and Screen traffic to the Space Owner | None; PostgreSQL routing reads only |
 | Host | Serve the root domain, Accounts, Space membership, and cross-Pod control | PostgreSQL Host tables |
 | Space | Own one Space at a time, commit Events, run Bots, and serve clients | PostgreSQL and S3 |
-| Supervisor | Create, reset, stop, and purge Worker Pods and PVCs | Kubernetes resources and epoch tombstones |
-| Worker | Run one Hosted Computer's tools and screen | Its Workspace PVC |
+| Supervisor | Create, reset, stop, purge, archive, and restore Worker Pods, Jobs, and PVCs | Kubernetes resources and epoch tombstones |
+| Worker | Run one Hosted Computer's tools and screen | Its Workspace PVC, or its archived Workspace in the object store |
 
 The Gateway buffers no request body. It retries a `421 Misdirected Request`
 once only when the request is replayable. A client reconnects from its last
@@ -84,7 +84,10 @@ the rolling update and PDB.
 
 The Supervisor's `neha-workers` Role also grants `watch` on Pods, Jobs,
 PersistentVolumeClaims, and ConfigMaps so its Reflector cache replaces
-namespace-wide list calls. Secrets are not watched.
+namespace-wide list calls. It creates and deletes archive and restore transfer
+Jobs and their one-shot Secrets, so the same Role grants create and delete on
+Jobs and Secrets, plus list on Secrets for label-based cleanup. Secrets are not
+watched. The Supervisor holds no S3 or PostgreSQL credentials.
 
 `NEHA_POD_ADDR=$(POD_IP):8787` assumes an IPv4 Pod CIDR. Both the Supervisor and
 the Space Pod format addresses as `$(POD_IP):port` and parse them as socket
@@ -100,7 +103,8 @@ addresses, so an IPv6 Pod CIDR needs `[$(POD_IP)]:8787` and
   migration Jobs. Runtime Pods must use a different, non-owner role.
 - If a later release adds Chinese trigram acceleration, use a UTF-8 database
   with a compatible `LC_CTYPE`.
-- An S3-compatible bucket and endpoint reachable from Space Pods.
+- An S3-compatible bucket and endpoint reachable from Space Pods and from
+  archive and restore transfer Jobs on TCP 443.
 - A 32-byte KEK for Space Pods, stored as 64 hexadecimal characters or base64url.
 - A 64-character hexadecimal Host key.
 - For multi-Space, a wildcard TLS certificate and an Ingress or load balancer
@@ -225,6 +229,7 @@ so the namespace LimitRange defaults never fill one:
 | --- | --- | --- |
 | Worker | cpu `NEHA_WORKER_CPU_REQUEST`, memory `NEHA_WORKER_MEMORY_REQUEST`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | cpu `NEHA_WORKER_CPU_LIMIT`, memory `NEHA_WORKER_MEMORY_LIMIT`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` |
 | reset cleanup Job | cpu 50m, memory 64Mi, ephemeral-storage 128Mi | cpu 200m, memory 128Mi, ephemeral-storage 128Mi |
+| archive/restore transfer Job | cpu 100m, memory 128Mi, ephemeral-storage 128Mi | cpu `1`, memory `1Gi`, ephemeral-storage `1Gi` |
 
 The Worker's ephemeral-storage request equals its limit, so any valid
 `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` keeps request ≤ limit; CPU and memory
@@ -232,7 +237,9 @@ requests below their limits keep Worker Pods in the `Burstable` QoS class
 instead of `BestEffort`. Limits cap CPU, memory, and ephemeral storage. The
 memory-backed `/tmp` and `/dev/shm` emptyDir volumes (256Mi each) count inside
 the Worker memory limit. The reset Job gets its own lightweight quota so it
-does not reserve a Worker-sized scheduling slot.
+does not reserve a Worker-sized scheduling slot. Archive and restore transfer
+Jobs get the middle quota above and an `activeDeadlineSeconds` of 1800; they do
+not reserve a Worker-sized slot either.
 
 `deploy/k8s/base/limit-range.yaml` installs the `neha-worker-limits` LimitRange
 in `neha-workers`. Its `Container` `default` (limits) matches the Worker table
@@ -351,6 +358,176 @@ everything the allowlists do not mention, and the audit rejects that render.
 `deploy/k8s/tests/audit.py` renders the composed overlay and asserts that
 Workers keep only those three destinations and that no rule permits a direct
 internet `ipBlock` or an SMTP port.
+
+## Archive silent Workspaces
+
+A Cluster deployment with an S3-compatible File store can archive the
+Workspace of a Hosted Computer that stays unused for a configured number of
+days and release its PVC. The next wake restores the Workspace into a new PVC
+in any available availability zone before the Worker starts. The switch is
+`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` on the `neha-space` Deployment: `0`, the
+default, disables archiving, and a SaaS production deployment usually sets `7`
+or `14`. All shipped overlays keep the switch at `0`; set it in a
+deployment-owned patch to enable archiving. Values from 0 through 3650 are
+accepted, and a malformed value refuses startup. `NEHA_WORKER_ALWAYS_ON=1`
+disables archiving even when the day count is set. See
+[Storage](storage.md#archive-workspaces) for the object layout and lifecycle.
+
+Enable archiving in a deployment-owned patch over the Cluster overlay:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-space
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: space
+          env:
+            - name: NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS
+              value: "7"
+```
+
+The Space owns the S3 credentials and signs one short-lived, single-object
+request for each archive upload or restore download. The Supervisor holds no
+S3 or PostgreSQL credentials. It creates a one-shot Secret and a transfer Job
+that mounts the PVC and the Secret, and it reads the archive checksum and size
+from the Job's termination log. The request URL and headers never appear in
+Pod arguments, environment variables, PVC annotations, or logs.
+
+### Transfer Jobs and network policies
+
+Archive and restore Jobs carry `neha.worker=1`, `neha.role=transfer`,
+`neha.computer`, and, for a hosted Computer, `neha.space_id`. Their names are
+`neha-archive-{computer}-g{gen}` and `neha-restore-{computer}-g{gen}`, with the
+generation also recorded in `neha.archive-generation` or
+`neha.restore-generation`. The one-shot Secret is
+`neha-xfer-tok-{computer}-g{gen}`, with `url` and `headers` files mounted at
+`/run/neha-xfer`. Regular Worker Pods and reset cleanup Jobs carry
+`neha.role=worker`; a pre-upgrade Pod without the label is treated as a regular
+Worker.
+
+Each Job runs one container named `transfer` from the same Worker image. Its
+command is `/usr/local/bin/neha-worker --internal-archive-pack` for archive or
+`--internal-archive-unpack` for restore. The PVC mounts at `/workspace`
+(read-only for archive) and the Secret at `/run/neha-xfer` (read-only). The
+container has `automountServiceAccountToken: false`, runs as UID/GID 10001 with
+a read-only root filesystem and all capabilities dropped, uses the configured
+Worker RuntimeClass, requests cpu `100m`, memory `128Mi`, and
+ephemeral-storage `128Mi`, and limits cpu `1`, memory `1Gi`, and
+ephemeral-storage `1Gi`. Jobs use `backoffLimit: 0` and
+`activeDeadlineSeconds: 1800`; terminal Jobs are removed by the Space or the
+Supervisor reconcile pass, and their Secrets are deleted with them.
+
+The `neha-workers` egress policies select regular Workers and transfer Jobs
+separately:
+
+- Regular Workers (`neha.worker=1` with `neha.role` not `transfer`) keep DNS,
+  the Gateway or Space on TCP 7337, and public egress. Under the optional
+  [egress hardening](#saas-egress-hardening-optional), the Egress Proxy on
+  TCP 3128 replaces direct public egress.
+- Transfer Jobs (`neha.worker=1` with `neha.role=transfer`) get DNS and TCP 443
+  only. The base `allow-transfer-https-ipv4` and `allow-transfer-https-ipv6`
+  policies exclude private, CGNAT, link-local, and metadata ranges.
+  Replace the documentation CIDR in `allow-cluster-transfer-object-store` with
+  the S3 endpoint alongside `allow-cluster-object-store`; that rule carries a
+  private endpoint on TCP 443.
+- `neha-workers` has no egress rule for transfer Jobs to the Gateway, the
+  Space, the Egress Proxy, PostgreSQL, or any other port, and the `neha-system`
+  `allow-workers` ingress rule also excludes `neha.role=transfer`. Both ends
+  therefore deny transfer Jobs access to the Gateway on TCP 7337.
+
+`deploy/k8s/tests/audit.py` renders the default Cluster overlay, the
+Cluster-single overlay, the other overlays, and the hardened egress composition.
+It asserts the exact role selectors, the transfer TCP 443 allowances, the
+denial of TCP 7337 and other ports, the private-range exclusions, and the
+`neha-system` ingress selector, and includes negative controls for each
+regression.
+
+The S3 credentials in `neha-storage` need read, write, list, and delete access
+under the Space prefix (`s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and
+`s3:DeleteObject`, or the service's equivalent), plus the KMS permissions when
+`sse_kms_key_id` is set. Presigned requests carry the same signed
+`x-amz-server-side-encryption*` headers as File writes, so a bucket that
+requires SSE-KMS works without a separate transfer credential.
+
+### Archive, restore, and failures
+
+A Hosted Computer with a Bot is eligible for archive after
+`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` days without a wake or demand. Removing its
+last Bot records the unassigned time and makes it eligible on the next archive
+scan. A running managed background process, active demand, a reset, or
+`NEHA_WORKER_ALWAYS_ON=1` blocks archiving. The Space records `archiving`,
+increments the archive generation, signs an upload request, and asks the
+Supervisor for an archive Job. When the Job completes, the Space checks the
+returned SHA-256 and size, confirms the object with an S3 `HEAD`, records
+`archived` with the object key, and only then asks the Supervisor to delete the
+Worker and release the PVC.
+
+Any failure before that `archived` record keeps the PVC. A failed upload, a
+failed S3 `HEAD`, a Job deadline over 30 minutes, or an archive larger than the
+4,800,000,000-byte single-PUT safety bound cleans up the Job and Secret and
+returns the Computer to `active` for a later retry. `DELETE /v1/workers/{id}`
+answers `409` while a transfer Job for that Computer is active, so a concurrent
+delete cannot remove the source volume mid-transfer.
+
+Waking an archived Computer creates a fresh PVC with
+`volumeBindingMode: WaitForFirstConsumer`, so it can bind in any healthy
+availability zone, and starts a restore Job that downloads and unpacks the
+archive. The Space waits up to `RESTORE_TIMEOUT` (five minutes) for the restore,
+after the normal Billing admission check. Unpacking verifies the archive
+SHA-256 and refuses path traversal, escaping links, and special files, so an
+untrusted or damaged object fails closed instead of producing a half-restored
+Workspace. The Space records `active` and starts the Worker only after the
+restore completes.
+
+An older Supervisor does not implement the independent restore endpoint and
+answers `404`. The Space keeps the Computer `archived` and the wake fails
+closed; it never falls back to creating an empty PVC. During client display,
+the wake still reports the existing starting state; a client that reads the
+optional `restoring` field shows that the Workspace is restoring, and an older
+client keeps showing starting.
+
+The state machine self-heals a Space or Supervisor crash in every intermediate
+state. A Computer left in `archiving` checks the Supervisor's archive state and
+either waits for completion or returns to `active` with its PVC intact. A
+Computer left in `restoring` checks the restore state, then completes or
+deletes the partial PVC and starts the next restore generation. An `archived`
+Computer with a residual old PVC deletes that PVC first and restores from the
+verified S3 object; it never trusts a half-deleted volume.
+
+Resetting or deleting an `archived` Computer creates no PVC. It deletes the S3
+object and the archive record and completes immediately. A Space Purge deletes
+`<prefix>/spaces/<space-id>/`, which includes every Workspace archive under
+`workspaces/<computer-id>/`.
+
+### Schema 44 to 45 rollout
+
+The archive ledger is Space schema 45, `computer_workspace_archives`. Host
+schema stays at 14. Run the release's expand Job before starting schema 45
+Space Pods. `neha migrate-schema --expand` installs the schema 45 table and any
+missing schema 37, 38, 40, 42, or 44 objects without changing the physical Space
+version or the minimum reader version, so schema 44 N-1 Space Pods keep
+serving. A schema 45 Space Pod refuses admission until the expand installs the
+schema 45 objects.
+
+During the expanded window, a schema 45 Space Pod skips archive scheduling and
+archive writes until the minimum reader version reaches 45. After every N-1
+Space and Host Pod has exited, run `neha migrate-schema --contract`; it verifies
+the expanded objects and active N-1 Pod count, advances Space to 45/45 and
+Host to 14/14, and aligns each Space's `meta.min_reader_version`. Archiving
+becomes active after that contract. A schema 44 Pod refuses the 45/45 database
+as too new, so roll back only to a build that understands schema 45 or restore
+the pre-expand backup.
+
+`neha migrate-db` accepts a stopped SQLite Space source at schema 44 or 45. Its
+PostgreSQL target must be a schema 45/45 baseline or an expanded schema 44/44
+baseline with the schema 45 objects present. The migration copies
+`computer_workspace_archives` with the other rows and verifies its sorted
+SHA-256 checksum.
 
 ## Cold-start add-ons (optional)
 
@@ -589,7 +766,7 @@ NEHA_CHAOS_DRY_RUN=1 NEHA_CHAOS_SINGLE_SPACE=1 deploy/k8s/chaos.sh
 The PostgreSQL/S3 process suite from `just test-chaos` separately proves that
 the real N-1 binary opens the database after expand.
 
-## PostgreSQL schema 40 and Host schema 14
+## PostgreSQL schema 45 and Host schema 14
 
 Space schema 39 retires and drops the 7 unused Space-local identity tables
 (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`,
@@ -600,8 +777,20 @@ Space schema 40 adds the Hosted Compute ledger `compute_usage_records` and its
 indexes. It is auxiliary: it never enters the record, and no projection
 certifies it.
 
-The schema 40 expand Job installs any missing schema 37, schema 38, and schema
-40 objects:
+Space schema 41 records the target Computer of every projected action in
+`proj_run_actions.computer_id`, and schema 43 records the durable taint flag in
+`proj_runs.tainted`. Both are columns added idempotently on fresh and upgraded
+databases. Space schema 42 adds the external channel tables
+`channel_connections`, `channel_run_origins`, `channel_inbound_messages`, and
+`channel_approval_tags`, plus their indexes. Space schema 44 adds
+`background_processes`, the durable metadata of a Bot's background process that
+outlives its Run. Space schema 45 adds the archive ledger
+`computer_workspace_archives` with one row per Computer, its archive state,
+generation, object key, SHA-256, and size. These tables are auxiliary: they
+never enter the record, and no projection certifies them.
+
+The schema 45 expand Job installs any missing schema 37, schema 38, schema 40,
+schema 42, schema 44, and schema 45 objects:
 `space_entities`, the 13 core projection tables (`proj_messages`,
 `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`,
 `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`,
@@ -609,32 +798,34 @@ The schema 40 expand Job installs any missing schema 37, schema 38, and schema
 auxiliary/billing tables (`run_reasoning`, `run_metadata`, `usage_records`,
 `space_quota_policy`, `space_member_quotas`), and the additive projections
 `proj_file_scopes` and `proj_message_cursors`, and the schema 40
-`compute_usage_records` ledger.
+`compute_usage_records` ledger, the schema 42 external channel tables, the
+schema 44 `background_processes` table, and the schema 45
+`computer_workspace_archives` ledger.
 
 The Job enables forced row-level security and restores the configured runtime
 grants on every live Space table as well as any pre-contract retired Space
 tables. It preserves existing Spaces, rows, and all pre-contract retired Space
 tables (`space_snapshots` and the 7 Space-local identity tables) until contract.
 It installs the owner-owned `neha_purge_space_events` guard and keeps the
-runtime role's direct `UPDATE` and `DELETE` on `events` so a live or rolled-back
-schema 38 binary can still purge an expired Space by direct `DELETE`.
+runtime role's direct `UPDATE` and `DELETE` on `events` so a live N-1 binary
+can still purge an expired Space by direct `DELETE`.
 
-After the expand Job, roll out the schema 40 Pods, wait for every N-1 Space Pod
+After the expand Job, roll out the schema 45 Pods, wait for every N-1 Space Pod
 to exit, and run the contract Job to drop the 7 retired Space-local identity
 tables (and any lingering `space_snapshots` table) and advance the physical and
-minimum reader versions to Space 40 / Host 14.
+minimum reader versions to Space 45 / Host 14.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
-| Schema 38 | 38 | 38 |
-| Schema 39 | 39 | 39 |
-| Schema 40 | 40 | 40 |
-| Fresh database | 40 | 40 |
+| Schema 43 | 43 | 43 |
+| Schema 44 | 44 | 44 |
+| Schema 45 | 45 | 45 |
+| Fresh database | 45 | 45 |
 
-A cluster already expanded on an N-2 baseline uses the 38/38 row. Run the
-schema 40 expand Job before you start schema 40 Pods. A Pod that starts without
-the owner URL refuses admission when required schema 37, 38, or 40 objects are
-missing and names `migrate-schema --expand` as the repair.
+A cluster already expanded on an N-2 baseline uses the 43/43 row. Run the
+schema 45 expand Job before you start schema 45 Pods. A Pod that starts without
+the owner URL refuses admission when required schema 37, 38, 40, 42, 44, or 45
+objects are missing and names `migrate-schema --expand` as the repair.
 
 The same expand Job prepares Host schema 14 without advancing an existing Host
 baseline. Host schema 12 added `host_passkeys`, `host_authenticators`, and
@@ -654,24 +845,24 @@ invitation columns from the SQLite Host database to their PostgreSQL targets.
 | Existing Host schema 13 baseline | 13 | 13 |
 | Existing Host schema 12 baseline with schema 13 and 14 objects | 12 | 12 |
 
-Expand accepts Space versions 38 through 40 and Host versions 12 through 14. It
+Expand accepts Space versions 43 through 45 and Host versions 12 through 14. It
 changes no physical version, global minimum reader version, or per-Space
 `meta.min_reader_version`.
 
-A schema 40 Pod accepts only Space versions 38 through 40 with schema 37,
-schema 38, and schema 40 objects present. Missing objects cause a refusal that names
-`migrate-schema --expand`. Older baselines are refused without an implicit
-rebaseline to 40.
+A schema 45 Pod accepts only Space versions 43 through 45 with schema 37,
+schema 38, schema 40, schema 42, schema 44, and schema 45 objects present.
+Missing objects cause a refusal that names `migrate-schema --expand`. Older
+baselines are refused without an implicit rebaseline to 45.
 
-A schema 39 Pod can restart on 38/38 or 39/39 after expand. It refuses 40/40 as
+A schema 44 Pod can restart on 43/43 or 44/44 after expand. It refuses 45/45 as
 too new.
 
 Run the contract Job only after every N-1 Space and Host Pod has exited.
 `neha migrate-schema --contract` verifies all expanded objects are present and
 no active N-1 Space Pod heartbeats, drops the 7 retired Space-local identity
 tables and any lingering `space_snapshots` table, and advances `neha_schema` to
-40/40, `host_schema` to 14/14, and every Space's `meta.min_reader_version` to
-40. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
+45/45, `host_schema` to 14/14, and every Space's `meta.min_reader_version` to
+45. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
 from then on the guard is the only event-deletion path. Both Jobs need
 `NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust; the
 contract Job refuses to run without it instead of reporting a finalized rollout
@@ -705,7 +896,8 @@ start the new image before the expand Job commits.
    `deploy/k8s/overlays/cluster/jobs/contract/kustomization.yaml`.
 2. Apply the release's NetworkPolicies before the expand Job. An existing
    `default-deny` policy otherwise still omits the migration Job labels from
-   the previous release:
+   the previous release. The release's transfer-role policies and the
+   `neha-system` `allow-workers` role selector arrive in the same apply:
 
     ```bash
     kubectl apply -f deploy/k8s/overlays/cluster/network.yaml
@@ -753,7 +945,9 @@ start the new image before the expand Job commits.
 5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
    the retired Space tables (the 7 Space-local identity tables and any
    lingering `space_snapshots` table) and advance the physical and minimum
-   reader versions. Then clean up the completed migration Jobs:
+   reader versions. The schema 45 contract also enables workspace archiving;
+   see [Archive silent Workspaces](#archive-silent-workspaces). Then clean up
+   the completed migration Jobs:
 
    ```bash
    kubectl -n neha-system delete job neha-schema-contract --ignore-not-found
@@ -793,7 +987,7 @@ After the checks pass, the contract Job drops the 7 retired Space-local
 identity tables and any lingering `space_snapshots` table, advances each
 expanded dimension to its target, and raises both minimum reader versions. It
 also aligns each Space's `meta.min_reader_version` with the global Space
-minimum. Schema 40 expand drops no old column or table.
+minimum. Schema 45 expand drops no old column or table.
 
 A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
 writes after another Owner takes over. Confirm no old Pod remains scheduled
@@ -971,7 +1165,12 @@ ORDER BY s.address;
 
 Also monitor pending Worker Pods and PVCs, reset Jobs, stale
 `neha.start-intent` or `neha.reset-intent` annotations, and
-`neha.purged=true` ConfigMaps.
+`neha.purged=true` ConfigMaps. Monitor archive and restore transfer Jobs by
+their `neha-archive-*` and `neha-restore-*` names and
+`neha.archive-generation` or `neha.restore-generation` labels. The Space
+metrics `neha_workspace_archive_bytes_total`,
+`neha_worker_wake_duration_seconds`, and `neha_worker_wake_failures_total`
+report archive volume and restore wakes.
 
 ## Troubleshoot
 
@@ -1043,12 +1242,26 @@ without operator action.
 Read both versions in the refusal and do not lower the gate by hand while old
 Pods run.
 
+### An archived Workspace does not restore
+
+A wake that fails with a missing restore route means the Supervisor is older
+than the Space build; roll the Supervisor to the release build. The Computer
+stays `archived` and can be woken again. A restore that fails its deadline or
+checksum leaves a partial PVC; the Space deletes it and starts the next restore
+generation on a later wake. A failed archive leaves the original PVC intact.
+Check the `neha-archive-*` and `neha-restore-*` Jobs, their one-shot Secrets,
+and the Space logs for S3 authorization or checksum errors. If a transfer Job
+cannot connect, confirm the S3 endpoint is allowed by `allow-transfer-https-*`
+or `allow-cluster-transfer-object-store` and that the Job Pod carries
+`neha.role=transfer`.
+
 ## Back up and restore
 
 A Cluster backup has three required parts:
 
 1. A consistent PostgreSQL snapshot or `pg_dump` of the Host and Space tables.
-2. The S3 objects, including installed Plugin archives under `plugins/`.
+2. The S3 objects, including installed Plugin archives under `plugins/` and
+   archived Workspaces under `workspaces/`.
 3. The deployment KEK, stored separately from the database and object store.
 
 Use native PostgreSQL and S3 snapshots when the platform supports them. A
@@ -1070,28 +1283,31 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 40/min40 baseline with Host 14/min14,
-or an expanded Space 39/min39 baseline that already has the schema 37, schema
-38, and schema 40 objects. An expanded Host 13/min13 baseline, or an expanded
-Host 12/min12 baseline that already has the Host schema 12, 13, and 14 objects,
-is also accepted. Other version matrices are refused before any row moves. The
-per-Space `meta.min_reader_version` follows the target Space matrix.
+The target must be a fresh/current Space 45/min45 baseline with Host 14/min14,
+or an expanded Space 44/min44 baseline that already has the schema 37, schema
+38, schema 40, schema 42, schema 44, and schema 45 objects. An expanded Host
+13/min13 baseline, or an expanded Host 12/min12 baseline that already has the
+Host schema 12, 13, and 14 objects, is also accepted. Other version matrices are
+refused before any row moves. The per-Space `meta.min_reader_version` follows
+the target Space matrix.
 
 A source Host with a confirmed Authenticator requires a fresh Host 14/14
 target. Dry-run, migration, and resume refuse expanded Host 12/12 or 13/13
 before any target write; otherwise an older Host binary could serve the copied
 seed with password-only sign-in.
 
-`neha migrate-db` accepts a Space source at schema 39 or 40 and refuses schema
-38 or older. It skips transitional `space_snapshots`, ephemeral `space_leases`,
+`neha migrate-db` accepts a Space source at schema 44 or 45 and refuses schema
+43 or older. It skips transitional `space_snapshots`, ephemeral `space_leases`,
 and the 7 retired Space-local identity tables (`tokens`, `sessions`,
 `device_logins`, `invitations`, `invitation_notices`, `authenticators`,
-`passkeys`). A certified schema 39 or 40 source copies its rows and verifies
+`passkeys`). A certified schema 44 or 45 source copies its rows and verifies
 sorted SHA-256 checksums for `space_entities`, every projection table
 (including `proj_file_scopes` and `proj_message_cursors`), the schema 38
-auxiliary/billing tables, and the schema 40 Hosted Compute ledger. A schema 39
-source without the schema 40 ledger is accepted; the target creates no
-hosted-compute rows for it. FTS tables are skipped.
+auxiliary/billing tables, the schema 40 Hosted Compute ledger, the schema 42
+external channel tables, the schema 44 `background_processes` table, and the
+schema 45 `computer_workspace_archives` table. A schema 44 source without the
+schema 45 table is accepted; the target creates no archive rows for it. FTS
+tables are skipped.
 
 ## Worker epoch tombstones
 

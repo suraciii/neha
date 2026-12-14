@@ -9,6 +9,7 @@ use neha_space::postgres::schema::{
     event_guard_finalized, expand_space_in_tx, finalize_event_delete_guard,
     preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
     v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
+    v45_tables_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -333,13 +334,14 @@ async fn verify_contract_objects_present(
         || !v40_tables_present(connection).await?
         || !v42_tables_present(connection).await?
         || !v44_tables_present(connection).await?
+        || !v45_tables_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
         || !host_v13_schema_present(connection).await?
         || !host_v14_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, and Host schema 11/12/13/14 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, and Host schema 11/12/13/14 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -473,7 +475,9 @@ mod tests {
 
     use neha_space::postgres::PostgresError;
     use neha_space::postgres::schema::{RETIRED_SPACE_TABLES, SPACE_TABLES};
-    use neha_space::schema::{SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES};
+    use neha_space::schema::{
+        SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES, V45_TABLES,
+    };
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
 
@@ -1031,6 +1035,7 @@ mod tests {
             .chain(V38_TABLES)
             .chain(V40_TABLES)
             .chain(V44_TABLES)
+            .chain(V45_TABLES)
             .chain(["space_worker_cleanups"])
         {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1195,6 +1200,7 @@ mod tests {
             .chain(V38_TABLES)
             .chain(V40_TABLES)
             .chain(V44_TABLES)
+            .chain(V45_TABLES)
         {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)

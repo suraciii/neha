@@ -1,4 +1,5 @@
-# Removes the Workers' direct IPv6 internet egress; see the IPv4 patch.
+# Removes the Workers' direct IPv6 internet egress; see the IPv4 patch. Transfer
+# Jobs keep their own direct TCP 443 allowance.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

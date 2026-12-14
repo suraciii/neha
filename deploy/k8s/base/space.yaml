@@ -131,6 +131,11 @@ spec:
               value: "600"
             - name: NEHA_WORKER_WATCHER_IDLE_SECONDS
               value: "60"
+            # Archive a Hosted Computer Workspace to S3 and release its PVC
+            # after this many unused days. `0` disables archiving. A SaaS
+            # production deployment with an S3 store sets 7 or 14 here.
+            - name: NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS
+              value: "0"
             - name: NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR
               value: "0"
             - name: NEHA_LOG

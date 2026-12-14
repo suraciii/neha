@@ -22,6 +22,7 @@ use neha_space::secrets::Secrets;
 use neha_space::test_support::manifest_version;
 use neha_space::test_support::postgres::{
     RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V44_TABLES,
+    V45_TABLES,
 };
 use neha_space::{Home, Store};
 use serde_json::json;
@@ -803,6 +804,8 @@ fn clear_server_env(command: &mut Command) {
         "NEHA_TARGET",
         "NEHA_UI_DIR",
         "NEHA_MULTI_SPACE",
+        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+        "NEHA_WORKER_ALWAYS_ON",
     ] {
         command.env_remove(name);
     }
@@ -1150,7 +1153,7 @@ async fn a_pre_hosted_compute_v12_host_source_migrates_with_billing_defaults() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_forty_three_source_skips_retired_identity_tables_and_copies_v38_data() {
+async fn a_version_forty_four_source_skips_retired_identity_tables_and_copies_v38_data() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1195,8 +1198,9 @@ async fn a_version_forty_three_source_skips_retired_identity_tables_and_copies_v
         "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
         "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
         "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
-        "PRAGMA user_version = 43",
-        "UPDATE meta SET value = '43' WHERE key = 'min_reader_version'",
+        "DROP TABLE computer_workspace_archives",
+        "PRAGMA user_version = 44",
+        "UPDATE meta SET value = '44' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement).execute(&mut source).await.unwrap();
     }
@@ -1257,11 +1261,20 @@ async fn a_version_forty_three_source_skips_retired_identity_tables_and_copies_v
     }
     assert!(
         report.contains("background_processes: 0 -> 0"),
-        "a v43 source has no background process rows yet: {report}"
+        "a v44 source has no background process rows yet: {report}"
+    );
+    assert!(
+        report.contains("computer_workspace_archives: 0 -> 0"),
+        "a v44 source predates the archive ledger and starts it empty: {report}"
     );
     assert!(
         report.matches("checksum:").count()
-            >= V37_TABLES.len() + V38_TABLES.len() + V38_PROJECTION_TABLES.len() + V40_TABLES.len(),
+            >= V37_TABLES.len()
+                + V38_TABLES.len()
+                + V38_PROJECTION_TABLES.len()
+                + V40_TABLES.len()
+                + V44_TABLES.len()
+                + V45_TABLES.len(),
         "{report}"
     );
     let compute_rows: i64 =
@@ -1302,7 +1315,7 @@ async fn a_pre_contract_target_with_retired_identity_rows_fails_closed() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
+    sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1391,7 +1404,7 @@ async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v43_target_keeps_matching_minimum_reader_versions() {
+async fn an_expanded_v44_target_keeps_matching_minimum_reader_versions() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1399,7 +1412,7 @@ async fn an_expanded_v43_target_keeps_matching_minimum_reader_versions() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
+    sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1418,7 +1431,7 @@ async fn an_expanded_v43_target_keeps_matching_minimum_reader_versions() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(minimum, "43");
+    assert_eq!(minimum, "44");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
@@ -1452,7 +1465,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
                 .unwrap();
         }
         "missing-v37" => {
-            sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
+            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1466,7 +1479,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v38" => {
-            sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
+            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1480,7 +1493,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v40" => {
-            sqlx::query("UPDATE neha_schema SET version = 43, min_reader_version = 43")
+            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1499,6 +1512,20 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
                 .await
                 .unwrap();
             for table in V44_TABLES {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP TABLE IF EXISTS {table} CASCADE"
+                )))
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            }
+        }
+        "missing-v45" => {
+            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            for table in V45_TABLES {
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "DROP TABLE IF EXISTS {table} CASCADE"
                 )))
@@ -1585,6 +1612,10 @@ unsupported_target_matrix_test!(
 unsupported_target_matrix_test!(
     unsupported_target_matrix_missing_v44_is_refused_before_any_rows_migrate,
     "missing-v44"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v45_is_refused_before_any_rows_migrate,
+    "missing-v45"
 );
 unsupported_target_matrix_test!(
     unsupported_target_matrix_missing_v14_is_refused_before_any_rows_migrate,
@@ -2194,6 +2225,77 @@ async fn standing_work_rebuilds_the_next_wakeup() {
             .unwrap();
     assert_eq!(next_due, due.as_microseconds());
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
+    target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_ledger_joins_the_migrated_next_wakeup() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    let _standing = seed_standing_work(&seed).await;
+    let day = 86_400_000_000_i64;
+    let now = Timestamp::now().as_microseconds();
+    let archive_due = now - 60_000_000;
+    let computer = Id::new();
+    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let mut source = open_sqlite(&database).await;
+    sqlx::query(
+        "INSERT INTO computer_workspace_archives \
+         (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+          object_key, sha256, bytes, updated_at) \
+         VALUES (?, 'active', ?, NULL, 0, NULL, NULL, NULL, ?)",
+    )
+    .bind(computer.to_string())
+    .bind(archive_due - 7 * day)
+    .bind(now)
+    .execute(&mut source)
+    .await
+    .unwrap();
+    source.close().await.unwrap();
+
+    let migrated = migrate(
+        &target,
+        &seed.root,
+        false,
+        false,
+        &[(
+            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+            "7".to_owned(),
+        )],
+    );
+    assert_success(&migrated);
+    let report = stdout(&migrated);
+    assert!(
+        report.contains("computer_workspace_archives: 1 -> 1"),
+        "{report}"
+    );
+    let next_due: i64 =
+        sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        next_due, archive_due,
+        "migration must keep the archive deadline alongside the Standing Work deadline"
+    );
+    let copied: (String, i64, Option<i64>, i64) = sqlx::query_as(
+        "SELECT state, last_awake_at, unassigned_since, archive_generation \
+         FROM computer_workspace_archives WHERE space_id = $1 AND computer_id = $2",
+    )
+    .bind(*seed.space.as_uuid())
+    .bind(computer.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        copied,
+        ("active".to_owned(), archive_due - 7 * day, None, 0)
+    );
     target.cleanup().await;
 }
 

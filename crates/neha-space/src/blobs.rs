@@ -8,7 +8,9 @@
 //! same way: an object appears under `<prefix>/<first two hex digits>/<digest>`
 //! only once it is complete, and a write never replaces an object that exists.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt as _;
@@ -28,6 +30,33 @@ use crate::home::Home;
 /// A valid Package carries at most 4 MiB of files. This larger bound covers
 /// tar and gzip overhead while keeping a corrupt object from exhausting memory.
 pub(crate) const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// How long one Workspace archive presigned request stays valid.
+///
+/// The Supervisor's transfer Job may run up to 30 minutes, while the presigned
+/// URL signs one object for 15 minutes, matching the architecture plan. A Job
+/// that outlives its URL fails its PUT/GET and the Space retries a fresh
+/// generation with a new signature.
+pub(crate) const WORKSPACE_ARCHIVE_PRESIGN_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// A single-object presigned request: the URL and the signed headers the
+/// transfer Job must replay.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PresignedTransfer {
+    /// The complete presigned URL.
+    pub(crate) uri: String,
+    /// The signed headers, as `(name, value)` pairs.
+    pub(crate) headers: BTreeMap<String, String>,
+}
+
+/// Returns the object key of one Workspace archive under the Space's store
+/// root, relative to the Space's S3 prefix.
+///
+/// The full bucket object lives at
+/// `<prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>.tar.gz`.
+pub(crate) fn workspace_archive_key(computer: Id, generation: u64) -> String {
+    format!("workspaces/{computer}/gen-{generation}.tar.gz")
+}
 
 #[cfg(feature = "test-support")]
 type PutPause = (
@@ -270,6 +299,78 @@ impl Blobs {
         }
 
         Ok(())
+    }
+
+    /// Signs one Workspace archive `PUT` for a short-lived transfer Job.
+    pub(crate) async fn presign_workspace_archive_write(
+        &self,
+        key: &str,
+        expire: Duration,
+    ) -> Result<PresignedTransfer, BlobsError> {
+        self.presign_workspace_archive(key, expire, true).await
+    }
+
+    /// Signs one Workspace archive `GET` for a short-lived transfer Job.
+    pub(crate) async fn presign_workspace_archive_read(
+        &self,
+        key: &str,
+        expire: Duration,
+    ) -> Result<PresignedTransfer, BlobsError> {
+        self.presign_workspace_archive(key, expire, false).await
+    }
+
+    async fn presign_workspace_archive(
+        &self,
+        key: &str,
+        expire: Duration,
+        write: bool,
+    ) -> Result<PresignedTransfer, BlobsError> {
+        if matches!(self.backend, Backend::Local { .. }) {
+            return Err(BlobsError::PresignUnsupported);
+        }
+        let signed = if write {
+            self.operator.presign_write(key, expire).await
+        } else {
+            self.operator.presign_read(key, expire).await
+        }
+        .map_err(BlobsError::Backend)?;
+        let headers = signed
+            .header()
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.as_str().to_owned(), value.to_owned()))
+            })
+            .collect();
+        Ok(PresignedTransfer {
+            uri: signed.uri().to_string(),
+            headers,
+        })
+    }
+
+    /// Returns the stored length of one Workspace archive object.
+    ///
+    /// A missing object is [`BlobsError::ArchiveMissing`], distinct from a
+    /// store outage, so archive verification fails closed without retrying the
+    /// PVC deletion.
+    pub(crate) async fn workspace_archive_head(&self, key: &str) -> Result<u64, BlobsError> {
+        match self.operator.stat(key).await {
+            Ok(metadata) => Ok(metadata.content_length()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Err(BlobsError::ArchiveMissing),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Deletes one Workspace archive object. An already absent object is the
+    /// requested state.
+    pub(crate) async fn delete_workspace_archive(&self, key: &str) -> Result<(), BlobsError> {
+        match self.operator.delete(key).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
     }
 
     /// Reads one installed Plugin archive under its package digest.
@@ -540,11 +641,42 @@ fn install_http_transport() {
     INSTALLED.call_once(opendal::install_default);
 }
 
+/// Test-only credentials that let a Space open the fake S3 used by archive
+/// tests without depending on the process environment.
+#[cfg(test)]
+static TEST_S3_CREDENTIALS: std::sync::Mutex<Option<(String, String)>> =
+    std::sync::Mutex::new(None);
+
+/// Installs process-wide credentials for test S3 stores.
+#[cfg(test)]
+pub(crate) fn set_test_s3_credentials(access_key: &str, secret_key: &str) {
+    *TEST_S3_CREDENTIALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some((access_key.to_owned(), secret_key.to_owned()));
+}
+
 /// Opens the S3-compatible bucket and prefix that hold the bytes.
 fn s3_operator(storage: &S3Storage) -> Result<Operator, BlobsError> {
     install_http_transport();
 
-    Operator::new(s3_builder(storage)).map_err(BlobsError::Open)
+    #[cfg(test)]
+    let builder = {
+        let mut builder = s3_builder(storage);
+        if let Some((access_key, secret_key)) = TEST_S3_CREDENTIALS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            builder = builder
+                .access_key_id(&access_key)
+                .secret_access_key(&secret_key);
+        }
+        builder
+    };
+    #[cfg(not(test))]
+    let builder = s3_builder(storage);
+    Operator::new(builder).map_err(BlobsError::Open)
 }
 
 /// Builds the S3 client for the configured bucket, prefix, and options.
@@ -630,6 +762,12 @@ pub enum BlobsError {
     /// A remote archive ended before its advertised length.
     #[error("the installed package archive is incomplete")]
     PluginArchiveIncomplete,
+    /// The deployment's File store cannot sign single-object requests.
+    #[error("the blob store cannot sign presigned requests")]
+    PresignUnsupported,
+    /// A recorded Workspace archive object is absent from the store.
+    #[error("the Workspace archive object is missing")]
+    ArchiveMissing,
 }
 
 impl BlobsError {
@@ -646,6 +784,8 @@ impl BlobsError {
             Self::ObjectConflict => "conflict",
             Self::PluginArchiveTooLarge => "too_large",
             Self::PluginArchiveIncomplete => "incomplete",
+            Self::PresignUnsupported => "presign_unsupported",
+            Self::ArchiveMissing => "archive_missing",
         }
     }
 
@@ -660,7 +800,9 @@ impl BlobsError {
             | Self::MalformedDigest(_)
             | Self::ObjectConflict
             | Self::PluginArchiveTooLarge
-            | Self::PluginArchiveIncomplete => return false,
+            | Self::PluginArchiveIncomplete
+            | Self::PresignUnsupported
+            | Self::ArchiveMissing => return false,
             Self::RemoteRead(error) => {
                 return error.get_ref().is_some_and(|source| {
                     source
@@ -680,6 +822,7 @@ impl BlobsError {
             Self::Local(error) | Self::RemoteRead(error) => {
                 error.kind() == std::io::ErrorKind::NotFound
             }
+            Self::ArchiveMissing => true,
             _ => false,
         }
     }
@@ -825,9 +968,19 @@ mod tests {
             let blobs = Blobs::open(home, &Storage::S3(base.for_space(space_id))).unwrap();
             blobs.put_slice(b"abc").await.unwrap();
             blobs.put_plugin_archive(ABC, b"archive").await.unwrap();
+            let key = format!("workspaces/{ABC}/gen-1.tar.gz");
+            blobs
+                .operator
+                .write(&key, b"workspace".to_vec())
+                .await
+                .unwrap();
             vec![
                 (format!("spaces/{space_id}/{}/{}", &ABC[..2], ABC), 3),
                 (format!("spaces/{space_id}/plugins/{ABC}.tar.gz"), 7),
+                (
+                    format!("spaces/{space_id}/workspaces/{ABC}/gen-1.tar.gz"),
+                    9,
+                ),
             ]
         }
 
@@ -863,6 +1016,7 @@ mod tests {
             let remaining = vec![
                 (format!("{}/{}", &ABC[..2], ABC), 3),
                 (format!("plugins/{ABC}.tar.gz"), 7),
+                (format!("workspaces/{ABC}/gen-1.tar.gz"), 9),
             ];
 
             super::purge_s3_space(&empty_base, first).await.unwrap();
@@ -1289,6 +1443,142 @@ mod tests {
             }
 
             assert_eq!(streamed, bytes);
+        });
+    }
+    #[test]
+    fn workspace_archive_keys_presign_headers_head_and_delete() {
+        use crate::test_fake_s3::fake_s3;
+
+        test_s3::block_on(async {
+            let (endpoint, objects) = fake_s3().await;
+            crate::blobs::set_test_s3_credentials("test", "test");
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "test".to_owned(),
+                endpoint,
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: Some("alias/neha".to_owned()),
+            };
+            let blobs = Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+            let key = super::workspace_archive_key(Id::new(), 3);
+            assert!(key.starts_with("workspaces/"));
+            assert!(key.ends_with("/gen-3.tar.gz"));
+
+            let write = blobs
+                .presign_workspace_archive_write(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
+                .await
+                .unwrap();
+            assert!(write.uri.contains("gen-3.tar.gz"), "{}", write.uri);
+            assert!(write.uri.contains("X-Amz-Expires=900"), "{}", write.uri);
+            assert!(write.uri.contains("X-Amz-Signature="), "{}", write.uri);
+            assert_eq!(
+                write
+                    .headers
+                    .get("x-amz-server-side-encryption")
+                    .map(String::as_str),
+                Some("aws:kms")
+            );
+            assert_eq!(
+                write
+                    .headers
+                    .get("x-amz-server-side-encryption-aws-kms-key-id")
+                    .map(String::as_str),
+                Some("alias/neha")
+            );
+            let read = blobs
+                .presign_workspace_archive_read(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
+                .await
+                .unwrap();
+            assert!(read.uri.contains("X-Amz-Signature="), "{}", read.uri);
+
+            // PUT through the presigned URL with its signed headers, then HEAD
+            // and DELETE through the Space's operator.
+            let client = reqwest::Client::new();
+            let mut put = client.put(&write.uri).body(b"compressed".to_vec());
+            for (name, value) in &write.headers {
+                put = put.header(name, value);
+            }
+            assert!(put.send().await.unwrap().status().is_success());
+            let object_key = format!("test/{key}");
+            assert_eq!(
+                blobs.workspace_archive_head(&key).await.unwrap(),
+                b"compressed".len() as u64
+            );
+            assert_eq!(objects.len(&object_key), Some(10));
+            blobs.delete_workspace_archive(&key).await.unwrap();
+            assert!(matches!(
+                blobs.workspace_archive_head(&key).await,
+                Err(BlobsError::ArchiveMissing)
+            ));
+            assert_eq!(objects.len(&object_key), None);
+            // Deleting an already absent object is the requested state.
+            blobs.delete_workspace_archive(&key).await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_local_store_cannot_presign_a_workspace_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_home, blobs) = local_blobs(&dir);
+        let error = test_s3::block_on(async {
+            blobs
+                .presign_workspace_archive_write(
+                    "workspaces/x/gen-1.tar.gz",
+                    super::WORKSPACE_ARCHIVE_PRESIGN_TTL,
+                )
+                .await
+                .unwrap_err()
+        });
+        assert!(matches!(error, BlobsError::PresignUnsupported));
+        assert!(!error.is_unavailable());
+    }
+    #[test]
+    fn s3_workspace_archive_presign_put_get_head_and_delete_round_trip() {
+        let Some(storage) = test_s3::storage() else {
+            return;
+        };
+        test_s3::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let home = Home::open(directory.path()).unwrap();
+            let blobs = Blobs::open(&home, &Storage::S3(storage)).unwrap();
+            let key = super::workspace_archive_key(Id::new(), 1);
+            let payload = b"s3-archive-payload".to_vec();
+            let write = blobs
+                .presign_workspace_archive_write(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
+                .await
+                .unwrap();
+            assert!(write.uri.contains("X-Amz-Signature="), "{}", write.uri);
+            let client = reqwest::Client::new();
+            let mut put = client.put(&write.uri).body(payload.clone());
+            for (name, value) in &write.headers {
+                put = put.header(name, value);
+            }
+            assert!(
+                put.send().await.unwrap().status().is_success(),
+                "the presigned PUT reaches the S3 store"
+            );
+            assert_eq!(
+                blobs.workspace_archive_head(&key).await.unwrap(),
+                payload.len() as u64
+            );
+            let read = blobs
+                .presign_workspace_archive_read(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
+                .await
+                .unwrap();
+            let mut get = client.get(&read.uri);
+            for (name, value) in &read.headers {
+                get = get.header(name, value);
+            }
+            let response = get.send().await.unwrap();
+            assert!(response.status().is_success());
+            assert_eq!(response.bytes().await.unwrap().to_vec(), payload);
+            blobs.delete_workspace_archive(&key).await.unwrap();
+            assert!(matches!(
+                blobs.workspace_archive_head(&key).await,
+                Err(BlobsError::ArchiveMissing)
+            ));
         });
     }
 }

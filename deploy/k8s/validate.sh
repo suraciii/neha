@@ -96,6 +96,54 @@ def env(container):
     return {entry["name"]: entry.get("value") for entry in container.get("env", [])}
 
 
+worker_regular = {
+    "matchLabels": {"neha.worker": "1"},
+    "matchExpressions": [
+        {"key": "neha.role", "operator": "NotIn", "values": ["transfer"]}
+    ],
+}
+worker_transfer = {
+    "matchLabels": {"neha.worker": "1"},
+    "matchExpressions": [
+        {"key": "neha.role", "operator": "In", "values": ["transfer"]}
+    ],
+}
+transfer_ports = [{"protocol": "TCP", "port": 443}]
+
+
+def assert_worker_policies(documents):
+    for name in ("allow-dns", "allow-space", "allow-public-ipv4", "allow-public-ipv6"):
+        policy = one(documents, "NetworkPolicy", name, "neha-workers")
+        assert policy["spec"]["podSelector"] == worker_regular, (name, policy["spec"]["podSelector"])
+    dns = one(documents, "NetworkPolicy", "allow-transfer-dns", "neha-workers")
+    assert dns["spec"]["podSelector"] == worker_transfer
+    assert {port["port"] for port in dns["spec"]["egress"][0]["ports"]} == {53}
+    for name, cidr, excluded in (
+        (
+            "allow-transfer-https-ipv4",
+            "0.0.0.0/0",
+            {
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "100.64.0.0/10",
+                "169.254.0.0/16",
+            },
+        ),
+        (
+            "allow-transfer-https-ipv6",
+            "::/0",
+            {"fc00::/7", "fe80::/10", "fd00:ec2::254/128"},
+        ),
+    ):
+        policy = one(documents, "NetworkPolicy", name, "neha-workers")
+        assert policy["spec"]["podSelector"] == worker_transfer, name
+        block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+        assert block["cidr"] == cidr, name
+        assert set(block["except"]) == excluded, name
+        assert policy["spec"]["egress"][0]["ports"] == transfer_ports, name
+
+
 kind = load(sys.argv[1])
 production = load(sys.argv[2])
 cluster = load(sys.argv[3])
@@ -289,6 +337,7 @@ for documents in (kind, production):
         for volume in space_pod["volumes"]
     )
     space_settings = env(space_pod["containers"][0])
+    assert space_settings["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"] == "0"
     for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
         headers = space_pod["containers"][0][probe_name]["httpGet"]["httpHeaders"]
         assert {"name": "Host", "value": space_settings["NEHA_DOMAIN"]} in headers
@@ -304,6 +353,7 @@ for documents in (kind, production):
 
     for name in ("allow-public-ipv4", "allow-public-ipv6"):
         policy = one(documents, "NetworkPolicy", name, "neha-workers")
+        assert policy["spec"]["podSelector"] == worker_regular, name
         block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
         if name.endswith("ipv4"):
             assert block["cidr"] == "0.0.0.0/0"
@@ -323,8 +373,10 @@ for documents in (kind, production):
             }
 
     dns = one(documents, "NetworkPolicy", "allow-dns", "neha-workers")
+    assert dns["spec"]["podSelector"] == worker_regular
     assert {port["port"] for port in dns["spec"]["egress"][0]["ports"]} == {53}
     space_egress = one(documents, "NetworkPolicy", "allow-space", "neha-workers")
+    assert space_egress["spec"]["podSelector"] == worker_regular
     destination = space_egress["spec"]["egress"][0]["to"][0]
     assert destination["namespaceSelector"]["matchLabels"] == {
         "kubernetes.io/metadata.name": "neha-system"
@@ -340,10 +392,11 @@ for documents in (kind, production):
     assert source["namespaceSelector"]["matchLabels"] == {
         "kubernetes.io/metadata.name": "neha-workers"
     }
-    assert source["podSelector"]["matchLabels"] == {"neha.worker": "1"}
+    assert source["podSelector"] == worker_regular
     assert worker_ingress["spec"]["ingress"][0]["ports"] == [
         {"protocol": "TCP", "port": 7337}
     ]
+    assert_worker_policies(documents)
     apiserver = one(documents, "NetworkPolicy", "allow-supervisor-apiserver", "neha-system")
     expected_api = (
         (("10.96.0.1/32", 443),)
@@ -418,6 +471,7 @@ space_container = space["spec"]["template"]["spec"]["containers"][0]
 assert space_container["args"] == ["--role", "space"]
 space_env = {entry["name"]: entry for entry in space_container["env"]}
 assert space_env["NEHA_DEPLOYMENT_MODE"]["value"] == "cluster"
+assert space_env["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"]["value"] == "0"
 assert space_env["NEHA_BOT_SPACE_URL"]["value"] == (
     "http://neha-gateway.neha-system.svc.cluster.local:7337"
 )
@@ -541,7 +595,15 @@ for name in ("allow-ingress-controller", "allow-workers"):
     assert policy["spec"]["podSelector"]["matchLabels"] == {
         "app.kubernetes.io/name": "neha-gateway"
     }
+worker_ingress = one(cluster, "NetworkPolicy", "allow-workers", "neha-system")
+source = worker_ingress["spec"]["ingress"][0]["from"][0]
+assert source["namespaceSelector"]["matchLabels"] == {
+    "kubernetes.io/metadata.name": "neha-workers"
+}
+assert source["podSelector"] == worker_regular
+assert_worker_policies(cluster)
 worker_egress = one(cluster, "NetworkPolicy", "allow-space", "neha-workers")
+assert worker_egress["spec"]["podSelector"] == worker_regular
 assert worker_egress["spec"]["egress"][0]["to"][0]["podSelector"]["matchLabels"] == {
     "app.kubernetes.io/name": "neha-gateway"
 }
@@ -613,6 +675,16 @@ assert cluster_object_store["spec"]["podSelector"]["matchLabels"] == {
 assert cluster_object_store["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] == "192.0.2.21/32"
 assert cluster_object_store["spec"]["egress"][0]["ports"] == [
     {"protocol": "TCP", "port": 443}
+]
+cluster_transfer_store = one(
+    cluster, "NetworkPolicy", "allow-cluster-transfer-object-store", "neha-workers"
+)
+assert cluster_transfer_store["spec"]["podSelector"] == worker_transfer
+assert cluster_transfer_store["spec"]["egress"] == [
+    {
+        "to": [{"ipBlock": {"cidr": "192.0.2.21/32"}}],
+        "ports": transfer_ports,
+    }
 ]
 
 for label, documents in (
@@ -704,6 +776,8 @@ for name, role in (("neha-host", "host"), ("neha-space", "space")):
     assert "NEHA_MASTER_KEY" not in settings
 single_space = one(cluster_single, "Deployment", "neha-space", "neha-system")
 single_space_container = single_space["spec"]["template"]["spec"]["containers"][0]
+assert env(single_space_container)["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"] == "0"
+assert_worker_policies(cluster_single)
 assert single_space_container["startupProbe"]["httpGet"]["path"] == "/healthz"
 assert single_space_container["readinessProbe"]["httpGet"]["path"] == "/readyz"
 assert single_space_container["livenessProbe"]["httpGet"]["path"] == "/healthz"

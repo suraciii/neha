@@ -76,13 +76,11 @@ pub(crate) async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), Store
             .execute(conn)
             .await?;
     }
-    if exec.dialect().is_postgres() {
-        let mut wakeups = exec.sql();
-        wakeups
-            .push("DELETE FROM space_next_wakeups")
-            .where_space_only();
-        exec.execute(wakeups).await?;
-    }
+    // The persistent wakeup index is left for the rebuild's final transaction,
+    // which writes the merged projection and Workspace archive deadline. A
+    // reset that cleared it here would lose a pending archive deadline if the
+    // rebuild failed before that final write. With archiving disabled the old
+    // index is simply replaced by the same projection deadline as before.
     let mut entities = exec.sql();
     entities
         .push("DELETE FROM space_entities")

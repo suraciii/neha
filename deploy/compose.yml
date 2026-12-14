@@ -117,6 +117,10 @@ services:
       NEHA_WORKER_ALWAYS_ON: ${NEHA_WORKER_ALWAYS_ON:-0}
       NEHA_WORKER_IDLE_SECONDS: ${NEHA_WORKER_IDLE_SECONDS:-600}
       NEHA_WORKER_WATCHER_IDLE_SECONDS: ${NEHA_WORKER_WATCHER_IDLE_SECONDS:-60}
+      # Archive silent Hosted Computer Workspaces to S3 and release their
+      # volumes after this many days; `0` disables archiving. It applies only
+      # when the deployment has the Worker Supervisor and S3-backed storage.
+      NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS: ${NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS:-0}
       # The default hourly rate for Worker runtime on a Hosted deployment when
       # the Control Plane names no rate; `0` is Free, and a rate set on the
       # Control Plane takes precedence.

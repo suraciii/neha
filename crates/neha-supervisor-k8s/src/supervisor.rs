@@ -26,6 +26,19 @@
 //! POST that lands after the window remains a documented residual risk.
 //! Because Unix seconds truncate, both request resolution and periodic cleanup
 //! expire an intent only when its integer age is strictly greater than the window.
+//!
+//! Archive and restore are separate asynchronous routes, so an older Supervisor
+//! answers them with 404 instead of silently ignoring restore-only fields. The
+//! PVC records the accepted generation and the in-flight intent; the transfer
+//! Job name carries the generation. `GET /archive|restore` reports `none` when
+//! no generation was recorded, `running` while the Job is not terminal,
+//! `complete` when the Job completed (for archive, only with a valid
+//! termination-log digest and byte count), and `failed` for a failed Job, a
+//! completed archive without usable metadata, or a recorded generation whose
+//! Job disappeared. A transfer Job keeps its Job and Pod after finishing so the
+//! status stays readable, while its short-lived credential Secret is deleted as
+//! soon as the Job is terminal and its orphaned generational leftovers are
+//! garbage-collected by reconciliation.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
@@ -38,7 +51,8 @@ use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMap, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource,
     PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
     PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret,
-    SecretKeySelector, SecurityContext, Volume, VolumeMount, VolumeResourceRequirements,
+    SecretKeySelector, SecretVolumeSource, SecurityContext, Volume, VolumeMount,
+    VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -59,6 +73,12 @@ use crate::config::{
 };
 use crate::error::Error;
 use crate::leader::{LeaderRuntime, LeaderTasks};
+use crate::transfer::{
+    self, ARCHIVE_INTENT_ANNOTATION, ARCHIVE_JOB_PREFIX, ArchiveRequest, ArchiveStatusResponse,
+    RESTORE_INTENT_ANNOTATION, RESTORE_JOB_PREFIX, RestoreRequest, RestoreStatusResponse,
+    TRANSFER_ACTIVE_DEADLINE_SECONDS, TRANSFER_ROLE, TransferKind, TransferState, WORKER_BINARY,
+    WORKER_ROLE, XFER_DIR_ENV, XFER_HEADERS_KEY, XFER_MOUNT_PATH, XFER_SHA256_ENV, XFER_URL_KEY,
+};
 
 const EPOCH_ANNOTATION: &str = "neha.epoch";
 const IMAGE_ANNOTATION: &str = "neha.image";
@@ -77,6 +97,32 @@ const PURGE_PENDING_LABEL: &str = "neha.purge-pending";
 const PURGED_CLEANED_DATA_KEY: &str = "neha.purged-cleaned";
 const PURGED_AT_DATA_KEY: &str = "neha.purged-at";
 const EPOCH_ATTEMPTS: usize = 8;
+/// Every PVC intent annotation; the intent label stays while any one exists.
+const INTENT_ANNOTATIONS: [&str; 4] = [
+    START_INTENT_ANNOTATION,
+    RESET_INTENT_ANNOTATION,
+    ARCHIVE_INTENT_ANNOTATION,
+    RESTORE_INTENT_ANNOTATION,
+];
+/// Transfer Job CPU request.
+const TRANSFER_CPU_REQUEST: &str = "100m";
+/// Transfer Job CPU limit.
+const TRANSFER_CPU_LIMIT: &str = "1";
+/// Transfer Job memory request.
+const TRANSFER_MEMORY_REQUEST: &str = "128Mi";
+/// Transfer Job memory limit.
+const TRANSFER_MEMORY_LIMIT: &str = "1Gi";
+/// Transfer Job ephemeral-storage request.
+const TRANSFER_EPHEMERAL_STORAGE_REQUEST: &str = "128Mi";
+/// Transfer Job ephemeral-storage limit (the LimitRange ceiling).
+const TRANSFER_EPHEMERAL_STORAGE_LIMIT: &str = "1Gi";
+
+/// Whether a managed resource belongs to a Worker or to a Workspace transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManagedRole {
+    Worker,
+    Transfer,
+}
 /// The request budget shared by HTTP handlers and internal release waits.
 pub const REQUEST_BUDGET: Duration = Duration::from_secs(9);
 /// Upper bound for establishing one authoritative Kubernetes connection.
@@ -547,7 +593,7 @@ impl Supervisor {
             .iter()
             .filter(|job| job_is_complete(job) || job_is_failed(job))
         {
-            self.delete_terminal_reset_job(
+            self.delete_terminal_owned_job(
                 computer,
                 actual_space.as_deref(),
                 epoch,
@@ -824,7 +870,7 @@ impl Supervisor {
             .iter()
             .filter(|job| job_is_complete(job) || job_is_failed(job))
         {
-            self.delete_terminal_reset_job(
+            self.delete_terminal_owned_job(
                 computer,
                 actual_space.as_deref(),
                 epoch,
@@ -921,6 +967,476 @@ impl Supervisor {
         })
     }
 
+    /// Starts an asynchronous archive Job for one stopped Worker.
+    pub async fn archive_worker(
+        &self,
+        computer: &str,
+        epoch: u64,
+        request: ArchiveRequest,
+    ) -> Result<u64, Error> {
+        self.run_live(Box::pin(self.archive_worker_live(computer, epoch, request)))
+            .await
+    }
+
+    async fn archive_worker_live(
+        &self,
+        computer: &str,
+        epoch: u64,
+        request: ArchiveRequest,
+    ) -> Result<u64, Error> {
+        let request_started = tokio::time::Instant::now();
+        self.assert_live()?;
+        self.wait_cache_before_mutation().await?;
+        let space_id = request.space_id.as_deref();
+        let _guard = self.lock_space(space_id).await;
+        self.reject_purged_worker(computer, space_id).await?;
+        if let Some(space_id) = space_id {
+            self.check_space_epoch_if_present(space_id, epoch).await?;
+        }
+        let pvc = self.prepare_worker(computer, space_id, epoch).await?;
+        let actual_space = pvc_space(&pvc);
+        let generation = request.generation;
+        let recorded = pvc_transfer_generation(&pvc, TransferKind::Archive)?;
+        if recorded > 0 && generation == recorded {
+            return Ok(generation);
+        }
+        if generation < recorded {
+            return Err(Error::Conflict(format!(
+                "archive generation {generation} is older than the recorded generation {recorded}"
+            )));
+        }
+        let pod = self
+            .pods
+            .get_opt(&pod_name(computer))
+            .await
+            .map_err(backend_error)?;
+        let reset_job = self
+            .current_reset_job(computer, actual_space.as_deref(), &pvc)
+            .await?;
+        let pvc = self
+            .resolve_pvc_intents(
+                computer,
+                actual_space.as_deref(),
+                &pvc,
+                pod.as_ref(),
+                reset_job.as_ref(),
+            )
+            .await?;
+        if let Some(pod) = &pod {
+            validate_pod_owner(pod, computer, actual_space.as_deref())?;
+            return Err(Error::Conflict(
+                "the Worker Pod still occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        match observed_reset_state(&pvc, reset_job.as_ref())? {
+            ResetState::Running => {
+                return Err(Error::Conflict(
+                    "a reset Job has not completed for this Worker".to_owned(),
+                ));
+            }
+            ResetState::Failed => {
+                return Err(Error::Conflict(
+                    "the last reset failed; reset again".to_owned(),
+                ));
+            }
+            ResetState::None | ResetState::Complete => {}
+        }
+        let jobs = self.jobs_using_pvc(computer).await?;
+        if jobs
+            .iter()
+            .any(|job| !is_owned_worker_job(job, computer, actual_space.as_deref()))
+        {
+            return Err(Error::Conflict(
+                "an unowned Job occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        if jobs.iter().any(job_is_active) {
+            let transfer_active = jobs.iter().any(|job| {
+                job_is_active(job) && managed_role(job.meta()).ok() == Some(ManagedRole::Transfer)
+            });
+            return Err(Error::Conflict(if transfer_active {
+                "a transfer Job is already running for this Worker".to_owned()
+            } else {
+                "a reset Job still occupies this Worker".to_owned()
+            }));
+        }
+        let initial_terminal_job_uids = terminal_job_uids(&jobs);
+        if !self
+            .occupying_pods(computer, &initial_terminal_job_uids)
+            .await?
+            .is_empty()
+        {
+            return Err(Error::Conflict(
+                "another Pod occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        for job in jobs
+            .iter()
+            .filter(|job| job_is_complete(job) || job_is_failed(job))
+        {
+            self.delete_terminal_owned_job(
+                computer,
+                actual_space.as_deref(),
+                epoch,
+                &pvc,
+                job,
+                request_started,
+            )
+            .await?;
+        }
+        let jobs = self.jobs_using_pvc(computer).await?;
+        if jobs.iter().any(|job| {
+            !is_owned_worker_job(job, computer, actual_space.as_deref()) || job_is_active(job)
+        }) {
+            return Err(Error::Conflict(
+                "a Job still occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        let terminal_job_uids = terminal_job_uids(&jobs);
+        if !self
+            .occupying_pods(computer, &terminal_job_uids)
+            .await?
+            .is_empty()
+        {
+            return Err(Error::Conflict(
+                "another Pod occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        self.verify_worker_epoch(computer, actual_space.as_deref(), epoch, &pvc)
+            .await?;
+        let image = pvc
+            .metadata
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.get(IMAGE_ANNOTATION))
+            .cloned()
+            .unwrap_or_else(|| self.config.worker_image().to_owned());
+        let headers =
+            transfer::encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
+        let pvc = self
+            .update_pvc_transfer_generation(computer, &pvc, TransferKind::Archive, generation)
+            .await?;
+        self.delete_stale_transfer_secrets(computer, actual_space.as_deref(), epoch, &pvc, None)
+            .await?;
+        let pvc = self
+            .set_pvc_intent(computer, &pvc, ARCHIVE_INTENT_ANNOTATION, Some(generation))
+            .await?;
+        let secret = self.transfer_secret_object(
+            computer,
+            actual_space.as_deref(),
+            generation,
+            &request.url,
+            &headers,
+        );
+        self.ensure_transfer_secret(computer, actual_space.as_deref(), epoch, &pvc, &secret)
+            .await?;
+        let job = self.transfer_job(
+            TransferKind::Archive,
+            computer,
+            actual_space.as_deref(),
+            &image,
+            generation,
+            None,
+        );
+        self.create_transfer_job(computer, actual_space.as_deref(), epoch, &pvc, &job)
+            .await?;
+        self.clear_pvc_intent(computer, &pvc, ARCHIVE_INTENT_ANNOTATION)
+            .await?;
+        tracing::info!(
+            target: "neha::supervisor",
+            event = "supervisor.archive_started",
+            computer,
+            space = actual_space.as_deref().unwrap_or_default(),
+            generation,
+            "Supervisor started a Workspace archive Job"
+        );
+        Ok(generation)
+    }
+
+    /// Returns the archive state for one Worker without requiring an epoch.
+    pub async fn archive_status(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<ArchiveStatusResponse, Error> {
+        tokio::time::timeout(REQUEST_BUDGET, self.archive_status_live(computer, space_id))
+            .await
+            .map_err(|_| Error::RequestTimeout)?
+    }
+
+    async fn archive_status_live(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<ArchiveStatusResponse, Error> {
+        let _guard = self.lock_space(space_id).await;
+        let pvc = self.pvcs.get(&pvc_name(computer)).await.map_err(|error| {
+            if is_not_found(&error) {
+                Error::NotFound("the Worker does not exist".to_owned())
+            } else {
+                backend_error(error)
+            }
+        })?;
+        validate_pvc_owner(&pvc, computer, space_id)?;
+        let actual_space = pvc_space(&pvc);
+        let generation = pvc_transfer_generation(&pvc, TransferKind::Archive)?;
+        if generation == 0 {
+            return Ok(ArchiveStatusResponse {
+                state: TransferState::None,
+                generation: 0,
+                sha256: None,
+                bytes: None,
+            });
+        }
+        let job = self
+            .current_transfer_job(
+                computer,
+                actual_space.as_deref(),
+                &pvc,
+                TransferKind::Archive,
+            )
+            .await?;
+        let Some(job) = job else {
+            return Ok(ArchiveStatusResponse {
+                state: TransferState::Failed,
+                generation,
+                sha256: None,
+                bytes: None,
+            });
+        };
+        if job_is_failed(&job) {
+            return Ok(ArchiveStatusResponse {
+                state: TransferState::Failed,
+                generation,
+                sha256: None,
+                bytes: None,
+            });
+        }
+        if !job_is_complete(&job) {
+            return Ok(ArchiveStatusResponse {
+                state: TransferState::Running,
+                generation,
+                sha256: None,
+                bytes: None,
+            });
+        }
+        let metadata = match self.transfer_pod(&job, computer).await? {
+            Some(pod) => transfer::archive_pod_metadata(&pod),
+            None => None,
+        };
+        match metadata {
+            Some(metadata) => Ok(ArchiveStatusResponse {
+                state: TransferState::Complete,
+                generation,
+                sha256: Some(metadata.sha256),
+                bytes: Some(metadata.bytes),
+            }),
+            None => Ok(ArchiveStatusResponse {
+                state: TransferState::Failed,
+                generation,
+                sha256: None,
+                bytes: None,
+            }),
+        }
+    }
+
+    /// Creates a fresh PVC and starts an asynchronous restore Job.
+    pub async fn restore_worker(
+        &self,
+        computer: &str,
+        epoch: u64,
+        request: RestoreRequest,
+    ) -> Result<u64, Error> {
+        self.run_live(Box::pin(self.restore_worker_live(computer, epoch, request)))
+            .await
+    }
+
+    async fn restore_worker_live(
+        &self,
+        computer: &str,
+        epoch: u64,
+        request: RestoreRequest,
+    ) -> Result<u64, Error> {
+        self.assert_live()?;
+        self.wait_cache_before_mutation().await?;
+        let space_id = request.space_id.as_deref();
+        let _guard = self.lock_space(space_id).await;
+        self.reject_purged_worker(computer, space_id).await?;
+        if let Some(space_id) = space_id {
+            self.check_space_epoch_if_present(space_id, epoch).await?;
+        }
+        let generation = request.generation;
+        let image = request
+            .image
+            .as_deref()
+            .map(str::trim)
+            .filter(|image| !image.is_empty())
+            .unwrap_or_else(|| self.config.worker_image())
+            .to_owned();
+        if let Some(pvc) = self
+            .pvcs
+            .get_opt(&pvc_name(computer))
+            .await
+            .map_err(backend_error)?
+        {
+            validate_pvc_owner(&pvc, computer, space_id)?;
+            ensure_epoch_not_regressed(pvc_epoch(&pvc)?, epoch)?;
+            let recorded = pvc_transfer_generation(&pvc, TransferKind::Restore)?;
+            if recorded == generation {
+                let pvc = self.prepare_worker(computer, space_id, epoch).await?;
+                if pvc_transfer_generation(&pvc, TransferKind::Restore)? != generation {
+                    return Err(Error::Conflict(
+                        "the restore generation changed during the request".to_owned(),
+                    ));
+                }
+                return Ok(generation);
+            }
+            return Err(Error::Conflict(if recorded > 0 {
+                "a different restore generation is already recorded for this Computer".to_owned()
+            } else {
+                "a Worker PVC already exists for this Computer".to_owned()
+            }));
+        }
+        if let Some(pod) = self
+            .pods
+            .get_opt(&pod_name(computer))
+            .await
+            .map_err(backend_error)?
+        {
+            validate_pod_owner(&pod, computer, space_id)?;
+            return Err(Error::Conflict(
+                "a Worker Pod still occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        if !self.all_pods_using_pvc(computer).await?.is_empty() {
+            return Err(Error::Conflict(
+                "another Pod occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        if !self.worker_job_candidates(computer).await?.is_empty() {
+            return Err(Error::Conflict(
+                "a Job still occupies this Worker's Workspace".to_owned(),
+            ));
+        }
+        let pvc = self
+            .create_restore_pvc(
+                computer,
+                space_id,
+                epoch,
+                &image,
+                request.public_host.as_deref(),
+                generation,
+            )
+            .await?;
+        let actual_space = pvc_space(&pvc);
+        self.ensure_token_secret(
+            computer,
+            actual_space.as_deref(),
+            &request.token,
+            epoch,
+            &pvc,
+        )
+        .await?;
+        self.delete_stale_transfer_secrets(computer, actual_space.as_deref(), epoch, &pvc, None)
+            .await?;
+        let headers = transfer::encode_transfer_headers(&request.download_headers)
+            .map_err(Error::BadRequest)?;
+        self.verify_worker_epoch(computer, actual_space.as_deref(), epoch, &pvc)
+            .await?;
+        let pvc = self
+            .set_pvc_intent(computer, &pvc, RESTORE_INTENT_ANNOTATION, Some(generation))
+            .await?;
+        let secret = self.transfer_secret_object(
+            computer,
+            actual_space.as_deref(),
+            generation,
+            &request.download_url,
+            &headers,
+        );
+        self.ensure_transfer_secret(computer, actual_space.as_deref(), epoch, &pvc, &secret)
+            .await?;
+        let job = self.transfer_job(
+            TransferKind::Restore,
+            computer,
+            actual_space.as_deref(),
+            &image,
+            generation,
+            Some(&request.sha256),
+        );
+        self.create_transfer_job(computer, actual_space.as_deref(), epoch, &pvc, &job)
+            .await?;
+        self.clear_pvc_intent(computer, &pvc, RESTORE_INTENT_ANNOTATION)
+            .await?;
+        tracing::info!(
+            target: "neha::supervisor",
+            event = "supervisor.restore_started",
+            computer,
+            space = actual_space.as_deref().unwrap_or_default(),
+            generation,
+            "Supervisor started a Workspace restore Job"
+        );
+        Ok(generation)
+    }
+
+    /// Returns the restore state for one Worker without requiring an epoch.
+    pub async fn restore_status(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<RestoreStatusResponse, Error> {
+        tokio::time::timeout(REQUEST_BUDGET, self.restore_status_live(computer, space_id))
+            .await
+            .map_err(|_| Error::RequestTimeout)?
+    }
+
+    async fn restore_status_live(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<RestoreStatusResponse, Error> {
+        let _guard = self.lock_space(space_id).await;
+        let pvc = self.pvcs.get(&pvc_name(computer)).await.map_err(|error| {
+            if is_not_found(&error) {
+                Error::NotFound("the Worker does not exist".to_owned())
+            } else {
+                backend_error(error)
+            }
+        })?;
+        validate_pvc_owner(&pvc, computer, space_id)?;
+        let actual_space = pvc_space(&pvc);
+        let generation = pvc_transfer_generation(&pvc, TransferKind::Restore)?;
+        if generation == 0 {
+            return Ok(RestoreStatusResponse {
+                state: TransferState::None,
+                generation: 0,
+            });
+        }
+        let job = self
+            .current_transfer_job(
+                computer,
+                actual_space.as_deref(),
+                &pvc,
+                TransferKind::Restore,
+            )
+            .await?;
+        let Some(job) = job else {
+            return Ok(RestoreStatusResponse {
+                state: TransferState::Failed,
+                generation,
+            });
+        };
+        let pod = self.transfer_pod(&job, computer).await?;
+        let pod_failed = pod.as_ref().is_some_and(transfer::restore_pod_failed);
+        let state = if job_is_failed(&job) || pod_failed {
+            TransferState::Failed
+        } else if job_is_complete(&job) {
+            TransferState::Complete
+        } else {
+            TransferState::Running
+        };
+        Ok(RestoreStatusResponse { state, generation })
+    }
+
     /// Deletes one Worker, its PVC, token Secret, and reset Jobs.
     pub async fn delete_worker(
         &self,
@@ -959,21 +1475,72 @@ impl Supervisor {
             .get_opt(&pod_name(computer))
             .await
             .map_err(backend_error)?;
-        let secret = self
-            .secrets
-            .get_opt(&secret_name(computer))
-            .await
-            .map_err(backend_error)?;
         let jobs = self.worker_job_candidates(computer).await?;
         let mut job_uids = Vec::with_capacity(jobs.len());
         for job in &jobs {
             worker_space(job.meta(), computer)?;
+            validate_managed_job_identity(job.meta(), computer)?;
             job_uids.push(
                 job.meta()
                     .uid
                     .clone()
                     .ok_or_else(|| Error::Internal("a reset Job has no uid".to_owned()))?,
             );
+        }
+        let mut secrets = Vec::new();
+        if let Some(secret) = self
+            .secrets
+            .get_opt(&secret_name(computer))
+            .await
+            .map_err(backend_error)?
+        {
+            validate_secret_owner(&secret, computer, space_id)?;
+            validate_secret_role(&secret, ManagedRole::Worker)?;
+            secrets.push(secret);
+        }
+        for secret in self
+            .secrets
+            .list(&ListParams::default().labels(&computer_selector(computer)))
+            .await
+            .map_err(backend_error)?
+            .items
+        {
+            if secrets
+                .iter()
+                .any(|existing| existing.name_any() == secret.name_any())
+            {
+                continue;
+            }
+            let name = secret.name_any();
+            if name == secret_name(computer) {
+                validate_secret_owner(&secret, computer, space_id)?;
+                validate_secret_role(&secret, ManagedRole::Worker)?;
+                secrets.push(secret);
+            } else if transfer::transfer_secret_generation(&name, computer).is_some() {
+                validate_secret_owner(&secret, computer, space_id)?;
+                validate_secret_role(&secret, ManagedRole::Transfer)?;
+                secrets.push(secret);
+            }
+            // An unrelated Secret that merely carries our computer label is
+            // foreign and preserved.
+        }
+        for job in &jobs {
+            if managed_role(job.meta())? != ManagedRole::Transfer {
+                continue;
+            }
+            let Some((_, generation)) = transfer::transfer_job_parts(&job.name_any(), computer)
+            else {
+                continue;
+            };
+            let name = transfer::transfer_secret_name(computer, generation);
+            if secrets.iter().any(|existing| existing.name_any() == name) {
+                continue;
+            }
+            if let Some(secret) = self.secrets.get_opt(&name).await.map_err(backend_error)? {
+                validate_secret_owner(&secret, computer, space_id)?;
+                validate_secret_role(&secret, ManagedRole::Transfer)?;
+                secrets.push(secret);
+            }
         }
         let mut pods = Vec::new();
         if let Some(pod) = deterministic_pod {
@@ -994,7 +1561,7 @@ impl Supervisor {
                 ));
             }
         }
-        if observed_pvc.is_none() && pods.is_empty() && secret.is_none() && jobs.is_empty() {
+        if observed_pvc.is_none() && pods.is_empty() && secrets.is_empty() && jobs.is_empty() {
             if let Some(space_id) = space_id
                 && self.space_is_purged(space_id).await?
             {
@@ -1010,7 +1577,7 @@ impl Supervisor {
         for pod in &pods {
             observed_spaces.push(worker_space(pod.meta(), computer)?);
         }
-        if let Some(secret) = &secret {
+        for secret in &secrets {
             observed_spaces.push(worker_space(secret.meta(), computer)?);
         }
         for job in &jobs {
@@ -1054,6 +1621,13 @@ impl Supervisor {
         } else {
             None
         };
+        if jobs.iter().any(|job| {
+            managed_role(job.meta()).ok() == Some(ManagedRole::Transfer) && job_is_active(job)
+        }) {
+            return Err(Error::Conflict(
+                "a transfer Job is still running for this Worker".to_owned(),
+            ));
+        }
 
         for job in &jobs {
             delete_observed_retry(&self.jobs, job, self, |current: &Job| {
@@ -1113,7 +1687,7 @@ impl Supervisor {
             .await?;
         }
         self.wait_for_pods_gone(&pods, request_started).await?;
-        if let Some(secret) = &secret {
+        for secret in &secrets {
             delete_observed_retry(&self.secrets, secret, self, |current: &Secret| {
                 let supervisor = self.clone();
                 let metadata = current.meta().clone();
@@ -1509,6 +2083,17 @@ impl Supervisor {
                 );
             }
         }
+        if let Err(error) = self.reconcile_transfer_resources().await {
+            if matches!(error, Error::NotLeader) {
+                return Err(error);
+            }
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.transfer_reconcile_failed",
+                %error,
+                "cannot reconcile transfer resources"
+            );
+        }
         Ok(())
     }
 
@@ -1531,7 +2116,7 @@ impl Supervisor {
             }
         };
         let mut current = pvc.clone();
-        for annotation in [START_INTENT_ANNOTATION, RESET_INTENT_ANNOTATION] {
+        for annotation in INTENT_ANNOTATIONS {
             let expired = current
                 .metadata
                 .annotations
@@ -1792,6 +2377,309 @@ impl Supervisor {
             return self.ensure_space_cleanup_pending(space_id).await;
         }
         self.mark_space_cleaned(space_id, purged_at).await
+    }
+
+    /// Removes orphaned or stale transfer Jobs, child Pods, and credential
+    /// Secrets.
+    ///
+    /// A transfer Job keeps its Job and Pod after finishing so `GET /archive`
+    /// and `GET /restore` can still report the terminal result, but its
+    /// credential Secret is deleted as soon as the Job is terminal. A Job
+    /// whose PVC disappeared, or whose generation the PVC no longer records,
+    /// is removed with its child Pods. A Secret whose Job is missing survives
+    /// only while the PVC records its generation and a transfer intent may
+    /// still create that Job; otherwise the presigned credentials are deleted.
+    async fn reconcile_transfer_resources(&self) -> Result<(), Error> {
+        let selector = transfer_selector();
+        let jobs = self
+            .jobs
+            .list(&ListParams::default().labels(&selector))
+            .await
+            .map_err(backend_error)?
+            .items;
+        for job in jobs {
+            self.assert_live()?;
+            let metadata = job.meta().clone();
+            let (computer, space) = match canonical_worker(&metadata) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        kind = "Job",
+                        name = %job.name_any(),
+                        worker = label_value(&metadata, WORKER_LABEL),
+                        computer = label_value(&metadata, COMPUTER_LABEL),
+                        space = label_value(&metadata, SPACE_LABEL),
+                        "preserving a foreign transfer Job during reconciliation"
+                    );
+                    continue;
+                }
+            };
+            let _guard = self.lock_space(space.as_deref()).await;
+            let (kind, generation) =
+                match transfer_job_identity(&metadata, &computer, space.as_deref()) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            kind = "Job",
+                            name = %job.name_any(),
+                            worker = label_value(&metadata, WORKER_LABEL),
+                            computer = label_value(&metadata, COMPUTER_LABEL),
+                            space = label_value(&metadata, SPACE_LABEL),
+                            "preserving a foreign transfer Job during reconciliation"
+                        );
+                        continue;
+                    }
+                };
+            let pvc = match self
+                .pvcs
+                .get_opt(&pvc_name(&computer))
+                .await
+                .map_err(backend_error)?
+            {
+                None => None,
+                Some(pvc) => {
+                    if let Err(error) = validate_pvc_owner(&pvc, &computer, space.as_deref()) {
+                        tracing::warn!(
+                            %error,
+                            kind = "Job",
+                            name = %job.name_any(),
+                            computer = %computer,
+                            space = space.as_deref().unwrap_or("-"),
+                            "preserving a transfer Job whose PVC belongs to another owner"
+                        );
+                        continue;
+                    }
+                    Some(pvc)
+                }
+            };
+            let matching = match &pvc {
+                None => false,
+                Some(pvc) => pvc_transfer_generation(pvc, kind)? == generation,
+            };
+            let terminal = job_is_complete(&job) || job_is_failed(&job);
+            if (!matching || terminal)
+                && let Err(error) = self
+                    .reconcile_delete_transfer_secret(&computer, space.as_deref(), generation)
+                    .await
+            {
+                if matches!(error, Error::NotLeader) {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    %error,
+                    space = space.as_deref().unwrap_or_default(),
+                    resource = %transfer::transfer_secret_name(&computer, generation),
+                    "cannot remove a transfer Secret"
+                );
+            }
+            if !matching
+                && let Err(error) = self
+                    .reconcile_delete_transfer_job(
+                        &job,
+                        &computer,
+                        space.as_deref(),
+                        kind,
+                        generation,
+                    )
+                    .await
+            {
+                if matches!(error, Error::NotLeader) {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    %error,
+                    space = space.as_deref().unwrap_or_default(),
+                    resource = %job.name_any(),
+                    "cannot remove an orphaned transfer Job"
+                );
+            }
+        }
+
+        let secrets = self
+            .secrets
+            .list(&ListParams::default().labels(&selector))
+            .await
+            .map_err(backend_error)?
+            .items;
+        for secret in secrets {
+            self.assert_live()?;
+            let metadata = secret.meta().clone();
+            let (computer, space) = match canonical_worker(&metadata) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        kind = "Secret",
+                        name = %secret.name_any(),
+                        worker = label_value(&metadata, WORKER_LABEL),
+                        computer = label_value(&metadata, COMPUTER_LABEL),
+                        space = label_value(&metadata, SPACE_LABEL),
+                        "preserving a foreign transfer Secret during reconciliation"
+                    );
+                    continue;
+                }
+            };
+            let generation = match transfer_secret_identity(&metadata, &computer, space.as_deref())
+            {
+                Ok(generation) => generation,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        kind = "Secret",
+                        name = %secret.name_any(),
+                        worker = label_value(&metadata, WORKER_LABEL),
+                        computer = label_value(&metadata, COMPUTER_LABEL),
+                        space = label_value(&metadata, SPACE_LABEL),
+                        "preserving a foreign transfer Secret during reconciliation"
+                    );
+                    continue;
+                }
+            };
+            let _guard = self.lock_space(space.as_deref()).await;
+            let mut job_exists = false;
+            for kind in [TransferKind::Archive, TransferKind::Restore] {
+                if let Some(job) = self
+                    .jobs
+                    .get_opt(&transfer::transfer_job_name(kind, &computer, generation))
+                    .await
+                    .map_err(backend_error)?
+                    && transfer_job_identity(job.meta(), &computer, space.as_deref()).is_ok()
+                {
+                    job_exists = true;
+                    break;
+                }
+            }
+            if job_exists {
+                continue;
+            }
+            let mut unresolved = false;
+            if let Some(pvc) = self
+                .pvcs
+                .get_opt(&pvc_name(&computer))
+                .await
+                .map_err(backend_error)?
+                && validate_pvc_owner(&pvc, &computer, space.as_deref()).is_ok()
+            {
+                for kind in [TransferKind::Archive, TransferKind::Restore] {
+                    if pvc_transfer_generation(&pvc, kind).ok() == Some(generation)
+                        && pvc
+                            .metadata
+                            .annotations
+                            .as_ref()
+                            .is_some_and(|annotations| {
+                                annotations.contains_key(kind.intent_annotation())
+                            })
+                    {
+                        unresolved = true;
+                    }
+                }
+            }
+            if unresolved {
+                continue;
+            }
+            if let Err(error) = self
+                .reconcile_delete_transfer_secret(&computer, space.as_deref(), generation)
+                .await
+            {
+                if matches!(error, Error::NotLeader) {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    %error,
+                    space = space.as_deref().unwrap_or_default(),
+                    resource = %secret.name_any(),
+                    "cannot remove an orphaned transfer Secret"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn reconcile_delete_transfer_secret(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let name = transfer::transfer_secret_name(computer, generation);
+        let Some(secret) = self.secrets.get_opt(&name).await.map_err(backend_error)? else {
+            return Ok(());
+        };
+        let expected_computer = computer.to_owned();
+        let expected_space = space_id.map(str::to_owned);
+        delete_observed_retry(&self.secrets, &secret, self, move |current: &Secret| {
+            let current = current.clone();
+            let expected_computer = expected_computer.clone();
+            let expected_space = expected_space.clone();
+            async move {
+                let current_generation = transfer_secret_identity(
+                    current.meta(),
+                    &expected_computer,
+                    expected_space.as_deref(),
+                )?;
+                if current_generation != generation {
+                    return Err(Error::Conflict("Secret ownership changed".to_owned()));
+                }
+                Ok(())
+            }
+        })
+        .await
+    }
+
+    async fn reconcile_delete_transfer_job(
+        &self,
+        job: &Job,
+        computer: &str,
+        space_id: Option<&str>,
+        kind: TransferKind,
+        generation: u64,
+    ) -> Result<(), Error> {
+        let job_uid = job
+            .meta()
+            .uid
+            .clone()
+            .ok_or_else(|| Error::Internal("a transfer Job has no uid".to_owned()))?;
+        for pod in self.all_pods_using_pvc(computer).await? {
+            if !pod_owned_by(&pod, &job_uid) {
+                continue;
+            }
+            let expected_computer = computer.to_owned();
+            let expected_space = space_id.map(str::to_owned);
+            delete_observed_retry(&self.pods, &pod, self, move |current: &Pod| {
+                let current = current.clone();
+                let expected_computer = expected_computer.clone();
+                let expected_space = expected_space.clone();
+                async move {
+                    transfer_pod_identity(
+                        current.meta(),
+                        &expected_computer,
+                        expected_space.as_deref(),
+                    )
+                }
+            })
+            .await?;
+        }
+        let expected_computer = computer.to_owned();
+        let expected_space = space_id.map(str::to_owned);
+        delete_observed_retry(&self.jobs, job, self, move |current: &Job| {
+            let current = current.clone();
+            let expected_computer = expected_computer.clone();
+            let expected_space = expected_space.clone();
+            async move {
+                let (current_kind, current_generation) = transfer_job_identity(
+                    current.meta(),
+                    &expected_computer,
+                    expected_space.as_deref(),
+                )?;
+                if current_kind != kind || current_generation != generation {
+                    return Err(Error::Conflict("Job ownership changed".to_owned()));
+                }
+                Ok(())
+            }
+        })
+        .await
     }
 
     /// Keeps a tombstone selected by the periodic loop while cleanup persists.
@@ -2212,6 +3100,11 @@ impl Supervisor {
             return Ok(None);
         };
         validate_worker_metadata(job.meta(), computer, space_id)?;
+        if managed_role(job.meta())? != ManagedRole::Worker {
+            return Err(Error::Conflict(
+                "the reset Job identity does not match its generation".to_owned(),
+            ));
+        }
         if !job_uses_pvc(&job, &pvc_name(computer))
             || !job.meta().labels.as_ref().is_some_and(|labels| {
                 labels.get(RESET_GENERATION_LABEL).map(String::as_str)
@@ -2332,6 +3225,281 @@ impl Supervisor {
         }
     }
 
+    /// Reads the transfer Job recorded by the PVC generation annotation.
+    async fn current_transfer_job(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        pvc: &PersistentVolumeClaim,
+        kind: TransferKind,
+    ) -> Result<Option<Job>, Error> {
+        let generation = pvc_transfer_generation(pvc, kind)?;
+        if generation == 0 {
+            return Ok(None);
+        }
+        let name = transfer::transfer_job_name(kind, computer, generation);
+        let Some(job) = self.jobs.get_opt(&name).await.map_err(backend_error)? else {
+            return Ok(None);
+        };
+        validate_worker_metadata(job.meta(), computer, space_id)?;
+        let expected = generation.to_string();
+        if managed_role(job.meta())? != ManagedRole::Transfer
+            || !job_uses_pvc(&job, &pvc_name(computer))
+            || job
+                .meta()
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get(kind.generation_label()))
+                .map(String::as_str)
+                != Some(expected.as_str())
+        {
+            return Err(Error::Conflict(
+                "the transfer Job identity does not match its generation".to_owned(),
+            ));
+        }
+        Ok(Some(job))
+    }
+
+    /// Writes one transfer generation annotation with a generation CAS.
+    async fn update_pvc_transfer_generation(
+        &self,
+        computer: &str,
+        expected: &PersistentVolumeClaim,
+        kind: TransferKind,
+        generation: u64,
+    ) -> Result<PersistentVolumeClaim, Error> {
+        let expected_space = pvc_space(expected);
+        let expected_generation = pvc_transfer_generation(expected, kind)?;
+        for _ in 0..EPOCH_ATTEMPTS {
+            let current = self
+                .pvcs
+                .get(&pvc_name(computer))
+                .await
+                .map_err(backend_error)?;
+            validate_pvc_owner(&current, computer, expected_space.as_deref())?;
+            ensure_same_uid(&current, expected)?;
+            ensure_pvc_generations_unchanged(&current, expected)?;
+            let recorded = pvc_transfer_generation(&current, kind)?;
+            if recorded == generation {
+                return Ok(current);
+            }
+            if recorded != expected_generation {
+                return Err(Error::Conflict(
+                    "the transfer generation changed during the update".to_owned(),
+                ));
+            }
+            let resource_version = resource_version(current.meta())?;
+            let patch = json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": pvc_name(computer),
+                    "namespace": self.config.namespace(),
+                    "resourceVersion": resource_version,
+                    "annotations": { kind.generation_annotation(): generation.to_string() },
+                }
+            });
+            self.assert_live()?;
+            match self
+                .pvcs
+                .patch(
+                    &pvc_name(computer),
+                    &PatchParams::default(),
+                    &Patch::Merge(&patch),
+                )
+                .await
+            {
+                Ok(pvc) => return Ok(pvc),
+                Err(error) if is_conflict(&error) => continue,
+                Err(error) => return Err(backend_error(error)),
+            }
+        }
+        Err(epoch_did_not_converge())
+    }
+
+    /// Removes transfer credential Secrets that cannot belong to a new transfer.
+    ///
+    /// Every stale presigned URL Secret for the Computer is deleted before a
+    /// new generation writes its own, so a failed attempt never leaves usable
+    /// S3 credentials behind and a new generation starts from a clean slate.
+    async fn delete_stale_transfer_secrets(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        pvc: &PersistentVolumeClaim,
+        keep: Option<(TransferKind, u64)>,
+    ) -> Result<(), Error> {
+        let listed = self
+            .secrets
+            .list(&ListParams::default().labels(&computer_selector(computer)))
+            .await
+            .map_err(backend_error)?
+            .items;
+        for secret in listed {
+            let name = secret.name_any();
+            if name == secret_name(computer) {
+                continue;
+            }
+            let Some(generation) = transfer::transfer_secret_generation(&name, computer) else {
+                continue;
+            };
+            if keep.is_some_and(|(_, kept)| kept == generation) {
+                continue;
+            }
+            validate_secret_owner(&secret, computer, space_id)?;
+            if managed_role(secret.meta())? != ManagedRole::Transfer {
+                continue;
+            }
+            let supervisor = self.clone();
+            let expected_pvc = pvc.clone();
+            let expected_space = space_id.map(str::to_owned);
+            delete_observed_retry(&self.secrets, &secret, self, move |current: &Secret| {
+                let current = current.clone();
+                let supervisor = supervisor.clone();
+                let expected_pvc = expected_pvc.clone();
+                let expected_space = expected_space.clone();
+                async move {
+                    validate_worker_metadata(current.meta(), computer, expected_space.as_deref())?;
+                    supervisor
+                        .verify_worker_epoch(
+                            computer,
+                            expected_space.as_deref(),
+                            epoch,
+                            &expected_pvc,
+                        )
+                        .await
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Creates the short-lived transfer credential Secret once.
+    async fn ensure_transfer_secret(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        pvc: &PersistentVolumeClaim,
+        desired: &Secret,
+    ) -> Result<(), Error> {
+        let name = desired.name_any();
+        for _ in 0..EPOCH_ATTEMPTS {
+            let current = self.secrets.get_opt(&name).await.map_err(backend_error)?;
+            if let Some(secret) = &current {
+                validate_secret_owner(secret, computer, space_id)?;
+                if managed_role(secret.meta())? != ManagedRole::Transfer {
+                    return Err(Error::Conflict(
+                        "the transfer Secret ownership changed".to_owned(),
+                    ));
+                }
+                if secret.data != desired.data {
+                    return Err(Error::Conflict(
+                        "the transfer Secret already exists with different credentials".to_owned(),
+                    ));
+                }
+                self.verify_worker_epoch(computer, space_id, epoch, pvc)
+                    .await?;
+                return Ok(());
+            }
+            self.verify_worker_epoch(computer, space_id, epoch, pvc)
+                .await?;
+            self.assert_live()?;
+            match self.secrets.create(&PostParams::default(), desired).await {
+                Ok(_) => return Ok(()),
+                Err(error) if is_conflict(&error) => continue,
+                Err(error) => return Err(backend_error(error)),
+            }
+        }
+        Err(epoch_did_not_converge())
+    }
+
+    /// Creates the transfer Job once with create-only semantics.
+    async fn create_transfer_job(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        pvc: &PersistentVolumeClaim,
+        job: &Job,
+    ) -> Result<(), Error> {
+        let (kind, generation) = transfer::transfer_job_parts(&job.name_any(), computer)
+            .ok_or_else(|| Error::Conflict("Job name is not canonical".to_owned()))?;
+        self.verify_worker_epoch(computer, space_id, epoch, pvc)
+            .await?;
+        self.assert_live()?;
+        match self.jobs.create(&PostParams::default(), job).await {
+            Ok(_) => Ok(()),
+            Err(error) if is_conflict(&error) => {
+                let existing = self
+                    .jobs
+                    .get(&job.name_any())
+                    .await
+                    .map_err(backend_error)?;
+                validate_worker_metadata(existing.meta(), computer, space_id)?;
+                let expected = generation.to_string();
+                if managed_role(existing.meta())? != ManagedRole::Transfer
+                    || !job_uses_pvc(&existing, &pvc_name(computer))
+                    || existing
+                        .meta()
+                        .labels
+                        .as_ref()
+                        .and_then(|labels| labels.get(kind.generation_label()))
+                        .map(String::as_str)
+                        != Some(expected.as_str())
+                {
+                    return Err(Error::Conflict(
+                        "the transfer Job identity does not match its generation".to_owned(),
+                    ));
+                }
+                Ok(())
+            }
+            Err(error) => Err(backend_error(error)),
+        }
+    }
+
+    /// Creates a fresh PVC for one restore, refusing to overwrite any PVC.
+    async fn create_restore_pvc(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        image: &str,
+        public_host: Option<&str>,
+        generation: u64,
+    ) -> Result<PersistentVolumeClaim, Error> {
+        for _ in 0..EPOCH_ATTEMPTS {
+            let current = self
+                .pvcs
+                .get_opt(&pvc_name(computer))
+                .await
+                .map_err(backend_error)?;
+            if let Some(pvc) = current {
+                validate_pvc_owner(&pvc, computer, space_id)?;
+                if pvc_transfer_generation(&pvc, TransferKind::Restore)? == generation {
+                    return Ok(pvc);
+                }
+                return Err(Error::Conflict(
+                    "a Worker PVC already exists for this Computer".to_owned(),
+                ));
+            }
+            if let Some(space_id) = space_id {
+                self.ensure_space_epoch(space_id, epoch).await?;
+            }
+            let desired =
+                self.restore_pvc_object(computer, space_id, image, public_host, epoch, generation);
+            self.assert_live()?;
+            match self.pvcs.create(&PostParams::default(), &desired).await {
+                Ok(pvc) => return Ok(pvc),
+                Err(error) if is_conflict(&error) => continue,
+                Err(error) => return Err(backend_error(error)),
+            }
+        }
+        Err(epoch_did_not_converge())
+    }
+
     async fn update_pvc_reset_state(
         &self,
         computer: &str,
@@ -2406,9 +3574,9 @@ impl Supervisor {
         for _ in 0..EPOCH_ATTEMPTS {
             let started = tokio::time::Instant::now();
             let timestamp = (self.unix_clock)();
-            let value = if annotation == RESET_INTENT_ANNOTATION {
+            let value = if intent_is_generation_scoped(annotation) {
                 let generation = generation.ok_or_else(|| {
-                    Error::Internal("a reset intent needs a generation".to_owned())
+                    Error::Internal("a generation intent needs a generation".to_owned())
                 })?;
                 format!("{timestamp}:{generation}")
             } else {
@@ -2463,11 +3631,7 @@ impl Supervisor {
             .map_err(backend_error)?;
         validate_pvc_owner(&current, computer, space_id)?;
         ensure_same_uid(&current, pvc)?;
-        if pvc_reset_generation(&current)? != pvc_reset_generation(pvc)? {
-            return Err(Error::Conflict(
-                "the reset generation changed during the operation".to_owned(),
-            ));
-        }
+        ensure_pvc_generations_unchanged(&current, pvc)?;
         let Some(value) = current
             .metadata
             .annotations
@@ -2480,8 +3644,8 @@ impl Supervisor {
             return Ok(current);
         }
         let (timestamp, generation) = parse_intent(annotation, value)?;
-        if annotation == RESET_INTENT_ANNOTATION
-            && generation != Some(pvc_reset_generation(&current)?)
+        if intent_is_generation_scoped(annotation)
+            && generation != Some(pvc_intent_generation(&current, annotation)?)
         {
             return self.clear_pvc_intent(computer, &current, annotation).await;
         }
@@ -2518,14 +3682,98 @@ impl Supervisor {
                 pod_committed,
             )
             .await?;
-        self.resolve_pvc_intent(
-            computer,
-            space_id,
-            &pvc,
-            RESET_INTENT_ANNOTATION,
-            job_committed,
-        )
-        .await
+        let pvc = self
+            .resolve_pvc_intent(
+                computer,
+                space_id,
+                &pvc,
+                RESET_INTENT_ANNOTATION,
+                job_committed,
+            )
+            .await?;
+        let pvc = self
+            .resolve_transfer_intent(computer, space_id, &pvc, TransferKind::Archive)
+            .await?;
+        self.resolve_transfer_intent(computer, space_id, &pvc, TransferKind::Restore)
+            .await
+    }
+
+    /// Resolves one archive or restore intent left behind by an interrupted
+    /// operation.
+    ///
+    /// A committed active Job keeps its intent until that Job ends (the caller
+    /// then reports a conflict). A committed terminal Job clears its intent at
+    /// once, because the create this intent guarded has already finished. With
+    /// no Job yet, the intent stays unresolved until its window expires.
+    async fn resolve_transfer_intent(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        pvc: &PersistentVolumeClaim,
+        kind: TransferKind,
+    ) -> Result<PersistentVolumeClaim, Error> {
+        let annotation = kind.intent_annotation();
+        let current = self
+            .pvcs
+            .get(&pvc_name(computer))
+            .await
+            .map_err(backend_error)?;
+        validate_pvc_owner(&current, computer, space_id)?;
+        ensure_same_uid(&current, pvc)?;
+        ensure_pvc_generations_unchanged(&current, pvc)?;
+        let Some(value) = current
+            .metadata
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.get(annotation))
+            .cloned()
+        else {
+            return Ok(current);
+        };
+        let (timestamp, intent_generation) = parse_intent(annotation, &value)?;
+        let recorded = pvc_transfer_generation(&current, kind)?;
+        if intent_generation.is_some_and(|generation| generation != recorded) {
+            return self.clear_pvc_intent(computer, &current, annotation).await;
+        }
+        let job = if recorded > 0 {
+            let name = transfer::transfer_job_name(kind, computer, recorded);
+            match self.jobs.get_opt(&name).await.map_err(backend_error)? {
+                Some(job) => {
+                    validate_worker_metadata(job.meta(), computer, space_id)?;
+                    let expected = recorded.to_string();
+                    if managed_role(job.meta())? != ManagedRole::Transfer
+                        || !job_uses_pvc(&job, &pvc_name(computer))
+                        || job
+                            .meta()
+                            .labels
+                            .as_ref()
+                            .and_then(|labels| labels.get(kind.generation_label()))
+                            .map(String::as_str)
+                            != Some(expected.as_str())
+                    {
+                        return Err(Error::Conflict(
+                            "the transfer Job identity does not match its generation".to_owned(),
+                        ));
+                    }
+                    Some(job)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        match job {
+            Some(job) if job_is_active(&job) => Ok(current),
+            Some(_) => self.clear_pvc_intent(computer, &current, annotation).await,
+            None => {
+                if (self.unix_clock)().saturating_sub(timestamp)
+                    <= i64::try_from(self.config.intent_window_seconds()).unwrap_or(i64::MAX)
+                {
+                    return Err(Error::UnresolvedOperation);
+                }
+                self.clear_pvc_intent(computer, &current, annotation).await
+            }
+        }
     }
 
     /// Writes one intent annotation and keeps `neha.has-intent=1` in step.
@@ -2550,7 +3798,6 @@ impl Supervisor {
         expected_value: Option<&str>,
     ) -> Result<PersistentVolumeClaim, Error> {
         let expected_space = pvc_space(expected);
-        let expected_generation = pvc_reset_generation(expected)?;
         for _ in 0..EPOCH_ATTEMPTS {
             let current = self
                 .pvcs
@@ -2559,11 +3806,7 @@ impl Supervisor {
                 .map_err(backend_error)?;
             validate_pvc_owner(&current, computer, expected_space.as_deref())?;
             ensure_same_uid(&current, expected)?;
-            if pvc_reset_generation(&current)? != expected_generation {
-                return Err(Error::Conflict(
-                    "the reset generation changed during the operation".to_owned(),
-                ));
-            }
+            ensure_pvc_generations_unchanged(&current, expected)?;
             let annotations = current.metadata.annotations.clone().unwrap_or_default();
             let mut effective_annotation = annotation;
             if let (Some((key, None)), Some(expected_value)) = (annotation, expected_value)
@@ -2573,16 +3816,16 @@ impl Supervisor {
                 // synchronize the label with the annotations that exist now.
                 effective_annotation = None;
             }
-            let mut start_present = annotations.contains_key(START_INTENT_ANNOTATION);
-            let mut reset_present = annotations.contains_key(RESET_INTENT_ANNOTATION);
-            if let Some((key, value)) = effective_annotation {
-                if key == START_INTENT_ANNOTATION {
-                    start_present = value.is_some();
-                } else {
-                    reset_present = value.is_some();
-                }
+            let mut present =
+                INTENT_ANNOTATIONS.map(|annotation| annotations.contains_key(annotation));
+            if let Some((key, value)) = effective_annotation
+                && let Some(index) = INTENT_ANNOTATIONS
+                    .iter()
+                    .position(|candidate| *candidate == key)
+            {
+                present[index] = value.is_some();
             }
-            let desired_label = (start_present || reset_present).then_some("1");
+            let desired_label = present.iter().any(|present| *present).then_some("1");
             let current_label = current
                 .metadata
                 .labels
@@ -2891,7 +4134,7 @@ impl Supervisor {
             .collect())
     }
 
-    async fn delete_terminal_reset_job(
+    async fn delete_terminal_job_resources(
         &self,
         computer: &str,
         space_id: Option<&str>,
@@ -2983,6 +4226,93 @@ impl Supervisor {
         }
     }
 
+    /// Deletes one terminal reset Job or transfer Job, including transfer
+    /// credential Secrets no longer needed after the Job ended.
+    async fn delete_terminal_owned_job(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        pvc: &PersistentVolumeClaim,
+        job: &Job,
+        request_started: tokio::time::Instant,
+    ) -> Result<(), Error> {
+        if managed_role(job.meta())? == ManagedRole::Transfer {
+            self.delete_terminal_transfer_job(computer, space_id, epoch, pvc, job, request_started)
+                .await
+        } else {
+            self.delete_terminal_job_resources(computer, space_id, epoch, pvc, job, request_started)
+                .await
+        }
+    }
+
+    async fn delete_terminal_transfer_job(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+        pvc: &PersistentVolumeClaim,
+        job: &Job,
+        request_started: tokio::time::Instant,
+    ) -> Result<(), Error> {
+        let (_, generation) = transfer::transfer_job_parts(&job.name_any(), computer)
+            .ok_or_else(|| Error::Conflict("Job name is not canonical".to_owned()))?;
+        self.delete_terminal_job_resources(computer, space_id, epoch, pvc, job, request_started)
+            .await?;
+        let secret_name = transfer::transfer_secret_name(computer, generation);
+        if let Some(secret) = self
+            .secrets
+            .get_opt(&secret_name)
+            .await
+            .map_err(backend_error)?
+        {
+            validate_secret_owner(&secret, computer, space_id)?;
+            validate_secret_role(&secret, ManagedRole::Transfer)?;
+            let supervisor = self.clone();
+            let expected_pvc = pvc.clone();
+            let expected_space = space_id.map(str::to_owned);
+            delete_observed_retry(&self.secrets, &secret, self, move |current: &Secret| {
+                let current = current.clone();
+                let supervisor = supervisor.clone();
+                let expected_pvc = expected_pvc.clone();
+                let expected_space = expected_space.clone();
+                async move {
+                    validate_worker_metadata(current.meta(), computer, expected_space.as_deref())?;
+                    if managed_role(current.meta())? != ManagedRole::Transfer {
+                        return Err(Error::Conflict(
+                            "the transfer Secret ownership changed".to_owned(),
+                        ));
+                    }
+                    supervisor
+                        .verify_worker_epoch(
+                            computer,
+                            expected_space.as_deref(),
+                            epoch,
+                            &expected_pvc,
+                        )
+                        .await
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Finds the Pod created by one transfer Job.
+    async fn transfer_pod(&self, job: &Job, computer: &str) -> Result<Option<Pod>, Error> {
+        let Some(job_uid) = job.meta().uid.clone() else {
+            return Ok(None);
+        };
+        let mut pods: Vec<Pod> = self
+            .all_pods_using_pvc(computer)
+            .await?
+            .into_iter()
+            .filter(|pod| pod_owned_by(pod, &job_uid))
+            .collect();
+        pods.sort_by_key(|pod| pod.name_any());
+        Ok(pods.into_iter().next())
+    }
+
     async fn jobs_using_pvc(&self, computer: &str) -> Result<Vec<Job>, Error> {
         let claim = pvc_name(computer);
         let labeled = self
@@ -3001,7 +4331,11 @@ impl Supervisor {
     }
 
     async fn worker_job_candidates(&self, computer: &str) -> Result<Vec<Job>, Error> {
-        let prefix = format!("neha-clean-{computer}-");
+        let prefixes = [
+            format!("neha-clean-{computer}-"),
+            format!("{ARCHIVE_JOB_PREFIX}{computer}-"),
+            format!("{RESTORE_JOB_PREFIX}{computer}-"),
+        ];
         let claim = pvc_name(computer);
         let labeled = self
             .jobs
@@ -3010,14 +4344,18 @@ impl Supervisor {
             .map_err(backend_error)?
             .items;
         let mut cached = self.cache.jobs_using_claim(&claim);
-        cached.extend(self.cache.jobs_with_prefix(&prefix));
+        for prefix in &prefixes {
+            cached.extend(self.cache.jobs_with_prefix(prefix));
+        }
         Ok(self
             .resolve_cached_jobs(labeled, cached)
             .await?
             .into_iter()
             .filter(|job| {
                 job_uses_pvc(job, &claim)
-                    || job.name_any().starts_with(&prefix)
+                    || prefixes
+                        .iter()
+                        .any(|prefix| job.name_any().starts_with(prefix.as_str()))
                     || job
                         .meta()
                         .labels
@@ -3297,18 +4635,69 @@ impl Supervisor {
         }
     }
 
+    fn restore_pvc_object(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        image: &str,
+        public_host: Option<&str>,
+        epoch: u64,
+        generation: u64,
+    ) -> PersistentVolumeClaim {
+        let mut pvc = self.pvc_object(computer, space_id, image, public_host, epoch);
+        pvc.metadata
+            .annotations
+            .get_or_insert_with(BTreeMap::new)
+            .insert(
+                transfer::RESTORE_GENERATION_ANNOTATION.to_owned(),
+                generation.to_string(),
+            );
+        pvc
+    }
+
     fn secret_object(&self, computer: &str, space_id: Option<&str>, token: &str) -> Secret {
         Secret {
             metadata: ObjectMeta {
                 name: Some(secret_name(computer)),
                 namespace: Some(self.config.namespace().to_owned()),
-                labels: Some(worker_labels(computer, space_id)),
+                labels: Some(worker_role_labels(computer, space_id, WORKER_ROLE)),
                 ..ObjectMeta::default()
             },
             data: Some(BTreeMap::from([(
                 "token".to_owned(),
                 k8s_openapi::ByteString(token.as_bytes().to_vec()),
             )])),
+            string_data: None,
+            type_: Some("Opaque".to_owned()),
+            immutable: None,
+        }
+    }
+
+    fn transfer_secret_object(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        generation: u64,
+        url: &str,
+        headers: &str,
+    ) -> Secret {
+        Secret {
+            metadata: ObjectMeta {
+                name: Some(transfer::transfer_secret_name(computer, generation)),
+                namespace: Some(self.config.namespace().to_owned()),
+                labels: Some(worker_role_labels(computer, space_id, TRANSFER_ROLE)),
+                ..ObjectMeta::default()
+            },
+            data: Some(BTreeMap::from([
+                (
+                    XFER_URL_KEY.to_owned(),
+                    k8s_openapi::ByteString(url.as_bytes().to_vec()),
+                ),
+                (
+                    XFER_HEADERS_KEY.to_owned(),
+                    k8s_openapi::ByteString(headers.as_bytes().to_vec()),
+                ),
+            ])),
             string_data: None,
             type_: Some("Opaque".to_owned()),
             immutable: None,
@@ -3327,7 +4716,7 @@ impl Supervisor {
             metadata: ObjectMeta {
                 name: Some(pod_name(computer)),
                 namespace: Some(self.config.namespace().to_owned()),
-                labels: Some(worker_labels(computer, space_id)),
+                labels: Some(worker_role_labels(computer, space_id, WORKER_ROLE)),
                 ..ObjectMeta::default()
             },
             spec: Some(PodSpec {
@@ -3463,6 +4852,118 @@ impl Supervisor {
             status: None,
         }
     }
+
+    /// Builds one archive or restore Job.
+    ///
+    /// The Job runs the same Worker image with the same sandboxing as a Worker
+    /// Pod. It mounts the Workspace PVC (`/workspace`, read-only for archive)
+    /// and the short-lived credential Secret (`/run/neha-xfer`, read-only).
+    /// The presigned URL and signed headers exist only inside the Secret, never
+    /// in args, environment, or annotations. `activeDeadlineSeconds` bounds one
+    /// attempt to 30 minutes, matching the Space's archive timeout; `ttlSecondsAfterFinished`
+    /// stays unset so Space can read the terminal Job and its Pod metadata until
+    /// it calls `DELETE /v1/workers/{id}`.
+    fn transfer_job(
+        &self,
+        kind: TransferKind,
+        computer: &str,
+        space_id: Option<&str>,
+        image: &str,
+        generation: u64,
+        sha256: Option<&str>,
+    ) -> Job {
+        let labels = transfer_job_labels(kind, computer, space_id, generation);
+        let workspace_read_only = kind == TransferKind::Archive;
+        let mut environment = vec![EnvVar {
+            name: XFER_DIR_ENV.to_owned(),
+            value: Some(XFER_MOUNT_PATH.to_owned()),
+            ..EnvVar::default()
+        }];
+        if let Some(sha256) = sha256 {
+            environment.push(EnvVar {
+                name: XFER_SHA256_ENV.to_owned(),
+                value: Some(sha256.to_owned()),
+                ..EnvVar::default()
+            });
+        }
+        Job {
+            metadata: ObjectMeta {
+                name: Some(transfer::transfer_job_name(kind, computer, generation)),
+                namespace: Some(self.config.namespace().to_owned()),
+                labels: Some(labels.clone()),
+                ..ObjectMeta::default()
+            },
+            spec: Some(k8s_openapi::api::batch::v1::JobSpec {
+                active_deadline_seconds: Some(TRANSFER_ACTIVE_DEADLINE_SECONDS),
+                backoff_limit: Some(0),
+                ttl_seconds_after_finished: None,
+                template: PodTemplateSpec {
+                    metadata: Some(ObjectMeta {
+                        labels: Some(labels),
+                        ..ObjectMeta::default()
+                    }),
+                    spec: Some(PodSpec {
+                        automount_service_account_token: Some(false),
+                        containers: vec![Container {
+                            name: "transfer".to_owned(),
+                            image: Some(image.to_owned()),
+                            image_pull_policy: Some("IfNotPresent".to_owned()),
+                            command: Some(vec![
+                                WORKER_BINARY.to_owned(),
+                                kind.worker_arg().to_owned(),
+                            ]),
+                            env: Some(environment),
+                            resources: Some(transfer_resource_requirements()),
+                            security_context: Some(container_security_context()),
+                            volume_mounts: Some(vec![
+                                VolumeMount {
+                                    name: "workspace".to_owned(),
+                                    mount_path: "/workspace".to_owned(),
+                                    read_only: Some(workspace_read_only),
+                                    ..VolumeMount::default()
+                                },
+                                VolumeMount {
+                                    name: "xfer".to_owned(),
+                                    mount_path: XFER_MOUNT_PATH.to_owned(),
+                                    read_only: Some(true),
+                                    ..VolumeMount::default()
+                                },
+                            ]),
+                            ..Container::default()
+                        }],
+                        volumes: Some(vec![
+                            Volume {
+                                name: "workspace".to_owned(),
+                                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                                    claim_name: pvc_name(computer),
+                                    read_only: Some(workspace_read_only),
+                                }),
+                                ..Volume::default()
+                            },
+                            Volume {
+                                name: "xfer".to_owned(),
+                                secret: Some(SecretVolumeSource {
+                                    secret_name: Some(transfer::transfer_secret_name(
+                                        computer, generation,
+                                    )),
+                                    default_mode: None,
+                                    items: None,
+                                    optional: Some(false),
+                                }),
+                                ..Volume::default()
+                            },
+                        ]),
+                        restart_policy: Some("Never".to_owned()),
+                        runtime_class_name: self.config.runtime_class().map(str::to_owned),
+                        security_context: Some(pod_security_context()),
+                        ..PodSpec::default()
+                    }),
+                },
+                ..k8s_openapi::api::batch::v1::JobSpec::default()
+            }),
+            status: None,
+        }
+    }
 }
 
 /// The Worker Pod resource boundary.
@@ -3524,6 +5025,42 @@ fn cleanup_resource_requirements() -> ResourceRequirements {
             ("cpu".to_owned(), Quantity("200m".to_owned())),
             ("memory".to_owned(), Quantity("128Mi".to_owned())),
             ("ephemeral-storage".to_owned(), Quantity("128Mi".to_owned())),
+        ])),
+    }
+}
+
+/// The transfer Job resource boundary.
+///
+/// Archive and restore stream one tar.gz through the Worker image, so they get
+/// a light independent reservation instead of a Worker-sized slot: 100m CPU
+/// and 128Mi memory requested, at most 1 CPU and 1Gi memory, with 128Mi
+/// ephemeral-storage requested and the LimitRange ceiling of 1Gi as the limit.
+/// Every resource sets both a request and a limit so the namespace LimitRange
+/// defaults never apply and no request can exceed its own limit.
+fn transfer_resource_requirements() -> ResourceRequirements {
+    ResourceRequirements {
+        claims: None,
+        requests: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity(TRANSFER_CPU_REQUEST.to_owned())),
+            (
+                "memory".to_owned(),
+                Quantity(TRANSFER_MEMORY_REQUEST.to_owned()),
+            ),
+            (
+                "ephemeral-storage".to_owned(),
+                Quantity(TRANSFER_EPHEMERAL_STORAGE_REQUEST.to_owned()),
+            ),
+        ])),
+        limits: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity(TRANSFER_CPU_LIMIT.to_owned())),
+            (
+                "memory".to_owned(),
+                Quantity(TRANSFER_MEMORY_LIMIT.to_owned()),
+            ),
+            (
+                "ephemeral-storage".to_owned(),
+                Quantity(TRANSFER_EPHEMERAL_STORAGE_LIMIT.to_owned()),
+            ),
         ])),
     }
 }
@@ -3629,13 +5166,34 @@ fn worker_labels(computer: &str, space_id: Option<&str>) -> BTreeMap<String, Str
     labels
 }
 
+fn worker_role_labels(
+    computer: &str,
+    space_id: Option<&str>,
+    role: &str,
+) -> BTreeMap<String, String> {
+    let mut labels = worker_labels(computer, space_id);
+    labels.insert(transfer::ROLE_LABEL.to_owned(), role.to_owned());
+    labels
+}
+
 fn reset_job_labels(
     computer: &str,
     space_id: Option<&str>,
     generation: u64,
 ) -> BTreeMap<String, String> {
-    let mut labels = worker_labels(computer, space_id);
+    let mut labels = worker_role_labels(computer, space_id, WORKER_ROLE);
     labels.insert(RESET_GENERATION_LABEL.to_owned(), generation.to_string());
+    labels
+}
+
+fn transfer_job_labels(
+    kind: TransferKind,
+    computer: &str,
+    space_id: Option<&str>,
+    generation: u64,
+) -> BTreeMap<String, String> {
+    let mut labels = worker_role_labels(computer, space_id, TRANSFER_ROLE);
+    labels.insert(kind.generation_label().to_owned(), generation.to_string());
     labels
 }
 
@@ -3645,6 +5203,10 @@ fn reset_job_name(computer: &str, generation: u64) -> String {
 
 fn space_selector(space_id: &str) -> String {
     format!("{WORKER_LABEL}=1,{SPACE_LABEL}={space_id}")
+}
+
+fn transfer_selector() -> String {
+    format!("{WORKER_LABEL}=1,{}={TRANSFER_ROLE}", transfer::ROLE_LABEL)
 }
 
 fn computer_selector(computer: &str) -> String {
@@ -3784,7 +5346,14 @@ fn job_owner_reference(
 }
 
 fn is_owned_worker_job(job: &Job, computer: &str, space_id: Option<&str>) -> bool {
-    worker_space(job.meta(), computer).is_ok_and(|space| space.as_deref() == space_id)
+    if !worker_space(job.meta(), computer).is_ok_and(|space| space.as_deref() == space_id) {
+        return false;
+    }
+    match managed_role(job.meta()) {
+        Ok(ManagedRole::Worker) => true,
+        Ok(ManagedRole::Transfer) => validate_managed_job_identity(job.meta(), computer).is_ok(),
+        Err(_) => false,
+    }
 }
 
 fn terminal_job_uids(jobs: &[Job]) -> Vec<String> {
@@ -3870,6 +5439,79 @@ fn pvc_reset_generation(pvc: &PersistentVolumeClaim) -> Result<u64, Error> {
         })
 }
 
+fn pvc_transfer_generation(pvc: &PersistentVolumeClaim, kind: TransferKind) -> Result<u64, Error> {
+    pvc.metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(kind.generation_annotation()))
+        .map_or(Ok(0), |value| {
+            value.parse().map_err(|_| {
+                Error::Internal(
+                    match kind {
+                        TransferKind::Archive => "the Worker archive generation is invalid",
+                        TransferKind::Restore => "the Worker restore generation is invalid",
+                    }
+                    .to_owned(),
+                )
+            })
+        })
+}
+
+fn pvc_intent_generation(pvc: &PersistentVolumeClaim, annotation: &str) -> Result<u64, Error> {
+    match annotation {
+        RESET_INTENT_ANNOTATION => pvc_reset_generation(pvc),
+        ARCHIVE_INTENT_ANNOTATION => pvc_transfer_generation(pvc, TransferKind::Archive),
+        RESTORE_INTENT_ANNOTATION => pvc_transfer_generation(pvc, TransferKind::Restore),
+        _ => Err(Error::Internal(
+            "the Worker intent annotation is invalid".to_owned(),
+        )),
+    }
+}
+
+fn ensure_pvc_generations_unchanged(
+    current: &PersistentVolumeClaim,
+    expected: &PersistentVolumeClaim,
+) -> Result<(), Error> {
+    if pvc_reset_generation(current)? != pvc_reset_generation(expected)?
+        || pvc_transfer_generation(current, TransferKind::Archive)?
+            != pvc_transfer_generation(expected, TransferKind::Archive)?
+        || pvc_transfer_generation(current, TransferKind::Restore)?
+            != pvc_transfer_generation(expected, TransferKind::Restore)?
+    {
+        return Err(Error::Conflict(
+            "a Worker generation changed during the operation".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn intent_is_generation_scoped(annotation: &str) -> bool {
+    matches!(
+        annotation,
+        RESET_INTENT_ANNOTATION | ARCHIVE_INTENT_ANNOTATION | RESTORE_INTENT_ANNOTATION
+    )
+}
+
+fn observed_reset_state(
+    pvc: &PersistentVolumeClaim,
+    job: Option<&Job>,
+) -> Result<ResetState, Error> {
+    let recorded = pvc_reset_state(pvc)?;
+    Ok(if job.is_some_and(job_is_active) {
+        ResetState::Running
+    } else if job.is_some_and(job_is_complete) {
+        ResetState::Complete
+    } else if job.is_some_and(job_is_failed) {
+        ResetState::Failed
+    } else {
+        match recorded {
+            Some(ResetState::Running) => ResetState::Failed,
+            Some(state) => state,
+            None => ResetState::None,
+        }
+    })
+}
+
 fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3882,26 +5524,27 @@ fn has_pvc_intent(pvc: &PersistentVolumeClaim) -> bool {
         .annotations
         .as_ref()
         .is_some_and(|annotations| {
-            annotations.contains_key(START_INTENT_ANNOTATION)
-                || annotations.contains_key(RESET_INTENT_ANNOTATION)
+            INTENT_ANNOTATIONS
+                .iter()
+                .any(|annotation| annotations.contains_key(*annotation))
         })
 }
 
 fn parse_intent(annotation: &str, value: &str) -> Result<(i64, Option<u64>), Error> {
-    if annotation == RESET_INTENT_ANNOTATION {
+    if intent_is_generation_scoped(annotation) {
         if let Some((timestamp, generation)) = value.split_once(':') {
             let timestamp = timestamp
                 .parse::<i64>()
-                .map_err(|_| Error::Internal("a Worker reset intent is invalid".to_owned()))?;
+                .map_err(|_| Error::Internal("a Worker intent is invalid".to_owned()))?;
             let generation = generation
                 .parse::<u64>()
-                .map_err(|_| Error::Internal("a Worker reset intent is invalid".to_owned()))?;
+                .map_err(|_| Error::Internal("a Worker intent is invalid".to_owned()))?;
             Ok((timestamp, Some(generation)))
         } else {
             value
                 .parse::<i64>()
                 .map(|timestamp| (timestamp, None))
-                .map_err(|_| Error::Internal("a Worker reset intent is invalid".to_owned()))
+                .map_err(|_| Error::Internal("a Worker intent is invalid".to_owned()))
         }
     } else {
         value
@@ -3965,19 +5608,18 @@ fn resource_space(metadata: &ObjectMeta) -> Option<String> {
 }
 
 fn reconciled_computer(metadata: &ObjectMeta, space_id: &str) -> Result<String, Error> {
-    let computer = worker_computer(metadata)?;
-    let parsed = uuid::Uuid::parse_str(&computer)
-        .map_err(|_| Error::Conflict("Worker Computer label is invalid".to_owned()))?;
-    if parsed.to_string() != computer {
-        return Err(Error::Conflict(
-            "Worker Computer label is not canonical".to_owned(),
-        ));
-    }
+    let computer = canonical_worker_computer(metadata)?;
     validate_worker_metadata(metadata, &computer, Some(space_id))?;
     Ok(computer)
 }
 
-fn reconciled_intent_pvc_computer(metadata: &ObjectMeta) -> Result<String, Error> {
+fn canonical_worker(metadata: &ObjectMeta) -> Result<(String, Option<String>), Error> {
+    let computer = canonical_worker_computer(metadata)?;
+    let space = worker_space(metadata, &computer)?;
+    Ok((computer, space))
+}
+
+fn canonical_worker_computer(metadata: &ObjectMeta) -> Result<String, Error> {
     let computer = worker_computer(metadata)?;
     let parsed = uuid::Uuid::parse_str(&computer)
         .map_err(|_| Error::Conflict("Worker Computer label is invalid".to_owned()))?;
@@ -3986,6 +5628,11 @@ fn reconciled_intent_pvc_computer(metadata: &ObjectMeta) -> Result<String, Error
             "Worker Computer label is not canonical".to_owned(),
         ));
     }
+    Ok(computer)
+}
+
+fn reconciled_intent_pvc_computer(metadata: &ObjectMeta) -> Result<String, Error> {
+    let computer = canonical_worker_computer(metadata)?;
     worker_space(metadata, &computer)?;
     if metadata.name.as_deref() != Some(pvc_name(&computer).as_str()) {
         return Err(Error::Conflict("PVC name is not canonical".to_owned()));
@@ -4012,16 +5659,39 @@ fn reconciled_pvc_computer(metadata: &ObjectMeta, space_id: &str) -> Result<Stri
 
 fn reconciled_secret_computer(metadata: &ObjectMeta, space_id: &str) -> Result<String, Error> {
     let computer = reconciled_computer(metadata, space_id)?;
-    if metadata.name.as_deref() != Some(secret_name(&computer).as_str()) {
-        return Err(Error::Conflict("Secret name is not canonical".to_owned()));
+    let name = metadata.name.as_deref().unwrap_or_default();
+    if name == secret_name(&computer) {
+        if managed_role(metadata)? != ManagedRole::Worker {
+            return Err(Error::Conflict("Secret role is not canonical".to_owned()));
+        }
+        return Ok(computer);
     }
-    Ok(computer)
+    if transfer::transfer_secret_generation(name, &computer).is_some() {
+        if managed_role(metadata)? != ManagedRole::Transfer {
+            return Err(Error::Conflict("Secret role is not canonical".to_owned()));
+        }
+        return Ok(computer);
+    }
+    Err(Error::Conflict("Secret name is not canonical".to_owned()))
 }
 
 fn reconciled_pod_computer(metadata: &ObjectMeta, space_id: &str) -> Result<String, Error> {
     let computer = reconciled_computer(metadata, space_id)?;
-    if metadata.name.as_deref() != Some(pod_name(&computer).as_str()) {
-        return Err(Error::Conflict("Pod name is not canonical".to_owned()));
+    match managed_role(metadata)? {
+        ManagedRole::Worker => {
+            if metadata.name.as_deref() != Some(pod_name(&computer).as_str()) {
+                return Err(Error::Conflict("Pod name is not canonical".to_owned()));
+            }
+        }
+        ManagedRole::Transfer => {
+            let name = metadata
+                .name
+                .as_deref()
+                .ok_or_else(|| Error::Conflict("Pod name is not canonical".to_owned()))?;
+            if !transfer_pod_owner_canonical(metadata, &computer, name) {
+                return Err(Error::Conflict("Pod name is not canonical".to_owned()));
+            }
+        }
     }
     Ok(computer)
 }
@@ -4033,29 +5703,7 @@ fn reconciled_job_computer(metadata: &ObjectMeta, space_id: &str) -> Result<Stri
 }
 
 fn validate_reconciled_job_name(metadata: &ObjectMeta, computer: &str) -> Result<(), Error> {
-    let prefix = format!("neha-clean-{computer}-g");
-    let generation = metadata
-        .name
-        .as_deref()
-        .and_then(|name| name.strip_prefix(&prefix))
-        .filter(|generation| !generation.is_empty())
-        .and_then(|generation| generation.parse::<u64>().ok())
-        .ok_or_else(|| Error::Conflict("Job name is not canonical".to_owned()))?;
-    if metadata.name.as_deref() != Some(reset_job_name(computer, generation).as_str()) {
-        return Err(Error::Conflict("Job name is not canonical".to_owned()));
-    }
-    if metadata
-        .labels
-        .as_ref()
-        .and_then(|labels| labels.get(RESET_GENERATION_LABEL))
-        .map(String::as_str)
-        != Some(generation.to_string().as_str())
-    {
-        return Err(Error::Conflict(
-            "Job generation label is not canonical".to_owned(),
-        ));
-    }
-    Ok(())
+    validate_managed_job_identity(metadata, computer).map(|_| ())
 }
 
 fn validate_reconciled_pvc(
@@ -4099,6 +5747,161 @@ fn ensure_epoch_not_regressed(recorded: u64, requested: u64) -> Result<(), Error
         return Err(Error::Conflict(format!(
             "epoch {requested} is older than the recorded epoch {recorded}"
         )));
+    }
+    Ok(())
+}
+
+/// Reads the managed role label; an N-1 resource without the label is a Worker.
+fn managed_role(metadata: &ObjectMeta) -> Result<ManagedRole, Error> {
+    match metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get(transfer::ROLE_LABEL))
+        .map(String::as_str)
+    {
+        None | Some(WORKER_ROLE) => Ok(ManagedRole::Worker),
+        Some(TRANSFER_ROLE) => Ok(ManagedRole::Transfer),
+        Some(_) => Err(Error::Conflict("Worker role label is invalid".to_owned())),
+    }
+}
+
+fn validate_secret_role(secret: &Secret, expected: ManagedRole) -> Result<(), Error> {
+    if managed_role(secret.meta())? != expected {
+        return Err(Error::Conflict("Secret role is not canonical".to_owned()));
+    }
+    Ok(())
+}
+
+/// Parses a canonical reset Job name for one Computer.
+fn reset_generation(name: &str, computer: &str) -> Option<u64> {
+    let prefix = format!("neha-clean-{computer}-g");
+    let suffix = name.strip_prefix(&prefix)?;
+    let generation = suffix.parse::<u64>().ok()?;
+    (generation.to_string() == suffix).then_some(generation)
+}
+
+/// Validates a reset, archive, or restore Job name, role, and generation label.
+fn validate_managed_job_identity(
+    metadata: &ObjectMeta,
+    computer: &str,
+) -> Result<ManagedRole, Error> {
+    let name = metadata
+        .name
+        .as_deref()
+        .ok_or_else(|| Error::Conflict("Job name is not canonical".to_owned()))?;
+    if let Some(generation) = reset_generation(name, computer) {
+        if managed_role(metadata)? != ManagedRole::Worker {
+            return Err(Error::Conflict("Job role is not canonical".to_owned()));
+        }
+        let expected = generation.to_string();
+        if metadata
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(RESET_GENERATION_LABEL))
+            .map(String::as_str)
+            != Some(expected.as_str())
+        {
+            return Err(Error::Conflict(
+                "Job generation label is not canonical".to_owned(),
+            ));
+        }
+        return Ok(ManagedRole::Worker);
+    }
+    if let Some((kind, generation)) = transfer::transfer_job_parts(name, computer) {
+        if managed_role(metadata)? != ManagedRole::Transfer {
+            return Err(Error::Conflict("Job role is not canonical".to_owned()));
+        }
+        let expected = generation.to_string();
+        if metadata
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(kind.generation_label()))
+            .map(String::as_str)
+            != Some(expected.as_str())
+        {
+            return Err(Error::Conflict(
+                "Job generation label is not canonical".to_owned(),
+            ));
+        }
+        return Ok(ManagedRole::Transfer);
+    }
+    Err(Error::Conflict("Job name is not canonical".to_owned()))
+}
+
+fn transfer_job_identity(
+    metadata: &ObjectMeta,
+    computer: &str,
+    expected_space: Option<&str>,
+) -> Result<(TransferKind, u64), Error> {
+    let space = worker_space(metadata, computer)?;
+    if space.as_deref() != expected_space {
+        return Err(Error::Conflict("Job ownership changed".to_owned()));
+    }
+    let name = metadata
+        .name
+        .as_deref()
+        .ok_or_else(|| Error::Conflict("Job name is not canonical".to_owned()))?;
+    let (kind, generation) = transfer::transfer_job_parts(name, computer)
+        .ok_or_else(|| Error::Conflict("Job name is not canonical".to_owned()))?;
+    if validate_managed_job_identity(metadata, computer)? != ManagedRole::Transfer {
+        return Err(Error::Conflict("Job role is not canonical".to_owned()));
+    }
+    Ok((kind, generation))
+}
+
+fn transfer_secret_identity(
+    metadata: &ObjectMeta,
+    computer: &str,
+    expected_space: Option<&str>,
+) -> Result<u64, Error> {
+    let space = worker_space(metadata, computer)?;
+    if space.as_deref() != expected_space {
+        return Err(Error::Conflict("Secret ownership changed".to_owned()));
+    }
+    let name = metadata
+        .name
+        .as_deref()
+        .ok_or_else(|| Error::Conflict("Secret name is not canonical".to_owned()))?;
+    let generation = transfer::transfer_secret_generation(name, computer)
+        .ok_or_else(|| Error::Conflict("Secret name is not canonical".to_owned()))?;
+    if managed_role(metadata)? != ManagedRole::Transfer {
+        return Err(Error::Conflict("Secret role is not canonical".to_owned()));
+    }
+    Ok(generation)
+}
+
+/// Whether a transfer Pod name descends from its canonical Job.
+fn transfer_pod_owner_canonical(metadata: &ObjectMeta, computer: &str, name: &str) -> bool {
+    metadata.owner_references.as_ref().is_some_and(|owners| {
+        owners.iter().any(|owner| {
+            job_owner_reference(owner)
+                && transfer::transfer_job_parts(&owner.name, computer).is_some_and(
+                    |(kind, generation)| {
+                        name.starts_with(&format!("{}-", kind.job_name(computer, generation)))
+                    },
+                )
+        })
+    })
+}
+
+fn transfer_pod_identity(
+    metadata: &ObjectMeta,
+    computer: &str,
+    expected_space: Option<&str>,
+) -> Result<(), Error> {
+    let space = worker_space(metadata, computer)?;
+    if space.as_deref() != expected_space {
+        return Err(Error::Conflict("Pod ownership changed".to_owned()));
+    }
+    if managed_role(metadata)? != ManagedRole::Transfer {
+        return Err(Error::Conflict("Pod role is not canonical".to_owned()));
+    }
+    let name = metadata
+        .name
+        .as_deref()
+        .ok_or_else(|| Error::Conflict("Pod name is not canonical".to_owned()))?;
+    if !transfer_pod_owner_canonical(metadata, computer, name) {
+        return Err(Error::Conflict("Pod name is not canonical".to_owned()));
     }
     Ok(())
 }
@@ -4337,6 +6140,18 @@ mod tests {
         assert_eq!(resource(&cleanup, "limits", "memory"), "128Mi");
         assert_eq!(resource(&cleanup, "limits", "ephemeral-storage"), "128Mi");
         assert_managed_resources(&cleanup, "cleanup");
+
+        let transfer = transfer_resource_requirements();
+        assert_eq!(resource(&transfer, "requests", "cpu"), "100m");
+        assert_eq!(resource(&transfer, "requests", "memory"), "128Mi");
+        assert_eq!(
+            resource(&transfer, "requests", "ephemeral-storage"),
+            "128Mi"
+        );
+        assert_eq!(resource(&transfer, "limits", "cpu"), "1");
+        assert_eq!(resource(&transfer, "limits", "memory"), "1Gi");
+        assert_eq!(resource(&transfer, "limits", "ephemeral-storage"), "1Gi");
+        assert_managed_resources(&transfer, "transfer");
     }
 
     #[test]

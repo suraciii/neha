@@ -11,23 +11,30 @@
 
 mod client;
 mod reset;
+mod transfer;
 
 pub use reset::{ResetError, WorkerResetLease};
 use reset::{ResetPoll, ResetTracking};
+pub(crate) use transfer::{
+    ArchiveStatus, RestoreStart, RestoreStatus, TransferPostOutcome, TransferState,
+    TransferStatusOutcome,
+};
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
+use neha::time::Timestamp;
 
 use crate::server::SpaceServer;
 use crate::state::SharedRuntime;
 use neha::diagnostics::scrub_error;
 
 use crate::computer_link::ComputerLinks;
+use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
 use client::SupervisorClient;
 pub(crate) use client::build_http_client;
@@ -81,6 +88,8 @@ pub struct WorkerConfig {
     pub(crate) reconcile_interval: Duration,
     /// Bounded connect-refusal retry policy across a Supervisor `Recreate` window.
     connect_retry: ConnectRetryPolicy,
+    /// The polling, timeout, and retry budget of Workspace archive and restore.
+    pub(crate) workspace_archive: WorkspaceArchiveTimings,
 }
 
 impl std::fmt::Debug for WorkerConfig {
@@ -101,6 +110,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("compute_drain_grace", &self.compute_drain_grace)
             .field("reconcile_interval", &self.reconcile_interval)
             .field("connect_retry", &self.connect_retry)
+            .field("workspace_archive", &self.workspace_archive)
             .finish()
     }
 }
@@ -203,6 +213,46 @@ pub(super) const ERROR_BACKOFF_MAX: Duration = Duration::from_secs(30);
 /// Computer that remains in an error state.
 pub(super) const WARN_REPEAT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// The polling, timeout, and retry budget of Workspace archive and restore.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorkspaceArchiveTimings {
+    /// How often the manager polls one Supervisor transfer status.
+    pub(crate) poll: Duration,
+    /// How long one archive attempt may run before the Space rolls it back.
+    ///
+    /// It exceeds the Supervisor transfer Job's 30-minute deadline so the Job
+    /// is terminal before the Space gives up and retries.
+    pub(crate) archive_timeout: Duration,
+    /// The waiting budget of one restore, also the relaxed wake budget.
+    pub(crate) restore_timeout: Duration,
+    /// The base delay before retrying a failed archive.
+    pub(crate) archive_retry_base: Duration,
+    /// The longest delay between failed archive attempts.
+    pub(crate) archive_retry_max: Duration,
+    /// The pause after exhausted consecutive restore attempts.
+    pub(crate) restore_retry: Duration,
+    /// The pause after a Supervisor without the restore endpoint.
+    pub(crate) restore_unsupported_retry: Duration,
+    /// Consecutive restore attempts before pausing.
+    pub(crate) restore_max_attempts: u32,
+}
+
+impl WorkspaceArchiveTimings {
+    /// The production archive and restore budget.
+    pub(crate) const fn production() -> Self {
+        Self {
+            poll: Duration::from_secs(2),
+            archive_timeout: Duration::from_secs(40 * 60),
+            restore_timeout: Duration::from_secs(5 * 60),
+            archive_retry_base: Duration::from_secs(60 * 60),
+            archive_retry_max: Duration::from_secs(24 * 60 * 60),
+            restore_retry: Duration::from_secs(5 * 60),
+            restore_unsupported_retry: Duration::from_secs(60 * 60),
+            restore_max_attempts: 3,
+        }
+    }
+}
+
 impl WorkerConfig {
     /// Reads the deployment's worker settings, when it has any.
     ///
@@ -272,6 +322,7 @@ impl WorkerConfig {
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: RECONCILE_INTERVAL,
             connect_retry: ConnectRetryPolicy::production(),
+            workspace_archive: WorkspaceArchiveTimings::production(),
         }
     }
 
@@ -300,7 +351,19 @@ impl WorkerConfig {
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: RECONCILE_INTERVAL,
             connect_retry: ConnectRetryPolicy::for_test(),
+            workspace_archive: WorkspaceArchiveTimings::production(),
         }
+    }
+
+    /// Overrides the Workspace archive and restore timing budget in a test.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_workspace_archive_timings(
+        mut self,
+        timings: WorkspaceArchiveTimings,
+    ) -> Self {
+        self.workspace_archive = timings;
+        self
     }
 
     /// Binds this Space's workers to one hosted Space identifier.
@@ -701,6 +764,48 @@ pub struct WorkerRuntime {
     /// lifecycle operation the manager or a command drives, so the two never
     /// interleave create, start, stop, delete, or reset for one Computer.
     lifecycle: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    /// Process-local mirror of the Workspace archive ledger and the in-flight
+    /// archive/restore bookkeeping the manager, commands, viewers, and the
+    /// Run binder read without touching the database.
+    ///
+    /// The durable ledger stays authoritative on restart; the manager reloads
+    /// every row when it starts and the mirror follows each committed
+    /// transition. A row absent from the mirror treats its Computer as
+    /// `Active` with no archive deadline.
+    archive: Mutex<ArchiveMemory>,
+}
+
+/// One Computer's in-memory Workspace transfer bookkeeping.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TransferRun {
+    /// Wall-clock microseconds when the current attempt started.
+    pub(crate) started_at: i64,
+    /// When the manager last polled the Supervisor for this attempt.
+    pub(crate) last_poll: Option<Instant>,
+    /// Consecutive failures since the last success or backoff.
+    pub(crate) failures: u32,
+    /// Wall-clock instant before which no new attempt may start.
+    pub(crate) retry_after: Option<Timestamp>,
+    /// The restore generation currently recorded on the fresh PVC.
+    pub(crate) restore_generation: Option<i64>,
+    /// Whether the waiting restore budget was already reported exhausted.
+    pub(crate) restore_timeout_reported: bool,
+    /// Whether the Supervisor answered 404 for restore (an older Supervisor).
+    pub(crate) restore_unsupported: bool,
+    /// The archive generation this run belongs to.
+    pub(crate) archive_generation: Option<i64>,
+    /// Whether an archived Worker's residual PVC still needs a Supervisor
+    /// delete after a failed release.
+    pub(crate) pending_cleanup: bool,
+}
+
+/// The in-memory mirror of the Workspace archive ledger and transfer runs.
+#[derive(Default)]
+pub(crate) struct ArchiveMemory {
+    /// The durable rows last loaded or written, keyed by Computer.
+    pub(crate) rows: HashMap<Id, WorkspaceArchiveRow>,
+    /// Per-Computer archive and restore attempt bookkeeping.
+    pub(crate) runs: HashMap<Id, TransferRun>,
 }
 
 /// One recorded pull failure and when this Space observed it.
@@ -822,6 +927,7 @@ impl WorkerRuntime {
             drain_changes: tokio::sync::watch::channel(0).0,
             links: Mutex::new(None),
             lifecycle: Mutex::new(HashMap::new()),
+            archive: Mutex::new(ArchiveMemory::default()),
         });
         Ok(runtime)
     }
@@ -1287,6 +1393,188 @@ impl WorkerRuntime {
     #[must_use]
     pub fn always_on(&self) -> bool {
         self.config.always_on()
+    }
+
+    /// Locks the process-local Workspace archive mirror.
+    ///
+    /// Callers keep the guard for one synchronous read or update and never
+    /// hold it across an await.
+    pub(crate) fn archive_memory(&self) -> std::sync::MutexGuard<'_, ArchiveMemory> {
+        self.archive
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Returns the mirrored archive row of one Computer, when it has one.
+    pub(crate) fn workspace_archive_row(&self, computer: Id) -> Option<WorkspaceArchiveRow> {
+        self.archive_memory().rows.get(&computer).cloned()
+    }
+
+    /// Returns the mirrored archive state of one Computer.
+    #[must_use]
+    pub(crate) fn workspace_archive_state(&self, computer: Id) -> WorkspaceArchiveState {
+        self.workspace_archive_row(computer)
+            .map_or(WorkspaceArchiveState::Active, |row| row.state)
+    }
+
+    /// Returns whether one Computer is archived or restoring, so a lazy bind
+    /// must budget for a Workspace restore instead of the ordinary wake.
+    #[must_use]
+    pub(crate) fn needs_workspace_restore(&self, computer: Id) -> bool {
+        matches!(
+            self.workspace_archive_state(computer),
+            WorkspaceArchiveState::Archived | WorkspaceArchiveState::Restoring
+        )
+    }
+
+    /// Returns whether one Computer's Workspace restore is in flight.
+    #[must_use]
+    pub(crate) fn is_workspace_restoring(&self, computer: Id) -> bool {
+        self.workspace_archive_state(computer) == WorkspaceArchiveState::Restoring
+    }
+
+    /// Replaces the mirrored ledger rows with one fresh read.
+    ///
+    /// Transfer runs for Computers that no longer have a row are dropped; a
+    /// run for an active row (such as an archive retry backoff) stays as the
+    /// manager recorded it.
+    pub(crate) fn replace_workspace_archive_rows(&self, rows: Vec<WorkspaceArchiveRow>) {
+        let mut changed = Vec::new();
+        {
+            let mut memory = self.archive_memory();
+            let previous = std::mem::take(&mut memory.rows);
+            let next: HashMap<Id, WorkspaceArchiveRow> =
+                rows.into_iter().map(|row| (row.computer_id, row)).collect();
+            let present: HashSet<Id> = next.keys().copied().collect();
+            memory.rows = next;
+            memory.runs.retain(|computer, _| present.contains(computer));
+            for computer in previous.keys().copied() {
+                let before = previous.get(&computer).map(|row| row.state);
+                let after = memory.rows.get(&computer).map(|row| row.state);
+                if before != after {
+                    changed.push(computer);
+                }
+            }
+            for (computer, row) in &memory.rows {
+                if !previous.contains_key(computer) && row.state != WorkspaceArchiveState::Active {
+                    changed.push(*computer);
+                }
+            }
+        }
+        for computer in changed {
+            self.notify_link_change(computer);
+        }
+    }
+
+    /// Stores one committed mirror row and invalidates clients when its state
+    /// changed.
+    pub(crate) fn set_workspace_archive_row(&self, row: WorkspaceArchiveRow) {
+        let computer = row.computer_id;
+        let state = row.state;
+        let changed = {
+            let mut memory = self.archive_memory();
+            memory
+                .rows
+                .insert(computer, row)
+                .is_none_or(|previous| previous.state != state)
+        };
+        if changed {
+            self.notify_link_change(computer);
+        }
+    }
+
+    /// Forgets one Computer's mirror row and transfer bookkeeping.
+    pub(crate) fn forget_workspace_archive(&self, computer: Id) {
+        let changed = {
+            let mut memory = self.archive_memory();
+            let changed = memory.rows.remove(&computer).is_some();
+            memory.runs.remove(&computer);
+            changed
+        };
+        if changed {
+            self.notify_link_change(computer);
+        }
+    }
+
+    /// Clears a restore retry or unsupported-Supervisor backoff after explicit
+    /// demand, so a new Wake or Run asks again.
+    pub(crate) fn clear_workspace_restore_backoff(&self, computer: Id) {
+        if let Some(run) = self.archive_memory().runs.get_mut(&computer) {
+            run.failures = 0;
+            run.retry_after = None;
+            run.restore_timeout_reported = false;
+            run.restore_unsupported = false;
+        }
+    }
+
+    /// Clears an archive retry backoff after explicit demand.
+    pub(crate) fn clear_workspace_archive_backoff(&self, computer: Id) {
+        if let Some(run) = self.archive_memory().runs.get_mut(&computer) {
+            run.failures = 0;
+            run.retry_after = None;
+        }
+    }
+
+    /// Clears every archive and restore retry backoff after Space-wide
+    /// explicit demand.
+    pub(crate) fn clear_all_workspace_transfer_backoff(&self) {
+        let mut memory = self.archive_memory();
+        for run in memory.runs.values_mut() {
+            run.failures = 0;
+            run.retry_after = None;
+            run.restore_timeout_reported = false;
+            run.restore_unsupported = false;
+        }
+    }
+
+    /// Returns whether any mirrored Computer has a non-active archive row.
+    #[must_use]
+    pub(crate) fn has_workspace_archive_rows(&self) -> bool {
+        self.archive_memory()
+            .rows
+            .values()
+            .any(|row| row.state != WorkspaceArchiveState::Active)
+    }
+
+    /// Sends one `POST /v1/workers/{computer}/archive`.
+    pub(crate) async fn workspace_archive_start(
+        &self,
+        computer: Id,
+        generation: i64,
+        workspace: &str,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> TransferPostOutcome {
+        self.client
+            .archive_start(computer, self.epoch(), generation, workspace, url, headers)
+            .await
+    }
+
+    /// Reads one `GET /v1/workers/{computer}/archive`.
+    pub(crate) async fn workspace_archive_status(
+        &self,
+        computer: Id,
+    ) -> TransferStatusOutcome<ArchiveStatus> {
+        self.client.archive_status(computer).await
+    }
+
+    /// Sends one `POST /v1/workers/{computer}/restore`.
+    pub(crate) async fn workspace_restore_start(
+        &self,
+        computer: Id,
+        request: RestoreStart<'_>,
+    ) -> TransferPostOutcome {
+        self.client
+            .restore_start(computer, self.epoch(), request)
+            .await
+    }
+
+    /// Reads one `GET /v1/workers/{computer}/restore`.
+    pub(crate) async fn workspace_restore_status(
+        &self,
+        computer: Id,
+    ) -> TransferStatusOutcome<RestoreStatus> {
+        self.client.restore_status(computer).await
     }
 
     /// Returns the fencing epoch sent with every mutating Supervisor request.
@@ -1844,13 +2132,14 @@ impl WorkerRuntime {
         workspace: &str,
         token: &str,
     ) -> Result<CreateOutcome, String> {
-        match self
+        let outcome = self
             .client
             .create(computer, workspace, token, self.epoch())
-            .await
-        {
+            .await;
+        match outcome {
             Ok(CreateOutcome::Created) => {
                 self.image_pulled(computer);
+                crate::metrics::install().worker_provision("ok");
                 Ok(CreateOutcome::Created)
             }
             Ok(CreateOutcome::ImagePulling { retry_after }) => {
@@ -1858,6 +2147,7 @@ impl WorkerRuntime {
                 // Computer Starting and do not ask again before the
                 // Supervisor's own retry deadline.
                 self.image_pulling(computer, retry_after);
+                crate::metrics::install().worker_provision("pulling");
                 Ok(CreateOutcome::ImagePulling { retry_after })
             }
             Ok(CreateOutcome::PullFailed(failure)) => {
@@ -1865,12 +2155,14 @@ impl WorkerRuntime {
                 // waiting viewer as an image problem; an ordinary create
                 // error stays an ordinary offline outcome.
                 self.image_pull_failed(computer, &failure);
+                crate::metrics::install().worker_provision("failed");
                 Ok(CreateOutcome::PullFailed(failure))
             }
             Err(failure) => {
                 // Never attribute an ordinary create error to the image: a
                 // Cluster conflict or a timeout is not a failed download.
                 self.image_create_failed(computer);
+                crate::metrics::install().worker_provision("failed");
                 Err(failure)
             }
         }
@@ -1990,6 +2282,17 @@ impl WorkerRuntime {
             self.clear_interactive(computer);
         }
         result
+    }
+
+    /// Removes one Worker PVC and its Secrets on the Supervisor without
+    /// touching this process's demand, hold, or phase state.
+    ///
+    /// An archived Workspace restore starts by deleting any residual PVC the
+    /// last archive left behind. The user's Wake hold and the Run demand that
+    /// triggered the restore must survive that cleanup so the Worker starts
+    /// once the restore completes.
+    pub(crate) async fn delete_supervisor_worker(&self, computer: Id) -> Result<(), String> {
+        self.client.delete(computer, self.epoch()).await
     }
 
     /// Resolves a reset whose original command returned an unknown result.

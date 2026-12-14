@@ -10,6 +10,12 @@ mod local;
 #[cfg(target_os = "linux")]
 mod screen;
 
+// The archive transfer commands drive the real `neha-worker` binary against a
+// stub object store; they need the `daemon` feature's bin and Unix file
+// semantics.
+#[cfg(all(unix, feature = "daemon"))]
+mod archive;
+
 // The Worker binary test builds the `daemon` feature's bin and talks to a
 // local stub Space.
 #[cfg(feature = "daemon")]

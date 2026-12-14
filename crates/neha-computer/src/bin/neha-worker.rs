@@ -13,10 +13,14 @@
 //! `neha guide [<name>]`, which prints the read-only guides compiled into this
 //! build. The same binary with no command, or with `worker` /
 //! `computer worker`, runs the Computer channel daemon the Supervisor starts.
+//! The Supervisor's archive transfer Jobs also run this binary with
+//! `--internal-archive-pack` or `--internal-archive-unpack`; only the
+//! `neha-worker` invocation name recognizes those flags, so a Bot's `neha`
+//! link can never invoke them.
 //!
-//! It links only `neha`, `reqwest`, and this crate's daemon; the argument
-//! surface is deliberately the Bot command contracts, not a second copy of the
-//! full CLI.
+//! It links only `neha`, `reqwest`, and this crate's daemon and archive
+//! modules; the argument surface is deliberately the Bot command contracts,
+//! not a second copy of the full CLI.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,6 +30,7 @@ use neha::guides;
 use neha::id::Id;
 use neha::seq::Seq;
 
+use neha_computer::archive;
 use neha_computer::daemon;
 use neha_computer::daemon::bot::BotSession;
 use neha_computer::daemon::diag::{self, Mode};
@@ -58,7 +63,7 @@ fn main() -> ExitCode {
         .spawn(move || run(command))
     {
         Ok(handle) => match handle.join() {
-            Ok(Ok(())) => ExitCode::SUCCESS,
+            Ok(Ok(code)) => code,
             Ok(Err(error)) => {
                 eprintln!("neha-worker: {error:#}");
                 ExitCode::FAILURE
@@ -111,29 +116,32 @@ enum Command {
         before_seq: Option<Seq>,
         json: bool,
     },
+    /// The Supervisor's internal `--internal-archive-pack` transfer Job.
+    ArchivePack,
+    /// The Supervisor's internal `--internal-archive-unpack` restore Job.
+    ArchiveUnpack,
 }
 
-fn run(command: Command) -> Result<()> {
+fn run(command: Command) -> Result<ExitCode> {
     // The WebSocket channel and the Bot's HTTP client share one rustls
     // provider; install it once before either can open a TLS connection.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match command {
         Command::Worker => {
             diag::init(Mode::Computer)?;
-            worker()
+            worker()?;
         }
-        Command::Help => Ok(()),
+        Command::Help => {}
         Command::Guide { name } => {
             print!("{}", guide_text(name.as_deref())?);
-            Ok(())
         }
         Command::LibraryList { json } => {
             diag::init(Mode::Cli)?;
-            block_on(async { BotSession::from_env()?.library_list(json).await })
+            block_on(async { BotSession::from_env()?.library_list(json).await })?;
         }
         Command::FileGet { file, out } => {
             diag::init(Mode::Cli)?;
-            block_on(async { BotSession::from_env()?.file_get(file, out.as_deref()).await })
+            block_on(async { BotSession::from_env()?.file_get(file, out.as_deref()).await })?;
         }
         Command::ChatSend { file, chat, text } => {
             diag::init(Mode::Cli)?;
@@ -141,11 +149,11 @@ fn run(command: Command) -> Result<()> {
                 BotSession::from_env()?
                     .chat_send(&file, chat, text.as_deref())
                     .await
-            })
+            })?;
         }
         Command::PageGet { page, out } => {
             diag::init(Mode::Cli)?;
-            block_on(async { BotSession::from_env()?.page_get(page, out.as_deref()).await })
+            block_on(async { BotSession::from_env()?.page_get(page, out.as_deref()).await })?;
         }
         Command::PageSave { file, title, page } => {
             diag::init(Mode::Cli)?;
@@ -158,19 +166,19 @@ fn run(command: Command) -> Result<()> {
                     println!("  card {message}");
                 }
                 Ok(())
-            })
+            })?;
         }
         Command::BoardRead { json, no_canvas } => {
             diag::init(Mode::Cli)?;
-            block_on(async { BotSession::from_env()?.board_read(!no_canvas, json).await })
+            block_on(async { BotSession::from_env()?.board_read(!no_canvas, json).await })?;
         }
         Command::TaskList { json } => {
             diag::init(Mode::Cli)?;
-            block_on(async { BotSession::from_env()?.task_list(json).await })
+            block_on(async { BotSession::from_env()?.task_list(json).await })?;
         }
         Command::TaskGet { task, tail, json } => {
             diag::init(Mode::Cli)?;
-            block_on(async { BotSession::from_env()?.task_get(task, tail, json).await })
+            block_on(async { BotSession::from_env()?.task_get(task, tail, json).await })?;
         }
         Command::ThreadRead {
             thread,
@@ -183,9 +191,41 @@ fn run(command: Command) -> Result<()> {
                 BotSession::from_env()?
                     .thread_read(thread, tail, before_seq, json)
                     .await
-            })
+            })?;
         }
+        Command::ArchivePack => return archive_pack(),
+        Command::ArchiveUnpack => return archive_unpack(),
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs the internal pack command, mapping `archive_too_large` to its own
+/// exit status after printing the recognizable error line.
+fn archive_pack() -> Result<ExitCode> {
+    match runtime()?.block_on(archive::pack_command()) {
+        Ok(summary) => {
+            println!(
+                "archive-pack: {} bytes sha256 {}",
+                summary.bytes, summary.sha256
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(error @ archive::PackError::TooLarge { .. }) => {
+            eprintln!("neha-worker: {error}");
+            Ok(ExitCode::from(archive::ARCHIVE_TOO_LARGE_EXIT_CODE))
+        }
+        Err(archive::PackError::Failed(error)) => Err(error),
+    }
+}
+
+/// Runs the internal unpack command.
+fn archive_unpack() -> Result<ExitCode> {
+    let summary = block_on(archive::unpack_command())?;
+    println!(
+        "archive-unpack: {} bytes sha256 {}",
+        summary.bytes, summary.sha256
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Parses this invocation without running it.
@@ -197,15 +237,19 @@ fn parse_command() -> Result<Command> {
 }
 
 /// Runs one command future on the runtime the daemon and the Bot client need.
-fn block_on<F>(future: F) -> Result<()>
+fn block_on<F, T>(future: F) -> Result<T>
 where
-    F: std::future::Future<Output = Result<()>>,
+    F: std::future::Future<Output = Result<T>>,
 {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    runtime()?.block_on(future)
+}
+
+/// Builds the runtime the archive commands and the Bot client need.
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .context("cannot start the Worker runtime")?;
-    runtime.block_on(future)
+        .context("cannot start the Worker runtime")
 }
 
 /// Runs the Computer channel daemon on its own runtime.
@@ -232,6 +276,26 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         };
     };
+    // The Supervisor's archive transfer Jobs call the Worker binary with one
+    // internal flag. The Bot's `neha` link reaches the same parser, so the
+    // invocation name must be `neha-worker` before either flag is recognized.
+    if program == "neha-worker" {
+        match first {
+            "--internal-archive-pack" => {
+                if args.len() != 1 {
+                    bail!("`--internal-archive-pack` takes no arguments");
+                }
+                return Ok(Command::ArchivePack);
+            }
+            "--internal-archive-unpack" => {
+                if args.len() != 1 {
+                    bail!("`--internal-archive-unpack` takes no arguments");
+                }
+                return Ok(Command::ArchiveUnpack);
+            }
+            _ => {}
+        }
+    }
     match first {
         "worker" => match args.get(1).map(String::as_str) {
             Some(word) if is_help_word(word) => {
@@ -916,6 +980,43 @@ mod tests {
             parse("neha-worker", &args("computer worker")).unwrap(),
             Command::Worker
         ));
+    }
+
+    #[test]
+    fn the_archive_transfer_flags_belong_only_to_the_worker_entry_point() {
+        assert!(matches!(
+            parse("neha-worker", &args("--internal-archive-pack")).unwrap(),
+            Command::ArchivePack
+        ));
+        assert!(matches!(
+            parse("neha-worker", &args("--internal-archive-unpack")).unwrap(),
+            Command::ArchiveUnpack
+        ));
+        // The Bot's `neha` link is a CLI: the internal flags stay unknown there.
+        for line in ["--internal-archive-pack", "--internal-archive-unpack"] {
+            let error = parse("neha", &args(line)).err().expect("a CLI refusal");
+            assert!(
+                error.to_string().contains("unknown command"),
+                "{line}: {error}"
+            );
+        }
+        // The worker entry point accepts either flag only on its own.
+        for line in [
+            "--internal-archive-pack extra",
+            "--internal-archive-unpack --internal-archive-pack",
+            "worker --internal-archive-pack",
+        ] {
+            assert!(
+                parse("neha-worker", &args(line)).is_err(),
+                "{line} was accepted"
+            );
+        }
+        // The normal daemon entry is unchanged.
+        assert!(matches!(
+            parse("neha-worker", &[]).unwrap(),
+            Command::Worker
+        ));
+        assert!(matches!(parse("neha", &[]).unwrap(), Command::Help));
     }
 
     #[test]

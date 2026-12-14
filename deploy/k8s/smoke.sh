@@ -409,6 +409,62 @@ k -n neha-workers wait --for=condition=Ready pod/"$probe_pod" --timeout=60s
   [[ $status == 124 ]]
 } 2>&1 | tee "$evidence/network-policy/probes.txt"
 
+echo "==> NetworkPolicy transfer role probes"
+transfer_probe_pod="neha-netpol-transfer-$run_id"
+cat > "$run_tmp/netpol-transfer-pod.yaml" <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $transfer_probe_pod
+  namespace: neha-workers
+  labels:
+    neha.worker: "1"
+    neha.role: transfer
+    neha.computer: smoke-transfer
+    neha.space_id: $space_id
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: smoke-transfer
+      image: neha-worker:dev
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "300"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        privileged: false
+        readOnlyRootFilesystem: true
+YAML
+k apply -f "$run_tmp/netpol-transfer-pod.yaml" > /dev/null
+record_created pod neha-workers "$transfer_probe_pod"
+k -n neha-workers wait --for=condition=Ready pod/"$transfer_probe_pod" --timeout=60s
+{
+  echo '== transfer DNS allowed'
+  k -n neha-workers exec pod/"$transfer_probe_pod" -- getent hosts neha-space.neha-system.svc.cluster.local
+  echo '== transfer public 1.1.1.1:443 allowed'
+  k -n neha-workers exec pod/"$transfer_probe_pod" -- timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
+  echo 'transfer_https_connect_exit=0'
+  for target in "neha-space.neha-system.svc.cluster.local/7337" "1.1.1.1/80" "169.254.169.254/443" "10.244.0.99/443"; do
+    host=${target%/*}
+    port=${target#*/}
+    set +e
+    k -n neha-workers exec pod/"$transfer_probe_pod" -- timeout 3 bash -c "exec 3<>/dev/tcp/$host/$port"
+    status=$?
+    set -e
+    printf 'transfer %s exit=%s\n' "$target" "$status"
+    [[ $status == 124 ]]
+  done
+} 2>&1 | tee "$evidence/network-policy/transfer-probes.txt"
+
 model_pod="neha-smoke-model-$run_id"
 model_service="neha-smoke-model-$run_id"
 model_policy="allow-space-to-model-$run_id"

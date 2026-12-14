@@ -473,6 +473,13 @@ impl Config {
         self
     }
 
+    /// Sets the Worker StorageClass for embedded tests.
+    #[must_use]
+    pub fn with_worker_storage_class(mut self, storage_class: impl Into<String>) -> Self {
+        self.storage_class = Some(storage_class.into());
+        self
+    }
+
     /// Sets the Worker ephemeral-storage limit for embedded tests.
     #[must_use]
     pub fn with_worker_ephemeral_storage_limit(mut self, limit: impl Into<String>) -> Self {

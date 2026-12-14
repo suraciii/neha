@@ -30,6 +30,10 @@ const RUN_BUCKETS: &[f64] = &[0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0
 const ACTION_BUCKETS: &[f64] = &[
     0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
 ];
+/// The Worker wake histogram's fixed boundaries, in seconds.
+const WAKE_BUCKETS: &[f64] = &[
+    0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
+];
 
 static METRICS: OnceLock<Metrics> = OnceLock::new();
 static PROVIDER: OnceLock<SdkMeterProvider> = OnceLock::new();
@@ -224,6 +228,23 @@ pub fn install() -> &'static Metrics {
                 .u64_counter("neha_worker_operations_total")
                 .with_description("Worker Supervisor operations")
                 .build(),
+            worker_wake_duration: meter
+                .f64_histogram("neha_worker_wake_duration_seconds")
+                .with_description("Worker wake duration")
+                .with_boundaries(WAKE_BUCKETS.to_vec())
+                .build(),
+            worker_wake_failures: meter
+                .u64_counter("neha_worker_wake_failures_total")
+                .with_description("Failed Worker wakes")
+                .build(),
+            worker_provisions: meter
+                .u64_counter("neha_worker_provision_total")
+                .with_description("Worker provision requests")
+                .build(),
+            workspace_archive_bytes: meter
+                .u64_counter("neha_workspace_archive_bytes_total")
+                .with_description("Workspace archive bytes verified")
+                .build(),
             store_errors: meter
                 .u64_counter("neha_store_errors_total")
                 .with_description("Record errors")
@@ -338,6 +359,14 @@ pub struct Metrics {
     pub push_deliveries: Counter<u64>,
     /// Supervisor operations, by operation and outcome.
     pub worker_operations: Counter<u64>,
+    /// Worker wake duration, by hot, cold, or restore.
+    pub worker_wake_duration: Histogram<f64>,
+    /// Failed Worker wakes, by kind and bounded outcome.
+    pub worker_wake_failures: Counter<u64>,
+    /// Worker provisions, by outcome.
+    pub worker_provisions: Counter<u64>,
+    /// Verified Workspace archive bytes.
+    pub workspace_archive_bytes: Counter<u64>,
     /// Record errors, by operation.
     pub store_errors: Counter<u64>,
     /// File store errors, by operation.
@@ -499,6 +528,35 @@ impl Metrics {
                 KeyValue::new("outcome", outcome.to_owned()),
             ],
         );
+    }
+
+    /// Records one successful Worker wake with the kind of wait it took.
+    pub fn worker_wake_ready(&self, kind: &str, seconds: f64) {
+        let kind = wake_kind(kind);
+        self.worker_wake_duration
+            .record(seconds, &[KeyValue::new("kind", kind)]);
+    }
+
+    /// Records one failed Worker wake with a bounded reason.
+    pub fn worker_wake_failure(&self, kind: &str, reason: &str) {
+        let kind = wake_kind(kind);
+        let reason = wake_failure_reason(reason);
+        self.worker_wake_failures.add(
+            1,
+            &[KeyValue::new("kind", kind), KeyValue::new("reason", reason)],
+        );
+    }
+
+    /// Records one Worker provision attempt outcome.
+    pub fn worker_provision(&self, outcome: &str) {
+        let outcome = provision_outcome(outcome);
+        self.worker_provisions
+            .add(1, &[KeyValue::new("outcome", outcome)]);
+    }
+
+    /// Records verified archive bytes of one completed Workspace archive.
+    pub fn workspace_archive_bytes(&self, bytes: u64) {
+        self.workspace_archive_bytes.add(bytes, &[]);
     }
 
     /// Records one record error.
@@ -667,9 +725,70 @@ pub(crate) fn terminal_run_status(status: neha::record::RunStatus) -> Option<&'s
     }
 }
 
+/// The bounded label for one Worker wake kind.
+fn wake_kind(kind: &str) -> &'static str {
+    match kind {
+        "hot" => "hot",
+        "restore" => "restore",
+        _ => "cold",
+    }
+}
+
+/// The bounded label for one Worker wake failure.
+fn wake_failure_reason(reason: &str) -> &'static str {
+    match reason {
+        "timeout" => "timeout",
+        "start_failed" => "start_failed",
+        "pull_failed" => "pull_failed",
+        "billing_refused" => "billing_refused",
+        "cancelled" => "cancelled",
+        "draining" => "draining",
+        "pod_draining" => "pod_draining",
+        "stopped" => "stopped",
+        "no_worker" => "no_worker",
+        _ => "other",
+    }
+}
+
+/// The bounded label for one Worker provision outcome.
+fn provision_outcome(outcome: &str) -> &'static str {
+    match outcome {
+        "ok" => "ok",
+        "failed" => "failed",
+        "pulling" => "pulling",
+        _ => "other",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ToolFailureStatus, install};
+
+    #[test]
+    fn worker_and_archive_metrics_render_with_bounded_labels() {
+        let metrics = install();
+        metrics.worker_operation("archive", "ok");
+        metrics.worker_wake_ready("hot", 0.01);
+        metrics.worker_wake_ready("cold", 3.5);
+        metrics.worker_wake_ready("restore", 42.0);
+        metrics.worker_wake_failure("restore", "timeout");
+        metrics.worker_wake_failure("cold", "user-controlled-reason");
+        metrics.worker_provision("ok");
+        metrics.worker_provision("failed");
+        metrics.workspace_archive_bytes(4096);
+        let output = String::from_utf8(metrics.render().expect("the metrics registry")).unwrap();
+        for expected in [
+            "neha_worker_wake_duration_seconds",
+            "neha_worker_wake_failures_total{kind=\"restore\",reason=\"timeout\"}",
+            "neha_worker_wake_failures_total{kind=\"cold\",reason=\"other\"}",
+            "neha_worker_provision_total{outcome=\"ok\"}",
+            "neha_workspace_archive_bytes_total",
+            "neha_worker_operations_total{operation=\"archive\",outcome=\"ok\"}",
+        ] {
+            assert!(output.contains(expected), "missing {expected} in {output}");
+        }
+        assert!(!output.contains("user-controlled-reason"));
+    }
 
     #[test]
     fn tool_failures_render_with_bounded_labels() {

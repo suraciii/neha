@@ -15,7 +15,10 @@ a disposable PostgreSQL Deployment). Local blobs and Space files live on one
 ReadWriteOnce PVC. The `cluster` overlay opts into multi-Space subdomains;
 `cluster-single` keeps the stateless Cluster roles on one root origin. Worker
 Pods run in a separate namespace and receive one PVC per Computer from the
-Supervisor.
+Supervisor. The Supervisor also runs short-lived `neha.role=transfer` Jobs to
+archive a silent Workspace to S3 or restore it on wake. The default
+`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is `0`; [Cluster operations](../../docs/cluster.md#archive-silent-workspaces)
+covers the switch, schema rollout, storage layout, and network policies.
 
 ## Layout
 
@@ -25,7 +28,7 @@ Supervisor.
 | `overlays/kind/` | Local images, the Kind StorageClass, and a disposable token |
 | `overlays/production/` | Registry images, Kata, an EBS StorageClass, NGINX Ingress, and cert-manager DNS-01 |
 | `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-Space overlay |
-| `overlays/cluster/saas-egress-proxy/` | Optional component that narrows Worker egress to DNS, the Gateway, and one Egress Proxy |
+| `overlays/cluster/saas-egress-proxy/` | Optional component that narrows regular Worker egress to DNS, the Gateway, and one Egress Proxy; transfer Jobs keep direct S3 HTTPS |
 | `overlays/cluster/saas-addons/` | Optional Worker image prepull and overprovision add-ons; never part of the default render |
 | `overlays/cluster-single/` | The same Cluster roles with one root origin and default Space |
 | `overlays/cluster/jobs/` | Explicit pre-upgrade expand and post-rollout contract Jobs |
@@ -90,15 +93,20 @@ must remove `allow-public-ipv4` and `allow-public-ipv6` from `neha-workers`; the
 current Supervisor protocol has no per-Worker egress-mode selector. Compose the
 optional
 [`overlays/cluster/saas-egress-proxy/`](overlays/cluster/saas-egress-proxy/README.md)
-component to remove both policies and route Worker egress through one Egress
-Proxy on TCP 3128 instead; [Cluster operations](../../docs/cluster.md#saas-egress-hardening-optional)
+component to remove both policies and route regular Worker egress through one
+Egress Proxy on TCP 3128 instead; [Cluster operations](../../docs/cluster.md#saas-egress-hardening-optional)
 describes the proxy and NAT gateway requirements, and `tests/audit.py` validates
-the result fail-closed.
+the result fail-closed. Transfer Jobs are not selected by the component: they
+keep DNS and direct TCP 443 to the object store, with no Gateway or proxy path.
 
 The cluster CNI must enforce `NetworkPolicy`. A successful apply validates the
 API objects, not packet filtering.
-The Space accepts Worker channels only from `neha.worker=1` Pods in
-`neha-workers`; the Worker egress policy alone cannot admit that ingress.
+The Space accepts Worker channels only from regular Worker Pods in
+`neha-workers` (`neha.worker=1` with `neha.role` not `transfer`); the Worker
+egress policy alone cannot admit that ingress. Transfer Jobs carry
+`neha.worker=1` and `neha.role=transfer`; they reach only DNS and the object
+store on TCP 443, with no Gateway or Space TCP 7337 path and no Egress Proxy.
+The `neha-system` `allow-workers` ingress rule excludes them at the target too.
 The Supervisor's apiserver egress is limited to the configured API Service CIDR
 and control-plane endpoint. Replace the production documentation CIDRs before
 apply.
@@ -134,8 +142,10 @@ apply.
    Space (or supply `NEHA_PG_INIT_DATABASE_URL` once on first start).
 
 4. Build and publish the Space, Worker, and Supervisor images from one checkout.
-   Reset Jobs reuse the Worker image, which provides `/bin/sh` and GNU `find`.
-   Every node must be able to pull the Worker image.
+   Reset Jobs reuse the Worker image, which provides `/bin/sh` and GNU `find`;
+   archive and restore transfer Jobs reuse the same Worker image for
+   `--internal-archive-pack` and `--internal-archive-unpack`. Every node must be
+   able to pull the Worker image.
 5. Apply the generated overlay and wait:
 
    ```bash
@@ -252,6 +262,11 @@ Monitor these signals:
 - ConfigMaps with `neha.purged=true`; each purged Space retains one tombstone.
 - Reset Jobs and PVC reset annotations in `running` or `failed` state.
 - Pending Worker Pods and PVCs that cannot bind in the scheduled zone.
+- Active archive and restore transfer Jobs (`neha-archive-*`, `neha-restore-*`),
+  their one-shot `neha-xfer-tok-*` Secrets, and Jobs past their 30-minute
+  deadline.
+- Archived Workspaces that cannot restore because the Supervisor is older than
+  the Space build or the S3 endpoint is not allowed on TCP 443.
 - Apiserver accepted-write visibility and node clock skew against the bounds
   above.
 

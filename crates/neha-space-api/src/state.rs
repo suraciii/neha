@@ -398,6 +398,14 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub start_failed: Option<bool>,
+    /// Whether a worker-backed Desktop is restoring its archived Workspace.
+    ///
+    /// `Some(true)` only while the Workspace restore is in flight. Every other
+    /// state omits the field so an older client keeps showing the ordinary
+    /// starting state without any change to its wire contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restoring: Option<bool>,
     /// When the current Hosted Compute billing session opened, while a
     /// worker-backed Desktop is awake and billed.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -34,7 +34,10 @@ it only after the following prerequisites are met:
 
 4. Replace the S3 bucket and endpoint in `configmap.yaml`. Replace the
    documentation CIDRs in `network.yaml` with the PostgreSQL and object-store
-   endpoints. Keep port 443 open to the S3 endpoint and port 5432 open to PostgreSQL.
+   endpoints, including both `allow-cluster-object-store` and
+   `allow-cluster-transfer-object-store`. Keep port 443 open to the S3 endpoint
+   and port 5432 open to PostgreSQL. The `neha-storage` credentials need object
+   read, write, list, and delete access under the Space prefix.
 5. Install cert-manager and the `neha-letsencrypt-dns01` ClusterIssuer, or replace
    the Certificate issuer. Replace the example registry and domain.
 6. Provide a `neha-rwo` StorageClass with
@@ -51,6 +54,18 @@ node addresses; Host Pods do not join `cluster_nodes`. The Gateway trusts
 forwarded headers only from `NEHA_GATEWAY_TRUSTED_PROXIES`; replace the example
 `10.42.0.0/16` with the cluster's Pod CIDR. The Space and Host use the same CIDR
 for Gateway and direct Owner traffic.
+
+Workspace archiving stays off until a deployment sets
+`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` to `7` or `14` on the `neha-space`
+Deployment; the base default is `0`. The Supervisor RBAC already covers the
+archive and restore transfer Jobs and their one-shot Secrets, and the Supervisor
+holds no S3 or PostgreSQL credentials. The base `allow-transfer-https-ipv4` and
+`allow-transfer-https-ipv6` policies allow public TCP 443 only, and the
+Supervisor-created transfer Jobs match neither `allow-space` nor the
+`neha-system` `allow-workers` ingress selector. See
+[Archive silent Workspaces](../../../../docs/cluster.md#archive-silent-workspaces)
+for the transfer Job contract, failure semantics, and the schema 44 to 45
+rollout gates.
 
 The expand and contract Jobs live in separate `jobs/expand/` and
 `jobs/contract/` kustomizations. Each uses the same `images:` entry as the

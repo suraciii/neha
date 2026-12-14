@@ -33,6 +33,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             asleep: false,
             starting: false,
             start_failed: None,
+            restoring: None,
             awake_since: None,
             draining_reason: None,
             supports_grants: true,

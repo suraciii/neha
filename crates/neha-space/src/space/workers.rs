@@ -23,6 +23,8 @@ use crate::workers::{
     WARN_REPEAT_INTERVAL, WorkerConfig, WorkerPhase, WorkerRuntime,
 };
 
+pub(crate) mod archive;
+
 /// Starts the background lifecycle manager for one worker-backed Space.
 pub(super) fn spawn(
     server: Arc<SpaceServer>,
@@ -37,6 +39,9 @@ pub(super) fn spawn(
         for (computer, _) in snapshot(&server) {
             runtime.set_phase(computer, WorkerPhase::Asleep);
         }
+        // The archive ledger outlives this process, so the mirror starts from
+        // the durable rows before the first pass decides on any Computer.
+        archive::sync(&server, &runtime).await;
         // Subscribe before the loop: a channel connect or disconnect between a
         // pass and the wait must wake the manager without reacting to its own
         // view-only phase/failure broadcasts.
@@ -84,6 +89,14 @@ pub(super) fn spawn(
                 _ = runtime.wait_demand() => {
                     let (reset_all, reset_computers) = runtime.take_backoff_resets();
                     state.clear_error_backoff(reset_all, &reset_computers);
+                    if reset_all {
+                        runtime.clear_all_workspace_transfer_backoff();
+                    } else {
+                        for computer in &reset_computers {
+                            runtime.clear_workspace_archive_backoff(*computer);
+                            runtime.clear_workspace_restore_backoff(*computer);
+                        }
+                    }
                     // Another resource spent the shared credit or one owner's
                     // monthly limit: the affected running Computers check
                     // again now, without waiting for their next slice.
@@ -125,6 +138,14 @@ pub(super) fn spawn(
                     None
                 }
                 _ = reconcile.tick() => {
+                    // Archiving disabled keeps the mirror for still-archived
+                    // rows, but only an enabled policy needs the periodic
+                    // deadline refresh from the durable ledger.
+                    if server.store.workspace_archive_policy().is_active()
+                        || runtime.has_workspace_archive_rows()
+                    {
+                        archive::sync(&server, &runtime).await;
+                    }
                     pass = Some(PassTrigger::Interval);
                     None
                 }
@@ -889,6 +910,7 @@ async fn drain_computer_tick(
     }
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
         Ok(()) => {
+            archive::note_awake(server, runtime, computer).await;
             // Keep the drain until the channel is actually gone. A Worker
             // can acknowledge the stop while its connection is still sending
             // an Action; clearing now would admit that Action during the
@@ -938,6 +960,12 @@ async fn run_computer_tick(
     runtime: Arc<WorkerRuntime>,
     tick: ComputerTick,
 ) -> ComputerTickOutcome {
+    // The archive lifecycle owns a Computer that is archiving, archived, or
+    // restoring, and may begin an archive for an idle active Computer whose
+    // deadline is due. Otherwise the normal Worker decisions run unchanged.
+    if let Some(outcome) = archive::tick(&server, &runtime, &tick).await {
+        return outcome;
+    }
     let ComputerTick {
         computer,
         workspace,
@@ -1032,6 +1060,7 @@ async fn run_computer_tick(
         last_work_active = Some(now);
         phase = Some(WorkerPhase::Awake);
         runtime.mark_interactive(computer);
+        archive::note_awake(&server, &runtime, computer).await;
     }
 
     if !provisioned {
@@ -1108,6 +1137,7 @@ async fn run_computer_tick(
                         // next tick would force a start against a Worker this
                         // create just started and send a second `/start`.
                         runtime.reconciled(computer);
+                        archive::note_awake(&server, &runtime, computer).await;
                     }
                     Ok(CreateOutcome::ImagePulling { .. }) => {
                         // The Worker image is downloading. Reporting no error
@@ -1209,6 +1239,7 @@ async fn run_computer_tick(
                         Ok(CreateOutcome::Created) => {
                             runtime.clear_start_failure(computer);
                             runtime.reconciled(computer);
+                            archive::note_awake(&server, &runtime, computer).await;
                         }
                         Ok(CreateOutcome::ImagePulling { .. }) => {
                             // The image is downloading again; the next pass
@@ -1279,6 +1310,7 @@ async fn run_computer_tick(
                         } else {
                             WorkerPhase::Starting
                         });
+                        archive::note_awake(&server, &runtime, computer).await;
                     }
                     Err(StartError::MissingContainer(_)) => {
                         // The container was removed outside this manager (e.g.
@@ -1309,6 +1341,7 @@ async fn run_computer_tick(
                                         } else {
                                             WorkerPhase::Starting
                                         });
+                                        archive::note_awake(&server, &runtime, computer).await;
                                     }
                                     Err(failure) => {
                                         let failure = failure.into_message();
@@ -1397,6 +1430,7 @@ async fn run_computer_tick(
                 Ok(()) => {
                     stopped = true;
                     running = false;
+                    archive::note_awake(&server, &runtime, computer).await;
                 }
                 Err(failure) => {
                     // A failed stop leaves the container in place. Removing

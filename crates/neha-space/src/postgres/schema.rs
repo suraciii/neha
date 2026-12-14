@@ -12,7 +12,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, V42_TABLES, V44_TABLES,
+    V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
 };
 
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
@@ -66,6 +66,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V40_TABLES.len()
     + V42_TABLES.len()
     + V44_TABLES.len()
+    + V45_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -105,6 +106,12 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let mut index = background_base;
     while index < background_base + V44_TABLES.len() {
         tables[index] = V44_TABLES[index - background_base];
+        index += 1;
+    }
+    let archive_base = background_base + V44_TABLES.len();
+    let mut index = archive_base;
+    while index < archive_base + V45_TABLES.len() {
+        tables[index] = V45_TABLES[index - archive_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -265,6 +272,18 @@ const V44_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS background_processes_chat ON background_processes(space_id, chat_id, thread_id)",
 ];
 
+/// The additive schema 45 Workspace archive ledger, also used by `--expand`.
+///
+/// One row per Hosted Computer holds its archive state, last wake instant, the
+/// moment its last Bot was removed, the archive generation, and the verified
+/// S3 object metadata. Timestamps are Unix microseconds, matching
+/// `space_next_wakeups.next_due_at`, so an archive deadline compares directly
+/// with the persistent wakeup index. Every type is portable so the offline
+/// logical migration can copy the table between SQLite and PostgreSQL.
+const V45_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS computer_workspace_archives (space_id UUID NOT NULL, computer_id TEXT NOT NULL, state TEXT NOT NULL, last_awake_at BIGINT NOT NULL, unassigned_since BIGINT, archive_generation BIGINT NOT NULL DEFAULT 0, object_key TEXT, sha256 TEXT, bytes BIGINT, updated_at BIGINT NOT NULL, PRIMARY KEY(space_id, computer_id))",
+];
+
 const V38_RUN_SEQ_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(space_id, seq DESC)";
 
@@ -329,6 +348,7 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(V40_SCHEMA)
         .chain(V42_SCHEMA)
         .chain(V44_SCHEMA)
+        .chain(V45_SCHEMA)
     {
         push(statement);
     }
@@ -594,9 +614,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v40_tables_present(connection).await?
         || !v42_tables_present(connection).await?
         || !v44_tables_present(connection).await?
+        || !v45_tables_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, or 44 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, or 45 objects; run migrate-schema --expand before startup"
                 .into(),
         )));
     }
@@ -615,6 +636,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v40_schema(connection).await?;
     ensure_v42_schema(connection).await?;
     ensure_v44_schema(connection).await?;
+    ensure_v45_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -629,6 +651,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v40_schema(connection).await?;
     ensure_v42_schema(connection).await?;
     ensure_v44_schema(connection).await?;
+    ensure_v45_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -649,6 +672,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v40_schema(connection).await?;
     ensure_v42_schema(connection).await?;
     ensure_v44_schema(connection).await?;
+    ensure_v45_schema(connection).await?;
     ensure_cluster_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     check_version(connection, "neha_schema", SCHEMA_VERSION).await?;
@@ -924,6 +948,23 @@ pub(super) async fn ensure_v44_schema(connection: &mut PgConnection) -> Result<(
         return Ok(());
     }
     for statement in V44_SCHEMA {
+        sqlx::query(*statement).execute(&mut *connection).await?;
+    }
+    Ok(())
+}
+
+/// Creates the additive schema 45 Workspace archive ledger without changing
+/// either baseline.
+///
+/// The table extends a database that already reached the schema 44
+/// background-process table, so a database that has not reached schema 44 is
+/// left for the normal expand path instead of being given a half-installed
+/// schema 45.
+pub(super) async fn ensure_v45_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "background_processes").await? {
+        return Ok(());
+    }
+    for statement in V45_SCHEMA {
         sqlx::query(*statement).execute(&mut *connection).await?;
     }
     Ok(())
@@ -1566,6 +1607,29 @@ pub async fn v44_tables_present(connection: &mut PgConnection) -> Result<bool, S
         == 6)
 }
 
+/// Returns whether the schema 45 Workspace archive ledger exists with its
+/// portable shape.
+pub async fn v45_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &V45_TABLES).await? != V45_TABLES.len() {
+        return Ok(false);
+    }
+    Ok(existing_column_count(
+        connection,
+        "computer_workspace_archives",
+        &[
+            "space_id",
+            "computer_id",
+            "state",
+            "last_awake_at",
+            "unassigned_since",
+            "archive_generation",
+            "updated_at",
+        ],
+    )
+    .await?
+        == 7)
+}
+
 pub async fn check_version(
     connection: &mut PgConnection,
     table: &str,
@@ -1963,11 +2027,11 @@ mod tests {
         V38_ACTIVE_SUBAGENT_INDEX, V38_PENDING_DELIVERY_INDEX, V38_RUN_HISTORY_INDEX,
         V38_RUN_SEQ_INDEX, V38_SCHEMA, V38_STANDING_ACTIVE_INDEX, V38_STANDING_BASELINE_INDEX,
         V38_STANDING_QUIET_INDEX, V38_SUBAGENT_HISTORY_INDEX, V38_SUBAGENT_THREAD_INDEX,
-        V38_TASK_READY_INDEX, V40_SCHEMA, V42_SCHEMA, V44_SCHEMA,
+        V38_TASK_READY_INDEX, V40_SCHEMA, V42_SCHEMA, V44_SCHEMA, V45_SCHEMA,
     };
     use crate::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES,
-        V44_TABLES,
+        V44_TABLES, V45_TABLES,
     };
 
     async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -2032,7 +2096,9 @@ mod tests {
             V42_TABLES
         );
         let v44_start = v42_start + V42_TABLES.len();
-        assert_eq!(&SPACE_TABLES[v44_start..SPACE_TABLES.len() - 1], V44_TABLES);
+        let v45_start = v44_start + V44_TABLES.len();
+        assert_eq!(&SPACE_TABLES[v44_start..v45_start], V44_TABLES);
+        assert_eq!(&SPACE_TABLES[v45_start..SPACE_TABLES.len() - 1], V45_TABLES);
         assert!(
             SPACE_SCHEMA
                 .iter()
@@ -2046,6 +2112,7 @@ mod tests {
                 .chain(V40_SCHEMA)
                 .chain(V42_SCHEMA)
                 .chain(V44_SCHEMA)
+                .chain(V45_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -2189,6 +2256,7 @@ mod tests {
             .chain(V40_SCHEMA)
             .chain(V42_SCHEMA)
             .chain(V44_SCHEMA)
+            .chain(V45_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -2533,6 +2601,12 @@ mod tests {
                 .await
                 .unwrap();
         }
+        for table in V45_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
         drop(connection);
         let error = crate::postgres::verify_schema_versions(&_pool)
             .await
@@ -2605,6 +2679,7 @@ mod tests {
             .chain(V40_TABLES)
             .chain(V42_TABLES)
             .chain(V44_TABLES)
+            .chain(V45_TABLES)
         {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)

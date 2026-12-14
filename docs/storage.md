@@ -123,7 +123,7 @@ To move an existing Space to another store:
 
 For local storage the objects are the files under `<NEHA_HOME>/blobs`; for S3 they are the keys under the Space's prefix.
 
-This includes installed Plugin archives under `plugins/`. Copy those keys with the File objects.
+This includes installed Plugin archives under `plugins/` and archived Workspaces under `workspaces/`. Copy those keys with the File objects.
 
 ## Credentials
 
@@ -186,12 +186,49 @@ A single-Space deployment can share a bucket by giving each Space its own prefix
 
 An empty `prefix` gives the Space the whole bucket. Use it only when the bucket belongs to one Space.
 
+## Archive workspaces
+
+A Cluster deployment with the S3 File store can archive a Hosted Computer's
+Workspace and release its PVC. [Cluster operations](cluster.md#archive-silent-workspaces)
+covers the archive switch, transfer Jobs, and failure handling. Each archive is
+one `tar.gz` object under the Space's derived prefix:
+
+```text
+<prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>.tar.gz
+```
+
+The generation increments for each archive of that Computer. The Space records
+the object key, SHA-256, and byte size in `computer_workspace_archives` in the
+Space database, so back up and restore the database and object store together.
+Archive objects use the same bucket, region, endpoint, prefix, credentials,
+and SSE-KMS key as File objects. Moving the store or changing the prefix moves
+or invalidates archive objects with the Files.
+
+The Space uploads and downloads each archive through a short-lived presigned
+request for that one object. When `sse_kms_key_id` is configured, the presigned
+request carries the signed `x-amz-server-side-encryption*` headers, so the
+bucket applies the same SSE-KMS encryption as it does to File objects. The
+Space credentials need read, write, list, and delete access under the Space
+prefix, plus the KMS key permissions when SSE-KMS is enabled. The pre-signed URL
+and headers reach the transfer Job only through a one-shot Kubernetes Secret;
+they are never written to a PVC annotation, Pod argument, log, or the Space
+database.
+
+A silent Computer releases its PVC after its archive is verified, but the
+archive object stays in the bucket, so bucket storage keeps growing with
+archived Workspaces. Resetting or deleting an archived Computer removes its
+archive object and ledger row without creating a PVC. Configure a cold-storage
+transition for `<prefix>/spaces/*/workspaces/` if archived bytes should cost
+less; do not add an expiration rule that removes a current
+`gen-<generation>.tar.gz` while its archive row is live. Keep Object Versioning
+and expire noncurrent versions as [Delete a Space](#delete-a-space) describes.
+
 ## Delete a Space
 
-An active Space never deletes its objects, including when a Plugin is removed. A Deleted Space keeps its File bytes through the seven-day retention, when the deployment's purge removes them:
+An active Space never deletes its File or Plugin objects, including when a Plugin is removed. Its archive object is deleted only when the archived Computer is reset or deleted. A Deleted Space keeps its File bytes through the seven-day retention, when the deployment's purge removes them:
 
 1. The deployment stops the Space's Workers and removes the record that lets it open or be restored.
-2. It deletes every object under the Space's derived prefix: `<prefix>/spaces/<space-id>/`, or `spaces/<space-id>/` with no deployment prefix.
+2. It deletes every object under the Space's derived prefix: `<prefix>/spaces/<space-id>/`, or `spaces/<space-id>/` with no deployment prefix, including Workspace archives under `workspaces/`.
 3. It removes the Space home and the Hosting row that lists and reserves the Space.
 
 A File store that is temporarily unreachable keeps the Hosting row, and the next maintenance round retries the whole purge. Repeating a purge is idempotent.
@@ -339,6 +376,8 @@ A complete backup of a SQLite Space has two parts: the Space home and the object
 
 A PostgreSQL Space keeps its record and sealed database state in PostgreSQL. Back up the database with a native consistent snapshot, and copy the File store objects. The Space home holds `config.toml` and any local Workspace or scratch data that the deployment uses. A KEK Space reads its master key from `space_master_keys`; a Space migrated from a file key can still have `secrets/master.key` for revert.
 
+With S3 File storage, archived Workspace objects under `workspaces/` are part of the same Space prefix and belong in the File-store backup. A worker-backed Hosted Computer in a Cluster deployment keeps its live Workspace on its own PVC; [Archive workspaces](#archive-workspaces) covers the object-store copy.
+
 Use `pg_dump` for a logical backup or the provider's native snapshot tool for a consistent physical backup. Include the deployment key-encryption key for every KEK-enabled Space, including Standalone. Without it, the restored Vault and auxiliary-secret ciphertext cannot be opened.
 
 A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own directory inside that root, `workspaces/<computer-id>/<bot-id>`, so one backup copies the root and with it every Bot's files.
@@ -359,9 +398,9 @@ For a whole deployment, use `neha deployment backup` and `neha deployment restor
 
 Copy the Space home while the Space is stopped, so the record and the objects agree.
 
-The Space never overwrites or deletes an object, so an object you copied once stays current. A later backup adds only new objects.
+The Space never overwrites an object. It deletes only archived Workspace objects when their Computer is reset or deleted and every object under a Space prefix when the Space is purged, so an object you copied once stays current. A later backup adds only new objects.
 
-Never delete an object from the prefix. The Space reads each recorded File and each installed Plugin from it.
+Never delete an object from the prefix by hand. The Space reads each recorded File, each installed Plugin, and each live Workspace archive from it.
 
 To restore, put the Space home and the objects back, then start the Space with the same `config.toml`.
 

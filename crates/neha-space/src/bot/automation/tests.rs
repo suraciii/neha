@@ -707,6 +707,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 asleep: false,
                 starting: false,
                 start_failed: None,
+                restoring: None,
                 awake_since: None,
                 draining_reason: None,
                 supports_grants: true,

@@ -27,13 +27,16 @@
 //! [`resident`] owns runtime selection and File transfers for the daemon.
 //!
 //! The default-off `daemon` feature adds the `daemon` module: the outbound
-//! Computer channel, the Worker runtime, the Worker diagnostics, and the
-//! multicall `neha-worker` binary. It stays off so `neha-loop` and
-//! `neha-space` link the runtime seam without a WebSocket and TLS client
-//! stack. The `signals` module is the one Ctrl-C/SIGTERM stop every daemon in
-//! the workspace installs.
+//! Computer channel, the Worker runtime, the Worker diagnostics, the
+//! multicall `neha-worker` binary, and [`archive`], the Supervisor's internal
+//! Workspace transfer commands. It stays off so `neha-loop` and `neha-space`
+//! link the runtime seam without a WebSocket and TLS client stack. The
+//! `signals` module is the one Ctrl-C/SIGTERM stop every daemon in the
+//! workspace installs.
 
 pub mod action;
+#[cfg(feature = "daemon")]
+pub mod archive;
 pub mod channel;
 #[cfg(feature = "daemon")]
 pub mod daemon;

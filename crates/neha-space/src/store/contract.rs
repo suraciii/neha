@@ -25,6 +25,7 @@ use crate::identity::{
 };
 use crate::projection::{ProjectionTrust, RunScope};
 use crate::secrets::{Secrets, SecretsError};
+use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::preload::PreloadRequest;
 use crate::store::read::{
@@ -6311,6 +6312,411 @@ fn background_row(computer: Id, bot: Id, chat: Id, owner_key: &str) -> Backgroun
     }
 }
 
+async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    assert!(first.store.workspace_archives_ready().await.unwrap());
+    assert!(
+        first
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let computer = Id::new();
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        None
+    );
+    // Archiving is off by default: an active row still yields no deadline.
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    first.store.set_workspace_archive_idle_days(7);
+
+    first
+        .store
+        .record_workspace_awake(computer, 1_000)
+        .await
+        .unwrap();
+    let active = WorkspaceArchiveRow {
+        computer_id: computer,
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 1_000,
+        unassigned_since: None,
+        archive_generation: 0,
+        object_key: None,
+        sha256: None,
+        bytes: None,
+        updated_at: 1_000,
+    };
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        Some(active.clone())
+    );
+    // Another Space never sees this archive ledger row.
+    assert_eq!(
+        second
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(
+        second
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let day = 86_400_000_000_i64;
+    let idle_due = Timestamp::from_microseconds(1_000 + 7 * day).unwrap();
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(idle_due)
+    );
+    assert_eq!(active.archive_due_at(7), Some(idle_due));
+    assert_eq!(active.archive_due_at(0), None);
+
+    // Removing the last Bot accelerates the deadline to that instant.
+    first
+        .store
+        .record_computer_unassigned(computer, 2_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap()
+            .unassigned_since,
+        Some(2_000)
+    );
+    // A repeated removal keeps the first instant.
+    first
+        .store
+        .record_computer_unassigned(computer, 3_000)
+        .await
+        .unwrap();
+    let row = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, Some(2_000));
+    assert_eq!(row.updated_at, 3_000);
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap())
+    );
+
+    // Assigning a new Bot clears the unassigned instant; the idle deadline
+    // becomes authoritative again.
+    first
+        .store
+        .clear_computer_unassigned(computer, 4_000)
+        .await
+        .unwrap();
+    let row = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, None);
+    assert_eq!(row.updated_at, 4_000);
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(idle_due)
+    );
+
+    // Zero idle days disables archiving; always-on does too.
+    first.store.set_workspace_archive_idle_days(0);
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    first.store.set_workspace_archive_idle_days(7);
+    first.store.set_workspace_archive_enabled(false);
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    first.store.set_workspace_archive_enabled(true);
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(idle_due)
+    );
+
+    // Archive start is a generation-checked active -> archiving transition.
+    assert_eq!(
+        first
+            .store
+            .begin_workspace_archive(computer, 5_000)
+            .await
+            .unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        first
+            .store
+            .begin_workspace_archive(computer, 5_001)
+            .await
+            .unwrap(),
+        None,
+        "a second archive start cannot reuse the active row"
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        None,
+        "an in-flight archive is not an active archive candidate"
+    );
+    assert!(
+        !first
+            .store
+            .complete_workspace_archive(computer, 0, "wrong".into(), "wrong".into(), 1, 6_000)
+            .await
+            .unwrap(),
+        "a stale generation cannot complete the archive"
+    );
+    assert!(
+        first
+            .store
+            .complete_workspace_archive(
+                computer,
+                1,
+                "spaces/s/workspaces/c/gen-1.tar.gz".into(),
+                "abc123".into(),
+                4_096,
+                6_000,
+            )
+            .await
+            .unwrap()
+    );
+    let archived = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        archived,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("spaces/s/workspaces/c/gen-1.tar.gz".to_owned()),
+            sha256: Some("abc123".to_owned()),
+            bytes: Some(4_096),
+            updated_at: 6_000,
+        }
+    );
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+
+    // Restore is generation-free but single-flight on the archived state; a
+    // failed restore returns to archived with the object metadata intact.
+    assert!(
+        first
+            .store
+            .begin_workspace_restore(computer, 7_000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !first
+            .store
+            .begin_workspace_restore(computer, 7_001)
+            .await
+            .unwrap()
+    );
+    assert!(
+        first
+            .store
+            .fail_workspace_restore(computer, 8_000)
+            .await
+            .unwrap()
+    );
+    let failed_restore = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed_restore.state, WorkspaceArchiveState::Archived);
+    assert_eq!(failed_restore.object_key, archived.object_key);
+    assert_eq!(failed_restore.sha256, archived.sha256);
+    assert_eq!(failed_restore.bytes, archived.bytes);
+    assert_eq!(failed_restore.updated_at, 8_000);
+
+    assert!(
+        first
+            .store
+            .begin_workspace_restore(computer, 8_100)
+            .await
+            .unwrap()
+    );
+    assert!(
+        first
+            .store
+            .complete_workspace_restore(computer, 9_000)
+            .await
+            .unwrap()
+    );
+    let restored = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        restored,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 9_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: 9_000,
+        }
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(9_000 + 7 * day).unwrap())
+    );
+
+    // A failed archive rolls active <- archiving and clears the partial
+    // object metadata while keeping the incremented generation.
+    assert_eq!(
+        first
+            .store
+            .begin_workspace_archive(computer, 10_000)
+            .await
+            .unwrap(),
+        Some(2)
+    );
+    assert!(
+        first
+            .store
+            .fail_workspace_archive(computer, 2, 11_000)
+            .await
+            .unwrap()
+    );
+    let rolled_back = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        rolled_back,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 9_000,
+            unassigned_since: None,
+            archive_generation: 2,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: 11_000,
+        }
+    );
+
+    // The full upsert replaces every field of one row and leaves others alone.
+    let other = Id::new();
+    let seeded = WorkspaceArchiveRow {
+        computer_id: other,
+        state: WorkspaceArchiveState::Archived,
+        last_awake_at: 20,
+        unassigned_since: Some(21),
+        archive_generation: 4,
+        object_key: Some("gen-4.tar.gz".to_owned()),
+        sha256: Some("digest".to_owned()),
+        bytes: Some(99),
+        updated_at: 22,
+    };
+    first
+        .store
+        .upsert_workspace_archive(seeded.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.computer_workspace_archive(other).await.unwrap(),
+        Some(seeded)
+    );
+    let replaced = WorkspaceArchiveRow {
+        computer_id: other,
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 30,
+        unassigned_since: None,
+        archive_generation: 5,
+        object_key: None,
+        sha256: None,
+        bytes: None,
+        updated_at: 31,
+    };
+    first
+        .store
+        .upsert_workspace_archive(replaced.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.computer_workspace_archive(other).await.unwrap(),
+        Some(replaced)
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(30 + 7 * day).unwrap()),
+        "the earliest active row wins across the ledger"
+    );
+
+    assert!(
+        first
+            .store
+            .delete_computer_workspace_archive(other)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !first
+            .store
+            .delete_computer_workspace_archive(other)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        WorkspaceArchiveState::Active,
+        "deleting one row never removes another Computer's row"
+    );
+}
+
 async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>() {
     let (first, second) = F::open_pair().await;
     assert_ne!(first.store.space_scope(), second.store.space_scope());
@@ -6641,6 +7047,8 @@ macro_rules! contract_tests {
             contract_case!(delete_channel_connections_for_user_removes_rows);
 
             contract_case!(background_processes_round_trip_and_cascade_deletes);
+
+            contract_case!(workspace_archive_ledger_round_trips_and_gates_transitions);
 
             contract_case!(pairing_publishes_only_a_final_token);
 

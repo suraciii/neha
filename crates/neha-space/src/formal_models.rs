@@ -5,7 +5,9 @@
 //!    Purge Tombstone** — mirrors `postgres/lease.rs`, `postgres/cluster.rs`,
 //!    and `crates/neha-supervisor-k8s/src/supervisor.rs` across arbitrary Pod
 //!    partitions, delayed writes, watchdog firing, lease takeovers, epoch
-//!    bumps, and Space purges.
+//!    bumps, and Space purges. The Workspace Archive/Restore model extends the
+//!    same epoch and purge fencing to the S3 archive ledger, PVC release,
+//!    restore generations, and the N-1 restore endpoint 404 path.
 //! 2. **Board Task Claim Chain & Subagent Settlement** — invokes the REAL
 //!    production [`crate::board::continuation::steps`] and
 //!    [`crate::board::continuation::stays_blocked`] across every reachable
@@ -441,6 +443,718 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
         coverage.purges_completed > 0 && coverage.post_purge_resurrections_rejected > 0,
         "model must exercise purge tombstones rejecting delayed Worker creates"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Model 1b: Workspace Archive / Restore + Epoch / Purge fencing
+// ---------------------------------------------------------------------------
+//
+// Mirrors the Space archive state machine (`space/workers/archive.rs`), the
+// Supervisor transfer endpoints (`supervisor.rs`), and the Space purge prefix
+// deletion. The central safety invariant is that a Hosted Computer whose
+// Workspace ever held data never loses its PVC unless either a verified S3
+// archive exists or the Space itself was purged/reset/deleted deliberately.
+
+const MAX_ARCHIVE_EPOCH: u8 = 3;
+const MAX_ARCHIVE_GENERATION: u8 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ArchiveLedger {
+    Active,
+    Archiving,
+    Archived,
+    Restoring,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ArchiveState {
+    /// Monotonic PostgreSQL lease fencing token (`space_leases.fencing_token`).
+    pg_token: u8,
+    /// Supervisor ConfigMap `neha.epoch`.
+    sup_cm_epoch: u8,
+    /// Supervisor `neha.purged=true` tombstone.
+    sup_purged: bool,
+    /// Worker PVC epoch (`0` = no PVC).
+    sup_pvc_epoch: u8,
+    /// Running Worker Pod epoch (`0` = no Pod).
+    sup_worker_epoch: u8,
+    /// Durable archive ledger state.
+    ledger: ArchiveLedger,
+    /// Monotonic `archive_generation` of the Computer row.
+    archive_gen: u8,
+    /// Generation of the verified archive metadata recorded in the ledger.
+    verified_gen: u8,
+    /// Generation of the latest object uploaded by an archive Job.
+    object_gen: u8,
+    /// Generation of the archive Job that is running (`0` = none).
+    archive_job: u8,
+    /// Restore progress: 0 none, 1 PVC+Job, 2 Job succeeded, 3 Job failed.
+    restore_phase: u8,
+    /// Whether this Supervisor implements the independent restore endpoint.
+    restore_supported: bool,
+    /// Whether this Computer once had (or still has) Workspace data.
+    had_data: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArchiveAction {
+    ControlPlaneBumpEpoch,
+    SupervisorCreateOrStartWorker { epoch: u8 },
+    SupervisorStopWorker { epoch: u8 },
+    SpaceBeginArchive,
+    SupervisorArchiveJobStarts { epoch: u8 },
+    ArchiveJobUploads { epoch: u8 },
+    SpaceCompleteArchive,
+    SpaceFailArchive,
+    SpaceBeginRestore,
+    SpaceRestoreUnsupported404,
+    SupervisorRestoreCreatesPvc { epoch: u8 },
+    SupervisorRestoreJobCompletes { epoch: u8 },
+    SupervisorRestoreJobFails { epoch: u8 },
+    SpaceCompleteRestore,
+    SupervisorDeletePartialRestorePvc { epoch: u8 },
+    SpaceFailRestore,
+    SupervisorDeleteResidualPvc { epoch: u8 },
+    SpaceArchivedResetOrDelete,
+    SupervisorDeleteWorkerForResetOrDelete { epoch: u8 },
+    SpacePurge { epoch: u8 },
+}
+
+#[derive(Default)]
+struct ArchiveCoverage {
+    archives_started: usize,
+    archives_completed: usize,
+    archive_uploads: usize,
+    archive_failures: usize,
+    archive_releases: usize,
+    restores_started: usize,
+    restores_completed: usize,
+    restore_failures: usize,
+    restore_unsupported_404s: usize,
+    partial_pvc_deletes: usize,
+    stale_supervisor_ops_rejected: usize,
+    purges: usize,
+    post_purge_rejections: usize,
+    archived_resets: usize,
+}
+
+impl ArchiveState {
+    fn initial() -> Self {
+        Self {
+            pg_token: 0,
+            sup_cm_epoch: 0,
+            sup_purged: false,
+            sup_pvc_epoch: 0,
+            sup_worker_epoch: 0,
+            ledger: ArchiveLedger::Active,
+            archive_gen: 0,
+            verified_gen: 0,
+            object_gen: 0,
+            archive_job: 0,
+            restore_phase: 0,
+            restore_supported: true,
+            had_data: false,
+        }
+    }
+
+    fn check_invariants(&self) -> Result<(), String> {
+        if self.sup_cm_epoch > self.pg_token {
+            return Err(format!(
+                "supervisor epoch {} exceeds fencing token {}",
+                self.sup_cm_epoch, self.pg_token
+            ));
+        }
+        if self.sup_pvc_epoch > self.sup_cm_epoch {
+            return Err(format!(
+                "PVC epoch {} exceeds ConfigMap epoch {}",
+                self.sup_pvc_epoch, self.sup_cm_epoch
+            ));
+        }
+        if self.sup_worker_epoch != 0 && self.sup_pvc_epoch == 0 {
+            return Err(format!(
+                "Worker Pod at epoch {} without a PVC",
+                self.sup_worker_epoch
+            ));
+        }
+        if self.sup_purged
+            && (self.sup_pvc_epoch != 0
+                || self.sup_worker_epoch != 0
+                || self.ledger != ArchiveLedger::Active
+                || self.verified_gen != 0
+                || self.object_gen != 0
+                || self.archive_job != 0
+                || self.restore_phase != 0
+                || self.had_data)
+        {
+            return Err(format!(
+                "purged Space retained archive/Worker state: {self:?}"
+            ));
+        }
+        // No data loss: once a Workspace held data, removing its PVC requires
+        // a verified S3 archive unless the Space was deliberately purged.
+        if self.had_data && self.sup_pvc_epoch == 0 && !self.sup_purged && self.verified_gen == 0 {
+            return Err(format!(
+                "Workspace PVC deleted without a verified archive: {self:?}"
+            ));
+        }
+        if self.ledger == ArchiveLedger::Archived && self.verified_gen == 0 {
+            return Err(format!(
+                "archived ledger row without verified metadata: {self:?}"
+            ));
+        }
+        if self.verified_gen > self.archive_gen || self.object_gen > self.archive_gen {
+            return Err(format!(
+                "archive generation regressed: verified={} object={} gen={}",
+                self.verified_gen, self.object_gen, self.archive_gen
+            ));
+        }
+        if self.verified_gen != 0
+            && !matches!(
+                self.ledger,
+                ArchiveLedger::Archived | ArchiveLedger::Restoring
+            )
+        {
+            return Err(format!(
+                "verified archive metadata outside archived/restoring: {self:?}"
+            ));
+        }
+        if self.archive_job != 0
+            && (self.ledger != ArchiveLedger::Archiving || self.archive_job != self.archive_gen)
+        {
+            return Err(format!(
+                "archive Job does not match the archiving generation: {self:?}"
+            ));
+        }
+        if self.restore_phase != 0
+            && (self.ledger != ArchiveLedger::Restoring
+                || (self.restore_phase == 2 && self.sup_pvc_epoch == 0))
+        {
+            return Err(format!("restore progress outside restoring: {self:?}"));
+        }
+        if self.sup_worker_epoch != 0
+            && (self.ledger != ArchiveLedger::Active
+                || self.archive_job != 0
+                || self.restore_phase != 0)
+        {
+            return Err(format!(
+                "Worker Pod running during a Workspace transfer: {self:?}"
+            ));
+        }
+        if self.ledger == ArchiveLedger::Archiving && self.sup_pvc_epoch == 0 {
+            return Err(format!(
+                "archiving without a PVC is not a valid state: {self:?}"
+            ));
+        }
+        if self.ledger == ArchiveLedger::Restoring && self.verified_gen == 0 {
+            return Err(format!(
+                "restoring without a verified archive is not a valid state: {self:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn step_all(
+        &self,
+        coverage: &mut ArchiveCoverage,
+    ) -> Result<Vec<(ArchiveAction, Self)>, String> {
+        let mut nexts = Vec::new();
+
+        // 1. Control Plane fencing token bump.
+        if self.pg_token < MAX_ARCHIVE_EPOCH {
+            let mut next = *self;
+            next.pg_token += 1;
+            nexts.push((ArchiveAction::ControlPlaneBumpEpoch, next));
+        }
+
+        // 2. Normal Worker create/start (produces the first PVC/data).
+        for epoch in 1..=self.pg_token {
+            let action = ArchiveAction::SupervisorCreateOrStartWorker { epoch };
+            if self.sup_purged {
+                coverage.post_purge_rejections += 1;
+                continue;
+            }
+            if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                coverage.stale_supervisor_ops_rejected += 1;
+                continue;
+            }
+            if epoch < self.sup_worker_epoch {
+                return Err(format!(
+                    "stale Supervisor create/start mutated a newer Worker: req={epoch} worker={}",
+                    self.sup_worker_epoch
+                ));
+            }
+            if self.ledger != ArchiveLedger::Active {
+                // The Space never starts/creates a Worker on an archived or
+                // restoring Computer; the model refuses that path.
+                continue;
+            }
+            let mut next = *self;
+            next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+            next.sup_pvc_epoch = self.sup_pvc_epoch.max(epoch);
+            next.sup_worker_epoch = epoch;
+            next.had_data = true;
+            nexts.push((action, next));
+        }
+
+        // 3. Space begins archiving one stopped active Workspace.
+        // 2b. Supervisor stop_worker stops the Pod but keeps the PVC.
+        if !self.sup_purged && self.ledger == ArchiveLedger::Active && self.sup_worker_epoch != 0 {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::SupervisorStopWorker { epoch };
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                if epoch < self.sup_worker_epoch {
+                    return Err(format!(
+                        "stale Supervisor stop affected newer Worker: req={epoch} worker={}",
+                        self.sup_worker_epoch
+                    ));
+                }
+                let mut next = *self;
+                next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+                next.sup_worker_epoch = 0;
+                if next.sup_pvc_epoch > 0 {
+                    next.sup_pvc_epoch = next.sup_pvc_epoch.max(epoch);
+                }
+                nexts.push((action, next));
+            }
+        }
+
+        // 3. Space begins archiving one stopped active Workspace.
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Active
+            && self.sup_pvc_epoch != 0
+            && self.sup_worker_epoch == 0
+            && self.archive_gen < MAX_ARCHIVE_GENERATION
+        {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Archiving;
+            next.archive_gen += 1;
+            next.verified_gen = 0;
+            next.object_gen = 0;
+            next.archive_job = 0;
+            next.restore_phase = 0;
+            coverage.archives_started += 1;
+            nexts.push((ArchiveAction::SpaceBeginArchive, next));
+        }
+
+        // 4. Supervisor archive Job start/upload under any issued epoch.
+        if !self.sup_purged && self.ledger == ArchiveLedger::Archiving && self.archive_job == 0 {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::SupervisorArchiveJobStarts { epoch };
+                if self.sup_purged {
+                    coverage.post_purge_rejections += 1;
+                    continue;
+                }
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                if epoch < self.sup_worker_epoch {
+                    return Err(format!(
+                        "stale archive start affected newer Worker: req={epoch} worker={}",
+                        self.sup_worker_epoch
+                    ));
+                }
+                let mut next = *self;
+                next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+                next.sup_pvc_epoch = self.sup_pvc_epoch.max(epoch);
+                next.archive_job = next.archive_gen;
+                nexts.push((action, next));
+            }
+        }
+        if !self.sup_purged && self.ledger == ArchiveLedger::Archiving && self.archive_job != 0 {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::ArchiveJobUploads { epoch };
+                if self.sup_purged {
+                    coverage.post_purge_rejections += 1;
+                    continue;
+                }
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                let mut next = *self;
+                next.object_gen = next.archive_gen;
+                next.archive_job = 0;
+                coverage.archive_uploads += 1;
+                nexts.push((action, next));
+            }
+        }
+
+        // 5. Space completes or fails the archive from the ledger's own view.
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Archiving
+            && self.archive_job == 0
+            && self.object_gen == self.archive_gen
+            && self.archive_gen != 0
+        {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Archived;
+            next.verified_gen = next.archive_gen;
+            next.archive_job = 0;
+            coverage.archives_completed += 1;
+            nexts.push((ArchiveAction::SpaceCompleteArchive, next));
+        }
+        if !self.sup_purged && self.ledger == ArchiveLedger::Archiving {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Active;
+            next.verified_gen = 0;
+            next.object_gen = 0;
+            next.archive_job = 0;
+            coverage.archive_failures += 1;
+            nexts.push((ArchiveAction::SpaceFailArchive, next));
+        }
+
+        // 6. Supervisor deletes a PVC only with a verified archive (archive
+        //    release or residual-PVC cleanup before restore), under epoch
+        //    fencing. A stale epoch cannot delete the newer Worker's PVC.
+        if self.sup_purged {
+            coverage.post_purge_rejections += 1;
+        } else if self.sup_pvc_epoch != 0
+            && self.verified_gen != 0
+            && matches!(
+                self.ledger,
+                ArchiveLedger::Archived | ArchiveLedger::Restoring
+            )
+            && self.restore_phase == 0
+        {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::SupervisorDeleteResidualPvc { epoch };
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                if epoch < self.sup_worker_epoch {
+                    return Err(format!(
+                        "stale PVC cleanup affected newer Worker: req={epoch} worker={}",
+                        self.sup_worker_epoch
+                    ));
+                }
+                let mut next = *self;
+                next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+                next.sup_worker_epoch = 0;
+                next.sup_pvc_epoch = 0;
+                coverage.archive_releases += 1;
+                nexts.push((action, next));
+            }
+        }
+
+        // 7. Space begins a restore from the verified archive.
+        if !self.sup_purged && self.ledger == ArchiveLedger::Archived && self.verified_gen != 0 {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Restoring;
+            next.restore_phase = 0;
+            coverage.restores_started += 1;
+            nexts.push((ArchiveAction::SpaceBeginRestore, next));
+        }
+
+        // 8. An older Supervisor answers POST /restore with 404: the Space
+        //    stays archived and creates no empty PVC.
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Restoring
+            && !self.restore_supported
+            && self.restore_phase == 0
+            && self.sup_pvc_epoch == 0
+        {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Archived;
+            coverage.restore_unsupported_404s += 1;
+            nexts.push((ArchiveAction::SpaceRestoreUnsupported404, next));
+        }
+
+        // 9. Supervisor restore creates a fresh PVC and starts a Job.
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Restoring
+            && self.restore_supported
+            && self.restore_phase == 0
+            && self.sup_pvc_epoch == 0
+        {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::SupervisorRestoreCreatesPvc { epoch };
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                let mut next = *self;
+                next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+                next.sup_pvc_epoch = epoch;
+                next.sup_worker_epoch = 0;
+                next.restore_phase = 1;
+                next.had_data = true;
+                nexts.push((action, next));
+            }
+        }
+
+        // 10. Restore Job succeeds or fails; stale epochs are rejected.
+        if !self.sup_purged && self.ledger == ArchiveLedger::Restoring && self.restore_phase == 1 {
+            for epoch in 1..=self.pg_token {
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 2;
+                    continue;
+                }
+                let mut completed = *self;
+                completed.restore_phase = 2;
+                nexts.push((
+                    ArchiveAction::SupervisorRestoreJobCompletes { epoch },
+                    completed,
+                ));
+                let mut failed = *self;
+                failed.restore_phase = 3;
+                nexts.push((ArchiveAction::SupervisorRestoreJobFails { epoch }, failed));
+            }
+        }
+
+        // 11. Space completes the restore: PVC is authoritative again.
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Restoring
+            && self.restore_phase == 2
+            && self.sup_pvc_epoch != 0
+        {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Active;
+            next.restore_phase = 0;
+            next.verified_gen = 0;
+            next.object_gen = 0;
+            next.had_data = true;
+            coverage.restores_completed += 1;
+            nexts.push((ArchiveAction::SpaceCompleteRestore, next));
+        }
+
+        // 12. Failed restore Job: clean the partial PVC, then roll back to
+        //     archived with the next restore generation.
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Restoring
+            && self.restore_phase == 3
+            && self.sup_pvc_epoch != 0
+            && self.restore_supported
+        {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::SupervisorDeletePartialRestorePvc { epoch };
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                let mut next = *self;
+                next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+                next.sup_pvc_epoch = 0;
+                next.sup_worker_epoch = 0;
+                next.restore_phase = 0;
+                coverage.partial_pvc_deletes += 1;
+                nexts.push((action, next));
+            }
+        }
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Restoring
+            && self.restore_phase == 0
+            && self.sup_pvc_epoch == 0
+            && self.archive_gen < MAX_ARCHIVE_GENERATION
+        {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Archived;
+            next.archive_gen += 1;
+            next.archive_job = 0;
+            coverage.restore_failures += 1;
+            nexts.push((ArchiveAction::SpaceFailRestore, next));
+        }
+
+        // 13. Archived reset or delete: no PVC is created; the ledger row and
+        //     its object metadata are removed.
+        if !self.sup_purged && self.ledger == ArchiveLedger::Archived && self.verified_gen != 0 {
+            let mut next = *self;
+            next.ledger = ArchiveLedger::Active;
+            next.sup_pvc_epoch = 0;
+            next.sup_worker_epoch = 0;
+            next.verified_gen = 0;
+            next.object_gen = 0;
+            next.archive_job = 0;
+            next.restore_phase = 0;
+            next.had_data = false;
+            coverage.archived_resets += 1;
+            nexts.push((ArchiveAction::SpaceArchivedResetOrDelete, next));
+        }
+
+        // 14. Ordinary reset/delete wipes an active Workspace (no archive).
+        for epoch in 1..=self.pg_token {
+            let action = ArchiveAction::SupervisorDeleteWorkerForResetOrDelete { epoch };
+            if self.sup_purged {
+                coverage.post_purge_rejections += 1;
+                continue;
+            }
+            if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                coverage.stale_supervisor_ops_rejected += 1;
+                continue;
+            }
+            if epoch < self.sup_worker_epoch {
+                return Err(format!(
+                    "stale reset/delete affected newer Worker: req={epoch} worker={}",
+                    self.sup_worker_epoch
+                ));
+            }
+            if self.ledger != ArchiveLedger::Active {
+                continue;
+            }
+            let mut next = *self;
+            next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+            next.sup_worker_epoch = 0;
+            next.sup_pvc_epoch = 0;
+            next.verified_gen = 0;
+            next.object_gen = 0;
+            next.archive_job = 0;
+            next.restore_phase = 0;
+            next.had_data = false;
+            nexts.push((action, next));
+        }
+
+        // 15. Space purge with epoch fencing; clears every archive/Worker
+        //     resource in the model.
+        if !self.sup_purged && self.pg_token > 0 {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::SpacePurge { epoch };
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                if epoch < self.sup_worker_epoch {
+                    return Err(format!(
+                        "stale purge wiped a newer Worker: purge={epoch} worker={}",
+                        self.sup_worker_epoch
+                    ));
+                }
+                let mut next = *self;
+                next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+                next.sup_purged = true;
+                next.sup_worker_epoch = 0;
+                next.sup_pvc_epoch = 0;
+                next.ledger = ArchiveLedger::Active;
+                next.verified_gen = 0;
+                next.object_gen = 0;
+                next.archive_job = 0;
+                next.restore_phase = 0;
+                next.had_data = false;
+                coverage.purges += 1;
+                nexts.push((action, next));
+            }
+        }
+
+        Ok(nexts)
+    }
+}
+
+fn format_archive_trace(
+    parents: &HashMap<ArchiveState, (ArchiveState, ArchiveAction)>,
+    mut cursor: ArchiveState,
+) -> String {
+    let mut trace = Vec::new();
+    while let Some(&(prev, action)) = parents.get(&cursor) {
+        trace.push((action, cursor));
+        cursor = prev;
+    }
+    trace.reverse();
+    let mut out = String::new();
+    for (i, (action, state)) in trace.iter().enumerate() {
+        out.push_str(&format!("  step {}: {:?} -> {:?}\n", i + 1, action, state));
+    }
+    out
+}
+
+#[test]
+fn workspace_archive_restore_epoch_and_purge_exhaustive_bfs() {
+    // Both a Supervisor that implements the independent restore endpoint and
+    // an N-1 Supervisor that answers 404 are explored from their own root.
+    let mut visited: HashSet<ArchiveState> = HashSet::new();
+    let mut parents: HashMap<ArchiveState, (ArchiveState, ArchiveAction)> = HashMap::new();
+    let mut queue: VecDeque<ArchiveState> = VecDeque::new();
+    let mut coverage = ArchiveCoverage::default();
+    for restore_supported in [true, false] {
+        let init = ArchiveState {
+            restore_supported,
+            ..ArchiveState::initial()
+        };
+        visited.insert(init);
+        queue.push_back(init);
+    }
+
+    while let Some(state) = queue.pop_front() {
+        if let Err(reason) = state.check_invariants() {
+            panic!(
+                "Archive invariant violated: {reason}\nstate={state:?}\ntrace:\n{}",
+                format_archive_trace(&parents, state)
+            );
+        }
+        let nexts = match state.step_all(&mut coverage) {
+            Ok(nexts) => nexts,
+            Err(reason) => panic!(
+                "Archive transition invariant violated: {reason}\nfrom={state:?}\ntrace:\n{}",
+                format_archive_trace(&parents, state)
+            ),
+        };
+        for (action, next) in nexts {
+            if let Err(reason) = next.check_invariants() {
+                panic!(
+                    "Archive post-transition invariant violated after {action:?}: {reason}\n\
+                     next={next:?}\ntrace:\n{}",
+                    format_archive_trace(&parents, state)
+                );
+            }
+            if visited.insert(next) {
+                parents.insert(next, (state, action));
+                queue.push_back(next);
+            }
+        }
+    }
+
+    println!(
+        "archive_bfs: visited={} archives_started={} archives_completed={} uploads={} \
+         archive_failures={} releases={} restores_started={} restores_completed={} \
+         restore_failures={} unsupported_404={} partial_deletes={} archived_resets={} \
+         stale_sup_rejected={} purges={} post_purge_rejected={}",
+        visited.len(),
+        coverage.archives_started,
+        coverage.archives_completed,
+        coverage.archive_uploads,
+        coverage.archive_failures,
+        coverage.archive_releases,
+        coverage.restores_started,
+        coverage.restores_completed,
+        coverage.restore_failures,
+        coverage.restore_unsupported_404s,
+        coverage.partial_pvc_deletes,
+        coverage.archived_resets,
+        coverage.stale_supervisor_ops_rejected,
+        coverage.purges,
+        coverage.post_purge_rejections,
+    );
+    assert!(
+        visited.len() > 500,
+        "expected a rich archive state space, visited only {}",
+        visited.len()
+    );
+    for (name, count) in [
+        ("archives_started", coverage.archives_started),
+        ("archives_completed", coverage.archives_completed),
+        ("archive_uploads", coverage.archive_uploads),
+        ("archive_failures", coverage.archive_failures),
+        ("archive_releases", coverage.archive_releases),
+        ("restores_started", coverage.restores_started),
+        ("restores_completed", coverage.restores_completed),
+        ("restore_failures", coverage.restore_failures),
+        (
+            "restore_unsupported_404s",
+            coverage.restore_unsupported_404s,
+        ),
+        ("partial_pvc_deletes", coverage.partial_pvc_deletes),
+        ("archived_resets", coverage.archived_resets),
+        (
+            "stale_supervisor_ops_rejected",
+            coverage.stale_supervisor_ops_rejected,
+        ),
+        ("purges", coverage.purges),
+        ("post_purge_rejections", coverage.post_purge_rejections),
+    ] {
+        assert!(count > 0, "the archive model never exercised {name}");
+    }
 }
 
 // ---------------------------------------------------------------------------
