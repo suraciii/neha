@@ -11,6 +11,18 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browserâ€
 - **Calm, progressive surface**: Everyday Chat opens immediately; Boards, Plugins, Automations, Settings, and tool execution traces stay folded out of sight until asked for. Background processes appear only while they exist or run.
 - **One responsive client across desktop and phone**: Wide screens pair roster, conversation, and optional Computer panel. Narrow screens show one surface at a time with predictable Back unwinding.
 
+## Surfaces
+
+One browser client build serves two surfaces. Client remains the delivery layer for the Web, Desktop, Android, and CLI clients.
+
+- **Console**: The Control Plane's browser surface for every Account, showing Your Spaces, account and security settings, and received Space invitations.
+- **Console administration**: An Operator sees Administration for the Deployment. A Member sees none.
+- **Space client**: The work surface of one Space. It shows that Space's Chat, Boards, Settings, and Space-scoped administration.
+- **Administration is a capability**: The Console MAY hide a section. The server MUST still authorize every administrative command.
+- **One owner per object**: Account and Deployment settings belong to the Console; Space settings and Space administration belong to the Space.
+- **Link, do not duplicate**: The Console links to a Space's administration instead of duplicating it.
+- **Everyday Space first**: A single-origin Deployment opens its default Space directly. The Console remains reachable from the account menu.
+
 ## Principles
 
 - **Read-scoped visibility**: Only Chats, Groups, Boards, and Bots the signed-in User can read appear; read failures surface retryable errors and MUST NEVER masquerade as an empty Space.
