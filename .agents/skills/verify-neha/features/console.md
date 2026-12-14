@@ -110,7 +110,7 @@ cargo nextest run --locked --all-features -p neha routing
 
 ## Gotchas
 
-- Local serves `index.html` for `/console*` by design, so an HTTP 200 proves nothing. Assert the `neha-client="space"` marker and the missing `console` capability in `/api/host/config`.
+- Local serves `index.html` for `/console*`, `/console.html`, and `/host.html` by design, so an HTTP 200 proves nothing. Assert the `neha-client="space"` marker and the missing `console` capability in `/api/host/config`; the Space client normalizes those addresses back to `/`.
 - `control-neha.mjs` refuses state, homes, and evidence paths inside the repository; keep them under `/tmp/`.
 - The Space service worker must treat `/console` and `/console/*` as server-owned; a Console page restored from a Space shell cache is a bug, not a passing offline check.
 - `/console` and `/` become a section only after `/api/host/config` answers; the requested section is canonicalized before authentication finishes so a sign-in round trip returns to it.

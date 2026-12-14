@@ -3484,6 +3484,15 @@ async fn standalone_console_serves_console_shell_and_system_config_while_local_s
         local_console.contains("<title>Neha</title>") && !local_console.contains("console-page"),
         "a Local deployment has no Console shell: {local_console}"
     );
+    for path in ["/console.html", "/host.html"] {
+        let page = local.get(path, None).await;
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        let body = page.text().await.expect("the local html");
+        assert!(
+            body.contains("<title>Neha</title>") && !body.contains("console-page"),
+            "Local {path} must fall back to the Space shell: {body}"
+        );
+    }
 
     let hosted = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
     let owner_cookie = hosted.set_up(true).await;
@@ -3654,6 +3663,8 @@ async fn a_hosted_single_origin_serves_the_console_shell_on_every_console_path()
         "/account",
         "/your-spaces",
         "/admin",
+        "/console.html",
+        "/host.html",
     ] {
         let page = fixture.get(path, Some(&cookie)).await;
         assert_eq!(page.status(), StatusCode::OK, "{path}");

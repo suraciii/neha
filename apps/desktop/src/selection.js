@@ -681,6 +681,8 @@ function isConsolePath(pathname) {
   const path = String(pathname).replace(/\/+$/, "") || "/";
   return (
     path === "/console" ||
+    path === "/console.html" ||
+    path === "/host.html" ||
     path.startsWith("/console/") ||
     path === "/admin" ||
     path.startsWith("/admin/") ||

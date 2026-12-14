@@ -230,6 +230,8 @@ final class SpaceBootstrap {
             || "/admin".equals(path)
             || path.startsWith("/admin/")
             || "/your-spaces".equals(path)
+            || "/console.html".equals(path)
+            || "/host.html".equals(path)
             || "/account".equals(path)
             || "/space-invite".equals(path)
             || "/invite".equals(path)

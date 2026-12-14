@@ -492,6 +492,10 @@ async fn static_file(
     let serve_host_shell = !single_origin || console_shell;
     let requested = if console_shell {
         PathBuf::from("console.html")
+    } else if !hosted && (requested == "console.html" || requested == "host.html") {
+        // A Local Deployment has no Console: a bookmark to its entry file still
+        // opens the Space shell, which normalizes the address to `/`.
+        PathBuf::from("index.html")
     } else if requested.is_empty()
         || matches!(
             requested,

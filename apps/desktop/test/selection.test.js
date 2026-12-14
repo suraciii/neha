@@ -394,6 +394,8 @@ test("recognizes only the Console's own paths, with strict segment boundaries", 
     "/account",
     "/account/",
     "/your-spaces",
+    "/console.html",
+    "/host.html",
   ]) {
     assert.equal(isConsolePath(path), true, path);
   }

@@ -452,6 +452,12 @@ export default function ConsoleApp() {
     setError(null);
     try {
       const value = await call<Config>("GET", "/api/host/config");
+      // A Local Deployment has no Console. An old bookmark to its entry file
+      // still reaches this bundle on the Space origin; return to the Space.
+      if (value.deployment_mode === "local") {
+        browserLocation.replace("/");
+        return;
+      }
       setConfig(value);
       if (new URLSearchParams(window.location.search).get("notice") === "leave_pending") {
         setNotice(t("console.notice.leave_pending"));

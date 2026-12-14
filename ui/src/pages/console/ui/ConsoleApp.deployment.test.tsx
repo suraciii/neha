@@ -2971,6 +2971,21 @@ describe("Console navigation", () => {
     expect(window.location.hash).toBe("#space-token");
   });
 
+  it("sends a Local Deployment's Console entry file back to the Space", async () => {
+    window.history.replaceState(null, "", "/console.html");
+    mockHostApi({
+      account,
+      quota: 1,
+      uxMode: "single",
+      addressMode: "single_origin",
+      deploymentMode: "local",
+    });
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
+    render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+  });
+
   it("returns to the one Space from a single-origin Console", async () => {
     window.history.replaceState(null, "", "/console/account");
     mockHostApi({

@@ -837,3 +837,98 @@ test("spoofed root_origin and N-1 404 bootstrap fail closed without double-probi
     1,
   );
 });
+
+test("adding a SingleOrigin Console address saves the Space and opens it bridge-less", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const consoleUrl = `${singleSpace}/console/account`;
+  const shell = await bootShell(t, {
+    onRequest: async (origin, options) => {
+      if (origin !== singleSpace) return { status: 404, body: "" };
+      if (options.path === "/api/host/config") {
+        return {
+          status: 200,
+          body: JSON.stringify({ address_mode: "single_origin", deployment_mode: "standalone" }),
+        };
+      }
+      if (options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({ address_mode: "single_origin", root_origin: singleSpace }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+  });
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+  assert.ok(launcherView);
+
+  assert.deepEqual(
+    await shell.ipc.get("desktop:spaces-add")({ sender: launcherView.webContents }, consoleUrl),
+    { ok: true },
+  );
+  await flush();
+  await flush();
+
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  const bridgedConsole = shell.views.find((view) =>
+    view.webContents.loads.includes(consoleUrl) &&
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(rootView, "the Console address opens the bridge-less root view");
+  assert.equal(rootView.webContents.url, consoleUrl);
+  assert.equal(bridgedConsole, undefined, "no Space renderer may load the Console");
+  assert.deepEqual(
+    shell.readSaved().remotes,
+    [{ url: `${singleSpace}/`, addressMode: "single_origin" }],
+    "the saved Space is the origin, not the Console page",
+  );
+
+  // The Console's way back names the Space origin: the shared view takes it.
+  rootView.webContents.emit("will-navigate", { preventDefault: () => {} }, `${singleSpace}/`);
+  await flush();
+  await flush();
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(spaceView, "the shared view returns for the Space");
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(shell.children.includes(rootView), false);
+});
+
+test("a saved SingleOrigin Console address opens bridge-less instead of with a Space bridge", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const consoleUrl = `${singleSpace}/console/spaces`;
+  const shell = await bootShell(t, {
+    savedModel: {
+      version: 3,
+      remotes: [{ url: consoleUrl, addressMode: "single_origin" }],
+      last: singleSpace,
+    },
+    onRequest: async (origin, options) => {
+      if (origin !== singleSpace) return { status: 404, body: "" };
+      if (options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({ address_mode: "single_origin", root_origin: singleSpace }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+  });
+  await flush();
+  await flush();
+
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  const spaceRoot = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(rootView, "a saved Console address opens the root view");
+  assert.equal(rootView.webContents.url, consoleUrl);
+  assert.equal(spaceRoot, undefined, "an earlier saved Console address never opens bridged");
+});

@@ -197,6 +197,8 @@ public class SpaceBootstrapTest {
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/login?space=acme"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console/"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console.html"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/host.html"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console/spaces"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console/admin/accounts"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/admin"));

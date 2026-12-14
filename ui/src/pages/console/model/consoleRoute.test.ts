@@ -65,7 +65,14 @@ describe("consoleRoute", () => {
   });
 
   it("recognizes the Console and earlier Console addresses only at segment boundaries", () => {
-    for (const path of ["/console", "/console/", "/console/spaces", "/console/admin/models"]) {
+    for (const path of [
+      "/console",
+      "/console/",
+      "/console/spaces",
+      "/console/admin/models",
+      "/console.html",
+      "/host.html",
+    ]) {
       expect(isConsolePath(path), path).toBe(true);
     }
     for (const path of ["/consoles", "/console-other", "/", "/settings"]) {

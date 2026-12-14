@@ -5,7 +5,12 @@
 // uses it to decide whether an older entry must fall through to it.
 export function isConsolePath(path: string): boolean {
   const normalized = path.replace(/\/+$/, "") || "/";
-  return normalized === "/console" || normalized.startsWith("/console/");
+  return (
+    normalized === "/console" ||
+    normalized === "/console.html" ||
+    normalized === "/host.html" ||
+    normalized.startsWith("/console/")
+  );
 }
 
 // The addresses earlier releases used for Console sections. They keep working:
