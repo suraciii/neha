@@ -33,13 +33,17 @@ import { compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
-import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
 import NewBotForm from "./NewBotForm";
+import RosterAccountMenu from "./RosterAccountMenu";
+import RosterAppsMenu from "./RosterAppsMenu";
+import RosterBoardsSection from "./RosterBoardsSection";
+import RosterNewMenu from "./RosterNewMenu";
+import { onMenuKeydown } from "./rosterMenu";
 import "./Roster.css";
 
 // The views beside the roster. Settings opens over the current view.
@@ -187,15 +191,6 @@ export default function Roster(props: RosterProps) {
   const [naming, setNaming] = createSignal(false);
   const [newGroupOpen, setNewGroupOpen] = createSignal(false);
   let newButton: HTMLButtonElement | undefined;
-  // The plus opens the New menu: New Bot and New Group are the two things a
-  // User makes from the roster, and one entry keeps the list's top to Search.
-  const [newMenuOpen, setNewMenuOpen] = createSignal(false);
-  let newMenu: HTMLDivElement | undefined;
-  // The account row's one Workspace entry opens a 2×2 launcher for the views
-  // beside the Chat. It is the only way into those surfaces from the roster.
-  const [appsOpen, setAppsOpen] = createSignal(false);
-  let appsButton: HTMLButtonElement | undefined;
-  let appsMenu: HTMLDivElement | undefined;
   // The Primary Bot's preview, shown while its Chat is not the one on screen.
   // It is a read-only look at the Chat's latest Message: opening it neither
   // switches the Chat nor clears its unread mark.
@@ -206,14 +201,21 @@ export default function Roster(props: RosterProps) {
   let peekHideTimer: ReturnType<typeof setTimeout> | undefined;
   let suppressPeekFocus = false;
   let list: HTMLDivElement | undefined;
-  const [menuOpen, setMenuOpen] = createSignal(false);
+  // The resident menus own their own open state, but the peek must wait while
+  // any of them owns the keyboard. The count lets one menu close without
+  // clearing a menu another one still has open.
+  const [residentMenuCount, setResidentMenuCount] = createSignal(0);
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
   const [botMenuAnchor, setBotMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [botMuteError, setBotMuteError] = createSignal(false);
   const [botPrimaryError, setBotPrimaryError] = createSignal(false);
+
+  function noteResidentMenu(open: boolean) {
+    setResidentMenuCount((count) => Math.max(0, count + (open ? 1 : -1)));
+  }
   // Which Board list the roster shows: the active Boards by default, the
-  // archived ones on request. When no active Boards exist the primary nav hides
-  // the section; archived Boards stay reachable from footer Boards and Search.
+  // archived ones on request. The Board section renders it; the scroll effect
+  // below also needs to know whether the active Board is listed.
   const [showArchivedBoards, setShowArchivedBoards] = createSignal(false);
   const hasActiveBoards = () => (props.boards ?? []).length > 0;
   const hasArchivedBoards = () => (props.archivedBoards ?? []).length > 0;
@@ -227,30 +229,6 @@ export default function Roster(props: RosterProps) {
       if (!archived) setShowArchivedBoards(false);
     },
   );
-  // A Board is not a Chat or Group, so the attention entries keep no resolved
-  // Conversation for it. The request they carry still names its Board, which is
-  // enough to mark the row that waits.
-  const boardConversation = (entry: AttentionEntry): string | null =>
-    entry.conversationId ??
-    (entry.kind === "question"
-      ? entry.question.chat
-      : entry.kind === "approval"
-        ? "conversation" in entry.approval
-          ? entry.approval.conversation
-          : entry.approval.chat
-        : entry.kind === "credential"
-          ? entry.request.chat
-          : (entry.conversation?.id ?? null));
-  const boardWaiting = (id: string): boolean =>
-    props.attention.some((entry) => boardConversation(entry) === id);
-  const boardWorking = (id: string): boolean => props.boardSummaries?.[id]?.working === true;
-  const boardSubline = (board: BoardView): string => {
-    const open = props.boardSummaries?.[board.board]?.openCount ?? 0;
-    if (open === 1) return t("boards.roster.openOne", { count: open });
-    if (open > 1) return t("boards.roster.openMany", { count: open });
-    if (board.tags.length > 0) return board.tags.join(" · ");
-    return t("boards.roster.empty");
-  };
   let botMenuTrigger: HTMLElement | undefined;
   let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
   let longPressTrigger: HTMLElement | null = null;
@@ -457,81 +435,6 @@ export default function Roster(props: RosterProps) {
     props.allTasksOpen === true ||
     props.automationsOpen === true;
 
-  function closeApps(returnFocus: boolean) {
-    setAppsOpen(false);
-    if (returnFocus) queueMicrotask(() => appsButton?.focus());
-  }
-
-  function chooseApp(action: () => void) {
-    // The launcher item is about to unmount with its surface: hand the keyboard
-    // back to the Workspace trigger first, so a view that closes later has a
-    // stable place to return to instead of the body.
-    appsButton?.focus({ preventScroll: true });
-    setAppsOpen(false);
-    action();
-  }
-
-  // The launcher is one 2×2 grid: the arrows move by one cell left and right
-  // and by one row up and down, wrapping at the edges.
-  function onLauncherKeydown(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    const items = [
-      ...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'),
-    ];
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    if (at < 0) return;
-    const step = (delta: number) => items[(at + delta + items.length) % items.length]?.focus();
-    if (event.key === "ArrowRight") {
-      event.preventDefault();
-      step(1);
-    } else if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      step(-1);
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      step(2);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      step(-2);
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      items[0]?.focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      items[items.length - 1]?.focus();
-    } else if (event.key === "Tab") {
-      // Tab leaves the launcher instead of trapping the keyboard in a menu that
-      // is not modal. Closing a tick later lets the browser move focus first.
-      queueMicrotask(() => setAppsOpen(false));
-    }
-  }
-
-  createEffect(
-    () => appsOpen(),
-    (open) => {
-      if (!open) return;
-      queueMicrotask(() =>
-        appsMenu?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus(),
-      );
-    },
-  );
-
-  // Closing a Workspace surface returns the keyboard to the launcher's trigger
-  // when the close left focus on the body, as removing the surface's own Back
-  // control does. A close that landed on another control keeps that control.
-  createEffect(
-    () => workspaceOpen(),
-    (open, previous) => {
-      if (previous !== true || open) return;
-      queueMicrotask(() => {
-        const active = document.activeElement;
-        if (active === null || active === document.body) {
-          appsButton?.focus({ preventScroll: true });
-        }
-      });
-    },
-  );
-
   function clearPeekTimers() {
     clearTimeout(peekTimer);
     clearTimeout(peekHideTimer);
@@ -567,7 +470,7 @@ export default function Roster(props: RosterProps) {
   function openPeek(row: HTMLButtonElement) {
     if (props.mobile || peek() === row || !row.isConnected) return;
     // Another surface owns the keyboard or the screen; the preview waits.
-    if (botMenu() !== null || menuOpen() || newMenuOpen() || appsOpen()) return;
+    if (botMenu() !== null || residentMenuCount() > 0) return;
     const box = row.getBoundingClientRect();
     if (box.top < 0 || box.bottom > window.innerHeight) return;
     clearPeekTimers();
@@ -731,29 +634,6 @@ export default function Roster(props: RosterProps) {
     queueMicrotask(() => newButton?.focus());
   }
 
-  // Whether the plus has anything to offer: a Space without a Provider offers
-  // no New Bot, and one that cannot make Groups offers no New Group.
-  const newActions = () =>
-    (props.canCreateBot ? 1 : 0) + (props.onCreateGroup ? 1 : 0) + (props.onCreateBoard ? 1 : 0);
-
-  function closeNewMenu() {
-    setNewMenuOpen(false);
-    newButton?.focus();
-  }
-
-  function chooseNew(action: () => void) {
-    setNewMenuOpen(false);
-    action();
-  }
-
-  createEffect(
-    () => newMenuOpen(),
-    (open) => {
-      if (!open) return;
-      queueMicrotask(() => newMenu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
-    },
-  );
-
   // The New Bot shortcut asks the roster for the form it owns.
   let requestedNewBot = 0;
   createTrackedEffect(() => {
@@ -786,47 +666,6 @@ export default function Roster(props: RosterProps) {
     },
   );
 
-  function chooseMenu(action: () => void) {
-    setMenuOpen(false);
-    action();
-  }
-
-  // The account menu closes on a press outside it, or on Escape: a menu that
-  // stayed open over the roster would hide the Bots it leads away from. Opening
-  // it puts focus on its first item, Escape gives focus back to the button, and
-  // the arrow keys move between the items.
-  let accountButton: HTMLButtonElement | undefined;
-  let menu: HTMLDivElement | undefined;
-  createEffect(
-    () => menuOpen(),
-    (open) => {
-      if (open)
-        queueMicrotask(() => menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
-    },
-  );
-  function closeMenu() {
-    setMenuOpen(false);
-    accountButton?.focus();
-  }
-  function onMenuKeydown(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    const items = [
-      ...(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ??
-        []),
-    ];
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const next =
-        event.key === "ArrowDown"
-          ? (at + 1) % items.length
-          : (at - 1 + items.length) % items.length;
-      items[next]?.focus();
-    } else if (event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      items[event.key === "Home" ? 0 : items.length - 1]?.focus();
-    }
-  }
   onSettled(() => {
     const cancelLongPressElsewhere = (event: PointerEvent) => {
       const target = event.target;
@@ -854,86 +693,6 @@ export default function Roster(props: RosterProps) {
       document.removeEventListener("pointerdown", cancelLongPressElsewhere, true);
     };
   });
-
-  const accountMenu = () => (
-    <div class="roster__account-wrap">
-      <button
-        class="roster__account"
-        type="button"
-        ref={accountButton}
-        aria-haspopup="menu"
-        aria-expanded={menuOpen() ? "true" : "false"}
-        aria-label={t("roster.accountFor", { name: props.account.display_name })}
-        title={t("roster.accountFor", { name: props.account.display_name })}
-        onClick={() => setMenuOpen(!menuOpen())}
-      >
-        <Avatar name={props.account.display_name} small />
-        <span class="roster__account-name">{props.account.display_name}</span>
-        <Icon name="chevron-up" size="sm" />
-      </button>
-      <Popover
-        anchor={accountButton}
-        open={menuOpen()}
-        onClose={(reason) => (reason === "escape" ? closeMenu() : setMenuOpen(false))}
-        align="start"
-        minWidth={212}
-        maxWidth={260}
-        role="menu"
-        label={t("roster.account")}
-        class="action-menu"
-        panelRef={(element) => {
-          menu = element;
-        }}
-        onKeyDown={onMenuKeydown}
-        onFocusOut={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node)) return;
-          if (!event.currentTarget.contains(next) && !accountButton?.contains(next)) {
-            setMenuOpen(false);
-          }
-        }}
-      >
-        <div class="action-menu__head">
-          <span class="action-menu__name">{props.account.display_name}</span>
-          <span class="action-menu__role">{roleLabel()}</span>
-        </div>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          onClick={() => chooseMenu(props.onSettings)}
-        >
-          <Icon name="settings" size="sm" />
-          {t("roster.settings")}
-        </button>
-        <Show when={!props.hostedSpace && props.adminUrl}>
-          {(url) => (
-            <a
-              class="action-menu__item"
-              role="menuitem"
-              href={url()}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => setMenuOpen(false)}
-            >
-              <Icon name="shield" size="sm" />
-              {t("settings.adminConsole")}
-              <Icon name="arrow-up-right" size="sm" />
-            </a>
-          )}
-        </Show>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          onClick={() => chooseMenu(props.onSignOut)}
-        >
-          <Icon name="arrow-right" size="sm" />
-          {t("roster.signOut")}
-        </button>
-      </Popover>
-    </div>
-  );
 
   return (
     <aside id="bot-roster" class="roster" aria-label={t("roster.list")}>
@@ -988,81 +747,17 @@ export default function Roster(props: RosterProps) {
           <Icon name="search" />
           <span class="sr-only">{t("search.open")}</span>
         </button>
-        <Show when={newActions() > 0 && !naming()}>
-          <div class="roster__new-wrap">
-            <button
-              class="roster__new"
-              type="button"
-              ref={newButton}
-              aria-haspopup="menu"
-              aria-expanded={newMenuOpen() ? "true" : "false"}
-              aria-label={t("roster.new")}
-              title={t("roster.new")}
-              onClick={() => setNewMenuOpen(!newMenuOpen())}
-            >
-              <Icon name="plus" />
-            </button>
-            <Popover
-              anchor={newButton}
-              open={newMenuOpen()}
-              onClose={(reason) => (reason === "escape" ? closeNewMenu() : setNewMenuOpen(false))}
-              align="end"
-              minWidth={184}
-              maxWidth={240}
-              role="menu"
-              label={t("roster.new")}
-              class="action-menu"
-              panelRef={(element) => {
-                newMenu = element;
-              }}
-              onKeyDown={onMenuKeydown}
-              onFocusOut={(event) => {
-                const next = event.relatedTarget;
-                if (!(next instanceof Node)) return;
-                if (!event.currentTarget.contains(next) && !newButton?.contains(next)) {
-                  setNewMenuOpen(false);
-                }
-              }}
-            >
-              <Show when={props.canCreateBot}>
-                <button
-                  class="action-menu__item"
-                  type="button"
-                  role="menuitem"
-                  aria-keyshortcuts="Meta+Alt+N Control+Alt+N"
-                  onClick={() => chooseNew(nameBot)}
-                >
-                  <Icon name="plus" size="sm" />
-                  {t("bots.new")}
-                </button>
-              </Show>
-              <Show when={props.onCreateGroup}>
-                <button
-                  class="action-menu__item"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => chooseNew(openNewGroup)}
-                >
-                  <Icon name="users" size="sm" />
-                  {t("group.new")}
-                </button>
-              </Show>
-              <Show when={props.onCreateBoard}>
-                {(createBoard) => (
-                  <button
-                    class="action-menu__item"
-                    type="button"
-                    role="menuitem"
-                    onClick={() => chooseNew(createBoard())}
-                  >
-                    <Icon name="columns" size="sm" />
-                    {t("boards.new")}
-                  </button>
-                )}
-              </Show>
-            </Popover>
-          </div>
-        </Show>
+        <RosterNewMenu
+          canCreateBot={props.canCreateBot}
+          onCreateGroup={props.onCreateGroup ? openNewGroup : undefined}
+          onCreateBoard={props.onCreateBoard}
+          naming={naming()}
+          onNewBot={nameBot}
+          onTrigger={(button) => {
+            newButton = button;
+          }}
+          onOpenChange={noteResidentMenu}
+        />
       </header>
 
       {props.homeBanner}
@@ -1570,182 +1265,41 @@ export default function Roster(props: RosterProps) {
                 )}
               </For>
             </Show>
-            <Show when={hasActiveBoards()}>
-              <div class="roster__boards-head">
-                <h2 class="roster__group-heading">{t("boards.title")}</h2>
-                <Show when={hasArchivedBoards()}>
-                  <fieldset class="roster__boards-filter" aria-label={t("boards.title")}>
-                    <button
-                      class={`roster__boards-toggle${showArchivedBoards() ? "" : " is-active"}`}
-                      type="button"
-                      aria-pressed={showArchivedBoards() ? "false" : "true"}
-                      onClick={() => setShowArchivedBoards(false)}
-                    >
-                      {t("boards.active")}
-                    </button>
-                    <button
-                      class={`roster__boards-toggle${showArchivedBoards() ? " is-active" : ""}`}
-                      type="button"
-                      aria-pressed={showArchivedBoards() ? "true" : "false"}
-                      onClick={() => setShowArchivedBoards(true)}
-                    >
-                      {t("boards.archived")}
-                    </button>
-                  </fieldset>
-                </Show>
-              </div>
-              <Show
-                when={boardRows().length > 0}
-                fallback={
-                  <p class="roster__boards-empty">
-                    {showArchivedBoards() ? t("boards.empty.archived") : t("boards.empty.read")}
-                  </p>
-                }
-              >
-                <For each={boardRows()}>
-                  {(board) => {
-                    const active = () =>
-                      Boolean(props.activeBoardId) && props.activeBoardId === board.board;
-                    return (
-                      <button
-                        class={`roster__row roster__row--board${active() ? " is-active" : ""}`}
-                        type="button"
-                        aria-current={active() ? "page" : undefined}
-                        data-board-row={board.board}
-                        onClick={() => props.onBoard?.(board)}
-                      >
-                        <span class="roster__avatar roster__board-avatar">
-                          <Icon name="columns" size="sm" />
-                        </span>
-                        <span class="roster__text">
-                          <span class="roster__top">
-                            <span class="roster__name">{board.name}</span>
-                          </span>
-                          <Show
-                            when={boardWaiting(board.board)}
-                            fallback={
-                              <Show
-                                when={boardWorking(board.board)}
-                                fallback={
-                                  <span class="roster__preview">{boardSubline(board)}</span>
-                                }
-                              >
-                                <span
-                                  class="roster__state roster__state--working"
-                                  data-board-working="true"
-                                >
-                                  {t("chat.working")}
-                                </span>
-                              </Show>
-                            }
-                          >
-                            <span
-                              class="roster__state roster__state--waiting"
-                              data-board-waiting="true"
-                            >
-                              {t("roster.waiting")}
-                            </span>
-                          </Show>
-                        </span>
-                      </button>
-                    );
-                  }}
-                </For>
-              </Show>
-            </Show>
+            <RosterBoardsSection
+              boards={props.boards}
+              archivedBoards={props.archivedBoards}
+              boardSummaries={props.boardSummaries}
+              activeBoardId={props.activeBoardId}
+              attention={props.attention}
+              onBoard={props.onBoard}
+              showArchived={showArchivedBoards()}
+              onShowArchived={setShowArchivedBoards}
+            />
           </div>
         </div>
       </nav>
 
       <footer class="roster__foot">
-        {accountMenu()}
-        <div class="roster__apps-wrap">
-          <button
-            class={`roster__apps${workspaceOpen() ? " is-active" : ""}`}
-            type="button"
-            ref={appsButton}
-            aria-haspopup="menu"
-            aria-expanded={appsOpen() ? "true" : "false"}
-            aria-current={workspaceOpen() ? "page" : undefined}
-            aria-label={t("roster.workspaceNav")}
-            title={t("roster.workspaceNav")}
-            onClick={() => setAppsOpen(!appsOpen())}
-          >
-            <Icon name="grid" />
-          </button>
-          <Popover
-            anchor={appsButton}
-            open={appsOpen()}
-            onClose={(reason) => closeApps(reason === "escape")}
-            align="end"
-            minWidth={196}
-            maxWidth={232}
-            role="menu"
-            label={t("roster.workspaceNav")}
-            class="action-menu roster__launcher"
-            panelRef={(element) => {
-              appsMenu = element;
-            }}
-            onKeyDown={onLauncherKeydown}
-          >
-            <button
-              class={`roster__work${props.boardsOpen ? " is-active" : ""}`}
-              type="button"
-              role="menuitem"
-              data-workspace-item="boards"
-              aria-current={props.boardsOpen ? "page" : undefined}
-              disabled={!props.onBoards}
-              onClick={() => {
-                const action = props.onBoards;
-                if (action) chooseApp(action);
-              }}
-            >
-              <Icon name="columns" size="lg" />
-              {t("boards.title")}
-            </button>
-            <button
-              class={`roster__work${props.allTasksOpen ? " is-active" : ""}`}
-              type="button"
-              role="menuitem"
-              data-workspace-item="all-tasks"
-              aria-current={props.allTasksOpen ? "page" : undefined}
-              disabled={!props.onAllTasks}
-              onClick={() => {
-                const action = props.onAllTasks;
-                if (action) chooseApp(action);
-              }}
-            >
-              <Icon name="check" size="lg" />
-              {t("all.title")}
-            </button>
-            <button
-              class={`roster__work${props.automationsOpen ? " is-active" : ""}`}
-              type="button"
-              role="menuitem"
-              data-workspace-item="automations"
-              aria-current={props.automationsOpen ? "page" : undefined}
-              disabled={!props.onAutomations}
-              onClick={() => {
-                const action = props.onAutomations;
-                if (action) chooseApp(action);
-              }}
-            >
-              <Icon name="repeat" size="lg" />
-              {t("automations.title")}
-            </button>
-            <button
-              class={`roster__plugins${props.libraryOpen ? " is-active" : ""}`}
-              type="button"
-              role="menuitem"
-              data-workspace-item="plugins"
-              aria-current={props.libraryOpen ? "page" : undefined}
-              onClick={() => chooseApp(props.onPlugins)}
-            >
-              <Icon name="grid" size="lg" />
-              {t("roster.plugins")}
-            </button>
-          </Popover>
-        </div>
+        <RosterAccountMenu
+          accountName={props.account.display_name}
+          role={roleLabel()}
+          hasHostedSpace={props.hostedSpace != null}
+          adminUrl={props.adminUrl}
+          onSettings={props.onSettings}
+          onSignOut={props.onSignOut}
+          onOpenChange={noteResidentMenu}
+        />
+        <RosterAppsMenu
+          boardsOpen={props.boardsOpen === true}
+          allTasksOpen={props.allTasksOpen === true}
+          automationsOpen={props.automationsOpen === true}
+          libraryOpen={props.libraryOpen}
+          onBoards={props.onBoards}
+          onAllTasks={props.onAllTasks}
+          onAutomations={props.onAutomations}
+          onPlugins={props.onPlugins}
+          onOpenChange={noteResidentMenu}
+        />
       </footer>
       <Show when={newGroupOpen()}>
         <NewGroupSheet

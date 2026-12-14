@@ -1,9 +1,7 @@
-import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createSignal,
   createStore,
-  Errored,
   Loading,
   lazy,
   onCleanup,
@@ -12,6 +10,9 @@ import {
   untrack,
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
+import ConnectRoute from "@/app/entry/ConnectRoute";
+import DeviceRoute from "@/app/entry/DeviceRoute";
+import SignedOutRoutes from "@/app/entry/SignedOutRoutes";
 import { createRecordFeed } from "@/app/model/record";
 import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
@@ -19,6 +20,7 @@ import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
+import FaultBoundary from "@/app/shell/FaultBoundary";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import PaneResizer from "@/app/shell/PaneResizer";
@@ -72,15 +74,10 @@ import {
   type ThinkingLevel,
 } from "@/shared/api";
 import {
-  ConnectView,
   fragmentToken,
-  LoginView,
   normalizeDeviceCode,
   oauthErrorCode,
-  ResetView,
   returnToFromLocation,
-  SetupView,
-  SpaceInviteView,
   safeReturnTo,
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
@@ -95,44 +92,8 @@ import {
   takeBrowserConnectHint,
 } from "@/shared/lib/pwa";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
-import { TerminalApprovalPage } from "@/shared/terminal";
 
 const HostApp = lazy(() => import("@/pages/hosting"));
-
-// A failed surface must not take the shell with it: the roster and the rest of
-// the client stay mounted while the main area offers Retry and Close. Retry
-// clears the caught error, and Close returns to the neutral main area the page
-// already shows, where the User can open another surface.
-function FaultBoundary(props: { onClose: () => void; children: JSX.Element }) {
-  return (
-    <Errored
-      fallback={(_error, reset) => (
-        <div class="select-chat" role="alert">
-          <p class="select-chat__text">{t("fault.text")}</p>
-          <div class="select-chat__actions">
-            <button class="btn btn--primary" type="button" onClick={reset}>
-              {t("fault.retry")}
-            </button>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              onClick={() => {
-                // Clear the failed surface first: resetting the boundary rerenders
-                // its children, and a surface still selected would throw again.
-                props.onClose();
-                reset();
-              }}
-            >
-              {t("fault.close")}
-            </button>
-          </div>
-        </div>
-      )}
-    >
-      {props.children}
-    </Errored>
-  );
-}
 
 export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
@@ -618,7 +579,6 @@ export default function App() {
     changeGroupMember,
     changeGroupGrant,
     changeGroupSubscription,
-    closeBotPage,
     closeChat,
     connectVendor,
     connectProvider,
@@ -630,7 +590,6 @@ export default function App() {
     decideQuestion,
     decideTakeover,
     declineCredential,
-    dispose,
     dropGrant,
     dropReadGrant,
     finishChatRetire,
@@ -641,19 +600,15 @@ export default function App() {
     groupProgress,
     groupStates,
     groupWaitingOn,
-    handleRecordEvent,
-    invalidateBotReads,
     leaveGroup,
     vendors,
     loadMutes,
     leavingChat,
-    loadWorkspace,
     moveBotTo,
     notificationBusy,
     notificationMuted,
     setNotificationMuted,
     openBotChat,
-    pageBotId,
     pageEvents,
     vaultEvents,
     fileEvents,
@@ -669,7 +624,6 @@ export default function App() {
     saveBotInstructions,
     saveBotPicture,
     updateBotAccess,
-    resetSession,
     resetWorkspace,
     saveBotModel,
     saveCredential,
@@ -678,24 +632,20 @@ export default function App() {
     setPrimaryBot,
     screenOpen,
     selectChat,
-    selectPageBot,
     sendMessage,
     setFocus,
     setFocusMessage,
     setFullAccess,
-    setPageBotId,
     setResponseMode,
     setScreenOpen,
     setTakeoverClaim,
     shownActivity,
     shownActivities,
-    startFollowing,
     stopRun,
     selectGroup,
     stoppedActivity,
     takeoverClaim,
     takeoverIntent,
-    waitingBots,
     waitingOf,
     waitingRunOf,
   } = chatRuntime;
@@ -1510,50 +1460,6 @@ export default function App() {
     return code === "" ? "" : safeReturnTo(`/device?code=${encodeURIComponent(code)}`);
   }
 
-  function DeviceRoute() {
-    return (
-      <Show
-        when={shellState.account}
-        fallback={
-          <LoginView
-            config={deployment()}
-            deviceCode={untrack(() => pendingDeviceCode() ?? null)}
-            returnTo={deviceLoginReturnTo()}
-            onAuthed={afterAuthed}
-          />
-        }
-      >
-        {(account) => (
-          <TerminalApprovalPage
-            account={account()}
-            code={untrack(() => pendingDeviceCode() ?? null)}
-            standalone
-            onLeave={leaveDevice}
-            onOpenSessions={openDeviceSessions}
-          />
-        )}
-      </Show>
-    );
-  }
-
-  // The phone's connect entry. It owns the whole page before a session exists:
-  // the pair nonce rides in on the query, and the one-time value is held only
-  // in this component.
-  function ConnectRoute() {
-    // A Retry remounts this entry after reading the deployment again, so the
-    // view reads its configuration once instead of tracking it.
-    const config = untrack(() => deployment());
-    return (
-      <ConnectView
-        config={config}
-        pair={untrack(() => connectPair() ?? null)}
-        onAuthed={afterConnect}
-        initiallyOffline={config === null && lastKnownDeploymentMode() === "local"}
-        onRetryConfig={() => void boot()}
-      />
-    );
-  }
-
   // The Space client's signed-in frame. A deployment root renders the Host
   // pages instead, so one build serves both origins; the dispatch below keeps
   // the two trees apart.
@@ -1578,42 +1484,46 @@ export default function App() {
             >
               <Show
                 when={pendingDeviceCode() === undefined && connectPair() === undefined}
-                fallback={connectPair() === undefined ? <DeviceRoute /> : <ConnectRoute />}
+                fallback={
+                  connectPair() === undefined ? (
+                    <DeviceRoute
+                      account={shellState.account}
+                      config={deployment()}
+                      deviceCode={untrack(() => pendingDeviceCode() ?? null)}
+                      returnTo={deviceLoginReturnTo()}
+                      onAuthed={afterAuthed}
+                      onLeave={leaveDevice}
+                      onOpenSessions={() => void openDeviceSessions()}
+                    />
+                  ) : (
+                    <ConnectRoute
+                      config={untrack(() => deployment())}
+                      pair={untrack(() => connectPair() ?? null)}
+                      onAuthed={afterConnect}
+                      initiallyOffline={
+                        untrack(() => deployment()) === null &&
+                        lastKnownDeploymentMode() === "local"
+                      }
+                      onRetryConfig={() => void boot()}
+                    />
+                  )
+                }
               >
                 <Show
                   when={shellState.account}
                   fallback={
-                    <>
-                      <Show when={authMode() === "setup"}>
-                        <SetupView
-                          config={deployment()}
-                          token={authSecret()}
-                          onAuthed={afterAuthed}
-                        />
-                      </Show>
-                      <Show when={authMode() === "reset"}>
-                        <ResetView config={deployment()} />
-                      </Show>
-                      <Show when={authMode() === "space-invite" || authMode() === "register"}>
-                        <SpaceInviteView
-                          config={deployment()}
-                          token={authSecret()}
-                          register={authMode() === "register"}
-                        />
-                      </Show>
-                      <Show when={authMode() === "login"}>
-                        <LoginView
-                          config={deployment()}
-                          returnTo={returnToFromLocation()}
-                          invitationToken={
-                            new URLSearchParams(location.search).get("join") === "1"
-                              ? authSecret()
-                              : undefined
-                          }
-                          onAuthed={afterAuthed}
-                        />
-                      </Show>
-                    </>
+                    <SignedOutRoutes
+                      mode={authMode()}
+                      config={deployment()}
+                      token={authSecret()}
+                      returnTo={returnToFromLocation()}
+                      invitationToken={
+                        new URLSearchParams(location.search).get("join") === "1"
+                          ? authSecret()
+                          : undefined
+                      }
+                      onAuthed={afterAuthed}
+                    />
                   }
                 >
                   {(account) => (
