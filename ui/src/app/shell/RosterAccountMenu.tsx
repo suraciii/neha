@@ -2,8 +2,7 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
-import Popover from "@/shared/ui/Popover";
-import { onMenuKeydown } from "./rosterMenu";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 
 export default function RosterAccountMenu(props: {
   accountName: string;
@@ -17,32 +16,20 @@ export default function RosterAccountMenu(props: {
   const [open, setOpen] = createSignal(false);
   let reported = false;
   let trigger: HTMLButtonElement | undefined;
-  let menu: HTMLDivElement | undefined;
 
+  // The roster counts its resident menus, so an open one is reported as it
+  // changes and cleared when the row goes away.
   createEffect(
     () => open(),
     (shown) => {
-      if (shown !== reported) {
-        reported = shown;
-        props.onOpenChange?.(shown);
-      }
-      if (shown)
-        queueMicrotask(() => menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+      if (shown === reported) return;
+      reported = shown;
+      props.onOpenChange?.(shown);
     },
   );
   onCleanup(() => {
     if (reported) props.onOpenChange?.(false);
   });
-
-  function close() {
-    setOpen(false);
-    trigger?.focus();
-  }
-
-  function choose(action: () => void) {
-    setOpen(false);
-    action();
-  }
 
   return (
     <div class="roster__account-wrap">
@@ -60,67 +47,36 @@ export default function RosterAccountMenu(props: {
         <span class="roster__account-name">{props.accountName}</span>
         <Icon name="chevron-up" size="sm" />
       </button>
-      <Popover
+      <MenuPanel
         anchor={trigger}
         open={open()}
-        onClose={(reason) => (reason === "escape" ? close() : setOpen(false))}
+        label={t("roster.account")}
+        onClose={() => setOpen(false)}
         align="start"
         minWidth={212}
         maxWidth={260}
-        role="menu"
-        label={t("roster.account")}
-        class="action-menu"
-        panelRef={(element) => {
-          menu = element;
-        }}
-        onKeyDown={onMenuKeydown}
-        onFocusOut={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node)) return;
-          if (!event.currentTarget.contains(next) && !trigger?.contains(next)) {
-            setOpen(false);
-          }
-        }}
+        header={
+          <div class="action-menu__head">
+            <span class="action-menu__name">{props.accountName}</span>
+            <span class="action-menu__role">{props.role}</span>
+          </div>
+        }
       >
-        <div class="action-menu__head">
-          <span class="action-menu__name">{props.accountName}</span>
-          <span class="action-menu__role">{props.role}</span>
-        </div>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          onClick={() => choose(props.onSettings)}
-        >
-          <Icon name="settings" size="sm" />
-          {t("roster.settings")}
-        </button>
-        <Show when={!props.hasHostedSpace && props.adminUrl}>
+        <MenuItem icon="settings" label={t("roster.settings")} onSelect={props.onSettings} />
+        <Show when={!props.hasHostedSpace && props.adminUrl} keyed>
           {(url) => (
-            <a
-              class="action-menu__item"
-              role="menuitem"
-              href={url()}
+            <MenuItem
+              icon="shield"
+              iconEnd="arrow-up-right"
+              label={t("settings.adminConsole")}
+              href={url}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => setOpen(false)}
-            >
-              <Icon name="shield" size="sm" />
-              {t("settings.adminConsole")}
-              <Icon name="arrow-up-right" size="sm" />
-            </a>
+            />
           )}
         </Show>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          onClick={() => choose(props.onSignOut)}
-        >
-          <Icon name="arrow-right" size="sm" />
-          {t("roster.signOut")}
-        </button>
-      </Popover>
+        <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
+      </MenuPanel>
     </div>
   );
 }

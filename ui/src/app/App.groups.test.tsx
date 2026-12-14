@@ -294,6 +294,25 @@ describe("App Groups", () => {
     );
   });
 
+  it("returns the keyboard to the Group row menu after its settings close", async () => {
+    const view = await openGroup();
+    const trigger = rosterRow(view, "Launch").parentElement?.querySelector<HTMLButtonElement>(
+      "[data-group-menu]",
+    );
+    if (!trigger) throw new Error("no row menu for Launch");
+
+    openGroupSettings(view, "Launch");
+    await waitFor(() => expect(groupSettingsSheet()).toBeTruthy());
+    const close = groupSettingsSheet().querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no close control on the Group settings sheet");
+    flush(() => fireEvent.click(close));
+
+    await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
+    // The sheet took the trigger as its opener, so closing it gives the row
+    // menu back instead of dropping the keyboard on the page body.
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
   it("applies a Group update to the roster row and the open Group in place", async () => {
     const view = await openGroup();
     record("neha.group.updated", {
