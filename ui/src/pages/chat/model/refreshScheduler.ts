@@ -1,7 +1,8 @@
 // The debounces one Chat page uses for authoritative reads. A burst of record
 // events asks for one read of the Chat on screen; a Group Question or an
 // authority change asks for one attention calibration. Both wait long enough
-// for a burst to settle, and neither starts a second read while one runs.
+// for a burst to settle; a read that starts while another is still on its way
+// is coalesced by the caller, not by this scheduler.
 import type { Conversation } from "@/shared/api";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 
@@ -89,7 +90,12 @@ export function createRefreshScheduler(deps: RefreshSchedulerDeps): RefreshSched
     },
     dispose: () => {
       clearAttentionRefresh();
-      clearRefresh();
+      // The original dispose left refreshAgain alone: a read already in
+      // flight settles and decides on its own. Keep that exact behavior.
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
     },
   };
 }

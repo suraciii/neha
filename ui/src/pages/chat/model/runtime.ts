@@ -10,7 +10,6 @@ import type {
   BotCreateResult,
   BotPicture,
   BotResult,
-  Card,
   CatalogVendor,
   Chat,
   ChatOpenResult,
@@ -119,7 +118,6 @@ import {
   questionDecision,
   questionRequested,
 } from "./questions";
-import { LIVE_CARD_LIMIT, LIVE_CHAT_LIMIT, LIVE_MESSAGE_LIMIT, liveRetained } from "./reads";
 import { createRefreshScheduler } from "./refreshScheduler";
 import { createLiveRetention } from "./retention";
 import { createRunActivity } from "./runActivity";
