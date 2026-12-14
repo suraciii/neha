@@ -21,11 +21,12 @@ use crate::blobs::Blobs;
 use crate::bot::expiry::Expiry;
 use crate::bot::run::RunDeps;
 use crate::bot::run::{
-    Compactor, Finished, InstructionState, McpCatalog, McpCredentialFuture, OfferedTools,
-    PendingRun, PromptParts, RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder,
-    RunRuntime, StdioSpecFuture, TrustedMcp, bot_environment, build_history_from_snapshot,
-    cache_key_for_run, compact_history, discover_tools, exceeded_budget, execute_run,
-    finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
+    CallIndex, Compactor, Finished, InstructionState, McpCatalog, McpCredentialFuture,
+    OfferedTools, PendingRun, PromptParts, RunExecution, RunLog, RunMcpCapabilities, RunQueue,
+    RunRecorder, RunRuntime, StdioSpecFuture, TrustedMcp, bot_environment,
+    build_history_from_snapshot, cache_key_for_run, compact_history, discover_tools,
+    exceeded_budget, execute_run, finish_completion, load_history_snapshot, run_access,
+    run_is_active, screens_offered,
 };
 use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
@@ -307,7 +308,7 @@ pub(crate) async fn finish_quiet_run(
         model_name: pending.model.name.clone(),
         thinking_level: pending.thinking,
         reasoning_redactor: Some(&reasoning_redactor),
-        calls: HashMap::new(),
+        call_index: CallIndex::default(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
         pending_takeover: None,
@@ -331,7 +332,7 @@ pub(crate) async fn finish_quiet_run(
     };
     // A quiet check has no Model reply, but the ordinary approval gate still
     // needs the call's position in its step.
-    recorder.calls.insert(1, vec![call.clone()]);
+    recorder.call_index.remember(1, std::slice::from_ref(&call));
     // A finished Action is already billed and recorded. Recovery settles that
     // work before considering whether another Action may start.
     let exceeded = {

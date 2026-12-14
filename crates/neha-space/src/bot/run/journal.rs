@@ -1194,6 +1194,35 @@ impl InstructionState {
     }
 }
 
+/// The calls of each step, so an answer or an approval can name a call's
+/// position in its step.
+#[derive(Default)]
+pub(crate) struct CallIndex {
+    by_step: std::collections::HashMap<u32, Vec<LoopCall>>,
+}
+
+impl CallIndex {
+    pub(crate) fn remember(&mut self, step: u32, calls: &[LoopCall]) {
+        self.by_step.insert(step, calls.to_vec());
+    }
+
+    /// Returns the call's position among the calls of its step.
+    ///
+    /// The loop keeps each step's call identifiers distinct, so the position is
+    /// exact; the record uses it to resume at the same call.
+    fn position(&self, step: u32, call: &LoopCall) -> Result<u32, LoopError> {
+        let calls = self
+            .by_step
+            .get(&step)
+            .ok_or_else(|| LoopError::Record("the step's calls are not recorded".to_owned()))?;
+        calls
+            .iter()
+            .position(|known| known.call == call.call)
+            .and_then(|index| u32::try_from(index).ok())
+            .ok_or_else(|| LoopError::Record("the approved call is not in its step".to_owned()))
+    }
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -1203,9 +1232,8 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) thinking_level: Option<ThinkingLevel>,
     /// The Vault-aware scrubber used before reasoning reaches the Store.
     pub(crate) reasoning_redactor: Option<&'a dyn ReasoningRedactor>,
-    /// The calls of each step the loop asked about, so an approval can name
-    /// the call's position in its step.
-    pub(crate) calls: HashMap<u32, Vec<LoopCall>>,
+    /// The calls of each step the loop asked about.
+    pub(crate) call_index: CallIndex,
     /// The MCP tools this run offers, by the name the Model sees.
     pub(crate) mcp: McpCatalog,
     /// What each started action records, by its identifier.
@@ -1969,7 +1997,7 @@ impl Recorder for RunRecorder<'_> {
         deliveries: Vec<Id>,
         continuation: Option<neha_loop::Continuation>,
     ) -> Result<(), LoopError> {
-        self.calls.insert(step, calls.clone());
+        self.call_index.remember(step, &calls);
         let reasoning = match reasoning {
             Some(capture) => {
                 let row = if let Some(redactor) = self.reasoning_redactor {
@@ -4160,16 +4188,7 @@ impl RunRecorder<'_> {
     /// The loop keeps each step's call identifiers distinct, so the position
     /// is exact; the record uses it to resume at the same call.
     pub(super) fn call_index(&self, step: u32, call: &LoopCall) -> Result<u32, LoopError> {
-        let calls = self
-            .calls
-            .get(&step)
-            .ok_or_else(|| LoopError::Record("the step's calls are not recorded".to_owned()))?;
-
-        calls
-            .iter()
-            .position(|known| known.call == call.call)
-            .and_then(|index| u32::try_from(index).ok())
-            .ok_or_else(|| LoopError::Record("the approved call is not in its step".to_owned()))
+        self.call_index.position(step, call)
     }
 
     /// Spawns one Subagent and returns the answer the Model reads.
@@ -5905,5 +5924,51 @@ mod instruction_state_tests {
         assert_eq!(state.replace("second".to_owned()), "second");
         assert_eq!(state.take_refreshed(), Some("second".to_owned()));
         assert_eq!(state.take_refreshed(), None);
+    }
+}
+
+#[cfg(test)]
+mod call_index_tests {
+    use super::CallIndex;
+    use neha_loop::RecordedCall;
+
+    fn call(id: &str) -> RecordedCall {
+        RecordedCall {
+            call: id.to_owned(),
+            tool: "shell".to_owned(),
+            server: None,
+            tool_name: None,
+            arguments: serde_json::json!({}),
+            refused: None,
+        }
+    }
+
+    /// A call's position is its index among the calls of its step.
+    #[test]
+    fn a_calls_position_is_its_index_in_its_step() {
+        let mut index = CallIndex::default();
+        index.remember(1, &[call("a"), call("b")]);
+        assert_eq!(index.position(1, &call("b")).unwrap(), 1);
+    }
+
+    /// A step the loop never reported and a call outside a recorded step are
+    /// distinct errors: an empty fallback must not read as "not in its step".
+    #[test]
+    fn an_unknown_step_or_call_is_an_error() {
+        use super::LoopError;
+
+        let mut index = CallIndex::default();
+        let missing_step = index.position(2, &call("a")).unwrap_err();
+        assert!(
+            matches!(&missing_step, LoopError::Record(message) if message == "the step's calls are not recorded"),
+            "{missing_step:?}"
+        );
+
+        index.remember(1, &[call("a")]);
+        let missing_call = index.position(1, &call("z")).unwrap_err();
+        assert!(
+            matches!(&missing_call, LoopError::Record(message) if message == "the approved call is not in its step"),
+            "{missing_call:?}"
+        );
     }
 }

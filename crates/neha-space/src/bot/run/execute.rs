@@ -41,7 +41,7 @@ use neha::diagnostics::scrub_error;
 
 use super::RunQueue;
 use super::journal::{
-    Compactor, ExposedMcpTool, InstructionState, McpCatalog, ReasoningRedactor, RunLog,
+    CallIndex, Compactor, ExposedMcpTool, InstructionState, McpCatalog, ReasoningRedactor, RunLog,
     RunRecorder, TrustedMcp,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
@@ -2248,7 +2248,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         model_name: pending.model.name.clone(),
         thinking_level: pending.thinking,
         reasoning_redactor: Some(reasoning_redactor),
-        calls: HashMap::new(),
+        call_index: CallIndex::default(),
         mcp: offered.mcp.clone(),
         identities: HashMap::new(),
         pending_takeover: None,
@@ -2296,7 +2296,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         if let Some(resume) = resume.take() {
             // A resumed step's calls come from the record; the loop continues
             // at the call after the approved one.
-            recorder.calls.insert(resume.step, resume.calls.clone());
+            recorder.call_index.remember(resume.step, &resume.calls);
             request = request.with_resume(resume);
         } else if let Some(step) = start_step.take() {
             request = request.with_start_step(step);
