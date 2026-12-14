@@ -798,24 +798,42 @@ export function createSettings(deps: SettingsDeps) {
     return reason;
   }
 
-  let invitationRequest: { label: string; maxUses: number; id: string } | null = null;
+  let invitationRequest: {
+    label: string;
+    maxUses: number | null;
+    recipient: string | null;
+    id: string;
+  } | null = null;
 
   async function createInvitation(
     label: string,
-    maxUses = 1,
+    maxUses?: number,
+    recipient?: string,
   ): Promise<CreatedSpaceInvitation | null> {
     const write = ++invitationWriteRequest;
     const fail = beginWrite();
+    // A direct invitation names one recipient and the wire contract keeps it
+    // exclusive from a use limit, so it never carries max_uses.
+    const directRecipient = recipient?.trim() ?? "";
+    const direct = directRecipient !== "";
+    const uses = direct ? null : (maxUses ?? 1);
     try {
-      if (invitationRequest?.label !== label || invitationRequest.maxUses !== maxUses) {
+      if (
+        invitationRequest?.label !== label ||
+        invitationRequest.maxUses !== uses ||
+        invitationRequest.recipient !== (direct ? directRecipient : null)
+      ) {
         invitationRequest = {
           label,
-          maxUses,
+          maxUses: uses,
+          recipient: direct ? directRecipient : null,
           id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : uuidv7(),
         };
       }
       const requestId = invitationRequest.id;
-      const answer = await api.createSpaceInvitation(label, requestId, maxUses);
+      const answer = direct
+        ? await api.createSpaceInvitation(label, requestId, undefined, directRecipient)
+        : await api.createSpaceInvitation(label, requestId, uses ?? 1);
       // The list is a follow-up, not part of returning the one-time answer.
       // An older write still asks for the current list, but only the newest
       // write may publish its local answer or management state.

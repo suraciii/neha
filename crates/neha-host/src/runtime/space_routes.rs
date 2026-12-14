@@ -228,11 +228,7 @@ async fn spaces(
             .store()
             .space_role(space.id, authed.account.id)
             .await?;
-        views.push(SpaceView {
-            url: hosting.cp.shared_space_origin(&space.address),
-            role,
-            space,
-        });
+        views.push(hosting.cp.space_view(space, role));
     }
     Ok(Json(SpacesResponse { spaces: views }))
 }
@@ -429,7 +425,10 @@ async fn create_space_invitation(
         .cp
         .create_space_invitation(&authed.account, id, label.as_deref(), max_uses)
         .await?;
-    Ok(Json(CreatedSpaceInvitation { url, invitation }))
+    Ok(Json(CreatedSpaceInvitation {
+        url: Some(url),
+        invitation,
+    }))
 }
 
 async fn list_space_invitations(

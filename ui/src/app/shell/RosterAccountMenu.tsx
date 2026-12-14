@@ -70,7 +70,21 @@ export default function RosterAccountMenu(props: {
               <MenuItem icon="shield" label={t("roster.accountSecurity")} href={links.account} />
               <MenuItem icon="repeat" label={t("roster.yourSpaces")} href={links.spaces} />
               <Show when={links.invitations} keyed>
-                {(url) => <MenuItem icon="inbox" label={t("roster.invitations")} href={url} />}
+                {(url) => (
+                  <MenuItem
+                    icon="inbox"
+                    label={t("roster.invitations")}
+                    ariaLabel={
+                      (props.consoleLinks?.invitationsPending ?? 0) > 0
+                        ? t("console.invitations.pending.aria", {
+                            count: props.consoleLinks?.invitationsPending ?? 0,
+                          })
+                        : undefined
+                    }
+                    count={props.consoleLinks?.invitationsPending ?? 0}
+                    href={url}
+                  />
+                )}
               </Show>
               <Show when={links.admin} keyed>
                 {(url) => <MenuItem icon="shield" label={t("roster.administration")} href={url} />}

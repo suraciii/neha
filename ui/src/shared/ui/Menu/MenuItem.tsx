@@ -9,6 +9,8 @@ export interface MenuItemProps {
   icon?: IconName;
   /** A trailing mark, such as the one an external link carries. */
   iconEnd?: IconName;
+  /** A trailing count, such as the invitations waiting for the Account. */
+  count?: number;
   danger?: boolean;
   disabled?: boolean;
   class?: string;
@@ -48,6 +50,11 @@ export default function MenuItem(props: MenuItemProps) {
     <>
       {props.icon ? <Icon name={props.icon} size="sm" /> : null}
       {props.label}
+      {props.count !== undefined && props.count > 0 ? (
+        <span class="action-menu__count" aria-hidden="true">
+          {props.count}
+        </span>
+      ) : null}
       {props.iconEnd ? <Icon name={props.iconEnd} size="sm" /> : null}
     </>
   );

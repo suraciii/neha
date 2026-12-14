@@ -6,6 +6,25 @@ export interface ConsoleLinks {
   spaces: string;
   // Absent when the deployment offers no received-invitation page.
   invitations: string | null;
+  // The invitations waiting for this Account, shown as the menu's count.
+  invitationsPending: number;
   // Absent for every Account that is not a Deployment Operator.
   admin: string | null;
+}
+
+// The pending invitation count a Subdomain Hosted Space reads from its own
+// origin. The Space shares the Console's Session cookie, so the same-origin
+// request authenticates; a refused or malformed answer counts as none.
+export async function fetchSpaceInvitationCount(): Promise<number> {
+  try {
+    const response = await fetch("/api/space/invitations/received-count", {
+      credentials: "same-origin",
+    });
+    if (!response.ok) return 0;
+    const body = (await response.json()) as { pending_count?: unknown };
+    const count = body.pending_count;
+    return typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+  } catch {
+    return 0;
+  }
 }

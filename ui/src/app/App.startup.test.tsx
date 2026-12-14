@@ -305,12 +305,39 @@ describe("App startup", () => {
     space.hosted = true;
     space.yourSpacesUrl = "https://neha.test";
     space.spaceName = "Work";
+    const receivedCount = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/api/space/invitations/received-count") {
+        return answer({ pending_count: 2 });
+      }
+      throw new Error(`unexpected request ${String(input)}`);
+    });
     const view = renderApp();
     const hostConfig = vi.mocked(api.deploymentConfig);
 
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    await waitFor(() =>
+      expect(receivedCount).toHaveBeenCalledWith(
+        "/api/space/invitations/received-count",
+        expect.objectContaining({ credentials: "same-origin" }),
+      ),
+    );
     expect(view.baseElement.querySelector(".offline")).toBeNull();
     expect(view.baseElement.querySelector(".spacechip-wrap")?.textContent).toContain("Work");
+
+    // The Space's own origin counts the received invitations, and the Account
+    // menu names the count beside its Invitations entry.
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    const invitations = await waitFor(() => {
+      const item = view.baseElement.querySelector<HTMLElement>(
+        '.action-menu a[href="https://neha.test/console/invitations"]',
+      );
+      expect(item).toBeTruthy();
+      expect(item?.getAttribute("aria-label")).toBe("Invitations, 2 pending");
+      return item as HTMLElement;
+    });
+    expect(invitations.querySelector(".action-menu__count")?.textContent).toBe("2");
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+
     await openSettingsSection(view, "Members");
     expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe("Members");
     // Hosted Deployments keep the Account and its security in the Console, so
@@ -324,6 +351,112 @@ describe("App startup", () => {
     expect(consoleLink.getAttribute("href")).toBe("https://neha.test/console/account");
     expect(view.baseElement.querySelector('[name="current_password"]')).toBeNull();
     expect(hostConfig).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the Subdomain Space's invitation count when the window regains focus", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    let count = 1;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/api/space/invitations/received-count") {
+        return answer({ pending_count: count });
+      }
+      throw new Error(`unexpected request ${String(input)}`);
+    });
+    const view = renderApp();
+
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    await waitFor(() =>
+      expect(
+        view.baseElement
+          .querySelector('.action-menu a[href="https://neha.test/console/invitations"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("Invitations, 1 pending"),
+    );
+
+    count = 3;
+    flush(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() =>
+      expect(
+        view.baseElement
+          .querySelector('.action-menu a[href="https://neha.test/console/invitations"]')
+          ?.getAttribute("aria-label"),
+      ).toBe("Invitations, 3 pending"),
+    );
+  });
+
+  it("shows the Console Invitations entry for a SingleOrigin Space that receives invitations", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = location.origin;
+    const view = renderApp({
+      deployment: {
+        console: {
+          default_section: "spaces",
+          spaces: { visible: true, can_create: true },
+          invitations: { received: true, can_join_by_link: false, pending_count: 0 },
+          account: {
+            credentials: true,
+            email: true,
+            external_identities: false,
+            sessions: true,
+            devices: true,
+          },
+        },
+      },
+    });
+
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    const invitations = await waitFor(() => {
+      const item = view.baseElement.querySelector<HTMLElement>(
+        `.action-menu a[href="${location.origin}/console/invitations"]`,
+      );
+      expect(item).toBeTruthy();
+      return item as HTMLElement;
+    });
+    // No invitation waits, so the received capability alone keeps the entry.
+    expect(invitations.getAttribute("aria-label")).toBeNull();
+    expect(invitations.querySelector(".action-menu__count")).toBeNull();
+  });
+
+  it("leaves Invitations out of a SingleOrigin Space's account menu when the Console hides it", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = location.origin;
+    const view = renderApp({
+      deployment: {
+        console: {
+          default_section: "spaces",
+          spaces: { visible: true, can_create: true },
+          invitations: { received: false, can_join_by_link: false, pending_count: 0 },
+          account: {
+            credentials: true,
+            email: true,
+            external_identities: false,
+            sessions: true,
+            devices: true,
+          },
+        },
+      },
+    });
+
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    expect(
+      view.baseElement.querySelector(
+        `.action-menu a[href="${location.origin}/console/invitations"]`,
+      ),
+    ).toBeNull();
+  });
+
+  it("does not read the Space-origin invitation count on a Local Space", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(answer({ pending_count: 4 }));
+    const view = renderApp({ deployment: { deployment_mode: "local" } });
+
+    await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/space/invitations/received-count"),
+    ).toBe(false);
   });
 
   it("redirects a Subdomain /device route via /api/space/bootstrap without opening a WebSocket", async () => {
@@ -398,6 +531,7 @@ describe("App startup", () => {
       const path = String(input);
       if (path === "/api/host/config") return answer(multi);
       if (path === "/api/host/spaces") return answer({ spaces: [] });
+      if (path === "/api/space/invitations/received-count") return answer({ pending_count: 0 });
       throw new Error(`unexpected request ${path}`);
     });
     const view = render(() => <App />);

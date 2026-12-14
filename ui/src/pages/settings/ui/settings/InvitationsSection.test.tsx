@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CreatedSpaceInvitation, SpaceInvitation } from "@/shared/api";
+import type { CreatedSpaceInvitation, DeploymentConfig, SpaceInvitation } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import InvitationsSection from "./InvitationsSection";
 import { createInvitationsSectionState } from "./sectionState";
@@ -14,6 +14,33 @@ const invitation: SpaceInvitation = {
   status: "pending",
   max_uses: 0,
   use_count: 0,
+};
+
+const directInvitation: SpaceInvitation = {
+  ...invitation,
+  id: "d1",
+  kind: "direct",
+  recipient: "grace@example.com",
+  label: "",
+  max_uses: 1,
+};
+
+const localDeployment: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
+  passkey_enabled: false,
+  default_space_id: "s1",
+  root_origin: window.location.origin,
+  domain: "neha.test",
+  password_login: true,
+  external_providers: [],
+  account: null,
 };
 
 beforeEach(() => setLocale("en-US"));
@@ -50,6 +77,14 @@ function submittedAnswer(overrides: Partial<SpaceInvitation> = {}): CreatedSpace
     url: "http://neha.test/space-invite#one-time-secret",
     invitation: created,
   };
+}
+
+function invitationRow(view: ReturnType<typeof renderSection>, text: string): HTMLElement {
+  const row = Array.from(view.container.querySelectorAll<HTMLElement>(".row.settings-invite")).find(
+    (known) => known.textContent?.includes(text),
+  );
+  if (!row) throw new Error(`no invitation row naming ${text}`);
+  return row;
 }
 
 describe("InvitationsSection", () => {
@@ -379,5 +414,84 @@ describe("InvitationsSection", () => {
     flush(() => fireEvent.input(input, { target: { value: "Design" } }));
     flush(() => fireEvent.submit(input.closest("form") as HTMLFormElement));
     await waitFor(() => expect(onInvite).toHaveBeenCalledWith("Design", 1));
+  });
+
+  it("sends a direct invitation by email and shows the sent answer without a link", async () => {
+    const onInvite = vi.fn(async () => ({ url: null, invitation: directInvitation }));
+    const view = renderSection({ invitations: [directInvitation], onInvite });
+
+    openForm(view);
+    expect(view.getByRole("button", { name: "Shareable link" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "By email" })));
+    expect(view.queryByLabelText("Uses")).toBeNull();
+
+    const recipient = view.getByRole("textbox", { name: "Email address" }) as HTMLInputElement;
+    expect(recipient.type).toBe("email");
+    expect(recipient.autocomplete).toBe("off");
+    flush(() => fireEvent.input(recipient, { target: { value: " grace@example.com " } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+
+    await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", undefined, "grace@example.com"));
+    await waitFor(() =>
+      expect(view.getByText("Invitation sent to grace@example.com")).toBeTruthy(),
+    );
+    // A direct invitation carries no secret: no link, no QR, no copy action.
+    expect(view.container.querySelector(".invite__link")).toBeNull();
+    expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Copy link" })).toBeNull();
+    expect(view.getByRole("button", { name: "Done" })).toBeTruthy();
+  });
+
+  it("switches modes with an empty recipient and one use, and uses a username on a Local Space", () => {
+    const onNote = vi.fn();
+    const onInvite = vi.fn(async () => null);
+    const view = renderSection({ deployment: localDeployment, onInvite, onNote });
+
+    openForm(view);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
+    const recipient = view.getByRole("textbox", { name: "Username" }) as HTMLInputElement;
+    expect(recipient.type).toBe("text");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+    expect(onNote).toHaveBeenCalledWith("settings.people.invite.username.required");
+    expect(onInvite).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.input(recipient, { target: { value: "grace" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Shareable link" })));
+    expect(onNote).toHaveBeenLastCalledWith(null);
+    expect(view.getByLabelText("Uses")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
+    expect((view.getByRole("textbox", { name: "Username" }) as HTMLInputElement).value).toBe("");
+  });
+
+  it("lists direct invitations with recipient and status and revokes only pending ones", () => {
+    const pendingDirect: SpaceInvitation = { ...directInvitation, label: "Design" };
+    const declinedDirect: SpaceInvitation = {
+      ...directInvitation,
+      id: "d2",
+      recipient: "linus@example.com",
+      status: "declined",
+    };
+    const view = renderSection({ invitations: [pendingDirect, declinedDirect] });
+
+    const pendingRow = invitationRow(view, "grace@example.com");
+    expect(pendingRow.textContent).toContain("Pending");
+    expect(pendingRow.textContent).toContain("Design");
+    expect(pendingRow.textContent).not.toMatch(/Single use|used/);
+    expect(pendingRow.querySelector(".settings-invites__row-icon")).toBeTruthy();
+    expect(pendingRow.querySelector(".invite__link")).toBeNull();
+    expect(pendingRow.querySelector("svg[role='img']")).toBeNull();
+    expect(pendingRow.querySelector<HTMLButtonElement>("button")?.getAttribute("aria-label")).toBe(
+      "Revoke grace@example.com",
+    );
+
+    const declinedRow = invitationRow(view, "linus@example.com");
+    expect(declinedRow.textContent).toContain("Declined");
+    expect(declinedRow.querySelector("button")).toBeNull();
+    expect(view.getByRole("button", { name: "Revoke grace@example.com" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Revoke linus@example.com" })).toBeNull();
+    expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Copy link" })).toBeNull();
   });
 });

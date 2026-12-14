@@ -168,8 +168,8 @@ A one-time link an Operator makes on a multi-Space Deployment to admit one Accou
 _Avoid_: quota invitation, quota link, deployment invitation, invite, invite link, referral
 
 **Space invitation**:
-A link a Space Owner or Admin makes to admit one Account by default—or up to a configured use limit, including unlimited until expiry or revocation—as a Member of that Space. Every Deployment offers it in the Space's Settings, and it grants no Space quota.
-_Avoid_: invitation (unqualified), member invite, join link, invite, invite link, referral
+An invitation a Space Owner or Admin makes to admit one Account as a Member of that Space, held either by a link or by a specific Account identifier. A link admits one Account by default, or up to a configured use limit including unlimited until expiry or revocation, while a direct invitation admits only the Account it names and appears in that Account's received invitations; every Deployment offers both in the Space's Settings, and neither grants a Space quota or makes its recipient an Operator or Admin.
+_Avoid_: invitation (unqualified), member invite, join link, invite, invite link, directed invitation, targeted invitation, referral
 
 **Local ticket**:
 The short-lived, one-use ticket that binds one User, one host-native Space, and one Space start, so a Local Computer sharing direct loopback and host configuration pairs without a code. The Space offers it only to a signed-in User's direct loopback request or as a file for the Space Owner, keeps only its digest, and grants ownership to the named User.

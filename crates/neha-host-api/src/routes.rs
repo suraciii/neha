@@ -373,10 +373,13 @@ pub struct InvitationsResponse {
 }
 
 /// One Space invitation and its one-time link, when the answer creates it.
+///
+/// A link invitation answers its shareable URL; a direct invitation has no URL
+/// to reveal, just like an idempotent replay.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct CreatedSpaceInvitation {
-    pub url: String,
+    pub url: Option<String>,
     pub invitation: HostSpaceInvitation,
 }
 
@@ -385,6 +388,46 @@ pub struct CreatedSpaceInvitation {
 #[ts(export_to = "host.ts")]
 pub struct SpaceInvitationsResponse {
     pub invitations: Vec<HostSpaceInvitationSummary>,
+}
+
+/// One Space invitation as its named recipient's inbox reports it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ReceivedSpaceInvitationView {
+    /// The invitation identifier.
+    pub id: Id,
+    /// The Space it admits the Account to.
+    pub space_id: Id,
+    /// The readable Space name.
+    pub space_name: String,
+    /// The Space's routing address.
+    pub space_address: String,
+    /// The inviting Account's display name.
+    pub inviter: String,
+    /// The role the invitation grants; always `member`.
+    pub role: String,
+    /// When the invitation was made, in Unix microseconds.
+    pub created_at: i64,
+    /// When it stops being valid, in Unix microseconds.
+    pub expires_at: i64,
+}
+
+/// The signed-in Account's received Space invitations.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ReceivedSpaceInvitationsResponse {
+    /// Every pending invitation addressed to this Account.
+    pub invitations: Vec<ReceivedSpaceInvitationView>,
+}
+
+/// The Space an Account joined and the URL that opens it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ReceivedSpaceInvitationAccepted {
+    /// The Space the Account joined.
+    pub space: SpaceView,
+    /// The one-time handoff URL that opens the Space.
+    pub url: String,
 }
 
 /// The Deployment hosted Provider listing and its billing configuration.

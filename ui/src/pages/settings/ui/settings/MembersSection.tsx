@@ -4,6 +4,7 @@ import type {
   Account,
   CreatedSpaceInvitation,
   DepartureImpact,
+  DeploymentConfig,
   SpaceInvitation,
   SpaceMember,
 } from "@/shared/api";
@@ -51,13 +52,18 @@ export default function MembersSection(
     onLeaveImpact: () => Promise<DepartureImpact | null>;
     onLeave: () => Promise<"left" | "cleanup_pending" | false>;
     onLeaveSpace: (outcome: "left" | "cleanup_pending") => void;
+    deployment?: DeploymentConfig | null;
     invitationsState?: ReturnType<typeof createInvitationsSectionState>;
     onInvitationHead?: (head: SettingsSectionHead | null) => void;
     canManageInvitations?: boolean;
     invitations?: SpaceInvitation[];
     invitationsStatus?: SettingsReadStatus;
     onRefreshInvitations?: () => Promise<void>;
-    onInvite?: (label: string, maxUses?: number) => Promise<CreatedSpaceInvitation | null>;
+    onInvite?: (
+      label: string,
+      maxUses?: number,
+      recipient?: string,
+    ) => Promise<CreatedSpaceInvitation | null>;
     onRevokeInvitation?: (invitation: string) => Promise<boolean>;
   },
 ) {
@@ -498,6 +504,7 @@ export default function MembersSection(
               invitations={props.invitations ?? []}
               status={props.invitationsStatus ?? "idle"}
               busy={props.busy}
+              deployment={props.deployment}
               onRefresh={props.onRefreshInvitations ?? (async () => {})}
               onInvite={props.onInvite ?? (async () => null)}
               onRevokeInvitation={props.onRevokeInvitation ?? (async () => false)}

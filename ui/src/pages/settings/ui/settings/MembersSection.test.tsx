@@ -1,10 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, DepartureImpact, SpaceMember } from "@/shared/api";
+import type {
+  Account,
+  DepartureImpact,
+  DeploymentConfig,
+  SpaceInvitation,
+  SpaceMember,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import MembersSection from "./MembersSection";
-import { createMembersSectionState } from "./sectionState";
+import { createInvitationsSectionState, createMembersSectionState } from "./sectionState";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" };
 const owner: SpaceMember = {
@@ -47,6 +53,36 @@ const impact: DepartureImpact = {
   shared_pages_to_archive: 0,
   private_pages_deleted: 0,
   groups_needing_successor: 0,
+};
+
+const localDeployment: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
+  passkey_enabled: false,
+  default_space_id: "s1",
+  root_origin: window.location.origin,
+  domain: "neha.test",
+  password_login: true,
+  external_providers: [],
+  account: null,
+};
+
+const directInvitation: SpaceInvitation = {
+  id: "d1",
+  label: "",
+  created_at: 1_700_000_000_000_000,
+  expires_at: 1_700_086_400_000_000,
+  status: "pending",
+  max_uses: 1,
+  use_count: 0,
+  kind: "direct",
+  recipient: "grace",
 };
 
 beforeEach(() => setLocale("en-US"));
@@ -276,5 +312,46 @@ describe("MembersSection", () => {
     fireEvent.keyDown(view.getByRole("button", { name: "Cancel" }), { key: "Escape" });
     await waitFor(() => expect(view.queryByRole("button", { name: "Confirm leave" })).toBeNull());
     expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it("invites a Local Space member by username through the embedded invitations form", async () => {
+    const onInvite = vi.fn(async () => ({ url: null, invitation: directInvitation }));
+    const view = renderSection({
+      deployment: localDeployment,
+      invitationsState: createInvitationsSectionState(),
+      canManageInvitations: true,
+      invitations: [directInvitation],
+      invitationsStatus: "ready",
+      onInvite,
+    });
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Invite member" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
+    const recipient = view.getByRole("textbox", { name: "Username" });
+    flush(() => fireEvent.input(recipient, { target: { value: "grace" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+
+    await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", undefined, "grace"));
+    await waitFor(() => expect(view.getByText("Invitation sent to grace")).toBeTruthy());
+    expect(view.container.querySelector(".invite__link")).toBeNull();
+    expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
+  });
+
+  it("revokes a pending direct invitation from the embedded list", async () => {
+    const onRevokeInvitation = vi.fn(async () => true);
+    const view = renderSection({
+      invitationsState: createInvitationsSectionState(),
+      canManageInvitations: true,
+      invitations: [directInvitation],
+      invitationsStatus: "ready",
+      onInvite: async () => null,
+      onRevokeInvitation,
+    });
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Revoke grace" })));
+    expect(view.getByText(/Revoke the invitation to grace\?/)).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm revoke" })));
+
+    await waitFor(() => expect(onRevokeInvitation).toHaveBeenCalledWith("d1"));
   });
 });

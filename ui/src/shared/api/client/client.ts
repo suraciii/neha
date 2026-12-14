@@ -19,6 +19,7 @@ import type {
   SpaceInvitationInfo,
   UrlResponse,
   PasskeyView as WirePasskeyView,
+  SpaceInvitationKind as WireSpaceInvitationKind,
 } from "@/generated/host";
 import type { SpaceBootstrap } from "@/generated/space";
 import type {
@@ -182,8 +183,21 @@ export function deploymentFromSpaceSettings(
 }
 
 export type SpaceMember = SpaceDirectoryMember;
-export type SpaceInvitation = SpaceDirectoryInvitation;
-export type CreatedSpaceInvitation = SpaceDirectoryInvitationCreated;
+/** How a Space invitation admits a new Member. */
+export type SpaceInvitationKind = WireSpaceInvitationKind;
+
+/**
+ * One Space invitation. A link invitation is shareable; a direct invitation
+ * names the one recipient it admits. Older Spaces omit both new fields, so the
+ * client derives the kind from the recipient.
+ */
+export type SpaceInvitation = Omit<SpaceDirectoryInvitation, "kind" | "recipient"> & {
+  kind?: SpaceInvitationKind;
+  recipient?: string | null;
+};
+export type CreatedSpaceInvitation = Omit<SpaceDirectoryInvitationCreated, "invitation"> & {
+  invitation: SpaceInvitation;
+};
 export type SpaceInvitationLookup = SpaceInvitationInfo;
 export type SpaceInvitationRegistration = SpaceInvitationComplete;
 export type Session = SessionView;
@@ -570,13 +584,14 @@ export const api = {
   leaveImpact: () => apiRequest<DepartureImpact>("/api/space/leave-impact", { method: "POST" }),
   leaveSpace: () => apiRequestVoid("/api/space/leave", { method: "POST" }),
   spaceInvitations: () => apiRequest<SpaceInvitation[]>("/api/space/invitations"),
-  createSpaceInvitation: (label: string, requestId: string, maxUses?: number) =>
+  createSpaceInvitation: (label: string, requestId: string, maxUses?: number, recipient?: string) =>
     apiRequest<CreatedSpaceInvitation>("/api/space/invitations", {
       method: "POST",
       body: JSON.stringify({
         label,
         request_id: requestId,
         ...(maxUses !== undefined ? { max_uses: maxUses } : {}),
+        ...(recipient !== undefined ? { recipient } : {}),
       }),
     }),
   revokeSpaceInvitation: (id: string) =>

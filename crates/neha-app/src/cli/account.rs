@@ -70,15 +70,41 @@ pub(super) enum InvitationCommand {
         /// A short label naming who the invitation is for, shown by `list`.
         #[arg(long = "for")]
         r#for: Option<String>,
+        /// Send a one-Account invitation to this email address or username.
+        #[arg(long, value_name = "EMAIL_OR_USERNAME")]
+        to: Option<String>,
         /// Maximum Accounts this link may admit (`0` for unlimited, up to 10000).
-        #[arg(long, default_value_t = 1)]
+        /// A direct invitation admits one Account, so it takes no `--max-uses`.
+        #[arg(long, default_value_t = 1, conflicts_with = "to")]
         max_uses: u32,
+        /// Print the invitation metadata as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List the Space's invitations and their usage counts.
     List,
     /// Revoke a pending invitation.
     Revoke {
         /// The invitation identifier.
+        invitation: String,
+    },
+    /// List Space invitations sent to your Account.
+    Received {
+        /// Print the deployment's JSON answer instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Join the Space a received invitation admits you to.
+    Accept {
+        /// The invitation identifier from `neha invitation received`.
+        invitation: String,
+        /// Print the deployment's JSON answer instead of lines.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Decline a Space invitation sent to your Account.
+    Decline {
+        /// The invitation identifier from `neha invitation received`.
         invitation: String,
     },
 }
@@ -1409,34 +1435,58 @@ fn read_secret(prompt: &str, variable: &str) -> Result<String> {
 }
 
 pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
-    let credential = Credential::load()?;
     match command {
-        InvitationCommand::Create { r#for, max_uses } => {
+        InvitationCommand::Create {
+            r#for,
+            to,
+            max_uses,
+            json,
+        } => {
+            if to.as_deref().is_some_and(|to| to.trim().is_empty()) {
+                bail!("--to needs an email address or username");
+            }
+            if to.is_some() && max_uses != 1 {
+                bail!("a direct invitation admits one Account; leave out --max-uses");
+            }
+            let credential = Credential::load()?;
             let label = r#for
                 .as_deref()
                 .map(str::trim)
                 .filter(|label| !label.is_empty());
             let (url, invitation) =
-                host::create_space_invitation(&credential, label, max_uses).await?;
+                host::create_space_invitation(&credential, label, max_uses, to.as_deref()).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&invitation)?);
+                return Ok(());
+            }
             if let Some(url) = url {
                 println!("Invitation: {url}");
+            } else if let Some(to) = to.as_deref() {
+                println!("Invitation sent to {}", crate::cli::escape_text(to));
             } else {
                 println!(
                     "The invitation already exists; its one-time link is not available again."
                 );
             }
             println!("Expires: {}", instant(Some(invitation.expires_at)));
-            match invitation.max_uses {
-                0 => println!(
-                    "The link admits multiple Accounts as Members until revoked or expired and is shown only once."
-                ),
-                1 => println!("The link admits one Account as a Member and is shown only once."),
-                max => println!(
-                    "The link admits up to {max} Accounts as Members and is shown only once."
-                ),
+            if to.is_some() {
+                println!("The invitation admits one Account as a Member when they sign in.");
+            } else {
+                match invitation.max_uses {
+                    0 => println!(
+                        "The link admits multiple Accounts as Members until revoked or expired and is shown only once."
+                    ),
+                    1 => {
+                        println!("The link admits one Account as a Member and is shown only once.")
+                    }
+                    max => println!(
+                        "The link admits up to {max} Accounts as Members and is shown only once."
+                    ),
+                }
             }
         }
         InvitationCommand::List => {
+            let credential = Credential::load()?;
             let invitations: Vec<SpaceDirectoryInvitation> =
                 host::space_invitations(&credential).await?;
             if invitations.is_empty() {
@@ -1466,14 +1516,114 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             }
         }
         InvitationCommand::Revoke { invitation } => {
+            let credential = Credential::load()?;
             let invitation = invitation
                 .parse::<Id>()
                 .context("an invitation identifier looks like an Id")?;
             host::revoke_space_invitation_by_id(&credential, &invitation.to_string()).await?;
             println!("Revoked the invitation {invitation}.");
         }
+        InvitationCommand::Received { json } => {
+            let credential = HostCredential::load()?;
+            let received = host::received_space_invitations(&credential)
+                .await
+                .map_err(invitation_refusal)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&received)?);
+                return Ok(());
+            }
+            if received.invitations.is_empty() {
+                println!("No Space invitations received.");
+                return Ok(());
+            }
+            println!(
+                "{:<28} {:<20} {:<8} {:<26} ID",
+                "SPACE", "INVITER", "ROLE", "EXPIRES"
+            );
+            for invitation in &received.invitations {
+                println!(
+                    "{:<28} {:<20} {:<8} {:<26} {}",
+                    crate::cli::escape_text(&invitation.space_name),
+                    crate::cli::escape_text(&invitation.inviter),
+                    crate::cli::escape_text(&invitation.role),
+                    instant(Some(invitation.expires_at)),
+                    invitation.id,
+                );
+            }
+        }
+        InvitationCommand::Accept { invitation, json } => {
+            let invitation = invitation
+                .parse::<Id>()
+                .context("an invitation identifier looks like an Id")?;
+            let mut credential = HostCredential::load()?;
+            let accepted =
+                host::accept_received_space_invitation(&credential, &invitation.to_string())
+                    .await
+                    .map_err(invitation_refusal)?;
+            host::remember_accepted_space(&mut credential, &accepted).context(
+                "the invitation was accepted, but the Space could not be saved; run `neha space list`",
+            )?;
+            if let Some(saved) = credential.selected_space().cloned()
+                && let Ok(space_id) = saved.id.parse::<Id>()
+                && let Ok(selected) =
+                    host::space_from_handoff(&credential, space_id, &saved.address, &saved.url)
+                        .await
+                && let Some(entry) = credential
+                    .spaces
+                    .iter_mut()
+                    .find(|entry| entry.id == saved.id)
+            {
+                entry.local_user_id = Some(selected.account.id.to_string());
+                credential.save()?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&accepted)?);
+            } else {
+                println!(
+                    "Joined {} ({}).",
+                    crate::cli::escape_text(&accepted.space.space.name),
+                    crate::cli::escape_text(&accepted.space.space.address)
+                );
+                println!("URL: {}", accepted.url);
+            }
+        }
+        InvitationCommand::Decline { invitation } => {
+            let invitation = invitation
+                .parse::<Id>()
+                .context("an invitation identifier looks like an Id")?;
+            let credential = HostCredential::load()?;
+            host::decline_received_space_invitation(&credential, &invitation.to_string())
+                .await
+                .map_err(invitation_refusal)?;
+            println!("Declined the invitation {invitation}.");
+        }
     }
     Ok(())
+}
+
+/// Adds a recovery hint to a refusal from a received-invitation command.
+fn invitation_refusal(error: anyhow::Error) -> anyhow::Error {
+    let Some(refusal) = error.downcast_ref::<host::HostRefusal>() else {
+        return error;
+    };
+    if refusal.is_email_unverified() {
+        return error.context(
+            "verify your email address first with `neha email verify`, then run this command again",
+        );
+    }
+    if refusal.is_unauthorized() {
+        return error.context(
+            "the saved deployment session is no longer valid; run `neha login --url <root>`",
+        );
+    }
+    if refusal.status() == reqwest::StatusCode::NOT_FOUND {
+        return error.context("the invitation was not found; run `neha invitation received`");
+    }
+    if refusal.status() == reqwest::StatusCode::CONFLICT {
+        return error
+            .context("the invitation is no longer pending; run `neha invitation received`");
+    }
+    error
 }
 
 pub(super) async fn authenticator(command: AuthenticatorCommand) -> Result<()> {

@@ -161,6 +161,7 @@ function invitationFor(seq: number, label = ""): SpaceInvitation {
     status: "pending",
     max_uses: 0,
     use_count: 0,
+    kind: "link",
   };
 }
 
@@ -1814,7 +1815,7 @@ export const space = {
   invitations: [] as SpaceInvitation[],
   invitationSeq: 0,
   invitationReads: 0,
-  invitationCreates: [] as { label: string; secret: string }[],
+  invitationCreates: [] as { label: string; secret: string; recipient?: string }[],
   // Whether a User receives the initial Bot, like `space_settings` answers.
   welcomeBot: true,
   allowPersonalProviders: true,
