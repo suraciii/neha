@@ -225,8 +225,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       if (opened) void host.botPage.reloadPageBot(opened);
     });
     // A rename renames the Chat on screen too: its header names the Bot, so
-    // it shows the new name without waiting for a read. A picture updates
-    // the header, empty state, open details, and roster the same way.
+    // it shows the new name without waiting for a read. A picture or a
+    // description updates the header, empty state, open details, and roster
+    // the same way.
     // A Bot's sharing change can take away (or grant) the right to answer
     // what waits for it, even while a Run keeps working.
     if (event.kind === "neha.bot.access.changed") host.scheduler.queueAttentionRefresh();
@@ -234,8 +235,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const bot = retiredField("bot", isString);
     const patch: Partial<Bot> = {};
     if (name !== null) patch.name = name;
-    if (event.kind === "neha.bot.updated" && event.data.picture !== undefined) {
-      patch.picture = event.data.picture;
+    if (event.kind === "neha.bot.updated") {
+      if (event.data.picture !== undefined) patch.picture = event.data.picture;
+      if (event.data.clear_description === true) {
+        patch.description = undefined;
+      } else if (event.data.description !== undefined) {
+        patch.description = event.data.description;
+      }
     }
     if (bot !== null && Object.keys(patch).length > 0) {
       host.updateChat({

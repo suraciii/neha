@@ -1850,6 +1850,16 @@ pub(crate) async fn board_update(
         .await?;
         return Ok(outcome);
     }
+    if name.is_none()
+        && claimants.is_none()
+        && tags.is_none()
+        && description.is_none()
+        && !clear_description
+    {
+        return Err(ApiError::invalid_argument(
+            "a Board update changes its name, description, claimants, or tags",
+        ));
+    }
     let description = super::check_description(description, clear_description)?;
     {
         let state = context

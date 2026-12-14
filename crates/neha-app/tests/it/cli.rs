@@ -4626,8 +4626,354 @@ async fn an_older_space_refuses_a_scoped_vault_answer() {
 // and answering a Bot's takeover request. These tests serve a fake Space over
 // the command socket, so they need no worker or desktop.
 
+#[tokio::test(flavor = "multi_thread")]
+async fn page_save_names_its_file_positionally_or_with_dash_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), "http://127.0.0.1:1");
+
+    // The help recommends `--file` and keeps the positional path visible.
+    let output = cli(&home, &credential, &["page", "save", "--help"]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--file <PATH>"), "{help}");
+    assert!(help.contains("[FILE]"), "{help}");
+
+    // Both spellings reach the command instead of failing to parse; outside a
+    // Bot's shell they stop at the same refusal.
+    for arguments in [
+        &["page", "save", "--file", "page.html", "--title", "Report"][..],
+        &["page", "save", "page.html", "--title", "Report"][..],
+    ] {
+        let output = cli(&home, &credential, arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{arguments:?}: {stderr}");
+        assert!(
+            stderr.contains("only a Bot's shell creates or updates a Page"),
+            "{arguments:?}: {stderr}"
+        );
+    }
+
+    // Naming the file twice, or not at all, is refused before the Space.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "page",
+            "save",
+            "page.html",
+            "--file",
+            "other.html",
+            "--title",
+            "Report",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+    let output = cli(&home, &credential, &["page", "save", "--title", "Report"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(stderr.contains("required"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_update_refuses_a_command_that_names_no_change() {
+    use neha::surface::CommandCall;
+
+    let (url, commands, space) = fake_space(|command| match command {
+        CommandCall::BoardUpdate { board, .. } => Ok(json!({
+            "board": board,
+            "user": neha::id::Id::new(),
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let board = neha::id::Id::new();
+
+    // The refusal is local, so the fake Space receives no command.
+    let output = cli(&home, &credential, &["board", "update", &board.to_string()]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("a Board update names"), "{stderr}");
+    assert!(
+        commands.lock().unwrap().is_empty(),
+        "no command reached the Space"
+    );
+
+    // One named change still goes to the Space.
+    let output = cli(
+        &home,
+        &credential,
+        &["board", "update", &board.to_string(), "--clear-description"],
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("Updated Board {board}")));
+    assert!(
+        commands.lock().unwrap().iter().any(|command| matches!(
+            command,
+            CommandCall::BoardUpdate {
+                board: asked,
+                clear_description: true,
+                ..
+            } if *asked == board
+        )),
+        "the named change is sent"
+    );
+    space.abort();
+}
+
 /// What a fake Space answers one command with.
 type FakeAnswer = Result<serde_json::Value, (neha::error::ErrorCode, String)>;
+
+/// The identifiers the Bot-shell pull stub recognises.
+const BOT_SHELL_COUNT_THREAD: &str = "0190a5d0-0000-7000-8000-000000000101";
+const BOT_SHELL_BYTE_THREAD: &str = "0190a5d0-0000-7000-8000-000000000102";
+const BOT_SHELL_BYTE_TASK: &str = "0190a5d0-0000-7000-8000-000000000103";
+
+/// One request the Bot-shell stub Space answered.
+#[derive(Clone, Debug)]
+struct BotShellRequest {
+    path: String,
+    body: Vec<u8>,
+}
+
+/// Answers one `/api/bot/*` pull the Bot-shell stub Space records.
+async fn bot_pull_stub_answer(
+    axum::extract::State(requests): axum::extract::State<Arc<Mutex<Vec<BotShellRequest>>>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> axum::Json<serde_json::Value> {
+    let path = uri.path().to_owned();
+    let query = uri.query().unwrap_or("").to_owned();
+    requests.lock().unwrap().push(BotShellRequest {
+        path: if query.is_empty() {
+            path.clone()
+        } else {
+            format!("{path}?{query}")
+        },
+        body: body.to_vec(),
+    });
+    if method == axum::http::Method::POST && path.starts_with("/api/bot/pages") {
+        return axum::Json(json!({
+            "page": neha::id::Id::new(),
+            "version": 2,
+            "message": null,
+        }));
+    }
+    let tail = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("tail="))
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(20);
+    let messages = |count: usize| {
+        (0..count)
+            .map(|index| {
+                json!({
+                    "id": neha::id::Id::new(),
+                    "chat": neha::id::Id::new(),
+                    "author": {"kind": "user", "id": neha::id::Id::new()},
+                    "acting": null,
+                    "text": format!("m{index}"),
+                    "file": null,
+                    "at": "2026-12-15T00:00:00Z",
+                    "seq": (index + 1).to_string(),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    if path.ends_with(BOT_SHELL_COUNT_THREAD) {
+        return axum::Json(json!({
+            "thread": BOT_SHELL_COUNT_THREAD,
+            "messages": messages(tail),
+            "truncated": true,
+        }));
+    }
+    if path.ends_with(BOT_SHELL_BYTE_THREAD) {
+        return axum::Json(json!({
+            "thread": BOT_SHELL_BYTE_THREAD,
+            "messages": messages(2),
+            "truncated": true,
+        }));
+    }
+    if path.ends_with(BOT_SHELL_BYTE_TASK) {
+        return axum::Json(json!({
+            "task": {
+                "task": BOT_SHELL_BYTE_TASK,
+                "group": neha::id::Id::new(),
+                "thread": neha::id::Id::new(),
+                "owner": neha::id::Id::new(),
+                "state": "ready",
+                "tags": [],
+                "needs": [],
+                "created": "2026-12-15T00:00:00Z",
+            },
+            "messages": messages(2),
+            "truncated": true,
+        }));
+    }
+    axum::Json(json!({
+        "thread": path.rsplit('/').next().unwrap_or_default(),
+        "messages": messages(1),
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_shell_prints_an_accurate_thread_notice_and_pages_before_a_cursor() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .fallback(bot_pull_stub_answer)
+        .with_state(Arc::clone(&requests));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the Bot-shell stub listens");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let chat = neha::id::Id::new().to_string();
+    let environment = [
+        ("NEHA_BOT_TOKEN", "run-token"),
+        ("NEHA_SPACE_URL", url.as_str()),
+        ("NEHA_CHAT", chat.as_str()),
+    ];
+
+    // A count-truncated answer still holds the requested tail; raising --tail
+    // is a valid way forward.
+    let count = cli_with_env(
+        &home,
+        &credential,
+        &["thread", "read", BOT_SHELL_COUNT_THREAD],
+        &environment,
+    );
+    assert!(
+        count.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&count.stderr)
+    );
+    let text = String::from_utf8_lossy(&count.stdout);
+    assert!(text.contains("older Messages omitted"), "{text}");
+    assert!(text.contains("raise --tail"), "{text}");
+    assert!(text.contains("--before-seq"), "{text}");
+
+    // A byte-capped answer holds fewer Messages; raising --tail cannot get
+    // past the bound, so the notice must not suggest it.
+    let byte = cli_with_env(
+        &home,
+        &credential,
+        &["thread", "read", BOT_SHELL_BYTE_THREAD],
+        &environment,
+    );
+    assert!(
+        byte.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&byte.stderr)
+    );
+    let text = String::from_utf8_lossy(&byte.stdout);
+    assert!(text.contains("byte bound"), "{text}");
+    assert!(!text.contains("raise --tail"), "{text}");
+    assert!(text.contains("--before-seq"), "{text}");
+
+    // `task get` prints the same notice for its Thread tail.
+    let task = cli_with_env(
+        &home,
+        &credential,
+        &["task", "get", BOT_SHELL_BYTE_TASK, "--tail", "5"],
+        &environment,
+    );
+    assert!(
+        task.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&task.stderr)
+    );
+    let text = String::from_utf8_lossy(&task.stdout);
+    assert!(text.contains("byte bound"), "{text}");
+    assert!(!text.contains("raise --tail"), "{text}");
+
+    // The before-cursor reaches the Space's `before_seq` query.
+    let paged = cli_with_env(
+        &home,
+        &credential,
+        &[
+            "thread",
+            "read",
+            BOT_SHELL_COUNT_THREAD,
+            "--tail",
+            "5",
+            "--before-seq",
+            "42",
+        ],
+        &environment,
+    );
+    assert!(
+        paged.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&paged.stderr)
+    );
+    {
+        let requests = requests.lock().unwrap();
+        let last = requests.last().expect("the paged Thread read");
+        assert!(last.path.contains("tail=5"), "{}", last.path);
+        assert!(last.path.contains("before_seq=42"), "{}", last.path);
+    }
+
+    // Both page-save spellings upload the named file: `--file` first, then the
+    // one positional path.
+    for (argument, file_name, body) in [
+        ("--file", "option.html", "<h1>option</h1>"),
+        ("positional", "positional.html", "<h1>positional</h1>"),
+    ] {
+        let file = directory.path().join(file_name);
+        std::fs::write(&file, body).unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let arguments: Vec<&str> = if argument == "--file" {
+            vec!["page", "save", "--file", &path, "--title", "Report"]
+        } else {
+            vec!["page", "save", &path, "--title", "Report"]
+        };
+        let output = cli_with_env(&home, &credential, &arguments, &environment);
+        assert!(
+            output.status.success(),
+            "{argument}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("Saved Page"),
+            "{argument}"
+        );
+        let requests = requests.lock().unwrap();
+        let saved = requests.last().expect("the Page save");
+        assert!(
+            saved.path.starts_with("/api/bot/pages"),
+            "{argument}: {}",
+            saved.path
+        );
+        assert!(
+            saved.path.contains("title=Report"),
+            "{argument}: {}",
+            saved.path
+        );
+        assert_eq!(saved.body, body.as_bytes(), "{argument}");
+    }
+    server.abort();
+}
 
 /// Starts a fake Space that serves the CLI's command socket from `answer`.
 ///

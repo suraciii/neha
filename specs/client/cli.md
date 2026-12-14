@@ -2,7 +2,7 @@
 
 ## Why
 
-Neha is agent-native: anything a User can do in the browser, a User, script, or coding agent can do from the terminal. The same `neha` binary also runs Local and Hosted Spaces, pairs Local Computers, operates offline backup/recovery, and gives a Bot's Computer shell scoped access to Files and Pages.
+Neha is agent-native: anything a User can do in the browser, a User, script, or coding agent can do from the terminal. The same `neha` binary also runs Local and Hosted Spaces, pairs Local Computers, operates offline backup/recovery, and gives a Bot's shell scoped read-only Board, Task, Thread, Page, and File context.
 
 ## Why this way
 
@@ -17,7 +17,6 @@ Neha is agent-native: anything a User can do in the browser, a User, script, or 
 - **Explicit targeting without side effects**: Per-command Space targeting overrides never mutate saved credentials or active-Space selection.
 - **Passwordless and device-code friendly**: Remote terminals sign in via device-code approval without requiring passwords or browser redirects on the terminal machine.
 - **Safe restore by default**: Restoring a deployment backup verifies every file hash and invalidates copied credentials so restored clones cannot impersonate live Sessions or paired Computers.
-- **Full background-process parity**: the browser's list, inspect, and stop each have a scriptable command with the same privacy-filtered fields, and [Computer](../computer/README.md) alone defines visibility and stop authority. A machine-readable form keeps automation stable.
 
 ## User stories
 

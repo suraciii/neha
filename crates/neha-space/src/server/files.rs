@@ -929,18 +929,6 @@ pub(super) async fn bot_task_list(
     let container = live_bot_container(&server, &token, token.chat)?;
     let (tasks, total) = bot_tasks(&server, &token, container.id()).await?;
     live_bot_container(&server, &token, container.id())?;
-    {
-        let state = server
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        if tasks
-            .iter()
-            .any(|task| !state.tasks.contains_key(&task.task))
-        {
-            return Err(ApiError::not_found("no such Task"));
-        }
-    }
     commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
     let result = commands::responses::BotTaskListResult { tasks, total };
     Ok(Json(serde_json::to_value(result).map_err(|_| {
@@ -1054,6 +1042,12 @@ fn bot_tail(tail: Option<usize>) -> usize {
 }
 
 /// Reads the newest Messages of one Thread, oldest first.
+///
+/// The reader asks for one Message more than `tail`: a full extra row proves
+/// the Thread held older Messages even when every Message is short enough to
+/// fit the byte bound. `tail` is already bounded by [`bot_tail`], so the extra
+/// row stays bounded too. The newest `tail` are kept before [`cap_bot_messages`]
+/// applies the byte bound, and `truncated` reports either loss.
 async fn bot_thread_tail(
     server: &SpaceServer,
     token: &BotToken,
@@ -1076,7 +1070,7 @@ async fn bot_thread_tail(
             after_seq: None,
             before_seq,
             max_seq: live,
-            limit: tail,
+            limit: tail.saturating_add(1),
         })
         .await
         .map_err(|_| ApiError::internal("the Thread could not be read"))?;
@@ -1084,7 +1078,12 @@ async fn bot_thread_tail(
         message.compacted = None;
         message.compacted_summary = None;
     }
-    Ok(cap_bot_messages(messages))
+    let more_by_count = messages.len() > tail;
+    if more_by_count {
+        messages.drain(..messages.len() - tail);
+    }
+    let (messages, byte_truncated) = cap_bot_messages(messages);
+    Ok((messages, more_by_count || byte_truncated))
 }
 
 /// Keeps the newest Messages that fit the history answer bound.
@@ -1158,16 +1157,22 @@ async fn bot_tasks(
             return Err(ApiError::not_found("no such Conversation"));
         }
     }
-    let tasks = server
+    let mut tasks = server
         .store
         .reader()
         .tasks_for_groups(&[container], false)
         .await
         .map_err(|_| ApiError::internal("the Tasks could not be read"))?;
-    let mut tasks = tasks
-        .into_iter()
-        .filter(|task| task.group == container)
-        .collect::<Vec<_>>();
+    tasks.retain(|task| task.group == container);
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        // A projected Task without its Hot row cannot be shown, but it must
+        // not hide every other Task in the Container.
+        tasks.retain(|task| state.tasks.contains_key(&task.task));
+    }
     tasks.sort_by_key(|task| (task.created, task.task));
     let total = tasks.len() as u64;
     let selected = select_bot_tasks(tasks);

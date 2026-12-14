@@ -565,6 +565,9 @@ pub struct ReadContextArguments {
     /// How many recent Thread Messages to read; defaults to 20, at most 50.
     #[serde(default)]
     pub tail: Option<u32>,
+    /// Read Messages older than this cursor.
+    #[serde(default)]
+    pub before_seq: Option<i64>,
 }
 
 /// The arguments of `space_create_board`.
@@ -1022,6 +1025,11 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                         "minimum": 1,
                         "maximum": 50,
                         "description": "How many recent Thread Messages to read; defaults to 20."
+                    },
+                    "before_seq": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Read Thread Messages older than this Message cursor."
                     }
                 },
                 "required": ["board"],
@@ -1165,6 +1173,31 @@ fn require_object_items(
 
 /// Checks the values that do not depend on a command's state.
 fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
+    // A description is validated before the approval card and before any
+    // composed step runs: a Board update may grant first and set fields later,
+    // so a bad description must never leave a committed Grant behind.
+    let (description, clear) = match call {
+        SpaceManagementCall::CreateBot(arguments) => (arguments.description.as_deref(), false),
+        SpaceManagementCall::UpdateBot(arguments) => (
+            arguments.description.as_deref(),
+            arguments.clear_description,
+        ),
+        SpaceManagementCall::CreateGroup(arguments) => (arguments.description.as_deref(), false),
+        SpaceManagementCall::UpdateGroup(arguments) => (
+            arguments.description.as_deref(),
+            arguments.clear_description,
+        ),
+        SpaceManagementCall::CreateBoard(arguments) => (arguments.description.as_deref(), false),
+        SpaceManagementCall::UpdateBoard(arguments) => (
+            arguments.description.as_deref(),
+            arguments.clear_description,
+        ),
+        _ => (None, false),
+    };
+    if description.is_some() || clear {
+        neha::record::validate_description(description.map(str::trim), clear)
+            .map_err(|error| error.to_string())?;
+    }
     match call {
         SpaceManagementCall::CreateBot(arguments) if arguments.name.trim().is_empty() => {
             return Err("a Bot needs a name".to_owned());
@@ -1287,12 +1320,20 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 (None, Some(_)) if arguments.tail.is_some() => {
                     return Err("a Thread tail applies only to a Thread read".to_owned());
                 }
+                (None, Some(_)) if arguments.before_seq.is_some() => {
+                    return Err("a Thread cursor applies only to a Thread read".to_owned());
+                }
                 _ => {}
             }
             if let Some(tail) = arguments.tail
                 && !(1..=50).contains(&tail)
             {
                 return Err("a Thread tail holds 1 to 50 Messages".to_owned());
+            }
+            if let Some(before_seq) = arguments.before_seq
+                && before_seq < 1
+            {
+                return Err("a Thread cursor is a positive Message cursor".to_owned());
             }
         }
         _ => {}
@@ -1984,10 +2025,15 @@ mod tests {
             parse_call(json!({"board": board, "thread": thread, "tail": 5})).is_ok(),
             "a Thread read carries a tail"
         );
+        assert!(
+            parse_call(json!({"board": board, "thread": thread, "before_seq": 7})).is_ok(),
+            "a Thread read carries a cursor"
+        );
         for refused in [
             json!({"board": board}),
             json!({"board": board, "thread": thread, "page": page}),
             json!({"board": board, "page": page, "tail": 5}),
+            json!({"board": board, "page": page, "before_seq": 7}),
             json!({"board": board, "thread": thread, "tail": 0}),
             json!({"board": board, "thread": thread, "tail": 51}),
         ] {

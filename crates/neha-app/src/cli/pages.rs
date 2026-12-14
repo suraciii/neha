@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::PageAccess;
@@ -33,9 +33,21 @@ pub(super) enum PageCommand {
         out: Option<PathBuf>,
     },
     /// Save a Page version from an HTML file; creating is for a Bot's shell.
+    ///
+    /// `neha page save --file <path> --title <title>` is the recommended form
+    /// and the one the built-in guides use; one positional path is accepted
+    /// too.
     Save {
-        /// The HTML file.
-        file: PathBuf,
+        /// The HTML file, when it is not named with --file.
+        #[arg(
+            required_unless_present = "named",
+            conflicts_with = "named",
+            value_name = "FILE"
+        )]
+        file: Option<PathBuf>,
+        /// The HTML file instead of the positional path.
+        #[arg(long = "file", value_name = "PATH")]
+        named: Option<PathBuf>,
         /// The title a new Page receives; an update keeps its current title.
         #[arg(long)]
         title: Option<String>,
@@ -141,7 +153,15 @@ pub(super) async fn run(command: PageCommand) -> Result<()> {
                 super::chats::write_downloaded(name, bytes, out, workspace)?;
                 return Ok(());
             }
-            PageCommand::Save { file, title, page } => {
+            PageCommand::Save {
+                file,
+                named,
+                title,
+                page,
+            } => {
+                let file = file.or(named).context(
+                    "a Page save needs an HTML file: --file <path> or one positional path",
+                )?;
                 if page.is_none() && title.is_none() {
                     bail!("a new Page needs --title");
                 }

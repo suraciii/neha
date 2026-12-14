@@ -493,7 +493,16 @@ type ProjectedRecordEvent<E extends { kind: string; data: unknown }> = E extends
       : E extends { kind: "neha.board.deleted" }
         ? Omit<E, "data"> & { data: Omit<E["data"], "owner" | "groups"> }
         : E extends { kind: "neha.bot.updated" }
-          ? Omit<E, "data"> & { data: E["data"] | { bot: string; picture?: BotPicture | null } }
+          ? Omit<E, "data"> & {
+              data:
+                | E["data"]
+                | {
+                    bot: string;
+                    picture?: BotPicture | null;
+                    description?: string | null;
+                    clear_description?: boolean;
+                  };
+            }
           : E;
 
 export type RecordEvent = ProjectedRecordEvent<GeneratedRecordEvent>;

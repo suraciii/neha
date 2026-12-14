@@ -4,14 +4,15 @@
 //! links `/usr/local/bin/neha` to it, so a Bot's scoped shell provides
 //! `neha library list [--json]`, `neha file get <id>`,
 //! `neha chat send --file <path>`, `neha page get <id>`, and
-//! `neha page save --file <path> --title <title>`, plus the read-only pull
+//! `neha page save --file <path> --title <title>` (one positional path is
+//! accepted too), plus the read-only pull
 //! commands `neha board read [--json] [--no-canvas]`,
 //! `neha task list [--json]`, `neha task get <id> [--tail <n>] [--json]`, and
-//! `neha thread read <id> [--tail <n>] [--json]` (see `specs/client/cli.md`
-//! for the scoped Bot shell boundary), plus `neha guide [<name>]`, which prints
-//! the read-only guides compiled into this build. The same binary with no
-//! command, or with `worker` / `computer worker`, runs the Computer channel
-//! daemon the Supervisor starts.
+//! `neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]` (see
+//! `specs/client/cli.md` for the scoped Bot shell boundary), plus
+//! `neha guide [<name>]`, which prints the read-only guides compiled into this
+//! build. The same binary with no command, or with `worker` /
+//! `computer worker`, runs the Computer channel daemon the Supervisor starts.
 //!
 //! It links only `neha`, `reqwest`, and this crate's daemon; the argument
 //! surface is deliberately the Bot command contracts, not a second copy of the
@@ -23,6 +24,7 @@ use std::process::ExitCode;
 use anyhow::{Context as _, Result, anyhow, bail};
 use neha::guides;
 use neha::id::Id;
+use neha::seq::Seq;
 
 use neha_computer::daemon;
 use neha_computer::daemon::bot::BotSession;
@@ -102,8 +104,13 @@ enum Command {
     TaskList { json: bool },
     /// `neha task get <id> [--tail <n>] [--json]`.
     TaskGet { task: Id, tail: usize, json: bool },
-    /// `neha thread read <id> [--tail <n>] [--json]`.
-    ThreadRead { thread: Id, tail: usize, json: bool },
+    /// `neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]`.
+    ThreadRead {
+        thread: Id,
+        tail: usize,
+        before_seq: Option<Seq>,
+        json: bool,
+    },
 }
 
 fn run(command: Command) -> Result<()> {
@@ -165,11 +172,16 @@ fn run(command: Command) -> Result<()> {
             diag::init(Mode::Cli)?;
             block_on(async { BotSession::from_env()?.task_get(task, tail, json).await })
         }
-        Command::ThreadRead { thread, tail, json } => {
+        Command::ThreadRead {
+            thread,
+            tail,
+            before_seq,
+            json,
+        } => {
             diag::init(Mode::Cli)?;
             block_on(async {
                 BotSession::from_env()?
-                    .thread_read(thread, tail, json)
+                    .thread_read(thread, tail, before_seq, json)
                     .await
             })
         }
@@ -564,6 +576,11 @@ fn page_save(args: &[String]) -> Result<Command> {
             };
             match name {
                 "file" => {
+                    if file.is_some() {
+                        bail!(
+                            "`page save` names the HTML file once: `--file <path>` or one positional path"
+                        );
+                    }
                     file = Some(PathBuf::from(take_value(args, &mut index, inline, "file")?));
                 }
                 "title" => {
@@ -582,11 +599,11 @@ fn page_save(args: &[String]) -> Result<Command> {
         } else if file.is_none() {
             file = Some(PathBuf::from(arg));
         } else {
-            bail!("unknown argument {arg:?} for `page save`");
+            bail!("`page save` names the HTML file once: `--file <path>` or one positional path");
         }
         index += 1;
     }
-    let file = file.context("`page save` needs `--file <path>`")?;
+    let file = file.context("`page save` needs `--file <path>` (or one positional path)")?;
     if page.is_none() && title.is_none() {
         bail!("a new Page needs --title");
     }
@@ -634,25 +651,36 @@ fn task_get(args: &[String]) -> Result<Command> {
         print_task_help();
         return Ok(Command::Help);
     }
-    let (task, tail, json) = read_by_id(args, "task get", "Task")?;
+    let (task, tail, _before_seq, json) = read_by_id(args, "task get", "Task", false)?;
     Ok(Command::TaskGet { task, tail, json })
 }
 
-/// Parses `thread read <id> [--tail <n>] [--json]`.
+/// Parses `thread read <id> [--tail <n>] [--before-seq <seq>] [--json]`.
 fn thread_read(args: &[String]) -> Result<Command> {
     if wants_help(args) {
         print_thread_help();
         return Ok(Command::Help);
     }
-    let (thread, tail, json) = read_by_id(args, "thread read", "Thread")?;
-    Ok(Command::ThreadRead { thread, tail, json })
+    let (thread, tail, before_seq, json) = read_by_id(args, "thread read", "Thread", true)?;
+    Ok(Command::ThreadRead {
+        thread,
+        tail,
+        before_seq,
+        json,
+    })
 }
 
 /// Parses the `<id> [--tail <n>] [--json]` shape `task get` and `thread read`
-/// share.
-fn read_by_id(args: &[String], command: &str, kind: &str) -> Result<(Id, usize, bool)> {
+/// share; a Thread read also takes the `--before-seq <seq>` cursor.
+fn read_by_id(
+    args: &[String],
+    command: &str,
+    kind: &str,
+    before_seq_allowed: bool,
+) -> Result<(Id, usize, Option<Seq>, bool)> {
     let mut id = None;
     let mut tail = 20;
+    let mut before_seq = None;
     let mut json = false;
     let mut options = true;
     let mut index = 0;
@@ -671,6 +699,12 @@ fn read_by_id(args: &[String], command: &str, kind: &str) -> Result<(Id, usize, 
                         .with_context(|| format!("--tail needs a number, not {value:?}"))?
                         .clamp(1, 100);
                 }
+                "before-seq" if before_seq_allowed => {
+                    let value = take_value(args, &mut index, inline, "before-seq")?;
+                    before_seq = Some(value.parse::<Seq>().with_context(|| {
+                        format!("--before-seq needs a sequence number, not {value:?}")
+                    })?);
+                }
                 "json" if inline.is_none() => json = true,
                 _ => bail!("unknown option `--{name}` for `{command}`"),
             }
@@ -686,6 +720,7 @@ fn read_by_id(args: &[String], command: &str, kind: &str) -> Result<(Id, usize, 
     Ok((
         id.with_context(|| format!("`{command}` needs a {kind} id"))?,
         tail,
+        before_seq,
         json,
     ))
 }
@@ -805,7 +840,7 @@ fn print_page_help() {
     println!();
     println!("  <id>          the Page to download into the Bot's directory");
     println!("  --out PATH    write here instead of $HOME/<id>.html");
-    println!("  --file PATH   the HTML file to save");
+    println!("  --file PATH   the HTML file to save (or pass the one positional PATH)");
     println!("  --title TITLE the title a new Page receives");
     println!("  --page ID     append a version to this Page instead");
 }
@@ -830,11 +865,12 @@ fn print_task_help() {
 
 /// Prints the `thread` command's syntax.
 fn print_thread_help() {
-    println!("neha thread read <id> [--tail <n>] [--json]");
+    println!("neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]");
     println!();
-    println!("  <id>       the Thread to read");
-    println!("  --tail N   how many Messages to read (default 20, at most 100)");
-    println!("  --json     print the answer as JSON");
+    println!("  <id>              the Thread to read");
+    println!("  --tail N          how many Messages to read (default 20, at most 100)");
+    println!("  --before-seq SEQ  read Messages before this sequence number instead");
+    println!("  --json            print the answer as JSON");
 }
 
 /// Prints the commands the Worker image exposes.
@@ -853,7 +889,7 @@ fn print_help() {
     println!("  neha board read [--json] [--no-canvas]");
     println!("  neha task list [--json]");
     println!("  neha task get <id> [--tail <n>] [--json]");
-    println!("  neha thread read <id> [--tail <n>] [--json]");
+    println!("  neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]");
     println!();
     println!("  Every command accepts `--help` for its own syntax.");
 }
@@ -1044,6 +1080,21 @@ mod tests {
             panic!("a page update");
         };
         assert_eq!(page.map(|page| page.to_string()), Some(id));
+
+        // The two spellings are alternatives, never a pair.
+        for line in [
+            "--file page.html page.html --title Report",
+            "--file one.html --file two.html --title Report",
+        ] {
+            let error = page_save(&args(line))
+                .err()
+                .expect("one file form")
+                .to_string();
+            assert!(
+                error.contains("names the HTML file once"),
+                "{line}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -1114,6 +1165,7 @@ mod tests {
         let Command::ThreadRead {
             thread: shown,
             tail,
+            before_seq,
             json,
         } = parse(
             "neha-worker",
@@ -1125,7 +1177,21 @@ mod tests {
         };
         assert_eq!(shown, thread);
         assert_eq!(tail, 100, "a pull caps its tail at 100");
+        assert_eq!(before_seq, None);
         assert!(!json);
+
+        let Command::ThreadRead {
+            before_seq: Some(cursor),
+            ..
+        } = parse(
+            "neha-worker",
+            &args(&format!("thread read {thread} --before-seq 42")),
+        )
+        .unwrap()
+        else {
+            panic!("a thread read before a cursor");
+        };
+        assert_eq!(cursor, neha::seq::Seq::from_i64(42).unwrap());
 
         for line in [
             "board --help",
@@ -1143,8 +1209,31 @@ mod tests {
         }
         assert!(parse("neha-worker", &args("task get")).is_err());
         assert!(parse("neha-worker", &args("thread read not-an-id")).is_err());
+        assert!(
+            parse(
+                "neha-worker",
+                &args(&format!("thread read {thread} --before-seq x"))
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                "neha-worker",
+                &args(&format!("thread read {thread} --before-seq 007"))
+            )
+            .is_err()
+        );
         assert!(parse("neha-worker", &args("task list --unknown")).is_err());
         assert!(parse("neha-worker", &args("board read --unknown")).is_err());
+        // Only a Thread read pages backwards; a Task read follows its Thread
+        // forward from the root.
+        assert!(
+            parse(
+                "neha-worker",
+                &args(&format!("task get {thread} --before-seq 42"))
+            )
+            .is_err()
+        );
     }
 
     #[test]
