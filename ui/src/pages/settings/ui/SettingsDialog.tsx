@@ -36,12 +36,7 @@ import type {
   UsageSummaryResult,
   User,
 } from "@/shared/api";
-import {
-  adminConsoleUrl,
-  computerComputeSupported,
-  isLocalDeployment,
-  isLocalLoopbackOnly,
-} from "@/shared/api";
+import { computerComputeSupported, isLocalDeployment, isLocalLoopbackOnly } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import type { UsageKind } from "@/shared/lib/usage";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -139,9 +134,6 @@ export interface SettingsDialogState {
   vendors: CatalogVendor[];
   /** From SettingsState.catalog. */
   catalog: CatalogStatus | null;
-  /** From SettingsState.yourSpacesUrl. */
-  yourSpacesUrl: string | null;
-  accountUrl: string | null;
   /** From SettingsState.users. */
   users: User[];
   members: SpaceMember[];
@@ -554,14 +546,15 @@ export default function SettingsDialog(props: SettingsDialogProps) {
 
   const hasSpaceComputers = () =>
     props.state.computersCapability.desktops || props.state.adminComputers.length > 0;
-  const isOperator = () =>
-    !localDeployment() &&
-    (props.state.account.is_operator === true ||
-      props.state.deployment?.account?.is_operator === true ||
-      props.state.members.some(
-        (member) => member.local_user_id === props.state.account.id && member.is_operator,
-      ));
-  const adminUrl = () => adminConsoleUrl(props.state.deployment, isOperator());
+  // Hosted Deployments keep the Account and its security in the Console, so the
+  // navigation links there instead of managing it inline here. A Local
+  // Deployment has no Console and keeps the Account pane this dialog renders.
+  const consoleAccountUrl = () => {
+    const deployment = props.state.deployment;
+    if (!deployment || localDeployment()) return null;
+    const root = deployment.root_origin.replace(/\/$/, "");
+    return root === "" ? null : `${root}/console/account`;
+  };
 
   const showMembers = () => !(localLoopbackOnly() && !multiMember());
 
@@ -570,6 +563,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     // Members respectively so bookmarks and phone history never strand a User.
     if (section === "personal-models") return true;
     if (section === "invitations") return showMembers();
+    // Only a Local Deployment manages its Account here; a Hosted one manages it
+    // in the Console.
+    if (section === "account") return localDeployment();
     if (!SETTINGS_GROUPS.some(({ sections }) => sections.includes(section))) return false;
     if (section === "members") return showMembers();
     if (section === "space-computers") return administers() && hasSpaceComputers();
@@ -585,6 +581,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       entries: ids.filter(reads).map((section) => ({ section, icon: SECTION_ICON[section] })),
     })).filter(({ entries }) => entries.length > 0);
 
+  // The first section this User may read, which is where the pane starts and
+  // where a section this build or this role no longer shows falls back to.
+  const firstVisible = (): SettingsSection =>
+    SETTINGS_GROUPS.flatMap(({ sections }) => sections).find(reads) ?? "preferences";
+
   // The section the pane shows. A page that has not chosen one yet shows the
   // first section, which is where its list starts. A section this User may not
   // read — a remembered Space Computers or Invitations choice after a role
@@ -592,8 +593,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // rather than leaving the pane empty.
   const shown = (): SettingsSection => {
     const chosen = props.section;
-    if (chosen === "invitations") return showMembers() ? "members" : "preferences";
-    return chosen !== null && reads(chosen) ? chosen : "preferences";
+    if (chosen === "invitations") return showMembers() ? "members" : firstVisible();
+    return chosen !== null && reads(chosen) ? chosen : firstVisible();
   };
   // A role change can replace the visible pane without going through a row's
   // Back or selection. Disarm whatever confirmation that pane held, while
@@ -612,7 +613,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     props.section === null
       ? props.mobile
         ? null
-        : "preferences"
+        : firstVisible()
       : shown() === "personal-models"
         ? "models"
         : shown();
@@ -767,7 +768,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 );
               }}
             </For>
-            <Show when={adminUrl()}>
+            <Show when={consoleAccountUrl()}>
               {(url) => (
                 <div class="settings__nav-foot">
                   <a
@@ -777,8 +778,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     rel="noopener noreferrer"
                   >
                     <Icon name="shield" size="sm" />
-                    <span class="settings__item-name">{t("settings.adminConsole")}</span>
-                    <Icon name="arrow-up-right" size="sm" />
+                    <span class="settings__item-name">{t("settings.account.console")}</span>
                   </a>
                 </div>
               )}
@@ -988,7 +988,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               shown={shown() === "members"}
               account={props.state.account}
               members={props.state.members}
-              isLocalDeployment={localDeployment()}
               status={props.state.usersStatus}
               canManage={administers() && props.state.deployment !== null}
               busy={props.state.busy}
@@ -1012,13 +1011,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             />
 
             <AccountSection
-              surface="space"
+              surface="local-space"
               state={sections.account}
               shown={shown() === "account"}
               account={props.state.account}
               deployment={props.state.deployment}
-              yourSpacesUrl={props.state.yourSpacesUrl}
-              accountUrl={props.state.accountUrl}
               users={props.state.users}
               sessions={props.state.sessions}
               sessionsStatus={props.state.sessionsStatus}

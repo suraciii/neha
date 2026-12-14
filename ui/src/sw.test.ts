@@ -8,6 +8,18 @@ const SHELL = "neha-shell-v8";
 const SHELL_HTML =
   '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
+// The Control-Plane root as served now and as an older deployment serves it.
+// Both markers and both entry script names must retire the Space worker.
+const CONTROL_PLANE_ROOTS = [
+  [
+    "Console",
+    '<!doctype html><html class="console-page"><div id="root"></div><script type="module" src="/assets/console-abc.js"></script></html>',
+  ],
+  [
+    "Host",
+    '<!doctype html><html class="host-page"><div id="root"></div><script type="module" src="/assets/host-123.js"></script></html>',
+  ],
+] as const;
 
 type Handler = (event: {
   request?: {
@@ -614,75 +626,80 @@ describe("the installed shell worker", () => {
     expect(await worker.cacheApi.keys()).toEqual([SHELL]);
   });
 
-  it("clears stale Space shells and unregisters when the origin becomes a multi-Space Host root", async () => {
-    const oldCache = "neha-shell-v7";
-    const hostRoot =
-      '<!doctype html><html class="host-page"><div id="root"></div><script type="module" src="/assets/host-123.js"></script></html>';
-    const worker = fakeWorker(async (input) => {
-      if (input === "/") {
-        return new Response(hostRoot, {
-          status: 200,
-          headers: { "content-type": "text/html" },
-        });
-      }
-      return new Response("ok");
-    });
-    await worker
-      .cacheFor(oldCache)
-      .put("/", new Response(LAST_GOOD, { status: 200, headers: { "content-type": "text/html" } }));
+  it.each(CONTROL_PLANE_ROOTS)(
+    "clears stale Space shells and unregisters when the origin becomes a multi-Space %s root",
+    async (_name, controlPlaneRoot) => {
+      const oldCache = "neha-shell-v7";
+      const worker = fakeWorker(async (input) => {
+        if (input === "/") {
+          return new Response(controlPlaneRoot, {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        return new Response("ok");
+      });
+      await worker
+        .cacheFor(oldCache)
+        .put(
+          "/",
+          new Response(LAST_GOOD, { status: 200, headers: { "content-type": "text/html" } }),
+        );
 
-    let installed: Promise<unknown> | undefined;
-    worker.handlers.get("install")?.({
-      waitUntil: (promise) => {
-        installed = promise;
-      },
-    });
-    await installed;
-    expect(await worker.cacheFor(oldCache).match("/")).toBeUndefined();
+      let installed: Promise<unknown> | undefined;
+      worker.handlers.get("install")?.({
+        waitUntil: (promise) => {
+          installed = promise;
+        },
+      });
+      await installed;
+      expect(await worker.cacheFor(oldCache).match("/")).toBeUndefined();
 
-    let activated: Promise<unknown> | undefined;
-    worker.handlers.get("activate")?.({
-      waitUntil: (promise) => {
-        activated = promise;
-      },
-    });
-    await activated;
-    expect(worker.unregister).toHaveBeenCalledOnce();
-  });
+      let activated: Promise<unknown> | undefined;
+      worker.handlers.get("activate")?.({
+        waitUntil: (promise) => {
+          activated = promise;
+        },
+      });
+      await activated;
+      expect(worker.unregister).toHaveBeenCalledOnce();
+    },
+  );
 
-  it("retires an active Space worker on `/` refresh when the same build switches to multi-Space Host root", async () => {
-    const hostRoot =
-      '<!doctype html><html class="host-page"><div id="root"></div><script type="module" src="/assets/host-123.js"></script></html>';
-    const worker = fakeWorker(
-      async () =>
-        new Response(hostRoot, {
-          status: 200,
-          headers: { "content-type": "text/html" },
-        }),
-    );
-    await seed(worker);
+  it.each(CONTROL_PLANE_ROOTS)(
+    "retires an active Space worker on `/` refresh when the same build switches to the multi-Space %s root",
+    async (_name, controlPlaneRoot) => {
+      const worker = fakeWorker(
+        async () =>
+          new Response(controlPlaneRoot, {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          }),
+      );
+      await seed(worker);
 
-    const background: Promise<unknown>[] = [];
-    let answered: Promise<Response> | undefined;
-    worker.handlers.get("fetch")?.({
-      request: {
-        method: "GET",
-        url: "https://space.example.com/",
-        mode: "navigate",
-        headers: new Headers(),
-      },
-      respondWith: (promise) => {
-        answered = promise;
-      },
-      waitUntil: (promise) => {
-        background.push(promise);
-      },
-    });
-    if (!answered) throw new Error("the worker did not answer the navigation");
-    await answered;
-    await Promise.all(background);
+      const background: Promise<unknown>[] = [];
+      let answered: Promise<Response> | undefined;
+      worker.handlers.get("fetch")?.({
+        request: {
+          method: "GET",
+          url: "https://space.example.com/",
+          mode: "navigate",
+          headers: new Headers(),
+        },
+        respondWith: (promise) => {
+          answered = promise;
+        },
+        waitUntil: (promise) => {
+          background.push(promise);
+        },
+      });
+      if (!answered) throw new Error("the worker did not answer the navigation");
+      await answered;
+      await Promise.all(background);
 
-    expect(await worker.cacheFor(SHELL).match("/")).toBeUndefined();
-    expect(worker.unregister).toHaveBeenCalledOnce();
-  });
+      expect(await worker.cacheFor(SHELL).match("/")).toBeUndefined();
+      expect(worker.unregister).toHaveBeenCalledOnce();
+    },
+  );
 });

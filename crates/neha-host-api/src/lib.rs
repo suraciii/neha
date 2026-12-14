@@ -27,11 +27,13 @@ pub use routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AdminSystemView, AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled,
     BrowserConnectStart, BrowserConnectStarted, ConnectPairResponse, ConnectPairState,
-    CreatedInvitation, CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
-    HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
-    LinkedIdentityView, MailTestResponse, SessionView, SpaceInvitationComplete,
-    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    ConsoleAccountCapability, ConsoleAdminCapabilities, ConsoleCapabilities,
+    ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability, CreatedInvitation,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, EnterDestination, EnterSpaceRequest, ExternalProviderView, HostMe,
+    HostSpaceMemberView, HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse,
+    LinkedIdentityResponse, LinkedIdentityView, MailTestResponse, SessionView,
+    SpaceInvitationComplete, SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 pub use store::{
     HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation, HostSpace,

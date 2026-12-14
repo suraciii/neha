@@ -4,8 +4,8 @@ import type { BotGrantsKey } from "./messages/en/botGrants";
 import type { ChatActionsKey } from "./messages/en/chatActions";
 import type { ChatGrantsKey } from "./messages/en/chatGrants";
 import type { ChatTargetKey } from "./messages/en/chatTarget";
+import type { ConsoleKey } from "./messages/en/console";
 import type { CoreKey } from "./messages/en/core";
-import type { HostKey } from "./messages/en/host";
 import type { SettingsGrantsKey } from "./messages/en/settingsGrants";
 
 export type Locale = "en-US" | "zh-CN";
@@ -23,7 +23,7 @@ export const SUPPORTED_LOCALES: readonly { value: Locale; nativeLabel: string }[
 export type MessageKey =
   | CoreKey
   | AppKey
-  | HostKey
+  | ConsoleKey
   | BotGrantsKey
   | ChatActionsKey
   | ChatGrantsKey
@@ -31,14 +31,14 @@ export type MessageKey =
   | SettingsGrantsKey;
 
 // The client's copy is split by surface as well as by language. The shared
-// catalog belongs to every entry point; the main Space and Host catalogs load
+// catalog belongs to every entry point; the main Space and Console catalogs load
 // only in the entries that render them. A page that renders a surface fetches
 // its own language's chunk, so the desktop and Spaces pages never download the
 // other language or the main client's copy.
 export type CatalogDomain =
   | "core"
   | "app"
-  | "host"
+  | "console"
   | "botGrants"
   | "chatActions"
   | "chatGrants"
@@ -57,9 +57,9 @@ const loaders: Record<CatalogDomain, Record<Locale, () => Promise<CatalogModule>
     "en-US": () => import("./messages/en/app"),
     "zh-CN": () => import("./messages/zh/app"),
   },
-  host: {
-    "en-US": () => import("./messages/en/host"),
-    "zh-CN": () => import("./messages/zh/host"),
+  console: {
+    "en-US": () => import("./messages/en/console"),
+    "zh-CN": () => import("./messages/zh/console"),
   },
   botGrants: {
     "en-US": () => import("./messages/en/botGrants"),
@@ -224,6 +224,15 @@ export async function useCatalogs(...domains: CatalogDomain[]): Promise<void> {
   setCatalogVersion((version) => version + 1);
 }
 
+// Adds one more surface's copy after the entry chose its own catalogs, and
+// keeps it on a language switch. The Space entry loads the Console this way
+// only when a rolling upgrade hands it a Console page.
+export async function useCatalog(domain: CatalogDomain): Promise<void> {
+  if (!usedDomains.includes(domain)) usedDomains = [...usedDomains, domain];
+  await loadDomain(activeLocale, domain);
+  setCatalogVersion((version) => version + 1);
+}
+
 // Test-only full preload of both languages; the catalog split would otherwise
 // make a test depend on which entry point it renders.
 export async function loadAllCatalogs(language: Locale): Promise<void> {
@@ -232,7 +241,7 @@ export async function loadAllCatalogs(language: Locale): Promise<void> {
       [
         "core",
         "app",
-        "host",
+        "console",
         "botGrants",
         "chatActions",
         "chatGrants",

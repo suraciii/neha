@@ -649,7 +649,7 @@ export default function LoginView(props: LoginViewProps) {
               }
             >
               <a class="auth__link" href="/reset">
-                {t("host.login.forgot")}
+                {t("console.login.forgot")}
               </a>
             </Show>
             <Show when={props.inviteRegisterHref}>

@@ -13,7 +13,8 @@ const SPACE = "https://acme.example.com";
 const ROOT = "https://example.com";
 const LOGIN = `${ROOT}/login?space=space-123`;
 const HANDOFF = `${SPACE}/__auth?code=one-time`;
-const FAILED_HANDOFF = `${SPACE}/__auth?note=hidden&%63ode=one-time`;
+// A valid settings handoff whose load fails: the error log must stay redacted.
+const FAILED_HANDOFF = `${SPACE}/__auth?code=one-time&to=settings`;
 
 function menuItem(menu, label) {
   for (const item of menu) {
@@ -291,7 +292,7 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   assert.equal(rootView.options.webPreferences.session, shell.defaultSession);
   assert.equal(spaceView.options.webPreferences.session, shell.defaultSession);
   assert.equal(rootView.webContents.url, LOGIN);
-  assert.equal(shell.windowTitle(), "Your Spaces — Neha");
+  assert.equal(shell.windowTitle(), "Console — Neha");
   assert.equal(shell.children.includes(rootView), true);
   assert.equal(shell.children.includes(spaceView), false);
   assert.equal(
@@ -299,6 +300,20 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
     false,
     "an aborted same-document root load does not fall back to the launcher",
   );
+
+  // Only a SingleOrigin Console shares its origin with a Space. On a Subdomain
+  // deployment the bare root is the Console's own page and stays in the root
+  // view, never becoming the Space's non-bridge page.
+  let rootPrevented = false;
+  rootView.webContents.emit(
+    "will-navigate",
+    { preventDefault: () => (rootPrevented = true) },
+    `${ROOT}/`,
+  );
+  await flush();
+  assert.equal(rootPrevented, false);
+  assert.equal(shell.children.includes(rootView), true);
+  assert.equal(shell.children.includes(spaceView), false);
 
   let saved = shell.readSaved();
   assert.equal(saved.last, SPACE, "the root never becomes the last Space");
@@ -455,7 +470,7 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   assert.ok(failure, "the failed handoff is reported");
   assert.match(failure, /https:\/\/acme\.example\.com/);
   assert.match(failure, /Error/);
-  for (const secret of ["one-time", "%63ode", "note=hidden", "__auth", "?"]) {
+  for (const secret of ["one-time", "to=settings", "__auth", "?"]) {
     assert.equal(failure.includes(secret), false, failure);
   }
 });
@@ -525,6 +540,166 @@ test("a 3-label SingleOrigin Space exposes no deployment root and rejects root l
   assert.ok(
     shell.logLines.some((line) => line.includes("blocked a redirect to https://example.com")),
   );
+});
+
+test("a SingleOrigin Console opens bridge-less in a root view and links back to its Space", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const shell = await bootShell(t, {
+    onRequest: async (origin, options) => {
+      if (origin === singleSpace && options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "single_origin",
+            root_origin: singleSpace,
+          }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+  });
+
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+  assert.ok(launcherView);
+  assert.deepEqual(
+    await shell.ipc.get("desktop:connect-remote")(
+      { sender: launcherView.webContents },
+      singleSpace,
+    ),
+    { ok: true },
+  );
+
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(spaceView);
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(
+    shell.views.some((view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-root"),
+    ),
+    false,
+    "a SingleOrigin Space starts without a root view",
+  );
+
+  // The Space's own origin also serves the Console, so a Console click must
+  // leave the bridged Space view instead of rendering console.html inside it.
+  let prevented = false;
+  spaceView.webContents.emit(
+    "will-navigate",
+    { preventDefault: () => (prevented = true) },
+    `${singleSpace}/console/spaces`,
+  );
+  assert.equal(prevented, true, "the Space view must not load the Console");
+  await flush();
+  await flush();
+
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  assert.ok(rootView, "the Console gets its own bridge-less root view");
+  assert.equal(rootView.webContents.url, `${singleSpace}/console/spaces`);
+  assert.equal(shell.children.includes(rootView), true);
+  assert.equal(shell.children.includes(spaceView), false);
+  assert.equal(
+    spaceView.webContents.url,
+    `${singleSpace}/`,
+    "the Space keeps its page for the way back",
+  );
+  assert.equal(shell.windowTitle(), "Console — Neha");
+  assert.ok(menuItem(shell.menu(), "Back to neha.example.com"));
+  assert.equal(
+    shell.readSaved().roots,
+    undefined,
+    "a shared Console origin is not remembered as a deployment root",
+  );
+
+  // A Console link back to the Space names a Space page: the Space view takes
+  // it, so the bridge-less root view never renders Space UI.
+  prevented = false;
+  rootView.webContents.emit(
+    "will-navigate",
+    { preventDefault: () => (prevented = true) },
+    `${singleSpace}/settings`,
+  );
+  assert.equal(prevented, true, "the root view must not render Space settings");
+  await flush();
+  await flush();
+  assert.equal(spaceView.webContents.url, `${singleSpace}/settings`);
+  assert.equal(shell.children.includes(spaceView), true);
+  assert.equal(shell.children.includes(rootView), false);
+  assert.equal(shell.windowTitle(), "neha.example.com — Neha");
+  assert.equal(menuItem(shell.menu(), "Back to neha.example.com"), null);
+
+  // The Console's own "back to the Space" link is `/`, and returns the same way.
+  prevented = false;
+  spaceView.webContents.emit(
+    "will-redirect",
+    { preventDefault: () => (prevented = true) },
+    `${singleSpace}/console`,
+  );
+  assert.equal(prevented, true, "a redirect into the Console is intercepted too");
+  await flush();
+  await flush();
+  assert.equal(shell.children.includes(rootView), true);
+  assert.equal(shell.children.includes(spaceView), false);
+  rootView.webContents.emit("will-navigate", { preventDefault: () => {} }, `${singleSpace}/`);
+  await flush();
+  await flush();
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(shell.children.includes(spaceView), true);
+  assert.equal(shell.children.includes(rootView), false);
+});
+
+test("a SingleOrigin Space redirected to its Console on the first load opens the root view", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const consoleUrl = `${singleSpace}/console/account`;
+  const shell = await bootShell(t, {
+    onRequest: async (origin, options) => {
+      if (origin === singleSpace && options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({ address_mode: "single_origin" }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+    onLoad: (contents, url) => {
+      if (url !== `${singleSpace}/`) return;
+      let prevented = false;
+      contents.emit("will-redirect", { preventDefault: () => (prevented = true) }, consoleUrl);
+      assert.equal(prevented, true, "the first load must not follow the Console redirect");
+      throw new Error("the redirect was prevented");
+    },
+  });
+
+  const launcherView = shell.views.find((view) =>
+    view.webContents.loads.includes("neha://ui/desktop.html"),
+  );
+  assert.deepEqual(
+    await shell.ipc.get("desktop:connect-remote")(
+      { sender: launcherView.webContents },
+      singleSpace,
+    ),
+    { ok: true },
+  );
+  await flush();
+
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(rootView, "the Console redirect opens the bridge-less root view");
+  assert.equal(rootView.webContents.url, consoleUrl);
+  assert.equal(shell.children.includes(rootView), true);
+  assert.equal(shell.children.includes(spaceView), false);
+  assert.equal(shell.windowTitle(), "Console — Neha");
+  assert.ok(menuItem(shell.menu(), "Back to neha.example.com"));
+  assert.equal(shell.readSaved().roots, undefined);
 });
 
 test("adding a valid Subdomain Space persists its root before loadURL so immediate 302 login and handoff work", async (t) => {

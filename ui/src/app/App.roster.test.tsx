@@ -162,7 +162,7 @@ describe("App roster", () => {
     // The footer is the account and one Workspace entry, not a row of views.
     expect(foot.querySelector(".roster__account")).toBeTruthy();
     expect(foot.querySelectorAll("button").length).toBe(2);
-    expect(workspaceTrigger(view).getAttribute("aria-label")).toBe("Workspace navigation");
+    expect(workspaceTrigger(view).getAttribute("aria-label")).toBe("Space navigation");
     expect(workspaceTrigger(view).querySelector(".badge")).toBeNull();
 
     await openWorkspace(view);
@@ -687,7 +687,7 @@ describe("App roster", () => {
     flush(() => fireEvent.click(trigger));
     await waitFor(() => expect(element(view, ".action-menu")).toBeTruthy());
     expect(element(view, ".action-menu__name").textContent).toBe("Ada");
-    expect(element(view, ".action-menu__role").textContent).toBe("Owner");
+    expect(element(view, ".action-menu__role").textContent).toBe("Space Owner");
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(element(view, ".action-menu").getAttribute("role")).toBe("menu");
 
@@ -740,16 +740,44 @@ describe("App roster", () => {
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
 
-    // The account menu offers Settings, Admin Console (for Hosted Operators), and Sign out.
+    // A Hosted Space's account menu links to the Console pages and names the
+    // Space's own settings "Space settings"; the Account has left Settings.
     flush(() => fireEvent.click(element(view, ".roster__account")));
     const items = Array.from(view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item"));
     expect(items.map((item) => item.textContent)).toEqual([
-      "Settings",
-      "Admin Console",
+      "Account & security",
+      "Your Spaces",
+      "Administration",
+      "Space settings",
       "Sign out",
     ]);
+    const hrefOf = (label: string) => {
+      const item = items.find((known) => known.textContent === label);
+      if (!(item instanceof HTMLAnchorElement)) throw new Error(`no ${label} Console link`);
+      return item.getAttribute("href");
+    };
+    expect(hrefOf("Account & security")).toBe(`${location.origin}/console/account`);
+    expect(hrefOf("Your Spaces")).toBe(`${location.origin}/console/spaces`);
+    expect(hrefOf("Administration")).toBe(`${location.origin}/console/admin`);
     fireEvent.click(button(view, "Sign out"));
     await waitFor(() => expect(element(view, ".auth")).toBeTruthy());
+  });
+
+  it("keeps a Local Space's account menu to Settings and Sign out", async () => {
+    const view = renderApp({
+      deployment: { deployment_mode: "local", address_mode: "single_origin" },
+    });
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__account")));
+    await waitFor(() => expect(view.baseElement.querySelector(".action-menu")).toBeTruthy());
+
+    // A Local Deployment has no Console: the menu keeps the Space's own
+    // Settings and Sign out, with the Local label.
+    expect(
+      Array.from(view.baseElement.querySelectorAll<HTMLElement>(".action-menu__item")).map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(["Settings", "Sign out"]);
   });
 
   it("opens the unified Plugins page on Discover and reaches Added", async () => {

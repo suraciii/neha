@@ -2262,7 +2262,7 @@ async fn a_link_started_by_one_session_cannot_be_confirmed_by_another() {
 fn waiting_token(response: &reqwest::Response) -> String {
     let location = location(response);
     location
-        .strip_prefix("/account?oauth_pending=")
+        .strip_prefix("/console/account?oauth_pending=")
         .filter(|token| !token.is_empty())
         .unwrap_or_else(|| panic!("a waiting token: {location}"))
         .to_owned()

@@ -380,8 +380,6 @@ describe("Space Settings requests", () => {
     expect(state.deployment?.deployment_mode).toBe("cluster");
     expect(state.deployment?.root_origin).toBe("https://neha.test");
     expect(state.deployment?.space_name).toBe("Work");
-    expect(state.yourSpacesUrl).toBe("https://neha.test/your-spaces");
-    expect(state.accountUrl).toBe("https://neha.test/account");
   });
 
   it("falls back to Control Plane config when /api/space/bootstrap returns 404", async () => {
@@ -401,7 +399,6 @@ describe("Space Settings requests", () => {
     expect(state.deployment?.address_mode).toBe("single_origin");
     expect(state.deployment?.passkey_enabled).toBe(true);
     expect(state.deployment?.require_email).toBe(true);
-    expect(state.accountUrl).toBeNull();
   });
 
   it("reads full Control Plane config on SingleOrigin for inline security", async () => {
@@ -420,7 +417,6 @@ describe("Space Settings requests", () => {
     expect(state.deployment?.ux_mode).toBe("single");
     expect(state.deployment?.passkey_enabled).toBe(true);
     expect(state.deployment?.require_email).toBe(false);
-    expect(state.accountUrl).toBeNull();
   });
 });
 

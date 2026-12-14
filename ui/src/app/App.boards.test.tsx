@@ -1490,7 +1490,9 @@ describe("a standalone Board", () => {
     mobile();
     waitingBoard();
     const view = await openBoardTask();
-    await openSettingsSection(view, "Account");
+    // Any section will do: the Board Thread must survive whatever Settings
+    // section closes over it.
+    await openSettingsSection(view, "Preferences");
     await waitFor(() => expect(document.querySelector(".settings")).toBeTruthy());
     expect(history.state?.boardTask).toBe("t1");
     history.back();

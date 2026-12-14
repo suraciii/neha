@@ -312,7 +312,7 @@ const MESSAGES = Object.freeze({
     startFailureTitle: "Neha could not start",
     startFailureDefault: "The Local Space could not start. Try again.",
     logsLabel: (file) => `Logs: ${file}`,
-    windowRootTitle: "Your Spaces — Neha",
+    windowRootTitle: "Console — Neha",
     linkConfirmTitle: "Open invitation in Neha",
     linkConfirmMessage: "Open this invitation in Neha?",
     linkConfirmDetail: (origin) =>
@@ -424,7 +424,7 @@ const MESSAGES = Object.freeze({
     startFailureTitle: "Neha 无法启动",
     startFailureDefault: "本地 Space 无法启动。请重试。",
     logsLabel: (file) => `日志：${file}`,
-    windowRootTitle: "我的 Spaces — Neha",
+    windowRootTitle: "控制台 — Neha",
     linkConfirmTitle: "在 Neha 中打开邀请",
     linkConfirmMessage: "在 Neha 中打开这个邀请？",
     linkConfirmDetail: (origin) =>

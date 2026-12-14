@@ -488,6 +488,12 @@ impl Fixture {
             ),
         )
         .expect("the client entry point");
+        std::fs::write(
+            ui.join("console.html"),
+            "<!doctype html><html class=\"console-page\"><title>Neha Console</title>\
+             <script type=\"module\" src=\"/assets/console.js\"></script></html>",
+        )
+        .expect("the console entry point");
         std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -2867,4 +2873,20 @@ async fn a_shutdown_flushes_1012_to_accepted_sockets_before_returning() {
     .expect("1012 close frame was already flushed before shutdown returned");
     assert_eq!(close.code, WsCloseCode::Restart);
     drop(_directory);
+}
+
+/// A Subdomain deployment serves the Console shell from its root domain for
+/// every Console route, including the legacy top-level pages it absorbed.
+#[tokio::test]
+async fn a_subdomain_root_serves_the_console_shell_on_console_paths() {
+    let fixture = Fixture::start_multi().await;
+    for path in ["/", "/console", "/console/spaces", "/account", "/admin"] {
+        let page = fixture.get(path, DOMAIN, None).await;
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        let body = page.text().await.expect("the console html");
+        assert!(
+            body.contains("console-page") && body.contains("/assets/console.js"),
+            "the Subdomain root {path} must serve console.html: {body}"
+        );
+    }
 }

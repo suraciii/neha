@@ -89,6 +89,18 @@ pub fn is_space_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
 
+/// Returns whether `path` belongs to the Hosted Console's own routes.
+///
+/// The Console owns `/console*` and the legacy top-level pages it absorbed:
+/// `/admin*`, `/account`, and `/your-spaces`. Matching is strict about segment
+/// boundaries, so `/console-other` stays an ordinary Space path.
+#[must_use]
+pub fn is_console_path(path: &str) -> bool {
+    matches!(path, "/console" | "/admin" | "/account" | "/your-spaces")
+        || path.starts_with("/console/")
+        || path.starts_with("/admin/")
+}
+
 /// Returns whether a `Host` header authority names an IP literal (IPv4 or
 /// bracketed IPv6) with an optional valid non-zero port.
 #[must_use]
@@ -147,7 +159,7 @@ pub fn classify_single_origin_path<'a>(default_address: &'a str, path: &str) -> 
     if path == "/metrics" {
         return RequestTarget::SingleOriginMetrics;
     }
-    if is_host_api_path(path) || path == "/admin" || path.starts_with("/admin/") {
+    if is_host_api_path(path) || is_console_path(path) {
         return RequestTarget::HostPlane;
     }
     RequestTarget::SingleOriginSpace {
@@ -227,8 +239,8 @@ fn strip_domain_suffix<'a>(host: &'a str, domain: &str) -> Option<&'a str> {
 mod tests {
     use super::{
         RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
-        is_host_api_path, is_internal_path, is_ip_authority, is_probe_path, is_space_api_path,
-        normalize_domain, valid_subdomain_label,
+        is_console_path, is_host_api_path, is_internal_path, is_ip_authority, is_probe_path,
+        is_space_api_path, normalize_domain, valid_subdomain_label,
     };
 
     #[test]
@@ -256,6 +268,22 @@ mod tests {
         assert!(is_space_api_path("/api"));
         assert!(is_space_api_path("/api/me"));
         assert!(!is_space_api_path("/api-docs"));
+
+        assert!(is_console_path("/console"));
+        assert!(is_console_path("/console/"));
+        assert!(is_console_path("/console/spaces"));
+        assert!(is_console_path("/console/admin/tab"));
+        assert!(is_console_path("/admin"));
+        assert!(is_console_path("/admin/"));
+        assert!(is_console_path("/admin/accounts"));
+        assert!(is_console_path("/account"));
+        assert!(is_console_path("/your-spaces"));
+        assert!(!is_console_path("/console-other"));
+        assert!(!is_console_path("/account-extra"));
+        assert!(!is_console_path("/your-spaces-extra"));
+        assert!(!is_console_path("/settings"));
+        assert!(!is_console_path("/settings/general"));
+        assert!(!is_console_path(""));
     }
 
     #[test]
@@ -296,6 +324,35 @@ mod tests {
             classify_single_origin_path("default", "/admin/"),
             RequestTarget::HostPlane
         );
+        for path in [
+            "/console",
+            "/console/spaces",
+            "/console/admin/tab",
+            "/account",
+            "/your-spaces",
+        ] {
+            assert_eq!(
+                classify_single_origin_path("default", path),
+                RequestTarget::HostPlane,
+                "{path}"
+            );
+        }
+        for path in [
+            "/console-other",
+            "/account-extra",
+            "/your-spaces-extra",
+            "/settings",
+            "/settings/general",
+        ] {
+            assert_eq!(
+                classify_single_origin_path("default", path),
+                RequestTarget::SingleOriginSpace {
+                    address: "default",
+                    is_api: false,
+                },
+                "{path}"
+            );
+        }
         assert_eq!(
             classify_single_origin_path("default", "/api"),
             RequestTarget::SingleOriginSpace {

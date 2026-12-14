@@ -225,7 +225,11 @@ final class SpaceBootstrap {
         if (path.length() > 1 && path.endsWith("/")) {
             path = path.substring(0, path.length() - 1);
         }
-        return "/your-spaces".equals(path)
+        return "/console".equals(path)
+            || path.startsWith("/console/")
+            || "/admin".equals(path)
+            || path.startsWith("/admin/")
+            || "/your-spaces".equals(path)
             || "/account".equals(path)
             || "/space-invite".equals(path)
             || "/invite".equals(path)
@@ -234,8 +238,9 @@ final class SpaceBootstrap {
 
     /**
      * Validates a one-time Space handoff URL from {@code rootOrigin}: direct
-     * subdomain of {@code rootOrigin}, path {@code /__auth}, a single nonempty
-     * {@code code} query parameter, and no fragment or credentials.
+     * subdomain of {@code rootOrigin}, path {@code /__auth}, exactly one
+     * nonempty {@code code} query parameter, at most one {@code to=settings}
+     * parameter, no other parameters, and no fragment or credentials.
      */
     static Handoff parseSpaceHandoff(String rootOrigin, String url) {
         if (url == null || url.indexOf('#') >= 0) return null;
@@ -248,7 +253,7 @@ final class SpaceBootstrap {
         }
         URI uri = parseUri(url.trim());
         if (uri == null || !"/__auth".equals(uri.getRawPath())) return null;
-        if (!hasSingleNonEmptyQueryParam(uri.getRawQuery(), "code")) return null;
+        if (!isHandoffQuery(uri.getRawQuery())) return null;
         return new Handoff(parsed.origin(), parsed.page());
     }
 
@@ -335,6 +340,44 @@ final class SpaceBootstrap {
             }
         }
         return matches == 1 && matchedValue != null && !matchedValue.trim().isEmpty();
+    }
+
+    /**
+     * Whether {@code rawQuery} is exactly one nonempty {@code code} plus an
+     * optional {@code to=settings}.
+     *
+     * <p>Empty segments, unknown names, duplicate names, an empty value, and
+     * any other {@code to} value are rejected: a Console settings link may
+     * name only its own destination, never an arbitrary one.
+     */
+    private static boolean isHandoffQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) return false;
+        int codeCount = 0;
+        int toCount = 0;
+        String codeValue = null;
+        String toValue = null;
+        for (String part : rawQuery.split("&", -1)) {
+            if (part.isEmpty()) return false;
+            int equals = part.indexOf('=');
+            if (equals < 0) return false;
+            String key = decodeQueryComponent(part.substring(0, equals));
+            String value = decodeQueryComponent(part.substring(equals + 1));
+            if (key == null || value == null) return false;
+            if ("code".equals(key)) {
+                codeCount++;
+                codeValue = value;
+            } else if ("to".equals(key)) {
+                toCount++;
+                toValue = value;
+            } else {
+                return false;
+            }
+        }
+        return codeCount == 1
+            && codeValue != null
+            && !codeValue.trim().isEmpty()
+            && toCount <= 1
+            && (toCount == 0 || "settings".equals(toValue));
     }
 
     private static String decodeQueryComponent(String raw) {

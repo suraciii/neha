@@ -2,7 +2,7 @@
 // travels in a frame the Space's own decoder accepts. The fake Space refuses a
 // frame whose args shape the real decoder would refuse, so a call site that
 // names the wrong shape cannot reach its first Chat.
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,6 +23,7 @@ import {
   mobile,
   openChat,
   openSettingsSection,
+  openSettingsSurface,
   renderApp,
   settingsSection,
   useView,
@@ -312,8 +313,15 @@ describe("App startup", () => {
     expect(view.baseElement.querySelector(".spacechip-wrap")?.textContent).toContain("Work");
     await openSettingsSection(view, "Members");
     expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe("Members");
-    flush(() => fireEvent.click(settingsSection(view, "Account")));
-    expect(screen.getByRole("link", { name: "Manage Account" })).toBeTruthy();
+    // Hosted Deployments keep the Account and its security in the Console, so
+    // the navigation links there instead of rendering the forms.
+    const consoleLink = await waitFor(() => {
+      const link = view.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
+      expect(link).toBeTruthy();
+      return link as HTMLAnchorElement;
+    });
+    expect(() => settingsSection(view, "Account")).toThrow();
+    expect(consoleLink.getAttribute("href")).toBe("https://neha.test/console/account");
     expect(view.baseElement.querySelector('[name="current_password"]')).toBeNull();
     expect(hostConfig).not.toHaveBeenCalled();
   });
@@ -355,26 +363,28 @@ describe("App startup", () => {
     expect(space.asked).toEqual([]);
   });
 
-  it("keeps a delegated SingleOrigin Space on inline Account security", async () => {
+  it("keeps a Hosted SingleOrigin Space's Account in the Console", async () => {
     space.hosted = true;
     space.yourSpacesUrl = location.origin;
     const view = renderApp();
     const hostConfig = vi.mocked(api.deploymentConfig);
 
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
-    await openSettingsSection(view, "Account");
-    await waitFor(() =>
-      expect(
-        (screen.getByRole("button", { name: "Change password" }) as HTMLButtonElement).disabled,
-      ).toBe(false),
-    );
-    flush(() => fireEvent.click(screen.getByRole("button", { name: "Change password" })));
-    expect(view.baseElement.querySelector('[name="current_password"]')).toBeTruthy();
-    expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
+    await openSettingsSurface(view);
+    // Even when the Space shares the Deployment root, its Account belongs to
+    // the Console; Settings keeps only the link.
+    const consoleLink = await waitFor(() => {
+      const link = view.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
+      expect(link).toBeTruthy();
+      return link as HTMLAnchorElement;
+    });
+    expect(() => settingsSection(view, "Account")).toThrow();
+    expect(consoleLink.getAttribute("href")).toBe(`${location.origin}/console/account`);
+    expect(view.baseElement.querySelector('[name="current_password"]')).toBeNull();
     expect(hostConfig).toHaveBeenCalled();
   });
 
-  it("sends a multi-Space root to Your Spaces via lazy HostApp when bootstrap returns 404", async () => {
+  it("sends a multi-Space root to Your Spaces via lazy ConsoleApp when bootstrap returns 404", async () => {
     const multi: DeploymentConfig = {
       ...config,
       ux_mode: "multi",
@@ -393,7 +403,7 @@ describe("App startup", () => {
     const view = render(() => <App />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    expect(location.pathname).toBe("/your-spaces");
+    expect(location.pathname).toBe("/console/spaces");
     expect(view.baseElement.querySelector(".roster")).toBeNull();
   });
 
@@ -825,40 +835,42 @@ describe("App startup", () => {
     }
   });
 
-  it("keeps Standalone /admin on the Host console while redirecting Local /admin to /", async () => {
+  it("hands a SingleOrigin Console address to ConsoleApp", async () => {
+    // A Hosted Deployment owns `/admin` in the Console: the App keeps the page
+    // for the lazy ConsoleApp, which rewrites the earlier address to its own.
     history.replaceState({}, "", "/admin");
-    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
-      ...config,
-      ux_mode: "single",
-      address_mode: "single_origin",
-      deployment_mode: "local",
-      root_origin: window.location.origin,
-    });
-    const localView = render(() => <App />);
-    await waitFor(() => expect(window.location.pathname).toBe("/"));
-    localView.unmount();
-
-    history.replaceState({}, "", "/admin");
-    vi.spyOn(api, "deploymentConfig").mockResolvedValue({
-      ...config,
-      ux_mode: "single",
-      address_mode: "single_origin",
-      deployment_mode: "standalone",
-      root_origin: window.location.origin,
-    });
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ accounts: [] }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
+      answer({
+        ...config,
+        ux_mode: "multi",
+        address_mode: "subdomain",
+        root_origin: window.location.origin,
+        external_providers: [],
+        account: hostAccount,
       }),
     );
-    const standaloneView = render(() => <App />);
+    const view = renderApp();
     try {
-      await waitFor(() => expect(standaloneView.container.querySelector(".host")).toBeTruthy());
-      expect(window.location.pathname).toBe("/admin");
+      await waitFor(() => expect(view.container.querySelector(".host")).toBeTruthy());
+      await waitFor(() => expect(window.location.pathname).toBe("/console/admin"));
+      expect(view.baseElement.querySelector("form.composer")).toBeNull();
     } finally {
       fetchSpy.mockRestore();
-      history.replaceState({}, "", "/");
+    }
+  });
+
+  it("returns a Local Space's Console addresses to its root", async () => {
+    // A Local Deployment has no Console: an address from a bookmark or an
+    // earlier release puts the reader back on the Space root.
+    for (const path of ["/admin", "/account", "/your-spaces", "/console/spaces"]) {
+      history.replaceState({}, "", path);
+      const view = renderApp({ deployment: { deployment_mode: "local" } });
+      try {
+        await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
+        expect(window.location.pathname).toBe("/");
+      } finally {
+        view.unmount();
+      }
     }
   });
 });

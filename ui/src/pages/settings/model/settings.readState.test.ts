@@ -329,11 +329,6 @@ function harness(
 }
 
 describe("Settings read state", () => {
-  it("starts without assuming where the Account is managed", () => {
-    const state = emptySettingsState();
-    expect(state.yourSpacesUrl).toBeNull();
-  });
-
   it("keeps the Computer list on failure and clears the error on retry", async () => {
     const { settings, state, setState, command, setComputers } = harness();
     setState((draft) => {

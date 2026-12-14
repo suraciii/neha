@@ -1029,6 +1029,185 @@ async fn a_deployment_signs_in_makes_spaces_and_keeps_them_apart() {
 }
 
 #[tokio::test]
+async fn enter_hands_off_to_the_space_root_or_to_its_settings_page() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let created = fixture
+        .post(
+            "/api/host/spaces",
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"name": "Work"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = created.json::<Value>().await.expect("a Space");
+    let id = created["space"]["id"].as_str().expect("a Space id");
+    let address = created["space"]["address"].as_str().expect("an address");
+    let space_host = format!("{address}.{DOMAIN}");
+    let enter = format!("/api/host/spaces/{id}/enter");
+
+    // A client that predates the destination field sends no body at all.
+    let entered = fixture
+        .client
+        .post(format!("{}{enter}", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, ORIGIN)
+        .header(reqwest::header::COOKIE, &root_cookie)
+        .send()
+        .await
+        .expect("a response");
+    assert_eq!(entered.status(), StatusCode::OK);
+    let entered = entered.json::<Value>().await.expect("a handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+    assert_eq!(
+        handoff.origin().ascii_serialization(),
+        format!("https://{address}.{DOMAIN}")
+    );
+    let pairs: Vec<(String, String)> = handoff
+        .query_pairs()
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    assert_eq!(
+        pairs
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["code"],
+        "the default handoff keeps its single closed parameter: {handoff}"
+    );
+
+    // `{}` is the same default the CLI already sends.
+    let entered = fixture
+        .post(&enter, DOMAIN, Some(&root_cookie), json!({}))
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    let entered = entered.json::<Value>().await.expect("a handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+    assert_eq!(
+        handoff
+            .query_pairs()
+            .map(|(name, _)| name.into_owned())
+            .collect::<Vec<_>>(),
+        ["code"]
+    );
+    let code = handoff
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("a code");
+    let auth = fixture
+        .get(&format!("/__auth?code={code}"), &space_host, None)
+        .await;
+    assert_eq!(
+        auth.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=ok")
+    );
+
+    // Settings asks for the one extra closed parameter.
+    let entered = fixture
+        .post(
+            &enter,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"destination": "settings"}),
+        )
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    let entered = entered.json::<Value>().await.expect("a handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+    let pairs: Vec<(String, String)> = handoff
+        .query_pairs()
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    assert_eq!(
+        pairs.len(),
+        2,
+        "the settings handoff keeps its code: {handoff}"
+    );
+    assert_eq!(pairs[0].0, "code");
+    assert!(!pairs[0].1.is_empty());
+    assert_eq!(pairs[1], ("to".to_owned(), "settings".to_owned()));
+    let code = &pairs[0].1;
+    let auth = fixture
+        .get(
+            &format!("/__auth?code={code}&to=settings"),
+            &space_host,
+            None,
+        )
+        .await;
+    assert_eq!(
+        auth.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/settings/general?auth=ok")
+    );
+    assert!(
+        auth.headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|value| value.starts_with("__Host-neha_space_")),
+        "the settings handoff still signs the browser in"
+    );
+
+    // Any other destination is ignored rather than interpreted.
+    let entered = fixture
+        .post(&enter, DOMAIN, Some(&root_cookie), json!({}))
+        .await;
+    let entered = entered.json::<Value>().await.expect("a handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a URL")).expect("a URL");
+    let code = handoff
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .expect("a code");
+    let auth = fixture
+        .get(&format!("/__auth?code={code}&to=admin"), &space_host, None)
+        .await;
+    assert_eq!(
+        auth.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=ok")
+    );
+
+    // A failed exchange still lands at the root, whatever was asked for.
+    let failed = fixture
+        .get("/__auth?code=missing&to=settings", &space_host, None)
+        .await;
+    assert_eq!(
+        failed
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/?auth=failed")
+    );
+
+    // A destination this build does not know is refused, never guessed.
+    let refused = fixture
+        .post(
+            &enter,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"destination": "admin"}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let refused = fixture
+        .post(
+            &enter,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"destination": "settings", "extra": true}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn signing_out_of_one_space_ends_the_others_too() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;

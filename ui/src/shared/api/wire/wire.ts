@@ -440,15 +440,21 @@ export function isLocalLoopbackOnly(deployment: DeploymentConfig | null | undefi
   );
 }
 
-// The Admin Console URL for an Operator on a Hosted (Standalone or Cluster)
-// Deployment. Local Deployments and non-Operators have no Admin Console link.
-export function adminConsoleUrl(
+// The Console's own pages on a Hosted (Standalone or Cluster) Deployment: Your
+// Spaces, received invitations, Account & security, and—for an Operator—Admin.
+export type ConsoleSectionName = "spaces" | "invitations" | "account" | "admin";
+
+// The Console URL for any Account on a Hosted Deployment, at its root or at one
+// section. Local Deployments have no Console, and a Deployment without a root
+// origin has no address to link to.
+export function consoleUrl(
   deployment: DeploymentConfig | null | undefined,
-  isOperator: boolean,
+  section?: ConsoleSectionName,
 ): string | null {
-  if (!deployment || isLocalDeployment(deployment) || !isOperator) return null;
+  if (!deployment || isLocalDeployment(deployment)) return null;
   const root = deployment.root_origin.replace(/\/$/, "");
-  return root === "" ? null : `${root}/admin`;
+  if (root === "") return null;
+  return section === undefined ? `${root}/console` : `${root}/console/${section}`;
 }
 
 // A Group Approval is complete only for its Acting User. Every other member

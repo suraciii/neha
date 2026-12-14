@@ -35,10 +35,11 @@ impl SingleFixture {
         )
         .expect("the client entry point");
         std::fs::write(
-            ui.join("host.html"),
-            "<!doctype html><title>Neha Host</title>",
+            ui.join("console.html"),
+            "<!doctype html><html class=\"console-page\"><title>Neha Console</title>\
+             <script type=\"module\" src=\"/assets/console.js\"></script></html>",
         )
-        .expect("the host entry point");
+        .expect("the console entry point");
         std::fs::write(ui.join("assets/app.js"), "console.log('neha')").expect("a client asset");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -2012,6 +2013,40 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
 }
 
 #[tokio::test]
+async fn hosted_single_origin_enter_lands_on_the_space_root_or_its_settings_page() {
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+    let space_id = fixture
+        ._running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .expect("the default Space lookup")
+        .expect("the default Space");
+    let enter = format!("/api/host/spaces/{space_id}/enter");
+
+    let entered = fixture.post(&enter, Some(&cookie), json!({})).await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    assert_eq!(
+        entered.json::<Value>().await.expect("the Space URL")["url"],
+        json!(fixture.origin)
+    );
+
+    let entered = fixture
+        .post(&enter, Some(&cookie), json!({"destination": "settings"}))
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    assert_eq!(
+        entered.json::<Value>().await.expect("the settings URL")["url"],
+        json!(format!(
+            "{}/settings/general",
+            fixture.origin.trim_end_matches('/')
+        ))
+    );
+}
+
+#[tokio::test]
 async fn single_origin_push_liveness_includes_every_members_host_sessions() {
     let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
     let cookie = fixture.set_up(false).await;
@@ -3425,7 +3460,8 @@ async fn a_hosted_single_space_offers_the_browser_connect_ceremony_on_its_public
 }
 
 #[tokio::test]
-async fn standalone_admin_serves_host_shell_and_system_config_while_local_serves_space_shell() {
+async fn standalone_console_serves_console_shell_and_system_config_while_local_serves_space_shell()
+{
     let local = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
     let _local_cookie = local.set_up(false).await;
     let local_admin = local.get("/admin", None).await;
@@ -3438,6 +3474,16 @@ async fn standalone_admin_serves_host_shell_and_system_config_while_local_serves
             .contains("<title>Neha</title>"),
         "Local /admin must keep serving index.html"
     );
+    let local_console = local.get("/console/account", None).await;
+    assert_eq!(local_console.status(), StatusCode::OK);
+    let local_console = local_console
+        .text()
+        .await
+        .expect("local /console/account html");
+    assert!(
+        local_console.contains("<title>Neha</title>") && !local_console.contains("console-page"),
+        "a Local deployment has no Console shell: {local_console}"
+    );
 
     let hosted = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
     let owner_cookie = hosted.set_up(true).await;
@@ -3448,8 +3494,8 @@ async fn standalone_admin_serves_host_shell_and_system_config_while_local_serves
             .text()
             .await
             .expect("standalone /admin html")
-            .contains("<title>Neha Host</title>"),
-        "Standalone /admin must serve host.html even after the default Space is active"
+            .contains("console-page"),
+        "Standalone /admin must serve console.html even after the default Space is active"
     );
 
     let system = hosted
@@ -3495,6 +3541,36 @@ async fn standalone_admin_serves_host_shell_and_system_config_while_local_serves
         .await
         .expect("config");
     assert_eq!(config["space_name"], json!("Ops Space"));
+    // A SingleOrigin deployment opens the Console on the Account section and
+    // offers no Space creation or invitation joining; its Operator still runs
+    // the deployment but has no multi-Space billing surface.
+    let console = &config["console"];
+    assert_eq!(console["default_section"], json!("account"));
+    assert_eq!(
+        console["spaces"],
+        json!({"visible": true, "can_create": false})
+    );
+    assert_eq!(
+        console["invitations"],
+        json!({"received": false, "can_join_by_link": false, "pending_count": 0})
+    );
+    assert_eq!(console["account"]["credentials"], json!(true));
+    assert_eq!(console["account"]["email"], json!(true));
+    assert_eq!(console["account"]["sessions"], json!(true));
+    assert_eq!(console["account"]["devices"], json!(true));
+    assert_eq!(
+        console["administration"],
+        json!({
+            "accounts": true,
+            "admission": true,
+            "account_invitations": false,
+            "spaces": false,
+            "models": false,
+            "credits": false,
+            "hosted_compute": false,
+            "system": true,
+        })
+    );
 
     // Invite a regular Member and confirm they are refused Operator endpoints and Space rename.
     let invite = hosted
@@ -3528,6 +3604,16 @@ async fn standalone_admin_serves_host_shell_and_system_config_while_local_serves
         .await
         .expect("member /api/me");
     assert_eq!(member_me["is_operator"], json!(false));
+    let member_config: Value = hosted
+        .get("/api/host/config", Some(&member_cookie))
+        .await
+        .json()
+        .await
+        .expect("the member's config");
+    assert!(
+        member_config["console"].get("administration").is_none(),
+        "a non-Operator is offered no administration: {member_config}"
+    );
 
     assert_eq!(
         hosted
@@ -3550,4 +3636,45 @@ async fn standalone_admin_serves_host_shell_and_system_config_while_local_serves
             .status(),
         StatusCode::FORBIDDEN
     );
+}
+
+/// A hosted SingleOrigin deployment serves the Console shell for the Console's
+/// own routes and the legacy pages it absorbed, at every trailing-slash
+/// spelling, and the Space shell for everything else.
+#[tokio::test]
+async fn a_hosted_single_origin_serves_the_console_shell_on_every_console_path() {
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let cookie = fixture.set_up(true).await;
+    for path in [
+        "/console",
+        "/console/",
+        "/console/account",
+        "/console/spaces",
+        "/console/admin",
+        "/account",
+        "/your-spaces",
+        "/admin",
+    ] {
+        let page = fixture.get(path, Some(&cookie)).await;
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        let body = page.text().await.expect("the console html");
+        assert!(
+            body.contains("console-page") && body.contains("/assets/console.js"),
+            "Standalone {path} must serve console.html: {body}"
+        );
+    }
+    for path in [
+        "/console-other",
+        "/account-extra",
+        "/your-spaces-extra",
+        "/settings",
+    ] {
+        let page = fixture.get(path, Some(&cookie)).await;
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        let body = page.text().await.expect("the space html");
+        assert!(
+            body.contains("<title>Neha</title>") && !body.contains("console-page"),
+            "{path} must stay a Space path: {body}"
+        );
+    }
 }

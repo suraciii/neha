@@ -86,7 +86,7 @@ export interface ShellContext {
   openLocalSpace?: () => Promise<any>;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
-  openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
+  openRoot?: (value: any, url?: any, returnKey?: any, options?: { rememberRoot?: boolean }) => Promise<any>;
   openRootHandoff?: (handoff: any, rootOrigin?: any) => Promise<any>;
   openSavedSpace?: () => Promise<any>;
   pairingCancelled?: (controller: any) => any;
@@ -125,6 +125,7 @@ export interface ShellContext {
   resumeLocalComputer?: () => any;
   retryDriverInstallation?: () => any;
   returnToRootSpace?: () => Promise<any>;
+  returnToRootSpaceAt?: (url: any) => Promise<any>;
   rootForSender?: (sender: any) => any;
   runLocalComputer?: (controller: any, spaceUrl: any) => any;
   runPairing?: (controller: any, spaceUrl: string, ticketFile: string, signal: AbortSignal) => Promise<boolean>;
