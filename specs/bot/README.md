@@ -19,6 +19,8 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Acting User authority**: New Bots default to their owner's Default Computer and MAY start on or move to another Computer. When shared, every Action runs strictly under the Acting User's authority.
 - **Calm, verified output**: Tool noise stays collapsed by default. The Bot returns verified outcomes (Files, Pages, or clear answers) and pauses for a Question or Approval when human judgment matters.
 - **Natural Automations, no visual workflow maze**: Users describe Schedules and Watchers in plain language; Watchers stay lightweight and alert the User only when something matters.
+- **Split by context domain and permission boundary**: Bot boundaries follow durable context and authority, not role titles. A new Bot earns its place only when its durable context or authority would otherwise dilute or overreach another's.
+- **Protect human attention**: Pull the recorded context and proceed on a stated reasonable assumption. Interrupt the User only for a high-risk Approval, a critical decision that cannot be inferred, or a real failure.
 
 ## Non-goals
 

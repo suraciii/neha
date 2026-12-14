@@ -4,7 +4,7 @@
 //! that records what the Bot's shell sends. It covers the commands a
 //! Hosted Worker's scoped Bot shell provides — `library list`, `file get`,
 //! `chat send --file`, `page get`, `page save`, `board read`, `task list`,
-//! `task get`, and `thread read` (see `specs/client/cli.md`) — and the worker
+//! `task get`, `thread read`, and `guide` (see `specs/client/cli.md`) — and the worker
 //! daemon entry, which must ask for the container's
 //! environment before it connects anywhere.
 
@@ -723,6 +723,9 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
         &["task", "get", "-h"][..],
         &["thread", "--help"][..],
         &["thread", "read", "--help"][..],
+        &["guide", "--help"][..],
+        &["guide", "-h"][..],
+        &["guide", "help"][..],
     ] {
         let output = run_binary(Path::new(BIN), arguments).await;
         assert!(
@@ -735,6 +738,42 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
             text.contains("neha") && !text.contains("Hosted Computer worker"),
             "{arguments:?} printed no usage: {text}"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_worker_binary_prints_the_guides_without_a_container_environment() {
+    // A Bot shell may read a guide before it has a token, and an SSH Computer
+    // has no Space-facing environment at all: the bodies are compiled in, so a
+    // clean environment still prints them and no request reaches a Space.
+    let output = run_binary(Path::new(BIN), &["guide"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let listed = stdout(&output);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.len(), neha::guides::GUIDES.len());
+    for (line, guide) in lines.iter().zip(neha::guides::GUIDES) {
+        assert_eq!(*line, format!("{} — {}", guide.name, guide.description));
+    }
+
+    for guide in neha::guides::GUIDES {
+        let output = run_binary(Path::new(BIN), &["guide", guide.name]).await;
+        assert!(output.status.success(), "{}", stderr(&output));
+        let mut expected = guide.body.to_owned();
+        if !expected.ends_with('\n') {
+            expected.push('\n');
+        }
+        assert_eq!(stdout(&output), expected, "{}", guide.name);
+    }
+
+    // An unknown or unprefixed name is refused with every name a Bot may ask
+    // for; the prefix is part of the contract.
+    for name in ["neha:missing", "collaboration"] {
+        let output = run_binary(Path::new(BIN), &["guide", name]).await;
+        assert!(!output.status.success(), "{name} was accepted");
+        let error = stderr(&output);
+        for guide in neha::guides::GUIDES {
+            assert!(error.contains(guide.name), "{name}: {error}");
+        }
     }
 }
 

@@ -104,6 +104,8 @@ AVOID_TERMS = (
     ("admin console", "Console or Deployment administration"),
     ("host pages", "Console"),
     ("space client", "Space view or Client"),
+    ("board outputs", "Library"),
+    ("background session", "Background process"),
 )
 AVOID_PATTERNS = tuple(
     (alias, preferred, re.compile(r"\b" + re.escape(alias) + r"\b", re.IGNORECASE))

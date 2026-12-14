@@ -175,6 +175,7 @@ pub(crate) async fn resume_run(
             instructions_only,
             screens_for_run,
             Some(run.chat),
+            Some(run.id),
         )
         .await;
         super::execution::offer_subagent_tools(&mut offered, run.subagent);
@@ -263,6 +264,7 @@ pub(crate) async fn resume_run(
         instructions_only,
         screens_for_run,
         Some(run.chat),
+        Some(run.id),
     )
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent);

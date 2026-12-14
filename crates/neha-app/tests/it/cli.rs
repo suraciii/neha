@@ -17,6 +17,7 @@ mod approvals;
 mod attention;
 mod bots;
 mod groups;
+mod guide;
 mod identity;
 mod models;
 mod skills;
