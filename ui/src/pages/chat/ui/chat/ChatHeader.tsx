@@ -18,6 +18,7 @@ import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
+import TabBar from "@/shared/ui/TabBar";
 import { computerCanControl } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
@@ -381,21 +382,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
 
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuTrigger: HTMLButtonElement | undefined;
-  const groupViews: readonly GroupView[] = ["stream", "threads", "canvas"];
-  let groupTabList: HTMLDivElement | undefined;
-  function onGroupTabKey(event: KeyboardEvent, index: number) {
-    let next = -1;
-    if (event.key === "ArrowRight") next = (index + 1) % groupViews.length;
-    if (event.key === "ArrowLeft") next = (index - 1 + groupViews.length) % groupViews.length;
-    if (event.key === "Home") next = 0;
-    if (event.key === "End") next = groupViews.length - 1;
-    if (next < 0) return;
-    event.preventDefault();
-    const target = groupViews[next];
-    if (target) props.onGroupView(target);
-    const tabs = groupTabList?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    tabs?.[next]?.focus();
-  }
   const tabId = (view: GroupView) => (props.retiring ? undefined : `group-view-${view}`);
   const panelIdFor = (view: GroupView) =>
     props.retiring || props.groupView !== view ? undefined : `group-${view}-panel`;
@@ -565,12 +551,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         />
       </Show>
       <Show when={props.group}>
-        <div
-          class="segmented chat__group-view"
-          role="tablist"
-          aria-label={t("group.view.label")}
-          ref={groupTabList}
-        >
+        <TabBar class="segmented chat__group-view" label={t("group.view.label")}>
           <button
             id={tabId("stream")}
             class="segmented__item chat__group-view-button"
@@ -579,7 +560,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             tabindex={props.groupView === "stream" ? 0 : -1}
             aria-selected={props.groupView === "stream" ? "true" : "false"}
             aria-controls={panelIdFor("stream")}
-            onKeyDown={(event) => onGroupTabKey(event, 0)}
             onClick={() => props.onGroupView("stream")}
           >
             {t("group.view.stream")}
@@ -592,7 +572,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             tabindex={props.groupView === "threads" ? 0 : -1}
             aria-selected={props.groupView === "threads" ? "true" : "false"}
             aria-controls={panelIdFor("threads")}
-            onKeyDown={(event) => onGroupTabKey(event, 1)}
             onClick={() => props.onGroupView("threads")}
           >
             {t("group.view.threads")}
@@ -605,7 +584,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             tabindex={props.groupView === "canvas" ? 0 : -1}
             aria-selected={props.groupView === "canvas" ? "true" : "false"}
             aria-controls={panelIdFor("canvas")}
-            onKeyDown={(event) => onGroupTabKey(event, 2)}
             onClick={() => props.onGroupView("canvas")}
           >
             {t("group.view.canvas")}
@@ -620,7 +598,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               <span class="chat__group-view-dot" aria-hidden="true" />
             </Show>
           </button>
-        </div>
+        </TabBar>
       </Show>
       <Show when={props.group}>
         {(group) => (

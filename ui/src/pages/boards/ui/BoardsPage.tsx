@@ -18,7 +18,7 @@ import type { BoardFocusRequest } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
 import PageHeader from "@/shared/ui/PageHeader";
-import TabBar from "@/shared/ui/TabBar";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import TaskList from "@/shared/ui/TaskList";
 import type { BoardsStatus } from "../model/boards";
 import BoardFormSheet from "./BoardFormSheet";
@@ -148,33 +148,9 @@ function BoardsIndex(props: {
 }) {
   const [showArchived, setShowArchived] = createSignal(false);
   const [creating, setCreating] = createSignal(false);
-  let viewsElement: HTMLDivElement | undefined;
   const list = () => (showArchived() ? props.archivedBoards : props.boards);
   const ownerName = (id: string) =>
     props.users.find((known) => known.id === id)?.display_name ?? id;
-
-  function selectView(archived: boolean, focus = false): void {
-    setShowArchived(archived);
-    if (focus) {
-      queueMicrotask(() => {
-        viewsElement
-          ?.querySelector<HTMLButtonElement>(
-            archived ? "#boards-view-archived" : "#boards-view-active",
-          )
-          ?.focus();
-      });
-    }
-  }
-
-  function onViewsKeyDown(event: KeyboardEvent): void {
-    let next: boolean | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") next = !showArchived();
-    else if (event.key === "Home") next = false;
-    else if (event.key === "End") next = true;
-    if (next === null) return;
-    event.preventDefault();
-    selectView(next, true);
-  }
 
   async function created(board: string) {
     setCreating(false);
@@ -196,39 +172,18 @@ function BoardsIndex(props: {
         }
       />
       <div class="boards-page__body">
-        <TabBar
-          ref={(element) => {
-            viewsElement = element;
-          }}
+        {/* Two lists of the same Boards page, not two panels: this is a peer
+            choice, so it wears the segmented choice's own semantics. */}
+        <SegmentedControl<"active" | "archived">
           class="boards-page__views"
           label={t("boards.title")}
-          onKeyDown={onViewsKeyDown}
-        >
-          <button
-            id="boards-view-active"
-            class="tab-pill"
-            type="button"
-            role="tab"
-            aria-selected={!showArchived() ? "true" : "false"}
-            tabindex={!showArchived() ? 0 : -1}
-            onClick={() => selectView(false)}
-          >
-            {t("boards.active")}
-            <span class="chip__count">{props.boards.length}</span>
-          </button>
-          <button
-            id="boards-view-archived"
-            class="tab-pill"
-            type="button"
-            role="tab"
-            aria-selected={showArchived() ? "true" : "false"}
-            tabindex={showArchived() ? 0 : -1}
-            onClick={() => selectView(true)}
-          >
-            {t("boards.archived")}
-            <span class="chip__count">{props.archivedBoards.length}</span>
-          </button>
-        </TabBar>
+          value={showArchived() ? "archived" : "active"}
+          items={[
+            { value: "active", label: t("boards.active"), count: props.boards.length },
+            { value: "archived", label: t("boards.archived"), count: props.archivedBoards.length },
+          ]}
+          onChange={(view) => setShowArchived(view === "archived")}
+        />
         <Show when={props.error}>
           {(said) => (
             <div class="boards-page__empty" role="alert">

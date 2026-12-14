@@ -74,16 +74,6 @@ export default function ChatSidebar(props: {
               aria-controls={`sidebar-panel-${name}`}
               tabindex={props.tab === name ? 0 : -1}
               onClick={() => select(name)}
-              onKeyDown={(event) => {
-                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                event.preventDefault();
-                const next =
-                  event.key === "Home" || (event.key !== "End" && name === "library")
-                    ? "activity"
-                    : "library";
-                select(next);
-                document.getElementById(`sidebar-${next}`)?.focus();
-              }}
             >
               {t(`bot.tab.${name}`)}
             </button>

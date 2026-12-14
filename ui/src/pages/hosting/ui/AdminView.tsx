@@ -73,7 +73,6 @@ export interface AdminViewProps {
 }
 
 export default function AdminView(props: AdminViewProps) {
-  let adminTabsElement: HTMLDivElement | undefined;
   const [draftMode, setDraftMode] = createSignal<RegistrationMode>(
     untrack(() => props.registrationMode),
   );
@@ -98,22 +97,6 @@ export default function AdminView(props: AdminViewProps) {
     const parsed = Number.parseInt(draftQuota(), 10);
     const quota = Number.isFinite(parsed) && parsed >= 0 ? Math.min(parsed, 100) : 1;
     void props.onSaveAdmission(draftMode(), quota);
-  }
-
-  function keydown(event: KeyboardEvent) {
-    const list = tabs();
-    const current = list.indexOf(activeTab());
-    let next: number | undefined;
-    if (event.key === "ArrowRight") next = (current + 1) % list.length;
-    else if (event.key === "ArrowLeft") next = (current - 1 + list.length) % list.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = list.length - 1;
-    if (next === undefined) return;
-    event.preventDefault();
-    const nextTab = list[next];
-    if (nextTab === undefined) return;
-    props.onTab(nextTab);
-    adminTabsElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
 
   const admissionCard = () => (
@@ -188,14 +171,7 @@ export default function AdminView(props: AdminViewProps) {
         </div>
       </Show>
 
-      <TabBar
-        ref={(element) => {
-          adminTabsElement = element;
-        }}
-        class="host__tabs"
-        label={t("host.admin.tabs_label")}
-        onKeyDown={keydown}
-      >
+      <TabBar class="host__tabs" label={t("host.admin.tabs_label")}>
         <For each={tabs()}>
           {(tab) => (
             <button
