@@ -45,23 +45,24 @@ Each Bot works in its own directory, but Bots on the same Computer can read and 
 
 ### The Vault protects secrets from the model
 
-A value in the Vault never enters a Bot's context: the Space writes it once, reads it back only as metadata, and scrubs it from every result the Bot reads. The Vault does not protect a secret from the host. An Operator, a compromised host, or a Local Computer with full access can reach the files and keys that hold it. [Vault](docs/vault.md#what-the-vault-is) states the product boundary.
+A value in the Vault never enters a Bot's context: the Space writes it once, reads it back only as metadata, and scrubs it from every result the Bot reads. The Vault does not protect a secret from the host. An Operator, a compromised host, or a Bot running on a Local Computer can reach the files and keys that hold it. [Vault](docs/vault.md#what-the-vault-is) states the product boundary.
 
 ### The master key lives beside the data on a Standalone host
 
 On a Standalone deployment, each Space seals its Provider keys, Vault values, push key, and Worker secrets under `spaces/<id>/secrets/master.key`, or under the deployment KEK when one is configured. The key and the database usually sit on the same machine, so a host compromise exposes both. Encryption at rest protects a copied disk or a stolen backup, not a running host. Keep the key and the database under the same access control and back both up.
 
-### A granted Local Computer limits reads and writes by policy
+### A Local Computer runs with the machine user's rights
 
-In granted mode, the shell sandbox and the file tools allow reads only inside the Bot's Workspace, the folders its owner granted, selected read-only toolchain directories, and the system runtime directories the sandbox mounts read-only. Writes stay inside the Workspace, its granted folders, and the run's `--cwd` directory. The machine user's home is not readable by default, and the Computer's configuration directory and protected paths such as SSH keys, cloud credentials, keychains, and browser profiles stay denied even inside a granted folder.
+A Local Computer is the owner's own machine. After the owner's explicit consent, its Bots run commands and file tools natively as that operating-system user, under a per-machine execution policy and the Approval gate. There is no host operating-system sandbox around a Local Computer, and none is promised.
 
-Each platform enforces that allowlist differently:
+The protections that remain are narrower and honest:
 
-- Linux starts the shell from a minimal root file system. The machine's home and `/run` are absent, so the session bus, `/run/user/<uid>/bus`, and the Docker socket are not reachable.
-- macOS uses a Seatbelt profile that denies the home directory, another process's information, signals to processes outside the sandbox, AppleEvents, and the login keychain.
-- Windows uses a read-and-write restricted token at Low integrity, not an AppContainer. The shell needs PowerShell 7; `cmd.exe`'s `start` builtin can be refused because it asks that shell to launch the program. Existing entries in every write root get the capability ACE and Low label within a bounded scan (10,000 entries, depth 8), and a tree beyond it fails the command closed. A one-off command restores the existing entries it changed, in reverse order, but files it created during that command are outside the restored snapshot. A standing write grant keeps the ACE and Low label on its existing entries after the command, and revoking the grant does not remove them; this is an Experimental deviation. A standing read-only grant gets a read ACE for a capability SID of its own, and a token built after a restart or an offline revocation no longer carries that SID. A read ACE written by the previous Experimental build under the Workspace capability SID is removed when that folder is revoked on the upgraded build, but only after at least one Local Action has reached that Computer on the upgraded build while the grant was still current: `neha bot grant` changes only the Space record and sends no frame. With no such Action, only an `icacls` removal clears the ACE. A folder already revoked while the old daemon was offline needs the same grant, one Local Action, and revoke sequence, or an `icacls` removal, and removal is best-effort over the grant's root and the entries the fence scanned (10,000 entries, depth 8). This fence bounds reads inside `%USERPROFILE%` and the write boundary; it never recursively rewrites the rest of a user directory's access-control lists and does not isolate resources a program reaches through profile-public directories or DPAPI and Credential Manager. That isolation belongs to the future AppContainer milestone for Windows as a Tier 1 Computer.
+- The owner alone pairs the machine, chooses its policy, and can pause or revoke it; other members of a shared Group or Board never run commands there silently.
+- A Run that read external content must pass an Approval before it executes or writes on the machine, and the reviewer never reads untrusted tool output.
+- The built-in file tools refuse Neha's own configuration directories, which hold the pairing, the machine token, and the Space database.
+- Every command runs in a process tree the daemon can end, and the shell environment strips Neha's daemon variables.
 
-This is an application boundary over the machine's user, not an operating-system account separation. A kernel bug, a process outside the sandbox, or `full_access` bypasses it, and `full_access` runs commands directly as the machine's user. Screen and application control act outside the file sandbox. [Computers](docs/computer.md#the-local-computers-workspace-and-the-write-fence) states the fences and grants, and [Computer](specs/computer/README.md) states the product boundary.
+A Hosted Computer keeps its own operating-system isolation in a container or minimal root file system. A Local Computer's actions share the user's files, credentials, and network reach, so treat a paired Bot like a program the owner runs directly. [Computers](docs/computer.md#what-still-protects-the-machine) states the policy and its limits, and [Computer](specs/computer/README.md) states the product boundary.
 
 ### Update checks trust the release channel, not a signature on every platform
 

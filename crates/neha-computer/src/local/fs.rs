@@ -1,9 +1,12 @@
 //! File-system actions and path fences for the in-process Computer runtime.
 //!
 //! This module owns file reads, writes, listings, byte transfers, and the
-//! descriptor-relative operations that keep them inside the runtime's fences.
-//! [`LocalRuntime`] assembles the runtime and its shell; this module is private
-//! so those rules have one implementation without widening the crate's API.
+//! descriptor-relative operations that keep a managed workspace inside its
+//! fence. A Local Computer executes natively as the machine user: its file
+//! tools reach any place that user may reach and only refuse the Computer's
+//! own configuration roots. [`LocalRuntime`] assembles the runtime and its
+//! shell; this module is private so those rules have one implementation
+//! without widening the crate's API.
 
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -21,9 +24,11 @@ use super::windows_fs as win;
 use super::{LocalRuntime, MAX_WRITE_BYTES, Mode, RuntimeError};
 
 pub(super) const MAX_LIST_ENTRIES: usize = 1000;
-/// How many entries one Bot folder scan may visit.
+/// How many entries one Hosted Workspace scan may visit.
+#[cfg(unix)]
 pub(super) const MAX_SCAN_ENTRIES: usize = 10_000;
-/// How many directories below the Bot folder one scan may descend.
+/// How many directories below the Hosted Workspace one scan may descend.
+#[cfg(unix)]
 pub(super) const MAX_SCAN_DEPTH: usize = 8;
 
 impl LocalRuntime {
@@ -92,27 +97,27 @@ impl LocalRuntime {
         Ok(normalized)
     }
 
-    /// Resolves a read on a real machine: a relative path sits in the Bot's
-    /// folder and an absolute path is the machine's own. Reads may reach
-    /// anything the machine user can read.
+    /// Resolves a read on a real machine: a relative path sits in the run's
+    /// directory and an absolute path is the machine's own.
     fn resolve_machine_read(&self, input: &str) -> Result<PathBuf, String> {
         Ok(normalize_path(&self.requested(input)?))
     }
 
     /// Resolves a read for this mode's rules.
     fn resolve_read(&self, input: &str) -> Result<PathBuf, String> {
-        match &self.mode {
+        match self.mode {
             Mode::Managed => self.resolve_managed(input),
-            Mode::Machine { .. } => self.resolve_machine_read(input),
+            Mode::Machine => self.resolve_machine_read(input),
         }
     }
 
-    /// Writes bytes to a relative path, following this mode's write rules.
+    /// Writes bytes to a path, following this mode's write rules.
     ///
     /// Returns the path to show a reader (relative to the write root). A
-    /// managed workspace keeps its check-then-write path; a real machine writes
-    /// only through directory file descriptors, so no symlink is followed and
-    /// no check-to-open window exists. `mode` is the mode the written file
+    /// managed workspace keeps its check-then-write path. A real machine
+    /// writes natively as the machine user: symlinks, hard links, nested
+    /// directories, and absolute paths all work, and only the Computer's own
+    /// configuration roots are refused. `mode` is the mode the written file
     /// keeps, or `None` for the one a plain tool write has.
     fn write_to_root(
         &self,
@@ -120,7 +125,7 @@ impl LocalRuntime {
         bytes: &[u8],
         mode: Option<u32>,
     ) -> Result<String, ByteError> {
-        match &self.mode {
+        match self.mode {
             Mode::Managed => {
                 let path = self.resolve_managed(input).map_err(ByteError::Failed)?;
                 #[cfg(unix)]
@@ -134,7 +139,7 @@ impl LocalRuntime {
                     let root = std::fs::File::open(&self.root).map_err(|error| {
                         ByteError::Failed(format!("cannot open {}: {error}", self.root.display()))
                     })?;
-                    write_machine_file(&root, &relative.to_string_lossy(), bytes, mode, &|_| {
+                    write_managed_file(&root, &relative.to_string_lossy(), bytes, mode, &|_| {
                         Ok(())
                     })?;
                 }
@@ -158,98 +163,58 @@ impl LocalRuntime {
 
                 Ok(self.relative(&path))
             }
-            Mode::Machine { folder, .. } => {
+            Mode::Machine => {
                 let shown =
                     requested_input(input, runtime_path_style()).map_err(ByteError::Failed)?;
-                let path = Path::new(&shown);
-                if !path.is_absolute()
-                    && path
-                        .components()
-                        .any(|part| matches!(part, std::path::Component::ParentDir))
-                {
-                    return Err(ByteError::Failed(format!(
-                        "the path uses `..`, which a real Computer does not write through: {shown}"
-                    )));
-                }
-                let target = if path.is_absolute() {
-                    normalize_path(path)
+                let requested = Path::new(&shown);
+                let target = if requested.is_absolute() {
+                    normalize_path(requested)
                 } else {
-                    normalize_path(&self.base().join(path))
+                    normalize_path(&self.base().join(requested))
                 };
-                #[cfg(windows)]
-                let target = super::windows_fs::final_target_path(&target)
-                    .map_err(|error| ByteError::Failed(error.to_string()))?;
-                if !self.full_access
-                    && (self.is_hidden(&target)
-                        || self.is_denied(&target)
-                        || self.is_protected(&target))
+                let target = self
+                    .machine_write_target(&target)
+                    .map_err(ByteError::Failed)?;
+                if let Some(parent) = target.parent()
+                    && let Err(error) = std::fs::create_dir_all(parent)
                 {
-                    return Err(ByteError::Failed(hidden_error(shown)));
-                }
-                if self.full_access {
-                    // Full access writes with the machine user's own rights, so
-                    // the machine's root is the write root. The write still goes
-                    // through an opened descriptor and no-follow components, so
-                    // a path is never re-resolved as a string. A relative path
-                    // was resolved against the run's directory above.
-                    let root_path = machine_root(&target);
-                    let relative = relative_to(&target, &root_path)
-                        .ok_or_else(|| ByteError::Failed("the path is not absolute".to_owned()))?;
-                    let root = open_directory_path(&root_path).map_err(|error| {
-                        ByteError::Failed(format!("cannot open the machine root: {error}"))
-                    })?;
-                    write_machine_file(&root, &relative.to_string_lossy(), bytes, mode, &|_| {
-                        Ok(())
-                    })?;
-                    return Ok(shown.to_owned());
-                }
-                let written = if let Some(relative) = relative_to(&target, &self.root) {
-                    let relative = relative.to_string_lossy();
-                    let validate = |opened: &Path| {
-                        if self.is_hidden(opened)
-                            || self.is_denied(opened)
-                            || self.is_protected(opened)
-                        {
-                            Err(ByteError::Failed(hidden_error(&shown)))
-                        } else {
-                            Ok(())
-                        }
-                    };
-                    write_machine_file(folder, &relative, bytes, mode, &validate)?;
-                    shown.to_owned()
-                } else if let Some((root, write_root)) = self
-                    .write_roots
-                    .iter()
-                    .find(|(root, _)| path_within(&target, root))
-                {
-                    let relative = relative_to(&target, root).ok_or_else(|| {
-                        ByteError::Failed("the path left its write root".to_owned())
-                    })?;
-                    let relative = relative.to_string_lossy();
-                    let validate = |opened: &Path| {
-                        if self.is_hidden(opened)
-                            || self.is_denied(opened)
-                            || self.is_protected(opened)
-                        {
-                            Err(ByteError::Failed(hidden_error(&shown)))
-                        } else {
-                            Ok(())
-                        }
-                    };
-                    write_machine_file(write_root, &relative, bytes, mode, &validate)?;
-                    shown.to_owned()
-                } else if path.is_absolute() {
                     return Err(ByteError::Failed(format!(
-                        "the path is absolute and outside the Bot's workspace, its grants, and the run's directory: {shown}"
+                        "cannot create {}: {error}",
+                        parent.display()
                     )));
-                } else {
-                    return Err(ByteError::Failed(format!(
-                        "the path is outside the Bot's workspace, its grants, and the run's directory: {shown}"
-                    )));
-                };
-                Ok(written)
+                }
+                std::fs::write(&target, bytes).map_err(|error| {
+                    ByteError::Failed(format!("cannot write {}: {error}", target.display()))
+                })?;
+                if let Some(mode) = mode {
+                    set_file_mode(&target, mode)?;
+                }
+                Ok(shown)
             }
         }
+    }
+
+    /// Resolves a machine write target through every existing ancestor.
+    ///
+    /// A symlink, junction, or hard link on the way is followed, exactly as
+    /// the machine user's own tools follow it. The resolved spelling is
+    /// compared against the Computer's configuration roots, so a link cannot
+    /// name one while looking like an ordinary path. A missing tail is
+    /// appended to the deepest ancestor that resolves, which is where the
+    /// write will create it.
+    fn machine_write_target(&self, target: &Path) -> Result<PathBuf, String> {
+        let resolved = resolve_machine_target(target)?;
+        if self.is_hidden(&resolved) || self.is_denied(&resolved) {
+            return Err(hidden_error(target.display()));
+        }
+        // A FIFO with no reader would make a native write wait forever, and a
+        // device can have effects; a write tool writes ordinary files only.
+        if let Ok(metadata) = std::fs::metadata(&resolved)
+            && !metadata.is_file()
+        {
+            return Err(format!("{} is not a regular file", target.display()));
+        }
+        Ok(resolved)
     }
 
     fn relative(&self, path: &Path) -> String {
@@ -270,47 +235,25 @@ impl LocalRuntime {
         self.denied.iter().any(|denied| path_within(path, denied))
     }
 
-    /// Returns whether a user-sensitive path is refused even inside a grant.
-    ///
-    /// This is the file-tool half of the read isolation: the directory is never
-    /// created or marked, so the rule holds whether it exists yet or not.
-    pub(super) fn is_protected(&self, path: &Path) -> bool {
-        self.isolation.refuses(path)
-    }
-
-    /// Returns the user-sensitive store a root would inherit over, if any.
-    ///
-    /// A grant, a run directory, or the run's working directory that holds one
-    /// of these paths would let a platform capability inherit across it — on
-    /// Windows the folder's read ACE would be inherited by `~/.ssh`, a cloud
-    /// credential, or a browser profile. Every platform refuses such a root.
-    pub(super) fn protected_below(&self, root: &Path) -> Option<&Path> {
-        self.isolation
-            .protected()
-            .iter()
-            .map(PathBuf::as_path)
-            .find(|protected| path_within(protected, root))
-    }
-
     /// Whether a directory listing must hide one child.
     ///
-    /// A full-access Bot sees the computer as its user does, the Computer's
-    /// own configuration included, so only a granted runtime hides anything.
+    /// The Computer's own configuration is invisible to every file tool: a
+    /// Local Bot sees the rest of the machine as its user does, but the
+    /// channel credential and the Space's record are not the model's to read
+    /// or overwrite.
     pub(super) fn hides_listed_child(&self, child: &Path) -> bool {
-        !self.full_access
-            && (self.is_hidden(child) || self.is_denied(child) || self.is_protected(child))
+        self.is_hidden(child) || self.is_denied(child)
     }
 
     /// Opens a file whose bytes this runtime may read.
     ///
-    /// A managed read is an ordinary open. A real-machine read opens with
-    /// `O_NONBLOCK | O_NOFOLLOW` — a FIFO cannot block it and a symlink is not
-    /// followed — requires a regular file, and refuses a descriptor that
-    /// resolves under a hidden root.
+    /// A managed read is an ordinary descriptor walk. A real-machine read
+    /// follows a symlink, as the machine user's tools do, and refuses the
+    /// Computer's own configuration by the opened descriptor's real path.
     fn open_read(&self, path: &Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
-        match &self.mode {
+        match self.mode {
             Mode::Managed => self.open_managed_read(path),
-            Mode::Machine { .. } => self.open_machine_read(path),
+            Mode::Machine => self.open_machine_read(path),
         }
     }
 
@@ -367,7 +310,6 @@ impl LocalRuntime {
         if !metadata.is_file() {
             return Err(format!("{} is not a file", path.display()));
         }
-        #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
             if metadata.nlink() > 1 {
@@ -392,11 +334,10 @@ impl LocalRuntime {
         Ok((file, metadata))
     }
 
-    /// A real-machine read of one opened regular file.
+    /// A native real-machine read of one opened regular file.
     ///
-    /// The open follows a symlink, as the machine user's own tools do: reading
-    /// is limited by the machine user's permissions, not by the write fence.
-    /// The hidden check still sees through it, because it reads the opened
+    /// The open follows a symlink, as the machine user's own tools do. The
+    /// hidden check still sees through it, because it reads the opened
     /// descriptor's real path. The open is non-blocking and the descriptor
     /// must hold a regular file, so a FIFO or a device is refused instead of
     /// waited on.
@@ -405,6 +346,9 @@ impl LocalRuntime {
         use std::os::fd::FromRawFd as _;
 
         let shown = self.relative(path);
+        if self.is_hidden(path) || self.is_denied(path) {
+            return Err(hidden_error(&shown));
+        }
         let name = c_name(path.as_os_str())
             .map_err(|message| format!("cannot read {shown}: {message}"))?;
         let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
@@ -423,17 +367,20 @@ impl LocalRuntime {
         if !metadata.is_file() {
             return Err(format!("{shown} is not a regular file"));
         }
-        self.refuse_read(&file, path)?;
+        self.refuse_machine_read(&file, path)?;
 
         Ok((file, metadata))
     }
 
-    /// Opens a Windows machine file through its verified handle.
+    /// Opens a Windows machine file through its handle.
     #[cfg(windows)]
     fn open_machine_read(&self, path: &Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
+        if self.is_hidden(path) || self.is_denied(path) {
+            return Err(hidden_error(self.relative(path)));
+        }
         let (file, metadata) = win::open_machine_read(path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        self.refuse_read(&file, path)?;
+        self.refuse_machine_read(&file, path)?;
         Ok((file, metadata))
     }
 
@@ -446,59 +393,24 @@ impl LocalRuntime {
         ))
     }
 
-    /// Refuses an opened file or directory a granted Bot may not read.
+    /// Refuses an opened file or directory under the Computer's own
+    /// configuration.
     ///
     /// The opened descriptor's real path is what counts, not the path the
-    /// caller typed: a symlink inside the Bot's folder cannot aim at a hidden
-    /// or protected file and have the check miss, and the comparison uses the
+    /// caller typed: a symlink inside the Bot's folder cannot aim at the
+    /// channel credential and have the check miss, and the comparison uses the
     /// resolved spelling so a case-insensitive file system cannot open one
     /// spelling and pass a check on another.
-    ///
-    /// A granted Bot reads its Workspace, its grants, a selected toolchain, and
-    /// the system's runtime environment. Anything else is refused here, which
-    /// is what makes the machine user's home unreadable by default. A
-    /// full-access runtime skips the check: the owner gave the Bot the machine
-    /// user's own rights.
-    fn refuse_read(&self, opened: &std::fs::File, path: &Path) -> Result<(), String> {
-        if self.full_access {
-            return Ok(());
-        }
+    fn refuse_machine_read(&self, opened: &std::fs::File, path: &Path) -> Result<(), String> {
         let shown = path.display();
         let real = opened_path(opened)
             .map_err(|error| format!("cannot verify what {shown} names: {error}"))?;
         #[cfg(target_os = "linux")]
         let real = without_deleted_suffix(real);
-        if self.is_hidden(&real) || self.is_denied(&real) || self.is_protected(&real) {
+        if self.is_hidden(&real) || self.is_denied(&real) {
             return Err(hidden_error(shown));
         }
-        if self.is_read_allowed(&real) {
-            return Ok(());
-        }
-
-        Err(format!(
-            "the path is outside the Bot's workspace, its grants, and its toolchain: {shown}"
-        ))
-    }
-
-    /// Whether one resolved path is inside this runtime's read reach.
-    ///
-    /// A runtime built without read isolation (a test, or a daemon that has not
-    /// adopted it) keeps the machine-wide reach: only the hidden, denied, and
-    /// protected checks apply.
-    fn is_read_allowed(&self, real: &Path) -> bool {
-        if !self.isolation.is_enabled() {
-            return true;
-        }
-        if self.isolation.allows_ambient_read(real) {
-            return true;
-        }
-
-        path_within(real, &self.root)
-            || self
-                .write_roots
-                .iter()
-                .chain(&self.read_roots)
-                .any(|(root, _)| path_within(real, root))
+        Ok(())
     }
 
     /// The stable workspace-fence prefix plus the path the Bot asked for.
@@ -566,12 +478,12 @@ impl LocalRuntime {
             Ok(path) => path,
             Err(error) => return ActionResult::failed(error),
         };
-        let lines = match &self.mode {
+        let lines = match self.mode {
             Mode::Managed => match self.list_managed_directory(&path) {
                 Ok(lines) => lines,
                 Err(error) => return ActionResult::failed(error),
             },
-            Mode::Machine { .. } => match self.list_machine_directory(&path) {
+            Mode::Machine => match self.list_machine_directory(&path) {
                 Ok(lines) => lines,
                 Err(error) => return ActionResult::failed(error),
             },
@@ -611,53 +523,31 @@ impl LocalRuntime {
         }
     }
 
-    /// Lists one directory of a real machine through the descriptor it opened.
+    /// Lists one directory of a real machine natively.
     ///
-    /// The directory is opened once with `O_DIRECTORY | O_NOFOLLOW`, checked
-    /// against the hidden roots, and then walked through that same descriptor:
-    /// a path swapped in between the check and the walk cannot change what is
-    /// listed.
-    #[cfg(unix)]
+    /// The directory is resolved first, so a symlink or junction is followed
+    /// as the machine user's own tools follow it, and the Computer's own
+    /// configuration is refused by the resolved spelling.
     fn list_machine_directory(&self, path: &Path) -> Result<Vec<String>, String> {
-        use std::os::fd::FromRawFd as _;
-
         let shown = self.relative(path);
-        let name = c_name(path.as_os_str())
-            .map_err(|message| format!("cannot list {shown}: {message}"))?;
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: `name` is NUL-terminated; a successful return is a fresh
-        // descriptor this function owns.
-        let fd = unsafe { libc::openat(libc::AT_FDCWD, name.as_ptr(), flags) };
-        if fd < 0 {
-            let error = std::io::Error::last_os_error();
-            return Err(match error.raw_os_error() {
-                Some(libc::ELOOP) => {
-                    format!("the path is a symlink, which is not listed: {shown}")
-                }
-                _ => format!("cannot list {shown}: {error}"),
-            });
+        if self.is_hidden(path) || self.is_denied(path) {
+            return Err(hidden_error(&shown));
         }
-        // SAFETY: `fd` is a fresh descriptor from `openat` and is owned here.
-        let directory = unsafe { std::fs::File::from_raw_fd(fd) };
-        self.refuse_read(&directory, path)?;
-        list_opened_directory(&directory, &self.relative(path), &|child| {
-            self.hides_listed_child(child)
-        })
-    }
-
-    /// Lists a Windows machine directory through its verified handle.
-    #[cfg(windows)]
-    fn list_machine_directory(&self, path: &Path) -> Result<Vec<String>, String> {
-        let directory = win::open_directory_path(path)
-            .map_err(|error| format!("cannot list {}: {error}", self.relative(path)))?;
-        self.refuse_read(&directory, path)?;
-        win::list_opened_directory(&directory, &|child| self.hides_listed_child(child))
-    }
-
-    /// Lists a directory on a system without real-drive descriptors.
-    #[cfg(not(any(unix, windows)))]
-    fn list_machine_directory(&self, _path: &Path) -> Result<Vec<String>, String> {
-        Err("a real Computer lists only on Unix".to_owned())
+        let resolved =
+            std::fs::canonicalize(path).map_err(|error| format!("cannot list {shown}: {error}"))?;
+        #[cfg(windows)]
+        let resolved = win::normalize_dos_path(&resolved);
+        if self.is_hidden(&resolved) || self.is_denied(&resolved) {
+            return Err(hidden_error(&shown));
+        }
+        if !std::fs::metadata(&resolved).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(format!("{shown} is not a directory"));
+        }
+        std::fs::read_dir(&resolved)
+            .map(|entries| {
+                list_entries(entries, &resolved, &|child| self.hides_listed_child(child))
+            })
+            .map_err(|error| format!("cannot list {shown}: {error}"))
     }
 
     /// Reads one File's bytes through this runtime's file rules.
@@ -737,10 +627,57 @@ fn requested_input(input: &str, style: PathStyle) -> Result<String, String> {
     Ok(normalized)
 }
 
-/// Returns whether one hidden root is a file rather than a directory.
-#[cfg(any(not(any(windows, target_os = "macos")), feature = "test-support"))]
-pub(super) fn hidden_is_file(root: &Path) -> bool {
-    std::fs::metadata(root).is_ok_and(|metadata| metadata.is_file())
+/// Resolves one machine path through every existing ancestor.
+///
+/// A symlink, junction, or hard link on the way is followed. The deepest
+/// ancestor that resolves contributes its real spelling, and the components
+/// that do not exist yet are appended to it; that is where a write creates
+/// them, and comparing that spelling is what keeps the Computer's own
+/// configuration out of reach.
+fn resolve_machine_target(target: &Path) -> Result<PathBuf, String> {
+    let mut current = target.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::canonicalize(&current) {
+            Ok(resolved) => {
+                let mut resolved = resolved;
+                for component in missing.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A final component that is a dangling symlink would send the
+                // write to a target nobody named; refuse it instead of
+                // treating the link's own name as an ordinary file.
+                if std::fs::symlink_metadata(&current)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    return Err(format!(
+                        "the path is a symlink that points nowhere: {}",
+                        target.display()
+                    ));
+                }
+                let Some(name) = current.file_name().map(OsStr::to_os_string) else {
+                    return Err(format!(
+                        "cannot resolve {}: no existing parent directory",
+                        target.display()
+                    ));
+                };
+                missing.push(name);
+                let Some(parent) = current.parent() else {
+                    return Err(format!(
+                        "cannot resolve {}: no existing parent directory",
+                        target.display()
+                    ));
+                };
+                current = parent.to_path_buf();
+            }
+            Err(error) => {
+                return Err(format!("cannot resolve {}: {error}", target.display()));
+            }
+        }
+    }
 }
 
 /// Windows reparse points, including junctions, are not followed by the
@@ -877,25 +814,6 @@ fn relative_components(path: &Path, root: &Path, ignore_ascii_case: bool) -> Opt
     Some(relative)
 }
 
-/// Returns the filesystem root that contains one absolute machine path.
-pub(super) fn machine_root(_path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let mut root = PathBuf::new();
-        for component in _path.components() {
-            match component {
-                Component::Prefix(_) | Component::RootDir => root.push(component),
-                _ => break,
-            }
-        }
-        root
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("/")
-    }
-}
-
 /// The message a real-mode read or write returns for a hidden path.
 ///
 /// It names the path but never carries any of its bytes: a refused read must
@@ -1019,8 +937,7 @@ fn list_opened_directory(
     Ok(lines)
 }
 
-/// Renders the entries of a managed directory, one per line.
-#[cfg(not(unix))]
+/// Renders the entries of a directory, one per line.
 fn list_entries(
     entries: std::fs::ReadDir,
     parent: &Path,
@@ -1080,76 +997,12 @@ pub(super) fn unsafe_folder(folder_path: &Path, problem: impl std::fmt::Display)
     ))
 }
 
-/// Opens the Bot's folder under `workspace`, creating it when absent.
-///
-/// `open_directory_at` never follows a symlink, so neither a Bot folder that
-/// is a symlink nor one that is not a directory is ever served.
-#[cfg(unix)]
-pub(super) fn open_or_create_machine_folder(
-    workspace: &std::fs::File,
-    name: &OsStr,
-    folder_path: &Path,
-) -> Result<std::fs::File, RuntimeError> {
-    use std::os::fd::AsRawFd as _;
-
-    match open_directory_at(workspace, name) {
-        Ok(folder) => Ok(folder),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let name_c = c_name(name).map_err(|message| {
-                unsafe_folder(folder_path, format!("its name is not usable: {message}"))
-            })?;
-            // SAFETY: `workspace` is a live directory descriptor and `name_c`
-            // is NUL-terminated; `mkdirat` takes no ownership of it.
-            let created = unsafe { libc::mkdirat(workspace.as_raw_fd(), name_c.as_ptr(), 0o755) };
-            if created != 0 {
-                let error = std::io::Error::last_os_error();
-                // Another writer may have created it between open and mkdir.
-                if error.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(RuntimeError::Io(error));
-                }
-            }
-            open_directory_at(workspace, name)
-                .map_err(|error| folder_open_error(workspace, name, error, folder_path))
-        }
-        Err(error) => Err(folder_open_error(workspace, name, error, folder_path)),
-    }
-}
-
-/// Names the reason a Bot folder could not be opened as a directory.
-#[cfg(unix)]
-fn folder_open_error(
-    workspace: &std::fs::File,
-    name: &OsStr,
-    error: std::io::Error,
-    folder_path: &Path,
-) -> RuntimeError {
-    match error.raw_os_error() {
-        Some(libc::ELOOP) => unsafe_folder(folder_path, "it is a symlink"),
-        // A symlink opened with `O_DIRECTORY | O_NOFOLLOW` is not a directory,
-        // and Linux may name it either way.
-        Some(libc::ENOTDIR) if is_symlink_at(workspace, name) => {
-            unsafe_folder(folder_path, "it is a symlink")
-        }
-        Some(libc::ENOTDIR) => unsafe_folder(folder_path, "it is not a directory"),
-        _ => RuntimeError::Io(error),
-    }
-}
-
-/// Creates and opens a Windows Bot folder below its verified workspace.
-#[cfg(windows)]
-pub(super) fn open_or_create_machine_folder(
-    workspace: &std::fs::File,
-    name: &OsStr,
-    folder_path: &Path,
-) -> Result<std::fs::File, RuntimeError> {
-    win::open_or_create_machine_folder(workspace, name, folder_path)
-}
-
-/// Scans a Bot's folder once, refusing links and special files.
+/// Scans a Hosted Bot's Workspace once, refusing links and special files.
 ///
 /// The scan is bounded: at most [`MAX_SCAN_ENTRIES`] entries and
 /// [`MAX_SCAN_DEPTH`] directories below the folder. A folder beyond either
-/// bound is refused rather than trusted.
+/// bound is refused rather than trusted. Only a Hosted Workspace is scanned:
+/// a Local Computer runs natively and scans nothing.
 #[cfg(unix)]
 pub(super) fn scan_bot_folder(
     folder: &std::fs::File,
@@ -1157,15 +1010,6 @@ pub(super) fn scan_bot_folder(
 ) -> Result<(), RuntimeError> {
     let mut budget = MAX_SCAN_ENTRIES;
     scan_directory(folder, folder_path, Path::new(""), 0, &mut budget)
-}
-
-/// Scans a Windows Bot folder for reparse points, hard links, and special files.
-#[cfg(windows)]
-pub(super) fn scan_bot_folder(
-    folder: &std::fs::File,
-    folder_path: &Path,
-) -> Result<(), RuntimeError> {
-    win::scan_bot_folder(folder, folder_path)
 }
 
 /// Scans one directory of a Bot folder, refusing what a write must not meet.
@@ -1237,8 +1081,8 @@ fn scan_entries(
                 ));
             }
             libc::S_IFDIR => {
-                let child_directory = open_directory_at(directory, &name)
-                    .map_err(|error| folder_open_error(directory, &name, error, folder_path))?;
+                let child_directory =
+                    open_directory_at(directory, &name).map_err(RuntimeError::Io)?;
                 scan_directory(&child_directory, folder_path, &child, depth + 1, budget)?;
             }
             libc::S_IFREG => {
@@ -1358,12 +1202,6 @@ pub(super) fn open_directory_path(path: &Path) -> std::io::Result<std::fs::File>
     Ok(unsafe { std::fs::File::from_raw_fd(fd) })
 }
 
-/// Opens a Windows directory without following a reparse point.
-#[cfg(windows)]
-pub(super) fn open_directory_path(path: &Path) -> std::io::Result<std::fs::File> {
-    win::open_directory_path(path)
-}
-
 /// Opens a directory without following a symlink, on a system without them.
 #[cfg(not(any(unix, windows)))]
 pub(super) fn open_directory_path(_path: &Path) -> std::io::Result<std::fs::File> {
@@ -1373,92 +1211,9 @@ pub(super) fn open_directory_path(_path: &Path) -> std::io::Result<std::fs::File
     ))
 }
 
-/// Opens one folder writes may reach and names it by its lexical path.
-///
-/// Every component is opened from `/` without following a symlink and must be a
-/// directory, so a grant that is or became a link (or sits below one) opens
-/// nothing and authorizes nothing: the link's target is never a write root. A
-/// path that fails to open is skipped by the caller. The descriptors name the
-/// opened directories, so a rename after the open cannot make the root name
-/// something else.
-#[cfg(unix)]
-pub(super) fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
-    #[cfg(not(target_os = "macos"))]
-    use std::os::fd::AsRawFd as _;
-
-    let path = normalize_path(Path::new(directory));
-    if !path.is_absolute() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("a write root must be an absolute folder: {directory}"),
-        ));
-    }
-    let mut file = open_directory_path(Path::new("/"))?;
-    let mut components = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => Some(name),
-            _ => None,
-        })
-        .peekable();
-    while let Some(name) = components.next() {
-        // A component on the way to the granted folder only has to be
-        // traversable, as in a plain path lookup; the folder itself is opened
-        // as a readable directory. Neither follows a symlink.
-        file = if components.peek().is_some() {
-            open_traversal_at(&file, name)?
-        } else {
-            open_directory_at(&file, name)?
-        };
-    }
-    // The shell moves the Bot's folder descriptor to a fixed one-digit number,
-    // and a sealed skill script uses another. A root that landed there is
-    // moved to another descriptor so the mounts can never name each other.
-    #[cfg(target_os = "linux")]
-    while matches!(file.as_raw_fd(), super::MOUNT_FD | super::SCRIPT_FD) {
-        file = file.try_clone()?;
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    while file.as_raw_fd() == super::MOUNT_FD {
-        file = file.try_clone()?;
-    }
-
-    // Case-insensitive APFS can open a different spelling of a hidden root.
-    #[cfg(target_os = "macos")]
-    let path = opened_path(&file)?;
-    Ok((path, file))
-}
-
-/// Returns whether an open failed because a component is a symlink.
-#[cfg(unix)]
-pub(super) fn is_symlink_error(error: &std::io::Error) -> bool {
-    error.raw_os_error() == Some(libc::ELOOP)
-}
-
-/// A system without descriptor-relative opens has no symlink error to name.
-#[cfg(not(unix))]
-pub(super) fn is_symlink_error(_error: &std::io::Error) -> bool {
-    false
-}
-
-/// Opens a Windows write root through verified directory handles.
-#[cfg(windows)]
-pub(super) fn open_write_root(directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
-    win::open_write_root(directory)
-}
-
-/// A real Computer runs only on Unix, where a write root can be a descriptor.
-#[cfg(not(any(unix, windows)))]
-pub(super) fn open_write_root(_directory: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "a real Computer runs only on Unix",
-    ))
-}
-
-/// Writes bytes to a relative path inside the Bot's folder descriptor without
-/// following a symlink, writing a hard link, or opening a special file.
+/// Writes bytes to a relative path inside the managed workspace descriptor
+/// without following a symlink, writing a hard link, or opening a special
+/// file.
 ///
 /// Every component is opened with `O_NOFOLLOW` relative to the descriptor of
 /// its parent, so a shell that swaps in a symlink between two tool calls
@@ -1468,7 +1223,7 @@ pub(super) fn open_write_root(_directory: &str) -> std::io::Result<(PathBuf, std
 /// `mode` is the mode the written file keeps, or `None` for the private one a
 /// plain tool write has.
 #[cfg(unix)]
-fn write_machine_file(
+fn write_managed_file(
     folder: &std::fs::File,
     input: &str,
     bytes: &[u8],
@@ -1528,33 +1283,6 @@ fn write_machine_file(
         .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))
 }
 
-/// Writes bytes through a Windows machine folder handle.
-#[cfg(windows)]
-fn write_machine_file(
-    folder: &std::fs::File,
-    input: &str,
-    bytes: &[u8],
-    mode: Option<u32>,
-    validate: &dyn Fn(&Path) -> Result<(), ByteError>,
-) -> Result<(), ByteError> {
-    win::write_machine_file(folder, input, bytes, mode, validate)
-}
-
-/// Writes bytes to a relative path inside a real machine's folder on a
-/// platform without machine-file handles.
-#[cfg(not(any(unix, windows)))]
-fn write_machine_file(
-    _folder: &std::fs::File,
-    _input: &str,
-    _bytes: &[u8],
-    _mode: Option<u32>,
-    _validate: &dyn Fn(&Path) -> Result<(), ByteError>,
-) -> Result<(), ByteError> {
-    Err(ByteError::Failed(
-        "a real Computer writes only on Unix".to_owned(),
-    ))
-}
-
 /// Makes one opened file the mode its writer asked for.
 ///
 /// The mode belongs to the descriptor, not to a path: a name swapped in after
@@ -1578,7 +1306,7 @@ fn set_descriptor_mode(file: &std::fs::File, mode: u32, shown: &str) -> Result<(
 /// Applies the mode one written file keeps on a platform with no descriptor
 /// to change.
 ///
-/// Unix changes the written descriptor's mode inside [`write_machine_file`],
+/// Unix changes the written descriptor's mode inside [`write_managed_file`],
 /// before a name can be swapped. Windows has no execute bit, so only a POSIX
 /// write asks for a mode; this fallback keeps no mode.
 #[cfg(not(unix))]
@@ -1586,9 +1314,19 @@ fn set_file_mode(_path: &Path, _mode: u32) -> Result<(), ByteError> {
     Ok(())
 }
 
-/// Splits a real machine's write path into safe components.
+/// Applies the mode one natively written file keeps.
+#[cfg(unix)]
+fn set_file_mode(path: &Path, mode: u32) -> Result<(), ByteError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|error| {
+        ByteError::Failed(format!("cannot set {}'s mode: {error}", path.display()))
+    })
+}
+
+/// Splits a managed write path into safe components.
 ///
-/// A real Computer writes only through its folder, so an absolute path or a
+/// A managed Computer writes only through its folder, so an absolute path or a
 /// `..` is refused before any descriptor is opened.
 #[cfg(unix)]
 fn write_components(input: &str) -> Result<(String, Vec<OsString>), String> {
@@ -1599,7 +1337,7 @@ fn write_components(input: &str) -> Result<(String, Vec<OsString>), String> {
     let path = Path::new(shown);
     if path.is_absolute() {
         return Err(format!(
-            "the path is absolute; a real Computer writes only inside the Bot's folder: {shown}"
+            "the path is absolute; a managed Computer writes only inside the Bot's folder: {shown}"
         ));
     }
     let mut components = Vec::new();
@@ -1609,12 +1347,12 @@ fn write_components(input: &str) -> Result<(String, Vec<OsString>), String> {
             Component::CurDir => {}
             Component::ParentDir => {
                 return Err(format!(
-                    "the path uses `..`, which a real Computer does not write through: {shown}"
+                    "the path uses `..`, which a managed Computer does not write through: {shown}"
                 ));
             }
             Component::Prefix(_) | Component::RootDir => {
                 return Err(format!(
-                    "the path is absolute; a real Computer writes only inside the Bot's folder: {shown}"
+                    "the path is absolute; a managed Computer writes only inside the Bot's folder: {shown}"
                 ));
             }
         }
@@ -1632,43 +1370,6 @@ fn c_name(name: &std::ffi::OsStr) -> Result<std::ffi::CString, String> {
 
     std::ffi::CString::new(name.as_bytes())
         .map_err(|_| format!("the path contains a NUL byte: {}", name.to_string_lossy()))
-}
-
-/// Opens one intermediate directory of a write root without following a
-/// symlink.
-///
-/// On Linux this uses `O_PATH`: the component is only traversed, never read, so
-/// a granted folder below an execute-only ancestor still opens as it did with a
-/// plain path lookup. Other Unix systems open it as a directory instead.
-#[cfg(target_os = "linux")]
-fn open_traversal_at(
-    parent: &std::fs::File,
-    name: &std::ffi::OsStr,
-) -> std::io::Result<std::fs::File> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _};
-
-    let name = c_name(name)
-        .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
-    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: `parent` is a live directory descriptor and `name` is
-    // NUL-terminated; a successful return is a fresh descriptor this function
-    // owns.
-    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: `fd` is a fresh descriptor from `openat` and is owned here.
-    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
-}
-
-/// Opens one intermediate directory of a write root without following a
-/// symlink, on a Unix without `O_PATH`.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn open_traversal_at(
-    parent: &std::fs::File,
-    name: &std::ffi::OsStr,
-) -> std::io::Result<std::fs::File> {
-    open_directory_at(parent, name)
 }
 
 /// Opens one subdirectory of `parent` without following a symlink.

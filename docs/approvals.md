@@ -6,39 +6,43 @@ This guide shows when a Bot asks before an action, how to answer Approvals and Q
 
 A Bot on a Hosted Computer runs its sandbox actions without asking: shell commands, file tools, screen actions, and the scripts of skills its owner enabled. Only an Ask rule you set makes one of those actions wait.
 
-A Bot on a Local Computer asks before its first action there, once for each Bot, acting User, and Local Computer, and before an app-control action. A Bot moved to another Local Computer asks again on its first action there. When you own the machine, the first-use card also offers an Always allow that covers every Bot you have there.
+A Bot on a Local Computer runs commands and file tools natively as the machine's operating-system user. It has that user's `PATH` and installed tools, so `git`, `node`, `python`, and an installed coding agent work as they do in a terminal there. [Computers](computer.md#the-execution-policy) covers the policy and what still protects the machine.
 
-A Bot asks before the first run of a skill's script on a Local Computer, once for each acting User, skill, and script; a Hosted Computer asks only for an Ask rule. [Skills](skills.md#scripts) covers that action.
+Each Local Computer has an execution policy that its owner sets in Settings or with `neha computer policy`. **Allow** runs routine commands and writes directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board whose Run read nothing external. **Ask first** asks once for each Bot on the machine; that Bot then runs like Allow. **Ask every** lets reads run and asks before each execution or write. **Paused** refuses new actions and leaves the pairing connected.
+
+The first action on an unallowed machine asks once; its owner can choose **Always allow all my Bots on this computer** to record consent. The owner can change the policy or pause the machine in Settings at any time.
+
+A Bot asks before an app-control action on a Local Computer, once for each Bot, acting User, and Local Computer. A Bot moved to another Local Computer asks again on its first app-control action there.
+
+A skill's script runs under the same Local policy and taint boundary as a shell command. [Skills](skills.md#scripts) covers that action.
 
 A Bot on an SSH Computer asks before every action that executes or writes there: `shell`, `write_file`, `run_skill_script`, and a `transfer_file` that writes. There is no first-use or first-script card, because each action already asks. Minimal prompts and Auto review never skip that card.
 
 A read-only SSH Computer refuses those actions before a card is written and tells the Bot that it is read-only.
 
-A Run that may use a granted Computer asks a one-time cross-machine card when it is about to execute or write on a granted Local or SSH Computer after it read from outside that machine: an MCP answer, a command or file on the Home Computer, or another Computer's action taints it. The card names the target machine, offers only Allow once and Deny, and cannot be skipped by Minimal prompts or Auto review. Reads and commands on the granted machine itself do not raise it, and a new message starts a clean run. [Computers](computer.md#let-a-bot-use-a-second-computer) covers granting the machine.
+A Run that read external content must pass an Approval before it runs a command or write that changes a Local Computer. A read, or a shell pipeline the classifier proves read-only, stays clean. An MCP answer, a Watcher or ProcessEvent wake, another Computer's action, or a tainted Subagent taints the Run; its own commands, file reads, and screen do not. When a card is needed it names the reason, offers only Allow once and Deny, and cannot be skipped by Minimal prompts; Auto review judges the action first when you have configured a review Model.
 
 An MCP server's tool asks only when it writes. A tool the server declares read-only, whose name the Space also reads as a read, runs without asking; every other tool asks until you Always allow it. Always allow covers that server's tool for every Bot you own that has the server enabled. [MCP servers](mcp.md) covers the connection and the tools.
 
 A Bot can also send a Control request asking you to take control of its Screen. That request is not an Approval: it shows as a Control request Card in the Chat with its two answers. A terminal answers Not now with `neha chat send`, while Take control needs the browser panel. [Watch and control a Bot's Screen](screen.md#take-control) covers it.
 
-Files move through the Bot's shell (`neha file get` and `neha chat send --file`), so they wait on the shell action's approval; there is no separate File action.
+Files move through the Bot's shell (`neha file get` and `neha chat send --file`), so they follow the shell action's policy and approval gate; there is no separate File action.
 
-In granted mode a `write_file` that would write outside the Bot's own directory inside its Computer's Workspace, its granted folders, and the run's `--cwd` directory asks as well, when the Space can locate the target path. Allow runs it once, Always allow grants the folder for later runs, and Deny rejects that one action. A shell that writes outside that range is refused by the fence rather than turned into a request, and a Bot with full access never gets a folder card.
+The built-in file tools read and write any path the machine's operating-system user can reach, at any depth, following the symlinks and junctions that user's own tools follow. They refuse Neha's own configuration directories, so a Bot cannot change its pairing or the Space's data by accident. [Computers](computer.md#the-local-computers-workspace) covers those directories.
 
-In granted mode `read_file` and `list_files` ask the same way when the target is outside what the Computer lets the Bot read. Allow runs that read once, Always allow records a read-only grant of the folder, and Deny rejects it. When the folder holds a user-sensitive path, the card offers only Allow once: a lasting grant would widen over the store. A number of places are refused without a card, with the same `the path is hidden from this Computer` sentence the file tools use: the Computer's own configuration and the user-sensitive stores it protects, such as `~/.ssh`, cloud credentials, keyrings, and browser profiles. A Computer that reads the whole machine, and a Bot with full access, ask nothing for a read. [Computers](computer.md#file-access-and-a-runs-directory) covers the fence and the commands that widen it.
+When the Bot manages your Space, it asks only for the writes that need an answer. In an attended conversation that belongs to you alone, a clean Run's creating a Bot or a Group, subscribing a Bot to a Group, changing a Bot's name, Model, or thinking level, and adding or removing your own Bots run without asking. A tainted Run's routine management write asks, or lets a configured Auto review judge it; see [Tainted Runs](#tainted-runs). Deleting a Bot, changing a Bot's instructions, changing a Group grant, and adding or removing another person to a Group always ask. In a shared Group or Board, every management write asks unless a lasting Allow rule you wrote already covers it. In a Run you did not start, every management write asks, or lets a configured Auto review judge a routine one.
 
-When the Bot manages your Space, it asks only for the writes that need an answer. In an attended private Chat you started, a clean Run's creating a Bot or a Group, subscribing a Bot to a Group, changing a Bot's name, Model, or thinking level, and adding or removing your own Bots run without asking. A tainted Run's routine management write asks, or lets a configured Auto review judge it; see [Tainted Runs](#tainted-runs). Deleting a Bot, changing a Bot's instructions, changing a Group grant, and adding or removing another person to a Group always ask. In an attended Group, every management write asks unless a lasting Allow rule you wrote already covers it. In a Run you did not start, every management write asks, or lets a configured Auto review judge a routine one.
-
-Only the User the Bot acts for can answer. An Allow runs the action once; an Always allow also covers later actions of that kind. A Group Allow runs the action once and creates no lasting Approval rule.
+Only the User the Bot acts for answers in a Chat. A single-owner private Group or standalone, unarchived Board follows the Chat rule for its owner, including lasting answers. In any other Group or Board, a User with `Post` or `Manage` answers once, and that answer creates no lasting rule for the action. An Allow runs the action once; an Always allow also covers later actions of that kind. The machine owner's first-use answer still sets that machine's policy.
 
 ## Answer in the Chat
 
-Run `neha chat send` as usual. When the run waits, a terminal shows the approval card: the action's tool, a summary, why the Bot asks, the cautions the Space records, and, for an Approval rule that offers it, what Always allow covers. A `shell`, `write_file`, or `run_skill_script` action says that it cannot be undone. An action the Space cannot judge shows no caution at all. An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule you set. The summary escapes control characters, and one longer than 4096 bytes says how many bytes it left out. Answer with:
+Run `neha chat send` as usual. When the run waits, a terminal shows the approval card: the action's tool, a summary, why the Bot asks, the cautions the Space records, and, for an Approval rule that offers it, what Always allow covers. A changing `shell`, `write_file`, or `run_skill_script` action says that it cannot be undone. An action the Space cannot judge shows no caution at all. An ambiguous form gives the reason `a form no rule can judge`, not an Approval rule you set. The summary escapes control characters, and one longer than 4096 bytes says how many bytes it left out. Answer with:
 
 ```text
 [a]llow / [A]lways allow / [d]eny / [q]uit
 ```
 
-The first use of a Local Computer offers Always allow only when you own the machine, and that answer covers every Bot you have there. A Group Approval offers no Always allow. `q` leaves the run waiting, and the command prints the run and approval ids.
+When a Local Computer asks for its first use, its owner can choose **Always allow all my Bots on this computer**, which sets that machine's policy to Allow. Anyone else gets Allow once and Deny only. In a shared Group or Board, an Allow covers one action; only the machine owner's first-use answer sets that machine's policy. `q` leaves the run waiting, and the command prints the run and approval ids.
 
 Without a terminal, the command prints the ids and stops instead of waiting:
 
@@ -61,7 +65,7 @@ APPROVAL_ID="<the approval you mean>"
 target/debug/neha approval show "$APPROVAL_ID"
 ```
 
-`neha approval show <approval-id>` prints where the action sits, the directory its run works in when the run named one, and its full arguments. The directory its run works in is read exactly as the run recorded it, so a name that ends in a space keeps it and a relative path is matched against that same directory. `neha approval allow <approval-id> --always` also makes the action's kind a lasting Allow rule. It is refused for the first use of a Local Computer when you do not own the machine; when you do, it covers every Bot you have there. On an approval for a folder the owner has not granted, `--always` grants that folder instead, and `neha bot access <bot-id>` shows it among the Bot's grants. On an approval for a read outside what the Computer allows, `--always` records a read-only grant instead: `neha bot access <bot-id>` shows it as a `read-only grant` line, and the Bot can read and list the folder without writing there. On a Computer that cannot serve granted folders, `--always` is refused instead and the approval still waits.
+`neha approval show <approval-id>` prints where the action sits, the directory its run works in when the run named one, and its full arguments. The directory its run works in is read exactly as the run recorded it, so a name that ends in a space keeps it and a relative path is matched against that same directory. `neha approval allow <approval-id> --always` also makes the action's kind a lasting Allow rule. A Local Computer's first-use card is different: the owner's lasting answer sets that machine's policy to Allow, while a non-owner can only allow it once. In a shared Group or Board, `--always` is refused except on a first-use card answered by the machine owner; the owner of a single-owner private Group or standalone, unarchived Board may use it for any card.
 
 Answer it one way or the other, never both:
 
@@ -83,7 +87,7 @@ A User who can answer sees the action, a redacted summary, and the cautions the 
 
 Other members see a read-only card with the Bot, tool, cautions, and the User the Approval waits for. They see no action arguments, command summary, directory, or working directory, and they get no answer controls.
 
-An Allow covers one action. `neha approval allow <approval-id> --always` is refused for a Group Approval. Give a lasting Approval rule in a Chat instead. A Deny rejects that one action too, and the Run continues. [Chat in a Group](groups.md#approvals-in-a-group) covers the Group stream.
+In a single-owner private Group or standalone, unarchived Board, the owner answers with the Chat choices, so `neha approval allow <approval-id> --always` records a lasting rule. In any other Group or Board, an Allow covers one action and `--always` is refused, except on a first-use card answered by the machine owner, which sets that machine's policy; give a lasting Approval rule in your own Chat instead. A Deny rejects that one action too, and the Run continues. [Chat in a Group](groups.md#approvals-in-a-group) covers the Group stream.
 
 ## What an Always allow covers
 
@@ -92,15 +96,14 @@ An Always allow covers the same tool and one of these:
 - every shell command whose text starts with the approved command's first word: `printf` covers `printf 'hello'` and `printfx`;
 - every path at or below the approved action's directory;
 - the same skill and script for a `run_skill_script` action;
-- every Bot you own on the same Local Computer, for the owner's answer to its first use;
 - one SSH Computer, for a card raised there: the rule covers that Bot, the Acting User, and that Computer only;
 - every action of a tool with no command or path.
 
 An Always allow derives its Approval rule from the action itself: a command gives its first word, a path gives its parent directory, a skill's script gives its skill and script, an MCP server's tool gives that server and the tool, and only a Computer action with neither gives a tool-only Approval rule. On an SSH Computer the rule is also bound to that Computer.
 
-An Approval triggered by an Approval rule offers no Always allow, and `--always` is refused, when the action cannot make a lasting Approval rule: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path. A folder approval offers no Always allow when the folder no grant can store — a `..` climb, a relative form, or a NUL — and `--always` is refused for it; Allow still runs that one action. An ambiguous form that can still make a lasting Approval rule does offer Always allow, and that answer removes no Approval rule.
+An Approval triggered by an Approval rule offers no Always allow, and `--always` is refused, when the action cannot make a lasting Approval rule: a path with a `..` or all-whitespace component, a shell command with no first word, or a file action with no usable path. An ambiguous form that can still make a lasting Approval rule does offer Always allow, and that answer removes no Approval rule.
 
-For a file at the Workspace root, the covered directory is the Workspace root: relative paths are covered and absolute ones are not. When an Approval rule asks, the card names the scope: `shell commands starting with "printf"`, `files under "logs"`, `files in the Workspace root`, or `all <tool> actions`. The first use of a Local Computer never offers Always allow to a User who does not own the machine, and no lasting Approval rule covers it; the owner's Always allow covers every Bot they have there.
+For a file at the Workspace root, the covered directory is the Workspace root: relative paths are covered and absolute ones are not. When an Approval rule asks, the card names the scope: `shell commands starting with "printf"`, `files under "logs"`, `files in the Workspace root`, or `all <tool> actions`. A Local Computer's first-use approval is not a command or path rule: the owner's lasting answer sets that machine's policy, and anyone else can only allow it once.
 
 An Always allow on an SSH Computer covers only that Bot, the Acting User, and that Computer. A rule for another Computer never covers it, and a rule that names no Computer never covers it either. A rule for an MCP server's tool never covers it.
 
@@ -227,9 +230,9 @@ At a terminal, `neha chat send` prints the waiting Question and these commands. 
 
 ## Choose how often Bots ask
 
-Settings → Personal → Preferences → Approvals offers three choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking in an attended private Chat: an MCP write you have not allowed, the first use of a Local Computer, and a Local skill's first script run. **Auto review** asks the Space's review Model to judge a routine external write, as [Auto review](#auto-review) describes.
+Settings → Personal → Preferences → Approvals offers three choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking for you in an attended Chat or a single-owner private Group or standalone, unarchived Board: an MCP write you have not allowed, a routine command or write on a Local Computer that its policy or an Allow rule covers, and a Local skill's first script run. **Auto review** asks the Space's review Model to judge a routine external write, as [Auto review](#auto-review) describes.
 
-Minimal prompts never skips the first use of an app or app control, a folder grant, or an Ask rule you set. It also keeps the Local first use and the first MCP write of a Group Run and of a Run nobody started, and a Bot with full access keeps the Local first use and its Local script's first run: no file fence remains there. Deleting a Bot, changing its instructions, changing Group permissions, and adding or removing another person to a Group still ask. A Run nobody started always asks before it manages the Space.
+Minimal prompts never skips app control, a Local Computer's first use, an Ask rule you set, the external-taint boundary, or a hard boundary. It keeps the first MCP write of a shared Group or Board and of a Run nobody started, and a tainted Local mutation keeps its one-time confirmation when no review Model is configured. Deleting a Bot, changing its instructions, changing Group permissions, and adding or removing another person to a Group still ask. A Run nobody started always asks before it manages the Space.
 
 The choice belongs to you and applies to every client. Record it from a terminal instead:
 
@@ -252,27 +255,29 @@ review_timeout = "10s"
 
 An Automation Run reviews with its Standing Work prompt as the User's request. Settings shows a quiet note when Auto review is selected but the Space has no active review model, and `neha preference show` says the same.
 
-You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine external write: an MCP write you have not allowed for good, and a Space management write in a Run you did not start or a tainted Run. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
+You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine decision: an MCP write you have not allowed for good, a Space management write in a Run you did not start or a tainted Run, a tainted command, write, or script on a Local Computer, and an execution or write under Ask every that no Allow rule covers. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
 
 A read-only tool from a server the Run already reached through a successful call is not reviewed again; a failed or timed-out call leaves the server untrusted, so its next read-only call is reviewed again. The first call to a new server during a tainted Run is reviewed once.
 
-Auto review never allows a hard boundary: the first use of a Local Computer, app control on it, a folder grant, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always wait for you.
+Auto review never allows a hard boundary: the first use of a Local Computer, app control on it, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always wait for you.
 
 A Space with no `review_model`, or one whose Model or Provider key is unavailable, silently behaves as Standard: Auto review never refuses a Run because its reviewer is missing.
 
 ### Tainted Runs
 
-A Run is tainted once it reads text it did not write: an MCP tool's answer, a shell command's output, a file read, a skill's script, a screen or app snapshot, or a tainted Subagent's delivery or detail read. Because a Space is a trusted circle of Members, reading a Member's Message, Group or Board history, or Canvas does not taint the Run. The record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
+A Run is tainted once it reads content from outside the Computer it acts on: an MCP tool's answer, a Watcher or ProcessEvent wake, another Computer's action or file, or a tainted Subagent's delivery or detail read. Because a Space is a trusted circle of Members, reading a Member's Message, Group or Board history, or Canvas does not taint the Run. The Run's own commands, file reads, and screen on its Local Computer stay clean, and the record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
 
 A tainted Standing Work creation or update never runs silently, whatever approval mode you chose. Under Auto review or Minimal prompts the configured review Model judges it in every Run, and an allow runs it; any other answer keeps a Review card. Standard asks you even when the Space names a reviewer, and a Space with no usable reviewer raises the same Review card.
 
 A tainted Run's Space management write follows the same rule, whether it is routine or a boundary action. Standard asks you even when the Space names a reviewer. Auto review hands a routine write to the configured reviewer: an allow runs it and any other answer keeps the card. Minimal prompts also hands a routine write to the configured reviewer, and keeps the human card when no reviewer answers; Minimal prompts never runs it silently. Deleting a Bot or Board, changing a Bot's instructions, changing a Group or Board grant, and adding or removing a person always ask. A card raised only because the Run is tainted offers no Always allow, so one review never becomes standing consent.
 
+A tainted Run's mutating command, write, or script on a Local Computer never runs silently; a read-only shell pipeline stays clean. Auto review judges it when a reviewer is configured; otherwise the card waits for one of your answers. Allow runs that one action and Deny rejects it, the card offers no Always allow, and one review never becomes standing consent.
+
 A tainted memory write is reviewed only under Auto review with a configured reviewer. Standard and Minimal prompts write it without a card.
 
-A tainted Run's MCP call that no lasting Allow covers is reviewed under Auto review, whether it reads or writes. Under Minimal prompts, a tainted MCP write reaches a configured review Model only in an attended private Chat: an allow runs it, and any other answer keeps the card.
+A tainted Run's MCP call that no lasting Allow covers is reviewed under Auto review, whether it reads or writes. Under Minimal prompts, a tainted MCP write reaches a configured review Model only in an attended Chat or a single-owner private Group or standalone, unarchived Board: an allow runs it, and any other answer keeps the card.
 
-Under Minimal prompts, in a Group or an unattended Run, that tainted MCP write keeps its human card and no reviewer runs. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
+Under Minimal prompts, in a shared Group or Board, or in an unattended Run, that tainted MCP write keeps its human card and no reviewer runs. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
 
 A review that does not allow a durable write raises a Review card. Allow runs that one write; Deny records the refusal as its result and the Run continues.
 

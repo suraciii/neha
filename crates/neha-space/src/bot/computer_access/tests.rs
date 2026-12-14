@@ -38,6 +38,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             supports_grants: true,
             supports_full_access: true,
             supports_cwd: true,
+            execution_policy: None,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: None,
             home_bots: Vec::new(),

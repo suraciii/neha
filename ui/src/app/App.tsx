@@ -92,6 +92,7 @@ import {
   takeBrowserConnectHint,
 } from "@/shared/lib/pwa";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
+import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 
 const HostApp = lazy(() => import("@/pages/hosting"));
 
@@ -386,6 +387,15 @@ export default function App() {
       if (shouldClose) runDetails.close();
     },
   );
+  // A Task's Card names the machine it runs on, and a machine owner may
+  // answer its first-use card on the Boards page, so that page reads the
+  // Computer list.
+  createEffect(
+    () => ["boards", "board", "all-tasks"].includes(view()),
+    (boards) => {
+      if (boards) void readComputers().catch(() => undefined);
+    },
+  );
   // Choosing another Chat or Group from the Roster is an explicit navigation
   // under the reader: the old Run belongs to the conversation being left.
   createEffect(
@@ -459,6 +469,17 @@ export default function App() {
     // keep their normal preview, unread, File, and live Card handling.
     isBoardConversation: (conversation) =>
       board() === conversation || allBoards().some((known) => known.board === conversation),
+    // A Group or Board the acting User alone belongs to shares a Chat's trust;
+    // a second human member or a public role makes every answer one-time.
+    isSoloOwnerContainer: (conversation, acting) => {
+      const group =
+        chatState.activeGroup?.id === conversation
+          ? chatState.activeGroup
+          : chatState.groups.find((known) => known.id === conversation);
+      if (group) return isSoloOwnerContainer(group, acting);
+      const known = allBoards().find((entry) => entry.board === conversation);
+      return known !== undefined && isSoloOwnerBoard(known, acting);
+    },
     activeBoardId: board,
     account: () => shellState.account,
     providers: () => shellState.providers,

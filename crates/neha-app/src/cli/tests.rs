@@ -939,7 +939,8 @@ fn a_card_hides_always_allow_until_a_rule_asked() {
     let first_use = approval_card("shell", ApprovalReason::FirstUseLocal);
     let rendered = first_use.render();
     assert!(
-        rendered.contains("reason: first use of your Local Computer"),
+        rendered
+            .contains("reason: the first use of this computer, which runs commands as its owner"),
         "{rendered}"
     );
     // A first use without the owner's named scope neither offers nor
@@ -1271,7 +1272,9 @@ fn a_card_does_not_blame_a_rule_when_no_rule_can_judge() {
         card.ambiguous = ambiguous;
         let rendered = card.render();
         assert!(
-            rendered.contains("reason: first use of your Local Computer"),
+            rendered.contains(
+                "reason: the first use of this computer, which runs commands as its owner"
+            ),
             "{rendered}"
         );
         assert!(!rendered.contains("a rule you set"), "{rendered}");

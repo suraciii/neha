@@ -323,6 +323,14 @@ pub(crate) trait StateAccess: StateCollections {
         )
     }
 
+    /// Returns whether `container` carries the trust of a private 1:1 Chat.
+    ///
+    /// Delegates to [`super::is_solo_owner_container`], the one authority, so
+    /// the reducer can read the same answer through an overlay as Hot state.
+    fn is_solo_owner_container(&self, container: Id, acting: Id) -> bool {
+        super::is_solo_owner_container(self, container, acting)
+    }
+
     /// A Group is always shared. A Board can remain private to its Owner.
     fn is_shared_container(&self, id: Id) -> bool {
         match self.container_kind(id) {

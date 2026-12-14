@@ -7,7 +7,8 @@
 
 use neha::record::{
     Author, ComputerCreated, ComputerDeleted, ComputerGrantAdded, ComputerGrantRemoved,
-    ComputerRenamed, ComputerSharing, ComputerUpdated, Event,
+    ComputerRenamed, ComputerSharing, ComputerUpdated, Event, LocalExecutionPolicy,
+    LocalExecutionPolicySet,
 };
 
 use super::*;
@@ -45,6 +46,7 @@ pub(super) fn apply_created<S: StateAccess>(
         sharing,
         data.space,
         data.ssh,
+        None,
     )
     .map_err(str::to_owned)?;
     state.insert_computer(data.computer, view);
@@ -220,6 +222,57 @@ pub(super) fn apply_grant_removed<S: StateAccess>(
     }
     state.remove_computer_grant(&(data.computer, data.bot));
     Ok(())
+}
+
+/// Records a Local Computer's owner's choice of execution policy.
+///
+/// The owner's consent is the machine's own setting: it applies to every Bot
+/// that acts for the owner on that machine. Only the owner may record one, and
+/// only for a Local Computer, whose actions run as the machine's own user.
+pub(super) fn apply_execution_policy_set<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: LocalExecutionPolicySet,
+) -> Result<(), String> {
+    let computer = state
+        .computer(&data.computer)
+        .ok_or("an execution policy names an existing Computer")?;
+    if !matches!(event.author, Author::User(author) if author == computer.owner) {
+        return Err("a Local Computer's execution policy comes from its owner".to_owned());
+    }
+    if computer.kind != "local" {
+        return Err("only a Local Computer has an execution policy".to_owned());
+    }
+    state
+        .computer_mut(&data.computer)
+        .ok_or("an execution policy names an existing Computer")?
+        .execution_policy = Some(data.policy);
+    Ok(())
+}
+
+impl State {
+    /// Returns how much a Local Computer's owner lets their Bots do there.
+    ///
+    /// An explicit policy is the owner's answer. A record written before the
+    /// choice existed has none: the machine reads as `Allow` when the owner
+    /// already allowed it for all their Bots and as `AskFirst` otherwise, so an
+    /// upgrade never widens what an existing machine may do.
+    #[must_use]
+    pub fn effective_local_execution_policy(
+        &self,
+        computer: &ComputerView,
+    ) -> LocalExecutionPolicy {
+        computer.execution_policy.unwrap_or(
+            if self
+                .owner_computer_allowed
+                .contains(&(computer.owner, computer.id))
+            {
+                LocalExecutionPolicy::Allow
+            } else {
+                LocalExecutionPolicy::AskFirst
+            },
+        )
+    }
 }
 
 impl State {

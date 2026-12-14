@@ -48,14 +48,26 @@ pub(crate) async fn approval_decide(
             projected
         }
     };
-    let group = {
+    // A solo-owner Chat or Group/Board carries the same trust as a private
+    // Chat, so its owner may answer with a lasting rule. A shared container
+    // keeps one-time answers: the machine owner's "all my Bots" answer to the
+    // first use of their own machine is the only lasting path there, and
+    // `check_answer_shape` below is what admits it.
+    let (group, solo, computer_owner) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        answerable_group(&state, &view, account.id)?
+        (
+            answerable_group(&state, &view, account.id)?,
+            crate::state::StateAccess::is_solo_owner_container(&*state, view.chat, account.id)
+                && view.acting == account.id,
+            state.computers.get(&view.computer).map(|view| view.owner),
+        )
     };
-    if group && lasting {
+    let machine_all =
+        view.reason == ApprovalReason::FirstUseLocal && computer_owner == Some(account.id);
+    if lasting && !solo && !machine_all {
         return Err(ApiError::invalid_argument(
             "a Group Approval cannot make a lasting rule",
         ));
@@ -82,13 +94,6 @@ pub(crate) async fn approval_decide(
     // caller who cannot see the card, or a card already answered, learns
     // nothing about it.
     refuse_scoped_management_lasting(context, &view, lasting)?;
-    let computer_owner = {
-        let state = context
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        state.computers.get(&view.computer).map(|view| view.owner)
-    };
     if lasting && view.reason == ApprovalReason::Review {
         return Err(ApiError::invalid_argument(
             "an Auto review card only allows this one time",
@@ -98,6 +103,24 @@ pub(crate) async fn approval_decide(
         return Err(ApiError::invalid_argument(
             "a cross-computer card only allows this one time",
         ));
+    }
+    // Folder Grants no longer exist. A pending pre-upgrade Grant or ReadGrant
+    // card must still resolve against a daemon that reports no grant support:
+    // its lasting answer degrades to a one-time allow, the action runs
+    // natively, and no grant event is written. The record keeps the card and
+    // its replayed decision.
+    let mut lasting = lasting;
+    if lasting
+        && matches!(
+            view.reason,
+            ApprovalReason::Grant | ApprovalReason::ReadGrant
+        )
+        && context
+            .links
+            .access_capabilities(view.computer)
+            .is_none_or(|access| !access.grants)
+    {
+        lasting = false;
     }
     check_answer_shape(&view, account.id, computer_owner, allow, lasting)?;
 
@@ -424,6 +447,15 @@ fn check_answer_shape(
     allow: bool,
     lasting: bool,
 ) -> Result<(), ApiError> {
+    // A card that names no lasting range cannot be answered with one. The
+    // planner nulls it for unattended Runs, and a legacy card written before
+    // the field existed offers no range the User could see, so "Always allow"
+    // must not invent a rule behind the card.
+    if lasting && view.lasting_scope.is_none() {
+        return Err(ApiError::invalid_argument(
+            "this approval offers no lasting answer",
+        ));
+    }
     if lasting
         && view.reason == ApprovalReason::FirstUseLocal
         && !(matches!(

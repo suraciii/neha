@@ -39,10 +39,9 @@ pub fn empty_runtimes() -> TestRuntimes {
 }
 
 /// Builds a runtime cache holding one opened runtime for one Bot.
-pub fn runtimes_with(bot: &str, full_access: bool, runtime: LocalRuntime) -> TestRuntimes {
+pub fn runtimes_with(bot: &str, runtime: LocalRuntime) -> TestRuntimes {
     let key = RuntimeKey {
         bot: bot.to_owned(),
-        full_access,
     };
     TestRuntimes(Arc::new(Mutex::new(HashMap::from([(
         key,
@@ -58,11 +57,6 @@ pub fn runtimes_is_empty(runtimes: &TestRuntimes) -> bool {
 /// How many runtimes the cache holds.
 pub fn runtimes_len(runtimes: &TestRuntimes) -> usize {
     runtimes.0.lock().unwrap().len()
-}
-
-/// Whether every cached runtime is a full-access base.
-pub fn runtimes_all_full_access(runtimes: &TestRuntimes) -> bool {
-    runtimes.0.lock().unwrap().keys().all(|key| key.full_access)
 }
 
 /// The worker's view of who controls a screen, for a fixture that stands in
@@ -134,32 +128,6 @@ pub async fn execute_frame(
         config,
         hidden,
         denied,
-        &crate::local::ReadIsolation::none(),
-        runtimes,
-        current,
-        &TestControls::default(),
-        false,
-        frame,
-    )
-    .await
-}
-
-/// Answers one frame with an explicit read isolation, for its tests.
-#[allow(clippy::too_many_arguments)]
-pub async fn execute_frame_with_isolation(
-    config: &Config,
-    hidden: &[PathBuf],
-    denied: &[PathBuf],
-    isolation: &crate::local::ReadIsolation,
-    runtimes: &TestRuntimes,
-    current: &Mutex<Option<Arc<LocalRuntime>>>,
-    frame: HostFrame,
-) -> DeviceFrame {
-    run_frame(
-        config,
-        hidden,
-        denied,
-        isolation,
         runtimes,
         current,
         &TestControls::default(),
@@ -180,7 +148,6 @@ pub async fn execute_worker_frame(
         config,
         &[],
         &[],
-        &crate::local::ReadIsolation::none(),
         runtimes,
         current,
         &TestControls::default(),
@@ -198,18 +165,7 @@ pub async fn execute_worker_frame_controlled(
     controls: &TestControls,
     frame: HostFrame,
 ) -> DeviceFrame {
-    run_frame(
-        config,
-        &[],
-        &[],
-        &crate::local::ReadIsolation::none(),
-        runtimes,
-        current,
-        controls,
-        true,
-        frame,
-    )
-    .await
+    run_frame(config, &[], &[], runtimes, current, controls, true, frame).await
 }
 
 /// Answers one frame against one screen and one control state.
@@ -218,7 +174,6 @@ async fn run_frame(
     config: &Config,
     hidden: &[PathBuf],
     denied: &[PathBuf],
-    isolation: &crate::local::ReadIsolation,
     runtimes: &TestRuntimes,
     current: &Mutex<Option<Arc<LocalRuntime>>>,
     controls: &TestControls,
@@ -237,7 +192,6 @@ async fn run_frame(
         config,
         hidden,
         denied,
-        isolation,
         runtimes: &runtimes.0,
         current,
         desktops: &desktops,
@@ -262,12 +216,10 @@ pub async fn serve_channel(
     runtimes: TestRuntimes,
     processes: std::sync::Arc<crate::ProcessManager>,
 ) -> anyhow::Result<()> {
-    let isolation = crate::local::ReadIsolation::none();
     channel::serve_channel(
         config,
         hidden,
         denied,
-        &isolation,
         false,
         socket,
         runtimes.0,

@@ -472,6 +472,67 @@ fn multi_computer_prompt(state: crate::state::StateRef<'_>, run: Id, bot: Id) ->
     Some(text)
 }
 
+/// The stable paragraph a Local Computer's Run reads about its own machine.
+///
+/// It follows every static instruction so it never invalidates the cached
+/// prefix above it, and it is derived only from recorded values (`kind`, the
+/// Workspace, the Run's working directory, the Bot id), so replaying a Run
+/// produces the same text. The shell family comes from the Workspace path
+/// language: a drive path is Windows, an empty or POSIX path is not.
+fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
+    let run_view = state.runs.get(&run)?;
+    let bot_view = state.bots.get(&bot)?;
+    let home = crate::bot::computer_access::home_computer(run_view, bot_view);
+    let computer = state.computers.get(&home)?;
+    if computer.kind != "local" {
+        return None;
+    }
+    let separator = if is_windows_path(&computer.workspace) {
+        '\\'
+    } else {
+        '/'
+    };
+    let shell = if separator == '\\' {
+        "PowerShell on Windows"
+    } else {
+        "a POSIX shell (sh) on macOS or Linux"
+    };
+    let mut text =
+        format!("\n\nLocal Computer: you run natively on the owner's machine in {shell}.");
+    if !computer.workspace.trim().is_empty() {
+        text.push_str(&format!(
+            " Your default directory on this machine is `{}`.",
+            prompt_line(&format!(
+                "{}{separator}{}",
+                computer.workspace.trim_end_matches(['/', '\\']).to_owned(),
+                bot_view.id
+            ))
+        ));
+    }
+    if let Some(cwd) = run_view
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+    {
+        text.push_str(&format!(
+            " This Run starts in the working directory `{}` the User named.",
+            prompt_line(cwd)
+        ));
+    }
+    text.push_str(
+        " Your commands and file tools run with the machine owner's account permissions, \
+         subject to this Computer's execution policy. Prefer the directory the User names; do \
+         not scan the whole home directory or an entire drive unless the User asks.",
+    );
+    Some(text)
+}
+
+/// Returns whether a recorded path uses Windows path syntax.
+fn is_windows_path(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\")
+}
+
 /// Whether the Run works on a Hosted Computer more than one Bot may use.
 fn shares_hosted_computer(state: &State, run: Id) -> bool {
     let Some(computer) = state.runs.get(&run).and_then(|run| run.computer) else {
@@ -561,7 +622,7 @@ pub(crate) fn prompt_for_with_previews(
     mcp_catalog: &str,
     unavailable_mcps: &[UnavailableMcp],
 ) -> String {
-    let (kind, owner, instructions, subagent, ssh_home) = state
+    let (kind, owner, instructions, subagent, ssh_home, local_computer) = state
         .read()
         .map(|state| {
             let run_view = state.runs.get(&run);
@@ -581,9 +642,10 @@ pub(crate) fn prompt_for_with_previews(
                 home.and_then(|home| state.computers.get(&home))
                     .filter(|computer| computer.kind == "ssh")
                     .and_then(|computer| computer.ssh.clone()),
+                local_computer_prompt(&state, run, bot),
             )
         })
-        .unwrap_or((None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, None));
     // Boards use Thread tools without being described as Groups to the Model.
     let (group, container) = match kind {
         Some(crate::state::ContainerKind::Chat) => (false, "Chat"),
@@ -655,6 +717,9 @@ pub(crate) fn prompt_for_with_previews(
     prompt.push_str(skills);
     if let Some(computers) = multi_computer_prompt(state, run, bot) {
         prompt.push_str(&computers);
+    }
+    if let Some(local) = &local_computer {
+        prompt.push_str(local);
     }
     if let Some(config) = &ssh_home {
         // An SSH host holds no Neha CLI, so the File and Page skills cannot
@@ -1860,6 +1925,52 @@ mod tests {
         let mut local = fixture(false, true);
         local.state.computers.get_mut(&local.computer).unwrap().kind = "local".to_owned();
         assert!(!prompt(&local).contains("Shared files:"));
+    }
+
+    #[test]
+    fn a_local_computer_states_its_native_shell_and_directories() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        local.state.runs.get_mut(&local.run).unwrap().cwd = Some("/home/ada/project".to_owned());
+        let text = prompt(&local);
+        assert!(
+            text.contains("run natively on the owner's machine"),
+            "{text}"
+        );
+        assert!(
+            text.contains("POSIX shell (sh) on macOS or Linux"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("/home/ada/Neha/{}", local.bot)),
+            "the default Bot directory is named: {text}"
+        );
+        assert!(
+            text.contains("`/home/ada/project`"),
+            "the working directory the User named is stated: {text}"
+        );
+        assert!(
+            text.contains("do not scan the whole home"),
+            "the prompt warns against scanning the home directory: {text}"
+        );
+
+        // A Hosted Computer is an isolated sandbox and gets no such paragraph.
+        assert!(!prompt(&fixture(false, false)).contains("run natively"));
+
+        // A Windows workspace names PowerShell and its own separator.
+        let mut windows = fixture(false, false);
+        {
+            let computer = windows.state.computers.get_mut(&windows.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "C:\\Users\\Ada\\Neha".to_owned();
+        }
+        let text = prompt(&windows);
+        assert!(text.contains("PowerShell on Windows"), "{text}");
+        assert!(text.contains("C:\\Users\\Ada\\Neha\\"), "{text}");
     }
 
     #[test]

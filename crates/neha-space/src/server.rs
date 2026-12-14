@@ -62,7 +62,7 @@ pub(crate) use client::bearer;
 pub use client::cache_control as client_cache_control;
 use client::{browser_request, browser_session, client_file, cookie_token};
 #[cfg(test)]
-use computer_socket::{allows_unsandboxed, hello_access};
+use computer_socket::hello_access;
 use computer_socket::{computer_screen, computer_socket};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use computer_socket::{

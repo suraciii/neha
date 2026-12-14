@@ -415,13 +415,22 @@ pub struct ComputerView {
     /// Whether its owner may name a run's working directory.
     #[serde(default = "true_capability")]
     pub supports_cwd: bool,
+    /// How much this Local Computer's owner lets their Bots do natively on it.
+    ///
+    /// The projection records the owner's explicit choice. A record written
+    /// before the choice existed reads `None`, which resolves to `Allow` when
+    /// the owner already allowed the machine for all their Bots and to
+    /// `AskFirst` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub execution_policy: Option<neha::record::LocalExecutionPolicy>,
     /// The path language this Computer's folders and actions use.
     #[serde(default)]
     pub path_style: neha::folder::PathStyle,
     /// Whether its machine sandboxes runs; absent until it greets the Space.
     ///
-    /// `Some(false)` marks a runtime with no OS fence (an opted-in Windows
-    /// Local Computer); `None` means this Space process has not seen the
+    /// `Some(false)` marks a runtime with no OS fence, which every current
+    /// Local Computer is; `None` means this Space process has not seen the
     /// machine's handshake yet, so a client must not assume either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandboxed: Option<bool>,

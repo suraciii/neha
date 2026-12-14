@@ -1,7 +1,13 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { type ComponentProps, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Computer, ComputerSshProbe, SshProbeResult } from "@/shared/api";
+import type {
+  Bot,
+  Computer,
+  ComputerSshProbe,
+  LocalExecutionPolicy,
+  SshProbeResult,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -112,6 +118,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onDelete: async () => true,
     onShare: async () => true,
     onReset: async () => true,
+    onSetExecutionPolicy: async () => true,
     onRunningProcesses: async () => 0,
     onWatchProcessChanges: () => () => {},
     onAdd: async () => true,
@@ -2210,5 +2217,86 @@ describe("ComputersSection background processes", () => {
         view.getByRole("button", { name: "Stop Work and 1 background process?" }),
       ).toBeTruthy(),
     );
+  });
+});
+
+// A Local Computer's execution policy belongs to its detail page: the list row
+// is one button, so a control nested there would be two targets in one.
+describe("ComputersSection execution policy", () => {
+  const localComputer = (overrides: Partial<Computer> = {}) =>
+    makeComputer({ kind: "local", name: "Work", screen: false, sandboxed: false, ...overrides });
+
+  function policyGroup(detail: HTMLElement): HTMLElement {
+    return within(detail).getByRole("radiogroup", { name: "Execution policy" });
+  }
+
+  function checkedPolicy(detail: HTMLElement): string | undefined {
+    return [...policyGroup(detail).querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+      (input) => input.checked,
+    )?.value;
+  }
+
+  it("shows the recorded policy, and Ask once while none was chosen", () => {
+    const recorded = renderSection({
+      computers: [localComputer({ execution_policy: "ask_every" })],
+    });
+    expect(checkedPolicy(openDetail(recorded, "Work"))).toBe("ask_every");
+    cleanup();
+
+    const unchosen = renderSection({ computers: [localComputer()] });
+    expect(checkedPolicy(openDetail(unchosen, "Work"))).toBe("ask_first");
+  });
+
+  it("writes the chosen policy and keeps the confirmed value", async () => {
+    const [computers, setComputers] = createSignal<Computer[]>([
+      localComputer({ execution_policy: "ask_first" }),
+    ]);
+    const onSetExecutionPolicy = vi.fn(async (computer: Computer, policy: LocalExecutionPolicy) => {
+      setComputers((current) =>
+        current.map((known) =>
+          known.id === computer.id ? { ...known, execution_policy: policy } : known,
+        ),
+      );
+      return true;
+    });
+    const onNote = vi.fn();
+    const props = defaults({ onSetExecutionPolicy, onNote });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Work");
+
+    press(within(policyGroup(detail)).getByRole("radio", { name: /Ask every time/ }));
+    await waitFor(() =>
+      expect(onSetExecutionPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c1" }),
+        "ask_every",
+      ),
+    );
+    await waitFor(() => expect(checkedPolicy(detail)).toBe("ask_every"));
+    expect(onNote).toHaveBeenCalledWith("settings.computers.policy.saved");
+  });
+
+  it("puts the control back when the Space refuses the write", async () => {
+    const onSetExecutionPolicy = vi.fn(async () => false);
+    const onNote = vi.fn();
+    const view = renderSection({
+      computers: [localComputer({ execution_policy: "ask_first" })],
+      onSetExecutionPolicy,
+      onNote,
+    });
+    const detail = openDetail(view, "Work");
+
+    press(within(policyGroup(detail)).getByRole("radio", { name: /Run directly/ }));
+    await waitFor(() => expect(onSetExecutionPolicy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(checkedPolicy(detail)).toBe("ask_first"));
+    expect(onNote).not.toHaveBeenCalledWith("settings.computers.policy.saved");
+  });
+
+  it("keeps the control out of Hosted and SSH Computers", () => {
+    const hosted = renderSection({ computers: [makeComputer()] });
+    expect(within(openDetail(hosted, "Work")).queryByRole("radiogroup")).toBeNull();
+    cleanup();
+
+    const ssh = renderSection({ computers: [sshComputer()] });
+    expect(within(openDetail(ssh, "Build")).queryByRole("radiogroup")).toBeNull();
   });
 });

@@ -7,6 +7,7 @@ import {
   type ComputerSshUpdate,
   computerComputeSupported,
   computerOffersScreen,
+  type LocalExecutionPolicy,
   type SshProbeResult,
 } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
@@ -33,9 +34,10 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
 import { Field, Input } from "@/shared/ui/Field";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
 import CommandSnippet from "../CommandSnippet";
@@ -47,6 +49,36 @@ import type { createComputersSectionState } from "./sectionState";
 import "./ComputersSection.css";
 
 type AddStage = "choose" | "pair" | "ssh" | "hosted";
+
+// A Local Computer's execution policy, in the order a reader decides: run,
+// confirm once, confirm every time, stop. One row per choice, with the
+// consequence beside it and the current value checked.
+const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every", "disabled"];
+const POLICY_CHOICES: Record<
+  LocalExecutionPolicy,
+  { label: MessageKey; hint: MessageKey; icon: IconName }
+> = {
+  allow: {
+    label: "settings.computers.policy.allow",
+    hint: "settings.computers.policy.allow.hint",
+    icon: "play",
+  },
+  ask_first: {
+    label: "settings.computers.policy.askFirst",
+    hint: "settings.computers.policy.askFirst.hint",
+    icon: "shield",
+  },
+  ask_every: {
+    label: "settings.computers.policy.askEvery",
+    hint: "settings.computers.policy.askEvery.hint",
+    icon: "clock",
+  },
+  disabled: {
+    label: "settings.computers.policy.disabled",
+    hint: "settings.computers.policy.disabled.hint",
+    icon: "pause",
+  },
+};
 
 // What a Computer is called in the User's words.
 function kindOf(computer: Computer): string {
@@ -158,6 +190,8 @@ export default function ComputersSection(
     onDelete: (computer: string) => Promise<boolean>;
     onShare: (computer: string) => Promise<boolean>;
     onReset: (computer: string) => Promise<boolean>;
+    /** Writes a Local Computer's execution policy for every Bot of its owner. */
+    onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
     /** How many background processes one Computer is running right now. */
     onRunningProcesses: (computer: string) => Promise<number | null>;
     /** Follows the live process wakes while a stop or reset confirmation waits. */
@@ -447,6 +481,12 @@ export default function ComputersSection(
   const botRows = new Map<string, HTMLButtonElement>();
   const optionTriggers = new Map<AddStage, HTMLButtonElement>();
   const [savingRename, setSavingRename] = createSignal(false);
+  // A policy write shows the new choice at once. A refusal puts the previous
+  // value back, so the control never claims a choice the Space did not keep.
+  const [policyDraft, setPolicyDraft] = createSignal<{
+    computer: string;
+    policy: LocalExecutionPolicy;
+  } | null>(null);
   // A browser that refuses localStorage still gets an inline error, not a
   // silent no-op; the editor keeps the User's draft.
   const [aliasFailed, setAliasFailed] = createSignal(false);
@@ -1658,6 +1698,64 @@ export default function ComputersSection(
     );
   }
 
+  // The owner's explicit choice, or the server's default while none was made.
+  function executionPolicyOf(computer: Computer): LocalExecutionPolicy {
+    const draft = policyDraft();
+    if (draft !== null && draft.computer === computer.id) return draft.policy;
+    return computer.execution_policy ?? "ask_first";
+  }
+
+  async function chooseExecutionPolicy(
+    computer: Computer,
+    policy: LocalExecutionPolicy,
+  ): Promise<void> {
+    if (props.busy || executionPolicyOf(computer) === policy) return;
+    props.onNote(null);
+    setPolicyDraft({ computer: computer.id, policy });
+    if (await props.onSetExecutionPolicy(computer, policy)) {
+      // The refreshed record is the confirmed value; dropping the draft lets
+      // the next read speak for itself.
+      setPolicyDraft(null);
+      props.onNote("settings.computers.policy.saved");
+      return;
+    }
+    // A refused write keeps the control on the value the Space confirmed.
+    setPolicyDraft(null);
+  }
+
+  function renderExecutionPolicy(computer: Computer) {
+    return (
+      <Show when={computer.kind === "local"}>
+        <div class="computer-policy">
+          <h3 class="computer-bots__title">{t("settings.computers.policy.title")}</h3>
+          <p class="computer-policy__hint">{t("settings.computers.policy.hint")}</p>
+          <div class="rows" role="radiogroup" aria-label={t("settings.computers.policy.title")}>
+            <For each={POLICY_ORDER}>
+              {(policy) => (
+                <Radio
+                  class="row settings-choice"
+                  name={`computer_execution_policy_${computer.id}`}
+                  value={policy}
+                  checked={executionPolicyOf(computer) === policy}
+                  disabled={props.busy}
+                  onChange={() => void chooseExecutionPolicy(computer, policy)}
+                >
+                  <span class="settings-choice__icon">
+                    <Icon name={POLICY_CHOICES[policy].icon} size="sm" />
+                  </span>
+                  <span class="row__text">
+                    <span class="row__name">{t(POLICY_CHOICES[policy].label)}</span>
+                    <span class="row__meta">{t(POLICY_CHOICES[policy].hint)}</span>
+                  </span>
+                </Radio>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+    );
+  }
+
   function renderPermission(computer: Computer) {
     return (
       <Show when={computer.kind === "local"}>
@@ -2073,6 +2171,8 @@ export default function ComputersSection(
         {renderRenameEditor(computer)}
 
         {renderBots(computer)}
+
+        {renderExecutionPolicy(computer)}
 
         {renderPermission(computer)}
 

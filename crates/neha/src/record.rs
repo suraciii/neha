@@ -276,6 +276,10 @@ impl EventKind {
             | Self::TaskUpdated
             | Self::TaskStateChanged => EventClass::Authority,
             Self::GroupStateChanged => EventClass::Presentation,
+            // Execution policy grants or withdraws the owner's permission to
+            // run actions natively on a Local Computer. A reader that does not
+            // know it must stop rather than assume the machine's policy.
+            Self::LocalExecutionPolicySet => EventClass::Authority,
             Self::NotificationMuted => EventClass::Presentation,
             // How a Message behaves decides no right to read or act: a reader
             // that does not know the preference keeps the default and reads on.
@@ -519,6 +523,7 @@ impl EventKind {
             Self::ComputerDeleted => EventData::ComputerDeleted(decode(data)?),
             Self::ComputerGrantAdded => EventData::ComputerGrantAdded(decode(data)?),
             Self::ComputerGrantRemoved => EventData::ComputerGrantRemoved(decode(data)?),
+            Self::LocalExecutionPolicySet => EventData::LocalExecutionPolicySet(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
             Self::GroupCreated => EventData::GroupCreated(decode(data)?),
             Self::GroupMemberAdded => EventData::GroupMemberAdded(decode(data)?),
@@ -824,6 +829,7 @@ impl EventKind {
             | Self::ComputerDeleted
             | Self::ComputerGrantAdded
             | Self::ComputerGrantRemoved
+            | Self::LocalExecutionPolicySet
             | Self::ChatCreated
             | Self::GroupCreated
             | Self::GroupMemberAdded
@@ -1948,6 +1954,71 @@ pub struct ComputerGrantRemoved {
     pub computer: Id,
     /// The Bot that may no longer use it.
     pub bot: Id,
+}
+
+/// The data of `neha.computer.execution_policy`.
+///
+/// Only the owner of a Local Computer records one, and it applies to every
+/// Bot that acts for that owner on that machine. A record written before this
+/// kind existed has no event: its policy reads as Allow when the owner allowed
+/// the machine for all their Bots, and AskFirst otherwise.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct LocalExecutionPolicySet {
+    /// The Local Computer whose policy changed.
+    pub computer: Id,
+    /// The policy the owner chose.
+    pub policy: LocalExecutionPolicy,
+}
+
+/// How much an owner lets their Bots do natively on one Local Computer.
+///
+/// A Local Computer runs actions as the machine's own user; the policy is the
+/// owner's standing consent for that machine. It is orthogonal to the User's
+/// approval mode: the policy says whether the machine's actions ask at all,
+/// the mode says how the boundaries that always ask are answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum LocalExecutionPolicy {
+    /// The owner's Bots run commands and read or write files directly on this
+    /// machine, without an approval card, while the owner is watching a
+    /// private conversation of their own and the Run read nothing external.
+    Allow,
+    /// The first use asks once; a lasting answer turns the policy into Allow.
+    /// A newly paired remote Local Computer starts here.
+    AskFirst,
+    /// Reads run directly; every execution and write asks first.
+    AskEvery,
+    /// The machine is paused: every action is refused until the owner resumes
+    /// it. The pairing stays connected.
+    Disabled,
+}
+
+impl LocalExecutionPolicy {
+    /// Returns the wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::AskFirst => "ask_first",
+            Self::AskEvery => "ask_every",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// Reads a wire name.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "allow" => Some(Self::Allow),
+            "ask_first" => Some(Self::AskFirst),
+            "ask_every" => Some(Self::AskEvery),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
 }
 
 /// The object a User's notification mute covers.

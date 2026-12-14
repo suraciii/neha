@@ -1212,14 +1212,15 @@ mod tests {
     }
 
     /// The writer manifest covers `BoardDto.failed`, `BoardDto.deleted_bots`,
-    /// standalone Board deletion projection cleanup, and Vault secure-form DTO
-    /// fields (`ephemeral_only` and `one_time_code`).
+    /// standalone Board deletion projection cleanup, Vault secure-form DTO
+    /// fields (`ephemeral_only` and `one_time_code`), and a Local Computer's
+    /// owner-chosen execution policy.
     /// Older writers cannot certify them, so their snapshots are untrusted and
     /// rebuild instead of hydrating stale or incompatible rows.
     #[test]
     fn the_writer_manifest_covers_board_dto_and_delete_cleanup() {
-        assert_eq!(HOT_STATE_MANIFEST_VERSION, "24");
-        for older in ["18", "19", "20", "21", "22", "23"] {
+        assert_eq!(HOT_STATE_MANIFEST_VERSION, "25");
+        for older in ["18", "19", "20", "21", "22", "23", "24"] {
             assert!(
                 projection_snapshot(Some("1"), Some(older)).is_err(),
                 "an older writer's snapshot is untrusted"

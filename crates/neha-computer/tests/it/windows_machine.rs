@@ -1,4 +1,4 @@
-//! Windows machine-mode file and shell access through the public runtime.
+//! Windows native file and shell access through the public runtime.
 
 use neha_computer::local::test_support::LocalRuntime;
 use neha_computer::{Action, ActionStatus, ComputerRuntime};
@@ -70,42 +70,6 @@ async fn a_windows_machine_reads_and_lists_the_whole_machine() {
 }
 
 #[tokio::test]
-async fn windows_file_tools_write_in_grants_and_cwd() {
-    let workspace = tempfile::tempdir().unwrap();
-    let grant = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let grant_file = grant.path().join("grant.txt");
-    let cwd_file = cwd.path().join("cwd.txt");
-    let outside_file = outside.path().join("outside.txt");
-    let base = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
-    let runtime = base
-        .with_machine_access(
-            false,
-            &[grant.path().to_string_lossy().into_owned()],
-            Some(&cwd.path().to_string_lossy()),
-        )
-        .unwrap();
-
-    for path in [&grant_file, &cwd_file] {
-        let write = runtime.execute(Action::WriteFile {
-            path: path.to_string_lossy().into_owned(),
-            content: "file-tool".to_owned(),
-        });
-        assert_eq!(write.await.status, ActionStatus::Succeeded, "{path:?}");
-    }
-    assert_eq!(std::fs::read_to_string(&grant_file).unwrap(), "file-tool");
-    assert_eq!(std::fs::read_to_string(&cwd_file).unwrap(), "file-tool");
-
-    let write = runtime.execute(Action::WriteFile {
-        path: outside_file.to_string_lossy().into_owned(),
-        content: "outside".to_owned(),
-    });
-    assert_eq!(write.await.status, ActionStatus::Failed);
-    assert!(!outside_file.exists());
-}
-
-#[tokio::test]
 async fn windows_hidden_and_denied_paths_use_case_insensitive_component_boundaries() {
     let workspace = tempfile::tempdir().unwrap();
     let parent = tempfile::tempdir().unwrap();
@@ -159,8 +123,9 @@ async fn a_windows_denied_verbatim_path_is_compared_in_dos_form() {
 #[tokio::test]
 async fn a_windows_denied_short_name_is_refused_before_a_write() {
     let workspace = tempfile::tempdir().unwrap();
-    let grant = tempfile::tempdir().unwrap();
-    let hidden = grant.path().join("hidden-configuration");
+    let bot = workspace.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let hidden = workspace.path().join("hidden-configuration");
     std::fs::create_dir(&hidden).unwrap();
     let file = hidden.join("secret.txt");
     std::fs::write(&file, "secret").unwrap();
@@ -168,11 +133,9 @@ async fn a_windows_denied_short_name_is_refused_before_a_write() {
         return;
     };
     let alias = short.join("secret.txt");
-    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
+    let runtime = LocalRuntime::machine_with_hidden(&bot, Vec::new())
         .unwrap()
-        .with_denied(vec![hidden])
-        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
-        .unwrap();
+        .with_denied(vec![hidden]);
     let write = runtime.execute(Action::WriteFile {
         path: alias.to_string_lossy().into_owned(),
         content: "changed".to_owned(),
@@ -184,18 +147,17 @@ async fn a_windows_denied_short_name_is_refused_before_a_write() {
 #[tokio::test]
 async fn a_windows_denied_short_name_creates_nothing_below_it() {
     let workspace = tempfile::tempdir().unwrap();
-    let grant = tempfile::tempdir().unwrap();
-    let denied = grant.path().join("denied-configuration");
+    let bot = workspace.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let denied = workspace.path().join("denied-configuration");
     std::fs::create_dir(&denied).unwrap();
     let Some(alias) = short_path(&denied) else {
         return;
     };
     let target = alias.join("missing").join("file.txt");
-    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
+    let runtime = LocalRuntime::machine_with_hidden(&bot, Vec::new())
         .unwrap()
-        .with_denied(vec![denied.clone()])
-        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
-        .unwrap();
+        .with_denied(vec![denied.clone()]);
     let write = runtime.execute(Action::WriteFile {
         path: target.to_string_lossy().into_owned(),
         content: "changed".to_owned(),
@@ -206,54 +168,12 @@ async fn a_windows_denied_short_name_creates_nothing_below_it() {
 }
 
 #[tokio::test]
-async fn a_windows_machine_creates_nested_files_under_a_grant() {
-    let workspace = tempfile::tempdir().unwrap();
-    let grant = tempfile::tempdir().unwrap();
-    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
-        .unwrap()
-        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
-        .unwrap();
-    let target = grant
-        .path()
-        .join("allowed-one")
-        .join("allowed-two")
-        .join("file.txt");
-    let write = runtime.execute(Action::WriteFile {
-        path: target.to_string_lossy().into_owned(),
-        content: "created".to_owned(),
-    });
-    let write = write.await;
-    assert_eq!(write.status, ActionStatus::Succeeded, "{write:?}");
-    assert_eq!(std::fs::read_to_string(target).unwrap(), "created");
-}
-
-#[tokio::test]
-async fn a_windows_failed_target_rolls_back_every_created_ancestor() {
-    let workspace = tempfile::tempdir().unwrap();
-    let grant = tempfile::tempdir().unwrap();
-    let allowed = grant.path().join("allowed-one").join("allowed-two");
-    let target = allowed.join("file<name.txt");
-    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
-        .unwrap()
-        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
-        .unwrap();
-    let write = runtime.execute(Action::WriteFile {
-        path: target.to_string_lossy().into_owned(),
-        content: "changed".to_owned(),
-    });
-    assert_eq!(write.await.status, ActionStatus::Failed);
-    assert!(!grant.path().join("allowed-one").exists());
-    assert_eq!(std::fs::read_dir(grant.path()).unwrap().count(), 0);
-}
-
-#[tokio::test]
-async fn windows_full_access_reads_writes_and_shells_outside_the_bot_folder() {
+async fn windows_local_reads_writes_and_shells_outside_the_bot_folder() {
     let workspace = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let outside_file = outside.path().join("outside.txt");
     std::fs::write(&outside_file, "before").unwrap();
-    let root = LocalRuntime::open_workspace(workspace.path()).unwrap();
-    let runtime = LocalRuntime::full_access(&root, "bot").unwrap();
+    let runtime = LocalRuntime::machine(workspace.path().join("bot")).unwrap();
 
     let read = runtime.execute(Action::ReadFile {
         path: outside_file.to_string_lossy().into_owned(),
@@ -279,31 +199,10 @@ async fn windows_full_access_reads_writes_and_shells_outside_the_bot_folder() {
 }
 
 #[tokio::test]
-async fn a_windows_grant_hard_link_is_not_written_through() {
-    let workspace = tempfile::tempdir().unwrap();
-    let grant = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    let outside_file = outside.path().join("outside.txt");
-    let link = grant.path().join("linked.txt");
-    std::fs::write(&outside_file, "outside").unwrap();
-    std::fs::hard_link(&outside_file, &link).unwrap();
-    let base = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
-    let runtime = base
-        .with_machine_access(false, &[grant.path().to_string_lossy().into_owned()], None)
-        .unwrap();
-    let write = runtime.execute(Action::WriteFile {
-        path: link.to_string_lossy().into_owned(),
-        content: "changed".to_owned(),
-    });
-    assert_eq!(write.await.status, ActionStatus::Failed);
-    assert_eq!(std::fs::read_to_string(outside_file).unwrap(), "outside");
-}
-
-#[tokio::test]
-async fn a_windows_machine_path_does_not_cross_an_ancestor_junction() {
+async fn a_windows_machine_path_follows_an_ancestor_junction() {
     let workspace = tempfile::tempdir().unwrap();
     let real = tempfile::tempdir().unwrap();
-    let runtime = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new()).unwrap();
+    let runtime = LocalRuntime::machine(workspace.path().join("bot")).unwrap();
     let junction = workspace.path().join("linked");
     create_junction(&junction, real.path());
     let real_file = real.path().join("outside.txt");
@@ -312,73 +211,35 @@ async fn a_windows_machine_path_does_not_cross_an_ancestor_junction() {
     let read = runtime.execute(Action::ReadFile {
         path: junction.join("outside.txt").to_string_lossy().into_owned(),
     });
-    assert_eq!(read.await.status, ActionStatus::Failed);
+    let read = read.await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert!(read.output.text.contains("outside"), "{read:?}");
     let write = runtime.execute(Action::WriteFile {
         path: junction.join("new.txt").to_string_lossy().into_owned(),
         content: "new".to_owned(),
     });
-    assert_eq!(write.await.status, ActionStatus::Failed);
-    assert!(!real.path().join("new.txt").exists());
-    assert_eq!(std::fs::read_to_string(real_file).unwrap(), "outside");
+    assert_eq!(write.await.status, ActionStatus::Succeeded);
+    assert_eq!(
+        std::fs::read_to_string(real.path().join("new.txt")).unwrap(),
+        "new"
+    );
 }
 
 #[tokio::test]
-async fn a_windows_granted_bot_reads_its_folder_but_not_the_user_profile() {
-    let directory = tempfile::tempdir().unwrap();
-    let base = std::fs::canonicalize(directory.path()).unwrap();
-    // `canonicalize` returns the verbatim `\\?\` form; the file tools and the
-    // Space speak DOS paths.
-    let base_text = base.to_string_lossy();
-    let base = std::path::PathBuf::from(
-        base_text
-            .strip_prefix(r"\\?\")
-            .unwrap_or(base_text.as_ref()),
-    );
-    let home = base.join("home");
-    let bot = home.join("Neha").join("bot");
-    let config = base.join("config");
-    std::fs::create_dir_all(&bot).unwrap();
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(bot.join("own.txt"), "own file").unwrap();
-    std::fs::write(home.join("notes.txt"), "home notes").unwrap();
-    std::fs::create_dir_all(home.join(".ssh")).unwrap();
-    std::fs::write(home.join(".ssh").join("id_ed25519"), "private key").unwrap();
-
-    let runtime = LocalRuntime::machine_with_hidden(&bot, vec![config])
-        .unwrap()
-        .with_read_isolation(neha_computer::ReadIsolation::for_home(&home));
-
-    let own = runtime
-        .execute(Action::ReadFile {
-            path: bot.join("own.txt").to_string_lossy().into_owned(),
-        })
-        .await;
-    assert_eq!(own.status, ActionStatus::Succeeded, "{own:?}");
-    assert!(own.output.text.contains("own file"), "{own:?}");
-
-    let home_file = runtime
-        .execute(Action::ReadFile {
-            path: home.join("notes.txt").to_string_lossy().into_owned(),
-        })
-        .await;
-    assert_eq!(home_file.status, ActionStatus::Failed, "{home_file:?}");
-    assert!(
-        home_file
-            .output
-            .text
-            .contains("outside the Bot's workspace"),
-        "{home_file:?}"
-    );
-
-    let secret = runtime
-        .execute(Action::ReadFile {
-            path: home
-                .join(".ssh")
-                .join("id_ed25519")
-                .to_string_lossy()
-                .into_owned(),
-        })
-        .await;
-    assert_eq!(secret.status, ActionStatus::Failed, "{secret:?}");
-    assert!(!secret.output.text.contains("private key"), "{secret:?}");
+async fn a_windows_machine_creates_a_nested_file() {
+    let workspace = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::machine(workspace.path().join("bot")).unwrap();
+    let target = workspace
+        .path()
+        .join("one")
+        .join("two")
+        .join("three")
+        .join("file.txt");
+    let write = runtime.execute(Action::WriteFile {
+        path: target.to_string_lossy().into_owned(),
+        content: "created".to_owned(),
+    });
+    let write = write.await;
+    assert_eq!(write.status, ActionStatus::Succeeded, "{write:?}");
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "created");
 }

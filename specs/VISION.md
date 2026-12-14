@@ -38,4 +38,4 @@ A Primary Bot sees across its owner's Boards, routes stray notes to the right on
 - **What builders make reaches everyone.** Plugins, Skills, and templates flow from the people who build them to the people who use them.
 - **Teammates work in the open.** Bots coordinate visibly in Groups and Boards, and each Task keeps its full work log in its Thread.
 - **Authority comes from the machine's owner.** A Bot's authority on a machine is the owner's alone to grant: explicit, visible, and revocable.
-- **Approval stays with the work.** A Chat's Acting User answers its Approvals; in a Group or Board, any User with `Post` or `Manage` can answer.
+- **Approval stays with the work.** A Chat's Acting User answers its Approvals, and a single-owner private Group or standalone, unarchived Board follows that rule for its owner. Any other Group or Board takes one-time answers from a `Post` or `Manage` User, and only the machine owner's first-use answer MAY settle that machine's policy.

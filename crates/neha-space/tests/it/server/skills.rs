@@ -915,14 +915,12 @@ async fn a_hosted_ask_rule_for_a_script_asks_every_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
+async fn ask_every_asks_once_for_a_local_script_run_and_its_rule_answers_later_runs() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
         &invite,
         vec![
-            tool("shell", json!({"command": "pwd"})),
-            text("first done"),
             tool(
                 "run_skill_script",
                 json!({"skill": "hello", "script": "hello.sh", "arguments": ["one"]}),
@@ -966,23 +964,20 @@ async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
         },
     )
     .await;
+    // The cautious per-machine policy keeps the script's own first-run card.
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::AskEvery,
+        },
+    )
+    .await;
 
-    // The machine's first use asks first; one Allow answers it.
-    let first = run_of(&submit(&mut local.socket, local.chat, "pwd", None).await);
-    let approval = approval_for_run(&mut local.socket, first).await;
-    assert_eq!(approval["reason"], "first_use_local");
-    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut local.socket, approval, true, false).await;
-    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace").await;
-    assert!(matches!(action, WireAction::Shell { .. }));
-    assert_eq!(
-        wait_run(&mut local.socket, first).await["status"],
-        "succeeded"
-    );
-
-    // The script's own first run asks, and Always allow makes its rule.
-    let second = run_of(&submit(&mut local.socket, local.chat, "run the script", None).await);
-    wait_status(&mut local.socket, second, "waiting").await;
+    // The first script run asks by itself, and Always allow makes its rule.
+    let first = run_of(&submit(&mut local.socket, local.chat, "run the script", None).await);
+    wait_status(&mut local.socket, first, "waiting").await;
     let approvals = approvals_in(&mut local.socket, Some(local.chat)).await;
     assert_eq!(approvals.len(), 1);
     assert_eq!(approvals[0]["reason"], "first_script_run");
@@ -1005,16 +1000,16 @@ async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
         other => panic!("expected a script action, got {other:?}"),
     }
     assert_eq!(
-        wait_run(&mut local.socket, second).await["status"],
+        wait_run(&mut local.socket, first).await["status"],
         "succeeded"
     );
 
     // The lasting rule answers the next run: it starts without a card.
-    let third = run_of(&submit(&mut local.socket, local.chat, "run it again", None).await);
+    let second = run_of(&submit(&mut local.socket, local.chat, "run it again", None).await);
     let action = answer_next_action(&mut local.device, "hello two").await;
     assert!(matches!(action, WireAction::RunScript { .. }));
     assert_eq!(
-        wait_run(&mut local.socket, third).await["status"],
+        wait_run(&mut local.socket, second).await["status"],
         "succeeded"
     );
     assert!(
@@ -1042,8 +1037,8 @@ async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
     )
     .await;
     let ask: Id = serde_json::from_value(ask["rule"].clone()).unwrap();
-    let fourth = run_of(&submit(&mut local.socket, local.chat, "again", None).await);
-    wait_status(&mut local.socket, fourth, "waiting").await;
+    let third = run_of(&submit(&mut local.socket, local.chat, "again", None).await);
+    wait_status(&mut local.socket, third, "waiting").await;
     let approvals = approvals_in(&mut local.socket, Some(local.chat)).await;
     assert_eq!(approvals.len(), 1);
     assert_eq!(approvals[0]["reason"], "rule", "{approvals:?}");
@@ -1054,7 +1049,7 @@ async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
     let action = answer_next_action(&mut local.device, "hello three").await;
     assert!(matches!(action, WireAction::RunScript { .. }));
     assert_eq!(
-        wait_run(&mut local.socket, fourth).await["status"],
+        wait_run(&mut local.socket, third).await["status"],
         "succeeded"
     );
     let rules = approvals_of(&mut local.socket, local.bot).await;
@@ -1065,11 +1060,11 @@ async fn a_local_script_run_asks_once_and_its_rule_answers_later_runs() {
 
     // The next run starts without a card: the Ask rule is gone and the
     // Allow rule answers for the pair.
-    let fifth = run_of(&submit(&mut local.socket, local.chat, "one more", None).await);
+    let fourth = run_of(&submit(&mut local.socket, local.chat, "one more", None).await);
     let action = answer_next_action(&mut local.device, "hello four").await;
     assert!(matches!(action, WireAction::RunScript { .. }));
     assert_eq!(
-        wait_run(&mut local.socket, fifth).await["status"],
+        wait_run(&mut local.socket, fourth).await["status"],
         "succeeded"
     );
     assert!(
@@ -1810,7 +1805,7 @@ async fn a_second_account_cannot_add_a_skill_to_another_library() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_keeps_a_script_first_run_with_full_access() {
+async fn an_allowed_local_machine_runs_a_skill_script_without_a_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
@@ -1849,20 +1844,14 @@ async fn never_ask_keeps_a_script_first_run_with_full_access() {
     command(
         &mut local.socket,
         Id::new(),
-        bot_update(local.bot, Some(true), None, None, None),
-    )
-    .await;
-    command(
-        &mut local.socket,
-        Id::new(),
         CommandCall::PreferenceApprovalModeSet {
             approval_mode: neha::record::ApprovalMode::NeverAsk,
         },
     )
     .await;
 
-    // The machine's first use is a card even under full access and Minimal
-    // prompts; the owner's lasting answer clears it.
+    // The machine's first use is a card even under Minimal prompts; the
+    // owner's lasting answer switches the machine to its Allow policy.
     let first = run_of(&submit(&mut local.socket, local.chat, "pwd", None).await);
     let approval = approval_for_run(&mut local.socket, first).await;
     assert_eq!(approval["reason"], "first_use_local");
@@ -1874,24 +1863,18 @@ async fn never_ask_keeps_a_script_first_run_with_full_access() {
         "succeeded"
     );
 
-    // The script's own first run still asks: full access leaves no file fence.
+    // A native Local Computer's Allow policy covers a skill script too: the
+    // script is a command like any other, so no second consent card asks.
     let second = run_of(&submit(&mut local.socket, local.chat, "run the script", None).await);
-    wait_status(&mut local.socket, second, "waiting").await;
-    let approval = approval_for_run(&mut local.socket, second).await;
-    assert_eq!(
-        approval["reason"], "first_script_run",
-        "full access keeps the script confirmation under Minimal prompts"
-    );
-    decide_approval(
-        &mut local.socket,
-        id_of(&approval["approval"]),
-        false,
-        false,
-    )
-    .await;
+    let action = answer_next_action(&mut local.device, "hello one").await;
+    assert!(matches!(action, WireAction::RunScript { .. }), "{action:?}");
     assert_eq!(
         wait_run(&mut local.socket, second).await["status"],
         "succeeded"
+    );
+    assert!(
+        requested_approvals(&running, second).await.is_empty(),
+        "the machine's Allow policy covers the script"
     );
 
     local.device.close(None).await.unwrap();

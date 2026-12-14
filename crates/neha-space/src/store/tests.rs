@@ -186,6 +186,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"computer": Id::new(), "bot": Id::new()}),
         ),
+        EventKind::LocalExecutionPolicySet => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"computer": Id::new(), "policy": "allow"}),
+        ),
         EventKind::ChatCreated => EventDraft::new(
             kind,
             Author::User(user),

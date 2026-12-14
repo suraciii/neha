@@ -352,6 +352,7 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         | EventKind::ComputerDeleted
         | EventKind::ComputerGrantAdded
         | EventKind::ComputerGrantRemoved
+        | EventKind::LocalExecutionPolicySet
         | EventKind::ChatCreated
         | EventKind::GroupStateChanged
         | EventKind::RuleRemoved

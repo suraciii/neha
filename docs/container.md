@@ -461,7 +461,7 @@ Three practical notes:
 
 - macOS asks for Accessibility and Screen Recording permission the first time a Local Computer drives applications or its screen. Approve both in System Settings → Privacy & Security.
 - If the router does not loop a public name back to this machine, add the name to the host's `/etc/hosts` pointing at `127.0.0.1` before pairing. The browser on another device still needs the public DNS record.
-- The Local Computer's shell runs under the host's write fence with its own Workspace and Grantee roots. It is not a container, and the Space can see the host only through that outbound channel.
+- The Local Computer's shell runs natively as the machine's user under its execution policy. It is not a container, and the Space can see the host only through that outbound channel.
 
 ## Worker egress
 

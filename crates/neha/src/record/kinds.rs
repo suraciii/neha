@@ -127,6 +127,9 @@ event_kinds! {
         ComputerGrantAdded(super::ComputerGrantAdded) => "neha.computer.grant.added",
         /// A Computer's owner revoked that grant.
         ComputerGrantRemoved(super::ComputerGrantRemoved) => "neha.computer.grant.removed",
+        /// A Local Computer's owner chose how much their Bots may do natively
+        /// on that machine.
+        LocalExecutionPolicySet(super::LocalExecutionPolicySet) => "neha.computer.execution_policy",
         /// A Chat was created.
         ChatCreated(super::ChatCreated) => "neha.chat.created",
         /// A Group was created.

@@ -12,8 +12,9 @@ use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
 use crate::record::{
     ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event,
-    GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, PageAccess,
-    QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillLibrary,
+    GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode,
+    LocalExecutionPolicy, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus,
+    SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
@@ -23,7 +24,7 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 35;
+pub const PROTOCOL_VERSION: u16 = 36;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -35,7 +36,8 @@ pub const PROTOCOL_VERSION: u16 = 35;
 /// origin, which a client that does not declare
 /// [`PROCESS_EVENTS_CAPABILITY`] reads as `subagent_delivery`; version 35 adds
 /// the background-process commands and {@link BACKGROUND_PROCESSES_CAPABILITY}
-/// change notification. This build serves `33..=35`.
+/// change notification; version 36 adds the per-Computer execution policy
+/// command. This build serves `33..=36`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -492,6 +494,14 @@ pub enum CommandCall {
     ComputerCreate(ComputerCreate),
     /// Changes who may use a Computer.
     ComputerUpdate(ComputerUpdate),
+    /// Chooses how much the caller's Bots may do natively on one of their
+    /// Local Computers.
+    ComputerExecutionPolicySet {
+        /// The Local Computer whose policy changes.
+        computer: Id,
+        /// The policy the owner chose.
+        policy: LocalExecutionPolicy,
+    },
     /// Renames a Desktop.
     ComputerRename {
         /// The Desktop.

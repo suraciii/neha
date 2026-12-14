@@ -138,15 +138,6 @@ fn a_v10_greeting_keeps_windows_paths_and_cwd_independent() {
 }
 
 #[test]
-fn unsandboxed_local_computers_need_an_explicit_opt_in() {
-    assert!(!super::allows_unsandboxed(None));
-    assert!(!super::allows_unsandboxed(Some("0")));
-    assert!(!super::allows_unsandboxed(Some("yes")));
-    assert!(super::allows_unsandboxed(Some("1")));
-    assert!(super::allows_unsandboxed(Some("TRUE")));
-}
-
-#[test]
 fn a_public_origin_keeps_an_explicit_port() {
     assert_eq!(
         super::normalize_public_url(Some("https://space.example.com:443/".to_owned()))

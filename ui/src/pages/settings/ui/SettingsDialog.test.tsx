@@ -202,6 +202,7 @@ function defaults(): Props {
       onDelete: async () => true,
       onShare: async () => true,
       onReset: async () => true,
+      onSetExecutionPolicy: async () => true,
       onRunningProcesses: async () => 0,
       onWatchProcessChanges: () => () => {},
       onAdd: async () => true,

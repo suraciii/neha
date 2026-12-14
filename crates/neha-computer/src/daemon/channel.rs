@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::local::ReadIsolation;
 use crate::resident::{Runtimes, bot_runtime, deliver_file, open_delivery, read_for_run};
 use crate::screen_backend::LocalApps;
 use crate::{
@@ -86,27 +85,6 @@ pub async fn connect_websocket(
     tokio_tungstenite::connect_async_with_config(request, config, disable_nagle).await
 }
 
-/// Applies the access-control entries a Local Windows Computer keeps for one
-/// frame's grants.
-///
-/// A managed process start opens the same fence an action does, so it
-/// reconciles the same entries before its runtime is built. A Worker's
-/// container is its fence and owns no ACLs; every other platform has none.
-pub(super) fn admit_access_grants(
-    workspace: &std::path::Path,
-    bot: &str,
-    access: &crate::channel::AccessFrame,
-    worker: bool,
-) -> Result<(), String> {
-    #[cfg(windows)]
-    if !worker {
-        crate::resident::reconcile_action_grants(workspace, bot, access)?;
-    }
-    #[cfg(not(windows))]
-    let _ = (workspace, bot, access, worker);
-    Ok(())
-}
-
 /// What one channel's frames run against.
 #[derive(Clone, Copy)]
 pub(super) struct FrameContext<'a> {
@@ -116,8 +94,6 @@ pub(super) struct FrameContext<'a> {
     pub(super) hidden: &'a [PathBuf],
     /// Directories the fence refuses to write.
     pub(super) denied: &'a [PathBuf],
-    /// What a granted Bot may read on this machine.
-    pub(super) isolation: &'a ReadIsolation,
     /// The runtimes kept across frames, by Bot.
     pub(super) runtimes: &'a Runtimes,
     /// The action this channel is running now, so it can be stopped.
@@ -443,7 +419,6 @@ pub(super) async fn connect_and_serve(
     config: &Config,
     hidden: &[PathBuf],
     denied: &[PathBuf],
-    isolation: &ReadIsolation,
     worker: bool,
     runtimes: Runtimes,
     processes: Arc<crate::ProcessManager>,
@@ -513,29 +488,26 @@ pub(super) async fn connect_and_serve(
         return Ok(());
     };
 
-    let read_isolation = if worker {
-        None
-    } else {
-        read_isolation_report(&config.workspace, hidden, denied, isolation).map(Box::new)
-    };
     let connection = connection_token();
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
         workspace: config.workspace.to_string_lossy().into_owned(),
-        // Local Windows commands run under the restricted-token write
-        // fence; a worker's container is its fence.
-        sandbox: true,
-        // A worker's container is the fence; a Hosted Computer serves no
-        // granted folders or full access either way.
-        supports_grants: Some(!worker),
+        // A worker's container is its fence. A Local Computer executes
+        // natively, so it reports that honestly and the Space governs it with
+        // the owner's execution policy and its approvals instead.
+        sandbox: worker,
+        // A worker's container is the fence and serves no granted folders,
+        // full access, or run directory. A Local Computer accepts the run
+        // directory; its access fields stay on the wire for v18 compatibility.
+        supports_grants: Some(false),
         supports_full_access: Some(!worker),
         supports_cwd: Some(!worker),
         supports_screen: Some(supports_screen),
         supports_local_viewing: !worker && supports_screen,
         supports_local_control: local_control,
         supports_app_control: apps,
-        read_isolation,
+        read_isolation: None,
         permissions,
         path_style: Some(if cfg!(windows) {
             neha::folder::PathStyle::Windows
@@ -571,7 +543,6 @@ pub(super) async fn connect_and_serve(
         config,
         hidden,
         denied,
-        isolation,
         worker,
         socket,
         runtimes,
@@ -648,7 +619,6 @@ pub(super) async fn serve_channel(
     config: &Config,
     hidden: &[PathBuf],
     denied: &[PathBuf],
-    isolation: &ReadIsolation,
     worker: bool,
     socket: Socket,
     runtimes: Runtimes,
@@ -780,7 +750,6 @@ pub(super) async fn serve_channel(
         let screen_config = config.clone();
         let screen_hidden = hidden.to_vec();
         let screen_denied = denied.to_vec();
-        let screen_isolation = isolation.clone();
         let screen_runtimes = Arc::clone(&runtimes);
         let screen_current = Arc::clone(&current);
         let process_manager = Arc::clone(&processes);
@@ -856,7 +825,6 @@ pub(super) async fn serve_channel(
                                         config: &screen_config,
                                         hidden: &screen_hidden,
                                         denied: &screen_denied,
-                                        isolation: &screen_isolation,
                                         runtimes: &screen_runtimes,
                                         current: &screen_current,
                                         desktops: &desktops,
@@ -943,7 +911,6 @@ pub(super) async fn serve_channel(
                                         config: screen_config.clone(),
                                         hidden: screen_hidden.clone(),
                                         denied: screen_denied.clone(),
-                                        isolation: screen_isolation.clone(),
                                         runtimes: Arc::clone(&screen_runtimes),
                                         worker,
                                         processes: Arc::clone(&process_manager),
@@ -1005,7 +972,6 @@ pub(super) async fn serve_channel(
         let config = config.clone();
         let hidden = hidden.to_vec();
         let denied = denied.to_vec();
-        let isolation = isolation.clone();
         let runtimes = Arc::clone(&runtimes);
         let current = Arc::clone(&current);
         let answers = answers.clone();
@@ -1051,7 +1017,6 @@ pub(super) async fn serve_channel(
                                     config: &config,
                                     hidden: &hidden,
                                     denied: &denied,
-                                    isolation: &isolation,
                                     runtimes: &runtimes,
                                     current: &current,
                                     desktops: &desktops,
@@ -1425,7 +1390,6 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         config,
         hidden,
         denied,
-        isolation,
         runtimes,
         current,
         worker,
@@ -1483,9 +1447,6 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             screen_generation,
         } => {
             let activity = ActionUse::start(&bot);
-            if let Err(message) = admit_access_grants(&config.workspace, &bot, &access, worker) {
-                return DeviceFrame::Failed { id, message };
-            }
             // A screen action belongs to the daemon, which owns the desktops:
             // it never reaches a Bot's shell runtime.
             if let crate::channel::WireAction::Screen { command } = &action {
@@ -1504,7 +1465,6 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &config.workspace,
                 hidden,
                 denied,
-                isolation,
                 runtimes,
                 &bot,
                 &access,
@@ -1553,7 +1513,6 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &config.workspace,
                 hidden,
                 denied,
-                isolation,
                 runtimes,
                 &bot,
                 &access,
@@ -1581,7 +1540,6 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &config.workspace,
                 hidden,
                 denied,
-                isolation,
                 runtimes,
                 &bot,
                 access.full_access,
@@ -1602,53 +1560,6 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             }
         }
     }
-}
-
-/// The read allowlist a granted Local Computer reports in its greeting.
-///
-/// The Space uses it to decide when a file tool reaches a folder the machine
-/// does not already allow, and to refuse a protected path without a card. A
-/// runtime with no read isolation (a worker, or a test that never adopted it)
-/// reports none, and the daemon's own fence alone decides.
-fn read_isolation_report(
-    workspace: &std::path::Path,
-    hidden: &[std::path::PathBuf],
-    denied: &[std::path::PathBuf],
-    isolation: &crate::local::ReadIsolation,
-) -> Option<crate::channel::ReadIsolationReport> {
-    if !isolation.is_enabled() {
-        return None;
-    }
-    // A Workspace reached through a symlink would otherwise report the typed
-    // spelling while the action paths are canonical, and the Space would ask a
-    // card for a folder the Bot already reads.
-    let workspace = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
-    let mut denied_roots: Vec<String> = isolation
-        .protected()
-        .iter()
-        .chain(hidden)
-        .chain(denied)
-        .map(|path| text(path))
-        .collect();
-    denied_roots.sort();
-    denied_roots.dedup();
-
-    Some(crate::channel::ReadIsolationReport {
-        workspace: Some(text(&workspace)),
-        home: isolation.home().map(text),
-        toolchain: isolation
-            .toolchain()
-            .iter()
-            .map(|path| text(path))
-            .collect(),
-        system: isolation.system().iter().map(|path| text(path)).collect(),
-        denied: denied_roots,
-        // APFS folds case, so `/Users/alice/.SSH` names the same store as
-        // `/Users/alice/.ssh`. Windows is already case-insensitive through
-        // its path style; reporting the flag there would be redundant.
-        case_insensitive: cfg!(target_os = "macos"),
-    })
 }
 
 /// A process boundary lets the daemon cancel a stalled native display probe.
@@ -1845,135 +1756,6 @@ mod tests {
         assert!(result.is_none());
     }
 
-    #[cfg(all(windows, feature = "test-support"))]
-    #[tokio::test]
-    async fn windows_screen_action_reconciles_grants_after_file_transfers() {
-        use crate::channel::AccessFrame;
-        use crate::daemon::test_support::{config, empty_runtimes, execute_frame_with_isolation};
-        use crate::screen_driver::ScreenCommand;
-        use crate::{HostFrame, WireAction};
-        use std::process::Command;
-
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("shared");
-        std::fs::create_dir(&root).unwrap();
-        let acl = |args: &[&str]| {
-            let output = Command::new("icacls.exe")
-                .arg(&root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            output.stdout
-        };
-        let user = Command::new("whoami.exe").output().unwrap();
-        assert!(user.status.success());
-        let owner = format!("{}:(OI)(CI)F", String::from_utf8_lossy(&user.stdout).trim());
-        acl(&["/grant:r", &owner]);
-        acl(&["/inheritance:r"]);
-        // icacls prints the Bot capability SID even when its surrounding
-        // account name is localized. The integrity label and deny ACE stay.
-        let bot_sids = || {
-            String::from_utf8_lossy(&acl(&[]))
-                .split(|c: char| !(c.is_ascii_digit() || c == '-' || c == 'S'))
-                .filter(|sid| sid.starts_with("S-1-4-"))
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        assert!(bot_sids().is_empty());
-
-        let bot = neha::id::Id::new().to_string();
-        let workspace = temp.path().join("workspace");
-        std::fs::create_dir_all(workspace.join(&bot)).unwrap();
-        let config = config(workspace);
-        let runtimes = empty_runtimes();
-        let current = std::sync::Mutex::new(None);
-        let isolation = crate::local::ReadIsolation::none();
-        let execute = |frame| {
-            execute_frame_with_isolation(&config, &[], &[], &isolation, &runtimes, &current, frame)
-        };
-        let action = |id, action, access| HostFrame::Action {
-            id,
-            bot: bot.clone(),
-            action,
-            access,
-            working_dir: None,
-            env: Vec::new(),
-            secret_files: Vec::new(),
-            traceparent: None,
-            screen_generation: None,
-        };
-        let roots = vec![root.to_str().unwrap().to_owned()];
-        let standing = AccessFrame {
-            full_access: false,
-            write_roots: roots.clone(),
-            read_roots: Vec::new(),
-            current_grants: Some(roots),
-            current_read_grants: None,
-        };
-        let answer = execute(action(
-            1,
-            WireAction::Shell {
-                command: "exit 0".into(),
-            },
-            standing,
-        ))
-        .await;
-        assert!(
-            matches!(
-                answer,
-                DeviceFrame::Result {
-                    status: ActionStatus::Succeeded,
-                    ..
-                }
-            ),
-            "{answer:?}"
-        );
-        let granted = bot_sids();
-        assert_eq!(granted.len(), 1, "the shell installs its Bot capability");
-
-        let empty = AccessFrame {
-            current_grants: Some(vec![]),
-            current_read_grants: None,
-            ..Default::default()
-        };
-        let path = String::from("copy.txt");
-        execute(HostFrame::Write {
-            id: 2,
-            bot: bot.clone(),
-            path: path.clone(),
-            bytes: String::new(),
-            access: empty.clone(),
-        })
-        .await;
-        execute(HostFrame::Read {
-            id: 3,
-            bot: bot.clone(),
-            path,
-            working_dir: None,
-            access: empty.clone(),
-        })
-        .await;
-        assert_eq!(
-            bot_sids(),
-            granted,
-            "File transfers retain the standing grant"
-        );
-
-        execute(action(
-            4,
-            WireAction::Screen {
-                command: ScreenCommand::Screenshot,
-            },
-            empty,
-        ))
-        .await;
-        assert!(
-            bot_sids().is_empty(),
-            "the Screen Action revokes the standing grant"
-        );
-    }
-
     /// A succeeded screenshot result, with or without its picture.
     fn screenshot(with_picture: bool) -> DeviceFrame {
         DeviceFrame::Result {
@@ -2144,7 +1926,6 @@ mod background_channel_tests {
             config,
             &[],
             &[],
-            &crate::local::ReadIsolation::none(),
             true,
             socket,
             runtimes,

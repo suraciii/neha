@@ -5,13 +5,12 @@
 //! then serves the Space over one outgoing WebSocket; the Space never connects
 //! to this machine.
 //!
-//! The daemon listens on no port and runs each action with the machine user's
-//! rights, fenced by bubblewrap: a Bot reads what that user reads and writes
-//! only its own folder. A Bot its owner gave full access instead runs without a
-//! sandbox at all, and the daemon opens its folder without the fence's scan or
-//! probe. Reading and running are separate tasks, so a Space that goes away is
-//! noticed at once and the shell it asked for is killed instead of running on
-//! unattended.
+//! The daemon listens on no port and runs each action natively with the machine
+//! user's rights: a Bot reaches what that user reaches, while the file tools
+//! keep the Computer's own configuration out of reach and every process tree is
+//! reaped on timeout, cancel, or disconnect. Reading and running are separate
+//! tasks, so a Space that goes away is noticed at once and the shell it asked
+//! for is killed instead of running on unattended.
 
 mod pairing;
 
@@ -28,7 +27,6 @@ use std::path::PathBuf;
 
 use neha_computer::daemon::{self, Config, MachineControls, config_directory, refused_credential};
 pub(crate) use neha_computer::daemon::{is_loopback_space_url, normalized_any_space_url};
-use neha_computer::{LocalRuntime, ReadIsolation};
 
 /// Returns the directories this machine's Computer credentials live in.
 ///
@@ -127,16 +125,10 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     println!("Press Ctrl-C to stop.");
 
     // Every Space shares the one configuration root, so the hidden and denied
-    // paths are the same for each channel. The read isolation is the machine
-    // user's own: a granted Bot reads the system's runtime environment and a
-    // selected toolchain, not the home directory.
+    // paths are the same for each channel: the file tools refuse them, so a
+    // model cannot rewrite a channel credential or the Space's record.
     let hidden = hidden_roots()?;
     let denied = denied_paths()?;
-    let isolation = ReadIsolation::detect().context(
-        "this machine names no home directory, so a Bot's readable places cannot be bounded",
-    )?;
-    // A machine that cannot fence a command never serves as a Computer.
-    fence(&hidden)?;
     // The machine's one physical screen has one controller, whichever Space
     // asks. All channels share this gate, and its file lock also excludes a
     // second `run --space` process; Workspaces and credentials stay separate.
@@ -147,20 +139,10 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     for config in configs {
         let hidden = hidden.clone();
         let denied = denied.clone();
-        let isolation = isolation.clone();
         let stopped = stop_tx.subscribe();
         let machine = machine_controls.clone();
         tasks.spawn(async move {
-            daemon::serve_space(
-                config,
-                false,
-                hidden,
-                denied,
-                isolation,
-                stopped,
-                Some(machine),
-            )
-            .await
+            daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
         });
     }
     supervise(tasks, stop_tx, &mut shutdown).await
@@ -694,23 +676,6 @@ fn stop(reason: std::io::Result<signals::StopReason>) {
     }
 }
 
-/// Probes the platform fence with the configuration roots it will protect.
-#[cfg(any(windows, target_os = "macos"))]
-fn fence(hidden: &[PathBuf]) -> Result<()> {
-    LocalRuntime::probe_sandbox_with_hidden(hidden)
-        .context("this machine cannot fence Bot commands")?;
-    Ok(())
-}
-
-/// Refuses a machine whose commands bubblewrap cannot fence.
-#[cfg(not(any(windows, target_os = "macos")))]
-fn fence(hidden: &[PathBuf]) -> Result<()> {
-    LocalRuntime::probe_sandbox_with_hidden(hidden)
-        .context("this machine cannot fence Bot commands")?;
-
-    Ok(())
-}
-
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
@@ -733,8 +698,8 @@ pub mod test_support {
     pub use daemon_fixtures::{
         TestControls, TestRuntimes, TestSocket, control, control_generation, control_held,
         control_is_held, control_released, controls, decode_bytes, empty_runtimes, encode_bytes,
-        folder_for, refused_by_proxy, refused_credential, runtimes_all_full_access,
-        runtimes_is_empty, runtimes_len, runtimes_with, socket_url, write_receipt,
+        folder_for, refused_by_proxy, refused_credential, runtimes_is_empty, runtimes_len,
+        runtimes_with, socket_url, write_receipt,
     };
 
     /// One saved pairing, built by hand for a fixture.

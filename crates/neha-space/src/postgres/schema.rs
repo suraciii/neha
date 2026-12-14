@@ -959,42 +959,19 @@ async fn reset_stale_manifest_markers(
     .execute(&mut *connection)
     .await?;
     let mut stale = Vec::new();
-    if !file_scopes_present {
-        // Manifest 3 promised the File-scope table; manifests 4 through the
-        // current 22 promise every additive projection, so none can certify a
-        // missing one.
-        stale.push("'3'");
-        stale.push("'4'");
-        stale.push("'5'");
-        stale.push("'6'");
-        stale.push("'7'");
-        stale.push("'8'");
-        stale.push("'9'");
-        stale.push("'10'");
-        stale.push("'11'");
-        stale.push("'12'");
-        stale.push("'13'");
-        stale.push("'14'");
-        stale.push("'15'");
-        stale.push("'16'");
-        stale.push("'17'");
-        stale.push("'18'");
-        stale.push("'19'");
-        stale.push("'20'");
-        stale.push("'21'");
-        stale.push("'22'");
-        stale.push("'23'");
-        stale.push("'24'");
-    }
-    if !message_cursors_present {
-        for version in [
-            "'4'", "'5'", "'6'", "'7'", "'8'", "'9'", "'10'", "'11'", "'12'", "'13'", "'14'",
-            "'15'", "'16'", "'17'", "'18'", "'19'", "'20'", "'21'", "'22'", "'23'", "'24'",
-        ] {
-            if !stale.contains(&version) {
-                stale.push(version);
-            }
-        }
+    // Manifest 3 promised the File-scope table and manifest 4 promised the
+    // Message-cursor table; every manifest from there through the current
+    // version promises every additive projection, so none can certify a
+    // missing one.
+    let promised: &[&str] = if !file_scopes_present {
+        crate::schema::FILE_SCOPE_MANIFEST_VERSIONS
+    } else if !message_cursors_present {
+        crate::schema::MESSAGE_CURSOR_MANIFEST_VERSIONS
+    } else {
+        &[]
+    };
+    for version in promised {
+        stale.push(format!("'{version}'"));
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM meta AS marker WHERE marker.key IN \

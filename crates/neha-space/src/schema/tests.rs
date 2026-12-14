@@ -1,9 +1,11 @@
 use super::{
-    RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, V42_TABLES, V44_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_FIVE_STATEMENTS,
+    FILE_SCOPE_MANIFEST_VERSIONS, MESSAGE_CURSOR_MANIFEST_VERSIONS, RETIRED_V39_TABLES,
+    SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+    V42_TABLES, V44_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_FIVE_STATEMENTS,
     VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
     VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS,
-    VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
+    VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWO_STATEMENTS,
+    manifest_version_list, migrate,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -2724,5 +2726,47 @@ async fn an_existing_projection_gains_the_automation_column() {
             .iter()
             .any(|column| column == "automation_json"),
         "opening an older projection adds the Automation attribution column"
+    );
+}
+
+#[test]
+fn every_manifest_version_promises_the_additive_projection_tables() {
+    // A manifest bump must advance these lists: a marker at the current
+    // manifest on a database missing an additive table must be dropped, or the
+    // next open trusts a projection that lost its rows.
+    let current = crate::projection::HOT_STATE_MANIFEST_VERSION;
+    let newest = |versions: &[&str]| {
+        versions
+            .iter()
+            .map(|version| version.parse::<u32>().unwrap())
+            .max()
+            .unwrap()
+    };
+    assert_eq!(
+        newest(FILE_SCOPE_MANIFEST_VERSIONS),
+        current.parse::<u32>().unwrap(),
+        "the file-scope list ends at the current manifest"
+    );
+    assert_eq!(
+        newest(MESSAGE_CURSOR_MANIFEST_VERSIONS),
+        current.parse::<u32>().unwrap(),
+        "the message-cursor list ends at the current manifest"
+    );
+    for versions in [
+        FILE_SCOPE_MANIFEST_VERSIONS,
+        MESSAGE_CURSOR_MANIFEST_VERSIONS,
+    ] {
+        for pair in versions.windows(2) {
+            assert_eq!(
+                pair[0].parse::<u32>().unwrap() + 1,
+                pair[1].parse::<u32>().unwrap(),
+                "the manifest version list has no gap: {pair:?}"
+            );
+        }
+    }
+    assert_eq!(
+        manifest_version_list(&["3", "4"]),
+        "'3', '4'",
+        "the SQL comparison list quotes every version"
     );
 }

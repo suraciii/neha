@@ -107,6 +107,38 @@ pub const V44_TABLES: [&str; 1] = ["background_processes"];
 #[doc(hidden)]
 pub const V38_PROJECTION_TABLES: [&str; 2] = ["proj_file_scopes", "proj_message_cursors"];
 
+/// The snapshot manifest versions whose marker promised `proj_file_scopes`.
+///
+/// Manifest 3 promised this table and every manifest after it promises every
+/// additive projection, so a marker at one of these versions cannot certify a
+/// database that lacks the table: creating the table drops that marker and
+/// the next open rebuilds from seq0. Advance this list with
+/// [`HOT_STATE_MANIFEST_VERSION`]; the schema test fails when the newest
+/// manifest is missing.
+pub(crate) const FILE_SCOPE_MANIFEST_VERSIONS: &[&str] = &[
+    "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19",
+    "20", "21", "22", "23", "24", "25",
+];
+
+/// The snapshot manifest versions whose marker promised `proj_message_cursors`.
+///
+/// Manifest 4 is the first that promised this table; the list advances with
+/// [`FILE_SCOPE_MANIFEST_VERSIONS`].
+pub(crate) const MESSAGE_CURSOR_MANIFEST_VERSIONS: &[&str] = &[
+    "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20",
+    "21", "22", "23", "24", "25",
+];
+
+/// Renders manifest versions as the SQL literal list the stale-marker delete
+/// compares against.
+pub(crate) fn manifest_version_list(versions: &[&str]) -> String {
+    versions
+        .iter()
+        .map(|version| format!("'{version}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
 /// The test-only override lets the chaos suite exercise an N-1 reader without
@@ -1185,13 +1217,14 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     }
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
-    // promised this table (3 through the current 22) must rebuild.
-    sqlx::query(
+    // promised this table (3 through the current 25) must rebuild.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM meta WHERE key IN \
          ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
          AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24'))",
-    )
+                     AND value IN ({}))",
+        manifest_version_list(FILE_SCOPE_MANIFEST_VERSIONS)
+    )))
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -1220,12 +1253,13 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
                 .execute(&mut *connection)
                 .await?;
         }
-        sqlx::query(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM meta WHERE key IN \
              ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
              AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24'))",
-        )
+                         AND value IN ({}))",
+            manifest_version_list(MESSAGE_CURSOR_MANIFEST_VERSIONS)
+        )))
         .execute(&mut *connection)
         .await?;
     } else {

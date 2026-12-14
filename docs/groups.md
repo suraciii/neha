@@ -111,13 +111,13 @@ A Message from any User queues behind the Bot's active Runs without stopping the
 
 ## Approvals in a Group
 
-An Approval appears in the Group where the request was made. Every member sees it, but only the Acting User can answer it.
+An Approval appears in the Group where the request was made. Every member sees it; a User with Post or Manage can answer it, and a Read-only User cannot.
 
-The Acting User sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
+A User who can answer sees the action, a redacted summary, and the cautions the Space records. A sensitive value never appears.
 
 Other members see a read-only card with the Bot, tool, cautions, and the User the Approval waits for. They see no action arguments, command summary, directory, or working directory, and they get no answer controls.
 
-An Allow in a Group covers one action. A Group Approval offers no **Always allow** and creates no lasting Approval rule. Give a lasting Approval rule in a Chat instead. A Deny rejects that one action and the Run continues. [Approvals](approvals.md#answer-in-the-chat) covers the answers.
+In a single-owner private Group, its owner answers with the Chat choices, including **Always allow**. In a shared Group, an Allow covers one action: `--always` is refused, except on a first-use card answered by the machine owner. A lasting Approval rule belongs in your own Chat instead, except the machine owner's first-use answer, which sets that machine's policy. A Deny rejects that one action and the Run continues. [Approvals](approvals.md#answer-in-the-chat) covers the answers.
 
 ## Remove a member
 

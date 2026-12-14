@@ -10,17 +10,21 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 
 - **Default Computer out of the box**: New Bots default to their owner's Default Computer with zero setup. They MAY start on or move to any Hosted, Local, or SSH Computer.
 - **Outbound Local and agentless SSH**: Local Computers dial out to the Space with no inbound ports; SSH Computers reach remote hosts over standard SSH without installing Neha on the target.
-- **Scoped access and Grants**: Every Bot works inside its own Workspace by default. Explicit owner Grants extend reach to chosen host folders or another Computer without full machine access.
-- **Full access as a normal terminal**: Enabling full access runs a Bot's shells in the machine user's normal terminal environment with Neha daemon variables stripped. Installed CLIs such as coding agents then work directly.
+- **Honest two-tier execution**: A Hosted Computer runs inside a real container or a minimal root file system, so its routine workspace actions need no Approval. A Local Computer runs Bot commands and file tools natively as the machine's own OS user after its owner consents.
+- **A Local Computer carries no host OS sandbox**: Native execution gives the Bot the machine's real `PATH`, installed toolchains, any directory depth, and the symlinks or junctions the machine serves.
+- **Allow runs directly**: On the owner's attended Chat or a single-owner private Group or standalone, unarchived Board, Allow runs routine commands without an Approval. The Run MUST have read nothing external, and every other Local action follows the machine's policy.
+- **One execution policy per machine**: The owner chooses Allow, Ask first, Ask every, or Paused for each Local Computer. Ask first asks once for each Bot, Ask every lets reads run and asks before each execution or write, and Paused refuses new actions while the pairing stays connected.
+- **What still guards a Local Computer**: Process-tree cleanup, environment hygiene, and the built-in file tools' refusal of Neha's own configuration directories always apply. A Run that read external content MUST pass an Approval before it runs a mutation on the machine; its own commands, reads, and proven read-only shell pipelines stay clean.
 - **Background processes are terminals**: A Bot MAY leave a long-running command or an interactive terminal running past its Run. The Computer keeps its output and wakes the Bot when the process exits or goes quiet.
 - **Screen inside Chat**: Watching a Computer's screen builds trust, and taking control lets the User step directly into login prompts, dialogs, or browsers inside Chat whenever human help is needed.
 
 ## Principles
 
-- **Authority belongs to the machine's owner**: Only a Computer's owner pairs it, grants folders, enables full access, or revokes it; revoking ends the connection and credentials immediately.
+- **Authority belongs to the machine's owner**: Only a Computer's owner pairs a Local Computer, chooses its execution policy, or revokes it; revoking ends the connection and credentials immediately.
+- **Isolation is a Hosted property**: A Local Computer is the owner's machine, run with the owner's rights, so its safety comes from consent, ownership, policy, and the external-taint boundary. A fence around host files would fail the work it exists to enable.
 - **Workspace holds no Space state**: A Workspace never stores the Space Record, Memory, or Space credentials. Conversation Files cross only as explicit copies, and moving a Bot never migrates local working files.
 - **Background process ownership**: A background process belongs to its Conversation, Thread, and Acting User, who MAY reach it from a later Run there. Nobody else MAY read it; only its owner, the Computer's owner, or the Bot's owner after access was withdrawn MAY stop it.
-- **Coding agents are software, not Plugins**: A coding agent is ordinary software a Computer installs. A Bot drives it through the same process tools as any other long-running program.
+- **Coding agents are software, not Plugins**: A coding agent is ordinary software a Computer installs. A Bot drives it through the same process tools as any other long-running program, using the machine's own `PATH`.
 - **Control vs Screen separation**: Control and data share one outbound channel while Screen viewing and remote control run on dedicated authenticated connections; channel loss stops active commands cleanly.
 - **MCP never runs on a Computer**: MCP servers run on the Space host or remotely. SSH Computer credentials stay sealed in Space secrets and never enter Events, logs, Vault, Workers, or Bot context.
 

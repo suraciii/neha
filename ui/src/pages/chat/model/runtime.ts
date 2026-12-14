@@ -91,6 +91,7 @@ import {
   windowIsWatched,
 } from "@/shared/lib/push";
 import { isOlderSeq } from "@/shared/lib/seq";
+import { isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
@@ -326,6 +327,10 @@ export interface ChatRuntimeDeps {
   // The open standalone Board id while the Board surface is visible, so its
   // active lease suppresses push notifications for that Board.
   activeBoardId?: Accessor<string | null>;
+  // Whether a conversation is a private container whose only human member is
+  // the acting User. A shell that knows a Board's membership answers it; the
+  // runtime answers for Groups from the list it already holds.
+  isSoloOwnerContainer?: (conversation: string, acting: string) => boolean;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
@@ -397,6 +402,20 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const activeId = (): string | null => activeConversation()?.id ?? null;
   const isGroupConversation = (id: string) =>
     chatState.activeGroup?.id === id || chatState.groups.some((group) => group.id === id);
+  // A lasting answer belongs to a private Chat, or to a Group/Board whose only
+  // human member is the acting User. A shared container keeps one-time answers.
+  const lastsInConversation = (id: string): boolean => {
+    if (!isGroupConversation(id) && !isBoardConversation(id)) return true;
+    const acting = account()?.id ?? "";
+    if (acting === "") return false;
+    const known = deps.isSoloOwnerContainer?.(id, acting);
+    if (known !== undefined) return known;
+    const group =
+      chatState.activeGroup?.id === id
+        ? chatState.activeGroup
+        : chatState.groups.find((entry) => entry.id === id);
+    return group !== undefined && isSoloOwnerContainer(group, acting);
+  };
 
   // A Conversation is leased only while its Chat is the surface the User reads.
   // Settings, Search, libraries, and Bot details cover it; an active desktop
@@ -2415,6 +2434,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setPeopleEvents((count) => count + 1);
       return;
     }
+    // A policy another client changed reaches the Settings pane without a
+    // reload; it applies to every Bot of the owner, so no Bot view changes.
+    if (event.kind === "neha.computer.execution_policy") {
+      setComputerEvents((count) => count + 1);
+      void refreshComputers();
+      return;
+    }
     // Another client changed a Computer's sharing or name, or deleted it: the
     // Settings list and an open Bot's page both show it.
     if (
@@ -3408,10 +3434,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat({ deciding: approval.approval });
     updateShell({ error: null });
     try {
+      // The owner's first-use answer for the owner's own Computer sets that
+      // machine's policy even in a shared container.
+      const machineOwnerFirstUse =
+        "reason" in approval &&
+        approval.reason === "first_use_local" &&
+        chatState.computers.some(
+          (computer) => computer.id === approval.computer && computer.owner === account()?.id,
+        );
       const decision = await commands.command("approval_decide", {
         approval: approval.approval,
         allow,
-        lasting: isGroupConversation(approvalConversation(approval)) ? false : lasting,
+        lasting:
+          lastsInConversation(approvalConversation(approval)) || machineOwnerFirstUse
+            ? lasting
+            : false,
       });
       if (generation !== runGeneration) return;
       if (decision.status === "expired") forgetAttention(setChatState, decision.approval);
@@ -3727,7 +3764,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   // Answers every card that still waits, one answer after another: the page
-  // sends one decision at a time, and each card takes its own outcome.
+  // sends one decision at a time, and each card takes its own outcome. A solo
+  // Group or Board reaches this path like a Chat; a bulk answer stays one-time.
   async function allowAllApprovals(cards: Approval[]) {
     for (const approval of cards) {
       // A cross-Computer pivot is a one-time consent by design; a bulk answer
@@ -4143,6 +4181,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       answering: null,
     });
     updateShell({ error: null });
+    // A Group Card names the machine it runs on and may ask that machine's
+    // owner to allow every Bot there, so a Group open loads the owner's
+    // Computer list. A Chat's Bot page already loads it, and a shared Bot's
+    // page never sends the Bot owner's commands.
+    if (isGroup(conversation) || isBoardConversation(conversation.id)) void refreshComputers();
     setFocus(focus ?? null);
     setFocusMessage(message ?? null);
     // Opening a Chat answers its new activity, and a deferred Group unread

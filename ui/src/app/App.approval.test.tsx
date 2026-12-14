@@ -268,7 +268,7 @@ describe("App with approvals", () => {
     expect(cardLines(view, ".approval__reason", 3)).toEqual([
       "This action has a form no rule can judge.",
       "A rule you set asks before this action.",
-      "This is the first time Scout uses your Computer.",
+      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Personal Computers.",
     ]);
 
     // The card the test moved to stays the one on screen when the language
@@ -385,7 +385,7 @@ describe("App with approvals", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(header(view)).toContain("等待你的审批");
-    expect(headline(view)).toBe("允许 Scout 在你的计算机上运行命令？");
+    expect(headline(view)).toBe("允许 Scout 在这台计算机上运行命令、读写文件？");
     expect(buttons(view).map((button) => button.textContent)).toEqual(["允许一次", "拒绝"]);
 
     // A granted approval lets the Run work again, and the header says so.

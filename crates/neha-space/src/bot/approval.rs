@@ -535,6 +535,390 @@ pub(crate) fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
     }
 }
 
+/// The commands one read-only shell segment may start with.
+///
+/// The list is deliberately small: a command that can change the machine, run
+/// another program, or write a file never appears here. `find`, `fd`, `rg`,
+/// `git`, `env`, `date`, `hostname`, and `tree` carry extra argument checks
+/// below because some of their flags execute a command or write a file.
+const READ_ONLY_COMMANDS: [&str; 26] = [
+    "pwd", "ls", "dir", "cat", "head", "tail", "wc", "stat", "file", "which", "where", "type",
+    "uname", "whoami", "hostname", "date", "env", "printenv", "echo", "printf", "rg", "grep", "fd",
+    "tree", "find", "git",
+];
+
+/// The long options a read-only segment may carry.
+///
+/// Long options are matched by their exact name (before any `=value`): a
+/// denylist cannot cover every attached or abbreviated spelling, so an option
+/// this list does not name makes the segment a mutation. A spelled-out safe
+/// abbreviation is rejected too; the classifier fails closed.
+const READ_ONLY_LONG_OPTIONS: &[&str] = &[
+    "all",
+    "after-context",
+    "before-context",
+    "binary",
+    "cached",
+    "charset",
+    "classify",
+    "color",
+    "colour",
+    "context",
+    "count",
+    "decorate",
+    "dereference",
+    "diff-filter",
+    "directory",
+    "extended-regexp",
+    "files",
+    "filelimit",
+    "find-renames",
+    "first-parent",
+    "fixed-strings",
+    "follow",
+    "format",
+    "glob",
+    "graph",
+    "grep",
+    "head",
+    "heading",
+    "help",
+    "hidden",
+    "human-readable",
+    "ignore-case",
+    "ignore-matching-lines",
+    "invert-match",
+    "json",
+    "line-number",
+    "list",
+    "literal",
+    "long",
+    "max-count",
+    "max-depth",
+    "merge-base",
+    "merges",
+    "name-only",
+    "name-status",
+    "no-colour",
+    "no-color",
+    "no-heading",
+    "no-ignore",
+    "no-index",
+    "no-merges",
+    "no-pager",
+    "no-patch",
+    "noreport",
+    "numstat",
+    "numeric-uid-gid",
+    "only-matching",
+    "oneline",
+    "patch",
+    "perl-regexp",
+    "pretty",
+    "prune",
+    "quiet",
+    "recursive",
+    "relative",
+    "reverse",
+    "silent",
+    "since",
+    "sort",
+    "staged",
+    "stat",
+    "text",
+    "time-style",
+    "type",
+    "unified",
+    "until",
+    "verbose",
+    "version",
+    "word-regexp",
+];
+
+/// Returns whether one long option names an option this classifier trusts.
+///
+/// `--color=always` names `color`; `--out=f` names `out` and is refused.
+fn long_option_is_read_only(argument: &str) -> bool {
+    let Some(name) = argument.strip_prefix("--") else {
+        return true;
+    };
+    let name = name.split('=').next().unwrap_or(name);
+    READ_ONLY_LONG_OPTIONS.contains(&name)
+}
+
+/// Returns whether one shell command is a conservative read-only pipeline.
+///
+/// This is the single authority the approval planner and the Caution badge
+/// share. It fails closed: a form it cannot prove read-only counts as a
+/// mutation. A command must be one or more segments separated by `;`, `&&`,
+/// `||`, or `|`, with no redirection, command substitution, subshell,
+/// backgrounding, newline, or unbalanced quote, and every segment's first word
+/// must be an allowlisted read-only command.
+#[must_use]
+pub(crate) fn is_read_only_shell_command(command: &str) -> bool {
+    let command = command.trim();
+    if command.is_empty()
+        || command.contains(['\n', '\r', '`', '>', '<', '(', ')'])
+        || odd_quotes(command)
+        || unquoted_expansion(command)
+    {
+        return false;
+    }
+    // Every `&` must be half of an `&&` separator: a lone `&` backgrounds a
+    // command, and `a & b` runs two commands.
+    if command.replace("&&", "").contains('&') {
+        return false;
+    }
+    let mut saw_segment = false;
+    for segment in command.split([';', '|', '&']) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        saw_segment = true;
+        if !read_only_shell_segment(segment) {
+            return false;
+        }
+    }
+    saw_segment
+}
+
+/// Returns whether one command segment starts with a read-only command and
+/// carries no flag that can write or execute.
+///
+/// A flag can be attached to its option (`-oFILE`, `-s2020`, `--exec=rm`), so
+/// a short-option cluster is inspected letter by letter rather than compared
+/// whole: `fd -xrm` runs a command exactly as `fd -x rm` does. The words are
+/// split with shell quoting removed, so `find '-delete'` is the same command.
+fn read_only_shell_segment(segment: &str) -> bool {
+    let Some(words) = shell_words(segment) else {
+        return false;
+    };
+    let Some((command, args)) = words.split_first() else {
+        return false;
+    };
+    let command = command.as_str();
+    if !READ_ONLY_COMMANDS.contains(&command) {
+        return false;
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    // An option this list does not name may write a file, run a program, or
+    // change the machine; a bare `--` is refused too, so no value is ever
+    // mistaken for a command's own argument in the checks below.
+    if args
+        .iter()
+        .any(|arg| arg.starts_with("--") && !long_option_is_read_only(arg))
+    {
+        return false;
+    }
+    match command {
+        // `find` can run a command or delete through a predicate flag.
+        "find" => !args.iter().any(|arg| {
+            [
+                "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf", "-fls",
+            ]
+            .iter()
+            .any(|flag| arg.starts_with(flag))
+        }),
+        // `fd` runs a command with `-x`, `-X`, `--exec`, or `--exec-batch`;
+        // the option may carry its value attached.
+        "fd" => !args.iter().any(|arg| {
+            arg.starts_with("--exec") || short_cluster_has(arg, 'x') || short_cluster_has(arg, 'X')
+        }),
+        // `rg --pre` (and `--pre=COMMAND`) runs a command to produce input.
+        "rg" => !args
+            .iter()
+            .any(|arg| *arg == "--pre" || arg.starts_with("--pre=")),
+        "git" => read_only_git(&args),
+        // `env` with a flag can run a program: `env -S '<command>'` splits and
+        // executes its text, and every other flag changes the run. Only bare
+        // assignments are inert.
+        "env" => {
+            !args.iter().any(|arg| arg.starts_with('-')) && args.iter().all(|arg| arg.contains('='))
+        }
+        // `file -C` compiles the magic database, which writes a cache file.
+        "file" => !args.iter().any(|arg| short_cluster_has(arg, 'C')),
+        // `date -s` (and its attached form) and `date --set` set the clock.
+        "date" => !args
+            .iter()
+            .any(|arg| arg.starts_with("--set") || short_cluster_has(arg, 's')),
+        // `hostname NAME` renames the machine.
+        "hostname" => args.is_empty(),
+        // `tree -o FILE` writes a report; a cluster may carry the value.
+        "tree" => !args
+            .iter()
+            .any(|arg| arg.starts_with("--output") || short_cluster_has(arg, 'o')),
+        _ => true,
+    }
+}
+
+/// Splits one command segment into the words the shell would pass.
+///
+/// Quotes are removed and a quoted word stays one word, so a flag hidden in
+/// quotes (`find '-delete'`) is checked as the flag it becomes. A backslash
+/// escapes the next character outside single quotes. `None` means the text
+/// cannot be split with certainty, which fails closed.
+fn shell_words(segment: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut single = false;
+    let mut double = false;
+    let mut characters = segment.chars();
+    while let Some(character) = characters.next() {
+        if single {
+            if character == '\'' {
+                single = false;
+            } else {
+                current.push(character);
+            }
+            continue;
+        }
+        if double {
+            match character {
+                '"' => double = false,
+                '\\' => current.push(characters.next()?),
+                _ => current.push(character),
+            }
+            continue;
+        }
+        match character {
+            '\'' => {
+                single = true;
+                in_word = true;
+            }
+            '"' => {
+                double = true;
+                in_word = true;
+            }
+            '\\' => {
+                current.push(characters.next()?);
+                in_word = true;
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            c => {
+                current.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if single || double {
+        return None;
+    }
+    if in_word {
+        words.push(current);
+    }
+    Some(words)
+}
+
+/// Returns whether one short-option argument names `flag`.
+///
+/// A cluster carries one flag letter per character, and an option that takes
+/// a value may attach it, so both `-x` and `-xrm` name `x`. A long option
+/// starts with two dashes and never matches a short flag.
+fn short_cluster_has(argument: &str, flag: char) -> bool {
+    argument
+        .strip_prefix('-')
+        .filter(|cluster| !cluster.starts_with('-'))
+        .is_some_and(|cluster| cluster.chars().any(|candidate| candidate == flag))
+}
+
+/// Returns whether the arguments of a `git` segment are read-only.
+///
+/// Only the listed subcommands are allowed, and every one of them refuses
+/// `--output`, which would write a file.
+fn read_only_git(args: &[&str]) -> bool {
+    let Some((subcommand, rest)) = args.split_first() else {
+        return false;
+    };
+    let read_only = match *subcommand {
+        "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" => true,
+        "branch" => rest.first() == Some(&"--list"),
+        _ => false,
+    };
+    read_only
+        && !rest.iter().any(|arg| {
+            arg.starts_with("--output")
+                || arg.starts_with("-O")
+                // `--ext-diff` runs the configured external diff driver, and
+                // `--textconv` runs a configured text converter.
+                || arg.starts_with("--ext-diff")
+                || arg.starts_with("--textconv")
+        })
+}
+
+/// Returns whether one command line expands a glob or a variable.
+///
+/// The classifier sees the text before the shell expands it, and an unquoted
+/// `*` can turn into an option (`date *` with a file named `-s2020`), so any
+/// unquoted expansion counts as a mutation. A single-quoted form is literal
+/// text and stays allowed; inside double quotes a `$` still expands.
+fn unquoted_expansion(command: &str) -> bool {
+    let mut single = false;
+    let mut double = false;
+    for character in command.chars() {
+        if single {
+            if character == '\'' {
+                single = false;
+            }
+            continue;
+        }
+        if double {
+            match character {
+                '"' => double = false,
+                '$' | '\\' => return true,
+                _ => {}
+            }
+            continue;
+        }
+        match character {
+            '\'' => single = true,
+            '"' => double = true,
+            '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Returns whether a command carries an odd number of one quote character.
+///
+/// An unclosed quote means the shell folds the rest of the text into one
+/// argument, so the segment split above cannot be trusted.
+fn odd_quotes(command: &str) -> bool {
+    ['\'', '"'].into_iter().any(|quote| {
+        command
+            .chars()
+            .filter(|candidate| *candidate == quote)
+            .count()
+            % 2
+            == 1
+    })
+}
+
+/// The cautions one call's Approval Card carries.
+///
+/// A shell command the classifier proves read-only changes nothing, so it
+/// carries no "cannot be undone" badge; every other shell command and every
+/// other execution or write tool keeps the caution.
+#[must_use]
+pub(crate) fn cautions_for_call(tool: &str, arguments: &Value) -> Vec<Caution> {
+    if tool == neha_loop::tools::SHELL
+        && arguments
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(is_read_only_shell_command)
+    {
+        return Vec::new();
+    }
+    cautions(tool)
+}
+
 /// The cautions the User reads before allowing the action.
 ///
 /// The tools that change the machine carry the caution that the action cannot
@@ -2545,6 +2929,121 @@ mod read_tests {
             ApprovalScope::ReadGrant {
                 folder: "/home/ada/notes\\n".to_owned()
             }
+        );
+    }
+
+    #[test]
+    fn a_read_only_shell_command_is_classified_conservatively() {
+        for command in [
+            "pwd",
+            "ls -la",
+            "cat notes.txt | head -n 5",
+            "git status",
+            "git log --oneline -5",
+            "git branch --list",
+            "grep -R todo src && wc -l src/lib.rs",
+            "find . -name '*.rs'",
+            "grep -R 'todo' src",
+            "env",
+            "env FOO=bar",
+            "printenv PATH",
+            "date",
+        ] {
+            assert!(
+                super::is_read_only_shell_command(command),
+                "{command} is read-only"
+            );
+        }
+        for command in [
+            "ls; rm -rf /",
+            "echo hi > out.txt",
+            "cat notes.txt >> notes.txt",
+            "echo $(whoami)",
+            "echo `whoami`",
+            "find . -delete",
+            "find '-delete'",
+            "find \"-delete\"",
+            "'rm' -rf /",
+            "sudo ls",
+            "rg '--pre' cat pattern",
+            "ls -- /tmp",
+            "fd '-x' rm",
+            "tree '-o' /tmp/report.txt",
+            "file '-C'",
+            "date '-s2020-01-01'",
+            "find . -exec rm {} ;",
+            "fd -x rm",
+            "fd --exec=rm",
+            "fd --exec-batch=rm",
+            "fd -xrm",
+            "rg --pre cat pattern",
+            "git branch new-branch",
+            "git log --output=log.txt",
+            "git diff --ext-diff",
+            "git show --textconv",
+            "env rm -rf /",
+            "env -S'rm -rf /'",
+            "env --split-string=rm -rf /",
+            "date -s 2020-01-01",
+            "date -s2020-01-01",
+            "date --se=2020-01-01",
+            "file -C",
+            "file --compile",
+            "tree -aoreport.txt",
+            "hostname evil",
+            "tree -o report.txt",
+            "tree -oreport.txt",
+            "tree --out=report.txt",
+            "sleep 10 &",
+            "echo 'unbalanced",
+            "date *",
+            "file *",
+            "ls *.rs",
+            "find . -name *.rs",
+            "grep -R $PATTERN src",
+            "grep -R \"$PATTERN\" src",
+            "ls | sh",
+            "",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command(command),
+                "{command:?} must not classify as read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_shell_call_carries_no_not_undoable_caution() {
+        assert!(
+            super::cautions_for_call(neha_loop::tools::SHELL, &json!({"command": "pwd; ls"}))
+                .is_empty(),
+            "a read-only pipeline has no caution"
+        );
+        assert_eq!(
+            super::cautions_for_call(
+                neha_loop::tools::SHELL,
+                &json!({"command": "rm -rf target"})
+            ),
+            vec![super::Caution::NotUndoable],
+            "a mutating shell command keeps the caution"
+        );
+        assert_eq!(
+            super::cautions_for_call(neha_loop::tools::SHELL, &json!({})),
+            vec![super::Caution::NotUndoable],
+            "a shell with no command cannot be proven read-only"
+        );
+        assert_eq!(
+            super::cautions_for_call(
+                neha_loop::tools::WRITE_FILE,
+                &json!({"path": "notes.txt", "content": "x"})
+            ),
+            vec![super::Caution::NotUndoable],
+            "a write tool keeps its caution"
+        );
+        assert!(
+            super::cautions_for_call(neha_loop::tools::READ_FILE, &json!({"path": "notes.txt"}))
+                .is_empty(),
+            "a read tool carries no caution"
         );
     }
 

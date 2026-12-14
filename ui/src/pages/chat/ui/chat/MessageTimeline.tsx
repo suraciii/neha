@@ -30,6 +30,7 @@ import {
 import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { compareSeq } from "@/shared/lib/seq";
+import { isSoloOwnerGroup } from "@/shared/lib/soloContainer";
 import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
 import { createMediaQuery, NARROW_QUERY } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
@@ -419,6 +420,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       ? props.computer.id
       : null;
   const thisComputerOffline = () => thisComputerId() !== null && props.computer?.online === false;
+  // A private Group whose only human member is the reader shares a Chat's
+  // trust: the Bot's owner may make a lasting answer there.
+  const soloGroup = () => props.group != null && isSoloOwnerGroup(props.group, props.account.id);
+  // The owner of the target Computer may answer its first-use card with
+  // "always allow all my Bots", even when the conversation is shared.
+  const machineOwnerFirstUse = (card: Approval) =>
+    card.reason === "first_use_local" &&
+    (props.computers ?? []).some(
+      (computer) => computer.id === card.computer && computer.owner === props.account.id,
+    );
   const summaries = createMemo(
     () => new Map((props.threadSummaries ?? []).map((summary) => [summary.thread.id, summary])),
   );
@@ -565,11 +576,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             botName={bot()?.name ?? status.botName()}
             botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
             canLasting={
-              !props.group && (props.bot === null || props.bot.owner === props.account.id)
+              soloGroup() ||
+              (!props.group && (props.bot === null || props.bot.owner === props.account.id))
             }
-            group={!!props.group}
+            group={!soloGroup() && !!props.group}
+            machineOwnerFirstUse={machineOwnerFirstUse(approval() as Approval)}
             allowAllOffered={
-              !props.group &&
+              (soloGroup() || !props.group) &&
               status
                 .waiting()
                 .every((card) => !("reason" in card) || card.reason !== "cross_computer_pivot")
@@ -581,7 +594,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             onDecide={props.onDecide}
             onNavigate={timeline.show}
             onAllowAll={
-              props.group
+              props.group && !soloGroup()
                 ? undefined
                 : () =>
                     props.onAllowAll(

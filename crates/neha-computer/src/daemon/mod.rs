@@ -22,7 +22,6 @@ use anyhow::{Context as _, Result};
 use rand::RngExt as _;
 
 use crate::ProcessManager;
-use crate::local::ReadIsolation;
 use crate::resident::Runtimes;
 use crate::signals;
 
@@ -91,15 +90,7 @@ pub async fn worker() -> Result<()> {
     println!("Workspace root: {}", config.workspace.display());
     let (stop_tx, stopped) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
-    let serving = serve_space(
-        config,
-        true,
-        Vec::new(),
-        Vec::new(),
-        ReadIsolation::none(),
-        stopped,
-        None,
-    );
+    let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped, None);
     tokio::pin!(serving);
     tokio::select! {
         result = &mut serving => result,
@@ -148,7 +139,6 @@ pub async fn serve_space(
     worker: bool,
     hidden: Vec<PathBuf>,
     denied: Vec<PathBuf>,
-    isolation: ReadIsolation,
     mut stopped: tokio::sync::watch::Receiver<bool>,
     machine: Option<MachineControls>,
 ) -> Result<()> {
@@ -179,7 +169,6 @@ pub async fn serve_space(
             &config,
             &hidden,
             &denied,
-            &isolation,
             worker,
             Arc::clone(&runtimes),
             Arc::clone(&processes),

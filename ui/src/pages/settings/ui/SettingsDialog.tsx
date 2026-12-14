@@ -17,6 +17,7 @@ import type {
   DepartureImpact,
   DeploymentConfig,
   InFlightMode,
+  LocalExecutionPolicy,
   MemberQuotaMode,
   Model,
   ModelOverrideField,
@@ -266,6 +267,8 @@ export interface SettingsDialogActions {
   onShare: (computer: string) => Promise<boolean>;
   /** From createSettings().resetComputer. */
   onReset: (computer: string) => Promise<boolean>;
+  /** From createSettings().setComputerExecutionPolicy. */
+  onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
   /** How many background processes one Computer is running, for the stop and reset confirmations. */
   onRunningProcesses: (computer: string) => Promise<number | null>;
   /** Follows the live process wakes while a stop or reset confirmation waits. */
@@ -944,6 +947,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onDelete={props.actions.onDelete}
               onShare={props.actions.onShare}
               onReset={props.actions.onReset}
+              onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
               onRunningProcesses={props.actions.onRunningProcesses}
               onWatchProcessChanges={props.actions.onWatchProcessChanges}
               onAdd={props.actions.onAdd}

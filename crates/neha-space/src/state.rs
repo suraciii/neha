@@ -1160,6 +1160,34 @@ impl State {
     }
 }
 
+/// Returns whether `container` is a private conversation whose only human
+/// member is `acting`.
+///
+/// A 1:1 Chat carries one User's trust. A non-public Group or a standalone,
+/// unarchived Board carries the same trust for its owner only while no second
+/// User has joined: a `everyone` role or another `User` member makes it a
+/// shared container again. Bot members never change the answer. A Group has
+/// no archive state, so only a Board checks it.
+///
+/// The answer is recomputed from the projection on every call, never cached,
+/// so a roster or visibility change tightens (or widens) trust immediately.
+#[must_use]
+pub(crate) fn is_solo_owner_container<S: StateCollections>(
+    state: &S,
+    container: Id,
+    acting: Id,
+) -> bool {
+    if let Some(chat) = state.chat(&container) {
+        return chat.owner == acting;
+    }
+    if let Some(group) = state.group(&container) {
+        return group.owner == acting && !group.grants().is_shared();
+    }
+    state.board(&container).is_some_and(|board| {
+        board.standalone && !board.archived && board.owner == acting && !board.grants().is_shared()
+    })
+}
+
 impl State {
     /// Returns whether a User muted notifications for an object.
     #[must_use]
@@ -1637,6 +1665,9 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             }
             EventData::ComputerGrantRemoved(data) => {
                 computers::apply_grant_removed(state, event, data)?
+            }
+            EventData::LocalExecutionPolicySet(data) => {
+                computers::apply_execution_policy_set(state, event, data)?
             }
             EventData::ChatCreated(data) => chats::apply_created(state, data)?,
             EventData::GroupCreated(data) => groups::apply_created(state, event, data)?,

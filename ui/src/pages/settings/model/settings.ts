@@ -17,6 +17,7 @@ import type {
   DepartureImpact,
   DeploymentConfig,
   InFlightMode,
+  LocalExecutionPolicy,
   MemberQuotaMode,
   Model,
   ModelDeclaration,
@@ -1211,6 +1212,17 @@ export function createSettings(deps: SettingsDeps) {
     return await writeComputerChange(() => commands.command("computer_reset", { computer }));
   }
 
+  // A Local Computer's execution policy covers every Bot that acts for its
+  // owner there. The owner is the only writer; the Space refuses anyone else.
+  async function setComputerExecutionPolicy(
+    computer: Computer,
+    policy: LocalExecutionPolicy,
+  ): Promise<boolean> {
+    return await writeComputerChange(() =>
+      commands.command("computer_execution_policy_set", { computer: computer.id, policy }),
+    );
+  }
+
   async function createComputer(input: {
     name: string;
     sharing: Computer["sharing"];
@@ -1508,6 +1520,7 @@ export function createSettings(deps: SettingsDeps) {
     deleteComputer,
     shareComputer,
     resetComputer,
+    setComputerExecutionPolicy,
     addComputer,
     revokeComputer,
     grantBot,
