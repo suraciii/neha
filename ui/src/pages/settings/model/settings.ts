@@ -9,10 +9,6 @@ import type {
   Account,
   ApprovalMode,
   CatalogPreview,
-  CatalogRefreshResult,
-  CatalogStatus,
-  CatalogVendor,
-  CommandArgs,
   Computer,
   ComputerSshCreate,
   ComputerSshProbe,
@@ -30,15 +26,11 @@ import type {
   ProviderPreviewResult,
   ProviderProtocol,
   ProviderTestResult,
-  QuotaStatusResult,
   SpaceBootstrap,
   SpaceMember,
-  SpaceQuotaGetResult,
   SpaceSettings,
   SshProbeResult,
-  ThinkingLevel,
   UsagePeriod,
-  UsageSummaryResult,
   User,
 } from "@/shared/api";
 import {
@@ -61,7 +53,7 @@ import {
 } from "@/shared/ui/ProviderConnectForm";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
-import type { AdminComputer, DesktopCapability, SettingsState } from "./store";
+import type { SettingsState } from "./store";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
@@ -1196,17 +1188,27 @@ export function createSettings(deps: SettingsDeps) {
     await Promise.all([refreshComputers(), refreshAdminComputers()]);
   }
 
-  async function resetComputer(computer: string): Promise<boolean> {
+  // A Computer change owns one busy/error lifecycle: mark the pane busy, commit
+  // one command, read the lists the change touched, and leave the pane. A list
+  // read that fails still fails the change, so the User can retry it.
+  async function writeComputerChange(
+    write: () => Promise<unknown>,
+    refresh: () => Promise<void> = refreshComputerLists,
+  ): Promise<boolean> {
     const fail = beginWrite();
     try {
-      await commands.command("computer_reset", { computer });
-      await refreshComputerLists();
+      await write();
+      await refresh();
       patch({ managing: false });
       return true;
     } catch (reason) {
       fail(reason);
       return false;
     }
+  }
+
+  async function resetComputer(computer: string): Promise<boolean> {
+    return await writeComputerChange(() => commands.command("computer_reset", { computer }));
   }
 
   async function createComputer(input: {
@@ -1245,55 +1247,23 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function createSshComputer(input: ComputerSshCreate): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("computer_ssh_create", input, SSH_COMMAND_TIMEOUT_MS);
-      await refreshComputerLists();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+    return await writeComputerChange(() =>
+      commands.command("computer_ssh_create", input, SSH_COMMAND_TIMEOUT_MS),
+    );
   }
 
   async function updateSshComputer(input: ComputerSshUpdate): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("computer_ssh_update", input, SSH_COMMAND_TIMEOUT_MS);
-      await refreshComputerLists();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+    return await writeComputerChange(() =>
+      commands.command("computer_ssh_update", input, SSH_COMMAND_TIMEOUT_MS),
+    );
   }
 
   async function wakeComputer(computer: string): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("computer_wake", { computer });
-      await refreshComputerLists();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+    return await writeComputerChange(() => commands.command("computer_wake", { computer }));
   }
 
   async function renameComputer(computer: string, name: string): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("computer_rename", { computer, name });
-      await refreshComputerLists();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+    return await writeComputerChange(() => commands.command("computer_rename", { computer, name }));
   }
 
   async function setDesktopQuotas(perUser: number, perSpace: number): Promise<boolean> {
@@ -1313,16 +1283,7 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function stopComputer(computer: string): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("computer_stop", { computer });
-      await refreshComputerLists();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+    return await writeComputerChange(() => commands.command("computer_stop", { computer }));
   }
 
   async function stopAdminComputer(computer: string): Promise<boolean> {
@@ -1353,32 +1314,16 @@ export function createSettings(deps: SettingsDeps) {
   }
 
   async function shareComputer(computer: string): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("computer_update", {
+    return await writeComputerChange(() =>
+      commands.command("computer_update", {
         computer,
         sharing: "shared",
-      });
-      await refreshComputerLists();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+      }),
+    );
   }
 
   async function addComputer(code: string): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await commands.command("computer_add", { code });
-      await refreshComputerLists();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+    return await writeComputerChange(() => commands.command("computer_add", { code }));
   }
 
   async function revokeComputer(computer: string): Promise<boolean> {
@@ -1402,16 +1347,7 @@ export function createSettings(deps: SettingsDeps) {
   // Computers list belongs to the shell, so the open rows read it again rather
   // than keeping their own copy.
   async function writeComputerGrant(write: () => Promise<unknown>): Promise<boolean> {
-    const fail = beginWrite();
-    try {
-      await write();
-      await refreshComputers();
-      patch({ managing: false });
-      return true;
-    } catch (reason) {
-      fail(reason);
-      return false;
-    }
+    return await writeComputerChange(write, refreshComputers);
   }
 
   async function grantBot(computer: string, bot: string): Promise<boolean> {

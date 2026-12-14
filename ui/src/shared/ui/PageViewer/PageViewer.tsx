@@ -4,12 +4,12 @@
 // The Chat stays mounted behind it, so closing the viewer returns to the same
 // scroll, draft, and panels.
 
-import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import type { Account, BoardView, Commands, PageAccess, PageView, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { pageContentUrl } from "@/shared/lib/pageUrl";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
@@ -104,29 +104,7 @@ export default function PageViewer(props: PageViewerProps) {
     root?.querySelector<HTMLButtonElement>(".page-viewer__head .icon-btn") ?? undefined;
   onSettled(() => {
     back()?.focus();
-    const remove = openShortcutLayer({ id: "page-viewer", close: closeTop });
-    // The viewer covers its parent's other content: that content is inert
-    // while the reader is open, while the Roster outside the parent is not.
-    // Mark every covered sibling on the way up to `.main`: the Page viewer is
-    // nested in the Chat pane, so the Computer panel beside that pane is
-    // covered too. The Roster is outside `.main` and stays reachable.
-    const main = root?.closest(".main");
-    const covered: Element[] = [];
-    let node: Element | null = root ?? null;
-    while (node) {
-      const parent = node.parentElement;
-      if (!parent) break;
-      for (const sibling of [...parent.children]) {
-        if (sibling !== node) covered.push(sibling);
-      }
-      if (parent === main) break;
-      node = parent;
-    }
-    for (const element of covered) element.setAttribute("inert", "");
-    return () => {
-      remove();
-      for (const element of covered) element.removeAttribute("inert");
-    };
+    return openCoveredLayer({ id: "page-viewer", close: closeTop }, root);
   });
   // Only a phone viewer is modal; on a wide screen the Roster beside `.main`
   // must stay keyboard-reachable.

@@ -8,8 +8,6 @@ import type {
   SshProbeResult,
 } from "@/shared/api";
 
-export { createAccountSectionState } from "@/shared/account";
-
 // Section drafts and confirmations live for the whole dialog, not for one
 // mount of its pane. A phone's Back removes the pane from the DOM; reopening a
 // section must restore the state the User already entered.

@@ -654,6 +654,16 @@ export function createRoute(deps: RouteDeps) {
 
   // Runs one shortcut the keyboard layer names. Every shortcut has a visible
   // effect: the capability its name states.
+  function rosterRows(): ChatShortcutRow[] {
+    return [
+      ...chatState.bots.map((bot) => ({ bot })),
+      ...chatState.chats
+        .filter((known) => known.bot_usable === false)
+        .sort((left, right) => compareBotIds(left.id, right.id))
+        .map((known) => ({ chat: known })),
+    ];
+  }
+
   function runShortcut(press: ShortcutMatch) {
     if (press.id === "search") {
       openSearch();
@@ -679,13 +689,7 @@ export function createRoute(deps: RouteDeps) {
       return;
     }
     if (press.id === "roster-row") {
-      const rows: ChatShortcutRow[] = [
-        ...chatState.bots.map((bot) => ({ bot })),
-        ...chatState.chats
-          .filter((known) => known.bot_usable === false)
-          .sort((left, right) => compareBotIds(left.id, right.id))
-          .map((known) => ({ chat: known })),
-      ];
+      const rows = rosterRows();
       const row = rows[(press.row ?? 0) - 1];
       if (row?.bot) void chat().openBotChat(row.bot);
       else if (row?.chat) void chat().selectChat(row.chat);
@@ -695,13 +699,7 @@ export function createRoute(deps: RouteDeps) {
     // the walk at the end it moves toward.
     if (press.id === "previous-chat" || press.id === "next-chat") {
       const step = press.id === "next-chat" ? 1 : -1;
-      const rows: ChatShortcutRow[] = [
-        ...chatState.bots.map((bot) => ({ bot })),
-        ...chatState.chats
-          .filter((known) => known.bot_usable === false)
-          .sort((left, right) => compareBotIds(left.id, right.id))
-          .map((known) => ({ chat: known })),
-      ];
+      const rows = rosterRows();
       const at = rows.findIndex(
         (row) =>
           row.chat?.id === chatState.activeChat?.id || row.bot?.id === chatState.activeChat?.bot,

@@ -1,5 +1,5 @@
 import { createSignal, onSettled, Show } from "solid-js";
-import { AccountSection, type SessionsStatus } from "@/shared/account";
+import { AccountSection, createAccountSectionState, type SessionsStatus } from "@/shared/account";
 import {
   type AuthenticatorSetup,
   api,
@@ -46,29 +46,7 @@ export default function HostAccountPage(props: {
     is_admin: identity().is_operator,
     role: identity().is_operator ? "owner" : "member",
   });
-  const [armedSignOutEverywhere, setArmedSignOutEverywhere] = createSignal(false);
-  const [armedPasskeyRemove, setArmedPasskeyRemove] = createSignal<string | null>(null);
-  const [currentPassword, setCurrentPassword] = createSignal("");
-  const [newPassword, setNewPassword] = createSignal("");
-  const [againPassword, setAgainPassword] = createSignal("");
-  const [passwordError, setPasswordError] = createSignal<string | null>(null);
-  const [passwordChanged, setPasswordChanged] = createSignal(false);
-  const state = {
-    armedSignOutEverywhere,
-    setArmedSignOutEverywhere,
-    armedPasskeyRemove,
-    setArmedPasskeyRemove,
-    currentPassword,
-    setCurrentPassword,
-    newPassword,
-    setNewPassword,
-    againPassword,
-    setAgainPassword,
-    passwordError,
-    setPasswordError,
-    passwordChanged,
-    setPasswordChanged,
-  };
+  const state = createAccountSectionState();
 
   async function refreshSessions() {
     setSessionsStatus("loading");
