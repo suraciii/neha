@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Optional SaaS hardening component. Compose it with the Cluster overlay in a
+# deployment-owned kustomization:
+#
+#   resources:
+#     - deploy/k8s/overlays/cluster
+#   components:
+#     - deploy/k8s/overlays/cluster/saas-egress-proxy
+#
+# It removes the Workers' general internet egress, leaving them with DNS, the
+# Gateway, and one operator-provided Egress Proxy.
+resources:
+  - worker-egress-proxy-policy.yaml
+
+patches:
+  - path: delete-worker-public-egress-ipv4.yaml
+  - path: delete-worker-public-egress-ipv6.yaml

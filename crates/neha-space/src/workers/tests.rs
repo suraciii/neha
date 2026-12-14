@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use super::reset::{ResetError, ResetPoll, ResetPostOutcome, ResetStatusError};
 use super::{
-    CreateOutcome, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase, WorkerRuntime,
-    build_http_client, stop_space_workers,
+    CreateOutcome, DemandKind, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase,
+    WorkerRuntime, build_http_client, stop_space_workers,
 };
 use crate::computer_link::ComputerLinks;
 use crate::screens::Screens;
@@ -659,6 +659,10 @@ async fn an_idle_stop_keeps_a_manual_hold_but_an_explicit_stop_ends_it() {
     runtime.hold(computer);
     runtime.stop_worker(computer).await.unwrap();
     assert!(runtime.held(computer), "an idle stop ended a manual hold");
+    assert!(
+        !runtime.was_interactive_since_boot(computer),
+        "a stopped Worker kept its interactive idle mark"
+    );
     assert!(
         runtime.reconcile_pending(computer),
         "a stop marks the Worker for reconciliation"
@@ -2064,4 +2068,272 @@ fn phase_and_start_failure_notify_clients_without_waking_channel_changes() {
         channels.try_recv().is_err(),
         "view-only phase and failure changes must never trigger channel_changes"
     );
+}
+
+/// A quiet Watcher check registers Watcher demand before it binds. The bind's
+/// ordinary interactive acquire for the same Run must merge into that entry
+/// without upgrading the idle window.
+#[test]
+fn a_watcher_demand_is_not_upgraded_by_its_bind() {
+    let worker = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    let run = Id::new();
+    let acting = Id::new();
+
+    let watcher = worker.acquire_run_demand_of_kind(computer, run, acting, DemandKind::Watcher);
+    // The quiet check's RemoteRuntime binds and acquires the ordinary demand
+    // for the same Run.
+    let bind = worker.acquire_run_demand(computer, run, acting);
+    assert!(
+        !worker.was_interactive_since_boot(computer),
+        "the Watcher check's own bind upgraded it to interactive"
+    );
+    assert!(worker.has_run_demand(computer));
+    drop(bind);
+    assert!(worker.has_run_demand(computer));
+    drop(watcher);
+    assert!(!worker.has_run_demand(computer));
+
+    // An interactive Run's first acquisition still upgrades the window.
+    drop(worker.acquire_run_demand(computer, Id::new(), acting));
+    assert!(worker.was_interactive_since_boot(computer));
+}
+
+/// A Supervisor that lost the Worker answers `404`; stopping an already-gone
+/// Worker is the state the caller asked for.
+#[tokio::test]
+async fn stopping_a_worker_the_supervisor_never_provisioned_is_success() {
+    let app = Router::new().route(
+        "/v1/workers/{computer}/stop",
+        post(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error": "the Worker does not exist"})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    runtime.mark_interactive(computer);
+
+    runtime.stop(computer).await.unwrap();
+
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(!runtime.was_interactive_since_boot(computer));
+}
+
+/// The K8s Supervisor answers `404` to both reset reads and posts for a
+/// Computer it never provisioned: the reset has nothing to clear and must
+/// still register a confirmed tracking entry instead of polling a Job.
+#[tokio::test]
+async fn an_empty_machine_reset_is_confirmed_without_polling() {
+    let computer = Id::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let posts = Arc::new(AtomicUsize::new(0));
+    let read_count = Arc::clone(&reads);
+    let post_count = Arc::clone(&posts);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(move || {
+            let read_count = Arc::clone(&read_count);
+            async move {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }
+        })
+        .post(move || {
+            let post_count = Arc::clone(&post_count);
+            async move {
+                post_count.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let command = Id::new();
+
+    let lease = runtime
+        .reset(
+            computer,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            command,
+            serde_json::json!({"computer": computer}),
+        )
+        .await
+        .expect("an empty machine's reset is complete");
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "the reset was polled");
+    assert_eq!(posts.load(Ordering::SeqCst), 1, "the reset was re-posted");
+
+    // Handing the confirmed entry to recovery keeps it tracked, so a failed
+    // settlement replays rather than re-clearing or polling.
+    lease.handoff();
+    assert_eq!(runtime.tracked_reset_computers(), vec![computer]);
+}
+
+/// The confirmed empty-machine tracking settles through background recovery
+/// without asking the Supervisor for a reset Job that does not exist.
+#[tokio::test]
+async fn an_empty_machine_reset_settles_through_recovery() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let read_count = Arc::clone(&reads);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(move || {
+            let read_count = Arc::clone(&read_count);
+            async move {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }
+        })
+        .post(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error": "the Worker does not exist"})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let server = Arc::new(crate::server::SpaceServer::open(home).await.unwrap());
+    let computer = Id::new();
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let command = Id::new();
+    assert!(
+        server
+            .store
+            .claim_command(command, "reset")
+            .await
+            .unwrap()
+            .is_none(),
+        "the fixture claims a fresh command row"
+    );
+
+    let lease = runtime
+        .reset(
+            computer,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            command,
+            serde_json::json!({"computer": computer}),
+        )
+        .await
+        .expect("an empty machine's reset is complete");
+    // The foreground task dies before settling the row: recovery owns the
+    // confirmed entry.
+    drop(lease);
+    assert_eq!(runtime.tracked_reset_computers(), vec![computer]);
+    let reads_before = reads.load(Ordering::SeqCst);
+
+    runtime.reconcile_reset(&server, computer).await;
+
+    assert!(
+        runtime.tracked_reset_computers().is_empty(),
+        "recovery did not release the confirmed reset"
+    );
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        reads_before,
+        "recovery polled a reset Job that does not exist"
+    );
+    server.store.drain().await;
+    server.store.checkpoint().await.unwrap();
+}
+
+/// A `404` reset read names a missing Worker instead of an unreadable
+/// Supervisor, so the caller can skip polling a Job that does not exist.
+#[tokio::test]
+async fn a_missing_worker_is_a_distinct_reset_status() {
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error": "the Worker does not exist"})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let config = WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    );
+    let client = SupervisorClient::new(&config).unwrap();
+
+    assert!(matches!(
+        client.reset_status(Id::new()).await,
+        Err(ResetStatusError::NotFound)
+    ));
+}
+
+/// The Watcher idle window defaults to one minute and can never exceed the
+/// interactive window it is a shorter form of.
+#[test]
+fn a_watcher_idle_defaults_to_one_minute_and_clamps_to_the_idle_window() {
+    let config = WorkerConfig::from_supervisor_url_lookup("http://127.0.0.1:9".into(), |name| {
+        (name == "NEHA_WORKER_SUPERVISOR_TOKEN").then(|| "secret".into())
+    });
+    assert_eq!(config.watcher_idle, Duration::from_secs(60));
+    assert_eq!(config.idle, Duration::from_secs(600));
+
+    // A configured Watcher window longer than the interactive one is clamped:
+    // a silent check may never keep a Worker up longer than real work would.
+    let config =
+        WorkerConfig::from_supervisor_url_lookup("http://127.0.0.1:9".into(), |name| match name {
+            "NEHA_WORKER_IDLE_SECONDS" => Some("30".into()),
+            "NEHA_WORKER_WATCHER_IDLE_SECONDS" => Some("900".into()),
+            _ => None,
+        });
+    assert_eq!(config.idle, Duration::from_secs(30));
+    assert_eq!(config.watcher_idle, Duration::from_secs(30));
+
+    // A shorter Watcher window is kept as configured.
+    let config = WorkerConfig::from_supervisor_url_lookup("http://127.0.0.1:9".into(), |name| {
+        (name == "NEHA_WORKER_WATCHER_IDLE_SECONDS").then(|| "15".into())
+    });
+    assert_eq!(config.watcher_idle, Duration::from_secs(15));
 }

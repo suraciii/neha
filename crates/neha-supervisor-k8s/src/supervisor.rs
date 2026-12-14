@@ -35,8 +35,8 @@ use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMap, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource,
     PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
-    PodSecurityContext, PodSpec, PodTemplateSpec, SeccompProfile, Secret, SecretKeySelector,
-    SecurityContext, Volume, VolumeMount, VolumeResourceRequirements,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret,
+    SecretKeySelector, SecurityContext, Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -354,10 +354,20 @@ impl Supervisor {
         let pvc = match self.prepare_worker(computer, space_id, epoch).await {
             Ok(pvc) => pvc,
             Err(Error::NotFound(_)) => {
-                if let Some(space_id) = space_id
-                    && self.space_is_purged(space_id).await?
-                {
-                    return Ok(());
+                // A stop for a Worker that was never provisioned still passes
+                // the tombstone and epoch fences before the missing Worker
+                // becomes a 404. The epoch check is read-only: it must never
+                // create the Space's epoch ConfigMap.
+                if let Some(space_id) = space_id {
+                    // Stopping a purged Space is an idempotent success like
+                    // deleting it; its tombstone keeps a higher epoch than a
+                    // delayed stop, so fencing first would turn a harmless
+                    // retry into a conflict.
+                    if self.space_is_purged(space_id).await? {
+                        return Ok(());
+                    }
+                    self.reject_purged_worker(computer, Some(space_id)).await?;
+                    self.check_space_epoch_if_present(space_id, epoch).await?;
                 }
                 return Err(Error::NotFound("the Worker does not exist".to_owned()));
             }
@@ -415,6 +425,9 @@ impl Supervisor {
         let request_started = tokio::time::Instant::now();
         let _guard = self.lock_space(space_id).await;
         self.reject_purged_worker(computer, space_id).await?;
+        if let Some(space_id) = space_id {
+            self.check_space_epoch_if_present(space_id, epoch).await?;
+        }
         let pvc = self.prepare_worker(computer, space_id, epoch).await?;
         let actual_space = pvc_space(&pvc);
         let pod = self
@@ -1399,6 +1412,25 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Rejects a stale epoch only when the Space's epoch ConfigMap exists.
+    ///
+    /// A Space that never provisioned a Worker has no epoch ConfigMap, and the
+    /// lifecycle checks every stop and reset against it. This must stay
+    /// read-only: creating the ConfigMap here would leave a zombie tombstone
+    /// behind every passivation that later blocks reusing the Space id.
+    async fn check_space_epoch_if_present(&self, space_id: &str, epoch: u64) -> Result<(), Error> {
+        let Some(config_map) = self
+            .config_maps
+            .get_opt(&config_map_name(space_id))
+            .await
+            .map_err(backend_error)?
+        else {
+            return Ok(());
+        };
+        validate_space_config_map(&config_map, space_id)?;
+        ensure_epoch_not_regressed(config_map_epoch(&config_map)?, epoch)
+    }
+
     async fn space_is_purged(&self, space_id: &str) -> Result<bool, Error> {
         let Some(config_map) = self
             .config_maps
@@ -2358,7 +2390,7 @@ impl Supervisor {
                 resources: Some(VolumeResourceRequirements {
                     requests: Some(BTreeMap::from([(
                         "storage".to_owned(),
-                        Quantity("10Gi".to_owned()),
+                        Quantity(self.config.worker_storage_size().to_owned()),
                     )])),
                     ..VolumeResourceRequirements::default()
                 }),
@@ -2415,6 +2447,7 @@ impl Supervisor {
                         public_host,
                         self.config.space_url(),
                     )),
+                    resources: Some(worker_resource_requirements(&self.config)),
                     security_context: Some(container_security_context()),
                     volume_mounts: Some(vec![
                         VolumeMount {
@@ -2505,6 +2538,7 @@ impl Supervisor {
                                 "find /workspace -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"
                                     .to_owned(),
                             ]),
+                            resources: Some(cleanup_resource_requirements()),
                             security_context: Some(container_security_context()),
                             volume_mounts: Some(vec![VolumeMount {
                                 name: "workspace".to_owned(),
@@ -2532,6 +2566,61 @@ impl Supervisor {
             }),
             status: None,
         }
+    }
+}
+
+/// The Worker Pod resource boundary.
+///
+/// Requests keep every Worker in the `Burstable` QoS class instead of
+/// `BestEffort`, and limits cap CPU, memory, and ephemeral storage so one
+/// tenant cannot exhaust a node. The memory-backed `/tmp` and `/dev/shm`
+/// emptyDirs count inside the memory limit.
+fn worker_resource_requirements(config: &Config) -> ResourceRequirements {
+    ResourceRequirements {
+        claims: None,
+        requests: Some(BTreeMap::from([
+            (
+                "cpu".to_owned(),
+                Quantity(config.worker_cpu_request().to_owned()),
+            ),
+            (
+                "memory".to_owned(),
+                Quantity(config.worker_memory_request().to_owned()),
+            ),
+        ])),
+        limits: Some(BTreeMap::from([
+            (
+                "cpu".to_owned(),
+                Quantity(config.worker_cpu_limit().to_owned()),
+            ),
+            (
+                "memory".to_owned(),
+                Quantity(config.worker_memory_limit().to_owned()),
+            ),
+            (
+                "ephemeral-storage".to_owned(),
+                Quantity(config.worker_ephemeral_storage_limit().to_owned()),
+            ),
+        ])),
+    }
+}
+
+/// The cleanup Job resource boundary.
+///
+/// A reset only deletes entries under `/workspace`, so its Job must not
+/// reserve a Worker-sized scheduling slot.
+fn cleanup_resource_requirements() -> ResourceRequirements {
+    ResourceRequirements {
+        claims: None,
+        requests: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity("50m".to_owned())),
+            ("memory".to_owned(), Quantity("64Mi".to_owned())),
+        ])),
+        limits: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity("200m".to_owned())),
+            ("memory".to_owned(), Quantity("128Mi".to_owned())),
+            ("ephemeral-storage".to_owned(), Quantity("128Mi".to_owned())),
+        ])),
     }
 }
 

@@ -576,7 +576,11 @@ async fn me(
 
 /// How long a viewer waits for its Computer's screen before the Space calls
 /// it failed, including the time a sleeping worker takes to wake.
-const SCREEN_ATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+///
+/// It matches the Hosted Worker's own 60-second wake window (`WAKE_TIMEOUT` in
+/// `remote.rs`), so a viewer never gives up while the Worker it woke is still
+/// coming online.
+const SCREEN_ATTACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long one write to a viewer may take before the viewer is gone.
 const SCREEN_WRITE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);

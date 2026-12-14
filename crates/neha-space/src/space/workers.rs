@@ -16,6 +16,7 @@ use neha::diagnostics::scrub_error;
 use neha::id::Id;
 
 use crate::server::SpaceServer;
+use crate::state::RunStatus;
 
 use crate::workers::{
     CreateOutcome, DrainCode, ERROR_BACKOFF_MAX, START_RETRY_BACKOFF, StartError,
@@ -268,7 +269,10 @@ struct ManagerState {
     provisioned: HashSet<Id>,
     running: HashSet<Id>,
     stopped: HashSet<Id>,
-    last_active: HashMap<Id, Instant>,
+    /// When the manager last saw real work (not a manual hold) on each
+    /// Computer. `None` means no work since the manager learned of it, so the
+    /// idle window has no work to wait out.
+    last_work_active: HashMap<Id, Option<Instant>>,
     /// When the manager last asked the Supervisor to start each Worker, so a
     /// Worker that is still connecting is not asked to start every pass.
     last_start: HashMap<Id, Instant>,
@@ -403,14 +407,15 @@ impl ManagerState {
         }
         // The manager's own decisions are this task's snapshot. The live state
         // a command or a channel change alters is read again under the lock
-        // below; `last_active` falls back to the moment the task was spawned.
+        // below; `last_work_active` falls back to "no work yet".
         let provisioned = self.provisioned.contains(&computer);
         let running = self.running.contains(&computer);
         let stopped = self.stopped.contains(&computer);
-        let last_active = self.last_active.get(&computer).copied().unwrap_or(now);
+        let last_work_active = self.last_work_active.get(&computer).copied().flatten();
         let last_start = self.last_start.get(&computer).copied();
         let always_on = manager.config.always_on;
         let idle = manager.config.idle;
+        let watcher_idle = manager.config.watcher_idle;
         let server = Arc::clone(manager.server);
         let runtime = Arc::clone(manager.runtime);
         let handle = tasks.spawn(async move {
@@ -442,14 +447,15 @@ impl ManagerState {
                 provisioned,
                 running,
                 stopped,
-                last_active,
+                last_work_active,
                 reconcile_pending: runtime.reconcile_pending(computer),
                 held: runtime.held(computer),
-                active: active_now(&server, computer),
+                active: active_now(&server, &runtime, computer),
                 last_start,
                 now: Instant::now(),
                 always_on,
                 idle,
+                watcher_idle,
             };
             let mut outcome = run_computer_tick(server, Arc::clone(&runtime), tick).await;
             // Publish the phase while the lifecycle lock is still held. A
@@ -547,7 +553,7 @@ impl ManagerState {
         self.provisioned.remove(&computer);
         self.running.remove(&computer);
         self.stopped.remove(&computer);
-        self.last_active.remove(&computer);
+        self.last_work_active.remove(&computer);
         self.last_start.remove(&computer);
         self.warned.remove(&computer);
         self.error_backoff.remove(&computer);
@@ -591,7 +597,8 @@ impl ManagerState {
         } else {
             self.stopped.remove(&computer);
         }
-        self.last_active.insert(computer, outcome.last_active);
+        self.last_work_active
+            .insert(computer, outcome.last_work_active);
         if let Some(attempt) = outcome.start_attempted {
             self.last_start.insert(computer, attempt);
         }
@@ -638,7 +645,7 @@ struct ComputerTick {
     provisioned: bool,
     running: bool,
     stopped: bool,
-    last_active: Instant,
+    last_work_active: Option<Instant>,
     reconcile_pending: bool,
     held: bool,
     active: bool,
@@ -646,6 +653,8 @@ struct ComputerTick {
     now: Instant,
     always_on: bool,
     idle: Duration,
+    /// The idle window a Worker that only a silent Watcher check woke keeps.
+    watcher_idle: Duration,
 }
 
 /// What one Computer's reconcile tick decided, applied by the manager loop.
@@ -654,7 +663,7 @@ struct ComputerTickOutcome {
     provisioned: bool,
     running: bool,
     stopped: bool,
-    last_active: Instant,
+    last_work_active: Option<Instant>,
     /// The phase this tick decided.
     ///
     /// The task publishes it while it still holds the lifecycle lock and
@@ -681,7 +690,7 @@ impl ComputerTickOutcome {
             provisioned: false,
             running: false,
             stopped: false,
-            last_active: Instant::now(),
+            last_work_active: None,
             phase: None,
             start_attempted: None,
             error: None,
@@ -698,7 +707,7 @@ impl ComputerTickOutcome {
             provisioned: false,
             running: false,
             stopped: false,
-            last_active: Instant::now(),
+            last_work_active: None,
             phase: None,
             start_attempted: None,
             error: None,
@@ -775,14 +784,14 @@ fn refused_outcome(
     provisioned: bool,
     running: bool,
     stopped: bool,
-    last_active: Instant,
+    last_work_active: Option<Instant>,
 ) -> ComputerTickOutcome {
     ComputerTickOutcome {
         computer,
         provisioned,
         running,
         stopped,
-        last_active,
+        last_work_active,
         phase: Some(if server.links.online(computer) {
             WorkerPhase::Awake
         } else if running {
@@ -809,7 +818,7 @@ async fn drain_computer_tick(
     provisioned: bool,
     running: bool,
     stopped: bool,
-    last_active: Instant,
+    last_work_active: Option<Instant>,
     always_on: bool,
     now: Instant,
 ) -> ComputerTickOutcome {
@@ -830,7 +839,7 @@ async fn drain_computer_tick(
             provisioned,
             running,
             stopped,
-            last_active,
+            last_work_active,
             phase,
             start_attempted: None,
             error: None,
@@ -847,7 +856,7 @@ async fn drain_computer_tick(
             provisioned,
             running,
             stopped,
-            last_active,
+            last_work_active,
             phase: Some(WorkerPhase::Asleep),
             start_attempted: None,
             error: None,
@@ -862,7 +871,7 @@ async fn drain_computer_tick(
         // away, so the drain stays until the periodic re-check allows it
         // instead of retrying admission every second. A queued or textual Run
         // is not failed here: the next Computer tool answers the refusal.
-        if !always_on && !runtime.has_run_demand(computer) {
+        if !always_on && !live_run_demand(server, runtime, computer) {
             runtime.clear_draining(computer);
         }
         return ComputerTickOutcome {
@@ -870,7 +879,7 @@ async fn drain_computer_tick(
             provisioned,
             running,
             stopped,
-            last_active,
+            last_work_active,
             phase: Some(WorkerPhase::Asleep),
             start_attempted: None,
             error: None,
@@ -885,7 +894,10 @@ async fn drain_computer_tick(
             // an Action; clearing now would admit that Action during the
             // shutdown window. An `always_on` Computer keeps the drain until
             // the periodic recovery check allows it.
-            if !always_on && !runtime.has_run_demand(computer) && !server.links.online(computer) {
+            if !always_on
+                && !live_run_demand(server, runtime, computer)
+                && !server.links.online(computer)
+            {
                 runtime.clear_draining(computer);
             }
             ComputerTickOutcome {
@@ -893,7 +905,7 @@ async fn drain_computer_tick(
                 provisioned,
                 running: false,
                 stopped: true,
-                last_active,
+                last_work_active,
                 phase: Some(WorkerPhase::Asleep),
                 start_attempted: None,
                 error: None,
@@ -906,7 +918,7 @@ async fn drain_computer_tick(
             provisioned,
             running,
             stopped,
-            last_active,
+            last_work_active,
             phase,
             start_attempted: None,
             error: Some(failure),
@@ -932,7 +944,7 @@ async fn run_computer_tick(
         mut provisioned,
         mut running,
         mut stopped,
-        mut last_active,
+        mut last_work_active,
         reconcile_pending,
         held,
         active,
@@ -940,6 +952,7 @@ async fn run_computer_tick(
         now,
         always_on,
         idle,
+        watcher_idle,
     } = tick;
     let mut created_now = false;
     let mut phase = None;
@@ -956,6 +969,14 @@ async fn run_computer_tick(
         running = false;
     }
     let demand = always_on || active || held;
+    // Interactive work buys the full idle window for the rest of this boot.
+    // A Worker only silent Watcher checks woke keeps the short window, so a
+    // check without changes cannot hold the Desktop open for interactive idle.
+    let effective_idle = if runtime.was_interactive_since_boot(computer) {
+        idle
+    } else {
+        watcher_idle
+    };
     let create_held = runtime
         .create_after(computer)
         .is_some_and(|after| now < after);
@@ -970,14 +991,45 @@ async fn run_computer_tick(
             provisioned,
             running,
             stopped,
-            last_active,
+            last_work_active,
             always_on,
             now,
         )
         .await;
     }
 
+    // A Worker that is already online after a Space restart or failover is
+    // adopted, not re-created: the Supervisor still runs the container the
+    // previous owner provisioned, and leaving it unaccounted would bill it
+    // forever. The adoption starts its idle clock; it is no longer exempt from
+    // the normal stop.
+    if !provisioned && server.links.online(computer) {
+        provisioned = true;
+        running = true;
+        stopped = false;
+        last_work_active = Some(now);
+        phase = Some(WorkerPhase::Awake);
+    }
+
     if !provisioned {
+        // Strictly lazy provisioning: a Computer that was never provisioned,
+        // has no demand, and has no online Worker asks the Supervisor for
+        // nothing. It stays asleep until a Run, a Wake, a screen, or
+        // `always_on` needs it, instead of paying for an idle container.
+        if !demand && !server.links.online(computer) {
+            return ComputerTickOutcome {
+                computer,
+                provisioned,
+                running,
+                stopped,
+                last_work_active,
+                phase: Some(WorkerPhase::Asleep),
+                start_attempted,
+                error,
+                gone: false,
+                skipped: false,
+            };
+        }
         if create_held {
             // The Supervisor asked for a wait before its next create. A
             // demand or link event inside that window must not drive another
@@ -987,7 +1039,7 @@ async fn run_computer_tick(
                 provisioned,
                 running,
                 stopped,
-                last_active,
+                last_work_active,
                 phase: Some(if demand {
                     WorkerPhase::Starting
                 } else {
@@ -1009,7 +1061,7 @@ async fn run_computer_tick(
                 provisioned,
                 running,
                 stopped,
-                last_active,
+                last_work_active,
             );
         }
         if demand && !server.links.online(computer) {
@@ -1071,7 +1123,7 @@ async fn run_computer_tick(
                 provisioned,
                 running,
                 stopped,
-                last_active,
+                last_work_active,
                 phase,
                 start_attempted,
                 error,
@@ -1082,8 +1134,13 @@ async fn run_computer_tick(
     }
 
     if always_on || active || held {
-        // Work, a watched screen, or a User's wake keeps the Desktop up.
-        last_active = now;
+        // Work, a watched screen, or a User's wake keeps the Desktop up. Only
+        // real work refreshes the idle clock: a manual Wake's hold keeps the
+        // Worker up for its window, it does not extend that window with an
+        // idle timer of its own.
+        if always_on || active {
+            last_work_active = Some(now);
+        }
         stopped = false;
         // A worker that slept may predate the current image or resources.
         // Reconcile before the wake: the Supervisor reuses a matching
@@ -1103,7 +1160,7 @@ async fn run_computer_tick(
                 provisioned,
                 running,
                 stopped,
-                last_active,
+                last_work_active,
             );
         }
         let mut ensured = true;
@@ -1180,7 +1237,7 @@ async fn run_computer_tick(
                         provisioned,
                         running,
                         stopped,
-                        last_active,
+                        last_work_active,
                     );
                 }
                 // A first start, a recovery after a failed start, or a
@@ -1282,12 +1339,15 @@ async fn run_computer_tick(
                 phase = Some(WorkerPhase::Starting);
             }
         }
-    } else if !stopped && now.duration_since(last_active) >= idle {
+    } else if !stopped
+        && (provisioned || running)
+        && last_work_active.is_none_or(|last| now.duration_since(last) >= effective_idle)
+    {
         // Demand may have appeared after this pass read it: a Wake, a viewer,
         // a held screen, or queued work. Stopping would take the Desktop away
         // from it, so re-read the live demand immediately before the stop.
         if demanded(&server, &runtime, computer) {
-            last_active = now;
+            last_work_active = Some(now);
         } else {
             // The idle path must not end a manual hold: a Wake that lands
             // while this Supervisor call is in flight still has to wake the
@@ -1325,7 +1385,7 @@ async fn run_computer_tick(
         provisioned,
         running,
         stopped,
-        last_active,
+        last_work_active,
         phase,
         start_attempted,
         error,
@@ -1391,21 +1451,47 @@ pub(crate) fn computer_active(
 
 /// Whether this Computer has work or a User's screen right now.
 ///
-/// A manager task reads this under the Computer's lifecycle lock. A read
-/// failure answers "no active work"; the idle path re-reads [`demanded`]
-/// immediately before it stops, and that check keeps the Worker when the
-/// state is unreadable.
-fn active_now(server: &SpaceServer, computer: Id) -> bool {
+/// A manager task reads this under the Computer's lifecycle lock. An
+/// unreadable record counts as work (see [`live_run_demand`]), and the idle
+/// path re-reads [`demanded`] immediately before it stops.
+fn active_now(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
     // An active managed process session is demand: a dev server or a long
     // build must not sleep the Worker underneath it.
     if server.process_sessions().active(computer) > 0 {
         return true;
     }
-    let demand = server
-        .worker_runtime
-        .as_ref()
-        .is_some_and(|runtime| runtime.has_run_demand(computer));
-    computer_active(&server.screens, demand, computer)
+    computer_active(
+        &server.screens,
+        live_run_demand(server, runtime, computer),
+        computer,
+    )
+}
+
+/// Whether a Run that still exists in the record holds this Computer's demand.
+///
+/// A Run's runtime holds its demand guard until its pump drops it, which can
+/// land one manager pass after the record ended the Run (a forced stop cancels
+/// the Run first). A guard whose Run is no longer running is not work: the
+/// manager must not start a Worker for it, or a force stop would undo itself.
+/// The projection, not the guard, is authoritative here because the guard's
+/// lifetime trails the record by one pump cycle.
+fn live_run_demand(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
+    let runs = runtime.demanding_runs(computer);
+    if runs.is_empty() {
+        // The common case: no guard at all, so no record read.
+        return false;
+    }
+    let Ok(state) = server.state.read() else {
+        // An unreadable record cannot prove the guard stale; keep the Worker
+        // rather than stop one a live Run still needs.
+        return true;
+    };
+    runs.into_iter().any(|run| {
+        state
+            .runs
+            .get(&run)
+            .is_some_and(|view| view.status == RunStatus::Running)
+    })
 }
 
 /// Whether the record still holds this Computer.
@@ -1443,7 +1529,11 @@ fn demanded(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool
         || runtime.held(computer)
         // A session holds the Worker the way a Run does: it has work to lose.
         || server.process_sessions().active(computer) > 0
-        || computer_active(&server.screens, runtime.has_run_demand(computer), computer)
+        || computer_active(
+            &server.screens,
+            live_run_demand(server, runtime, computer),
+            computer,
+        )
 }
 
 /// Reads or creates the one Computer token a worker keeps.

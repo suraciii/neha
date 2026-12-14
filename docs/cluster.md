@@ -61,6 +61,9 @@ heartbeat, before the database lease expires.
   Worker PVCs, or another StorageClass name set in `NEHA_WORKER_STORAGE_CLASS`.
 - A sandboxed Worker `RuntimeClass` such as Kata Containers or gVisor. The
   baseline names it `kata`; set `NEHA_WORKER_RUNTIME_CLASS` to the installed name.
+- Worker nodes whose kubelet sets `podPidsLimit: 2048`. See
+  [Worker resource boundaries](#worker-resource-boundaries) for the production
+  baseline and the Supervisor's resource knobs.
 
 Create these PostgreSQL roles before the first migration Job. Replace every
 password with a secret from your secret manager.
@@ -139,6 +142,45 @@ spec:
           port: 443
 ```
 
+## Worker resource boundaries
+
+The Supervisor sets a hard resource boundary on every Worker and cleanup Job.
+The values are environment variables on the `neha-supervisor` Deployment, so
+they stay deployment configuration and never become Worker input.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `NEHA_WORKER_STORAGE_SIZE` | `5Gi` | Capacity of each new Worker PVC |
+| `NEHA_WORKER_CPU_REQUEST` | `250m` | Worker CPU request |
+| `NEHA_WORKER_CPU_LIMIT` | `2` | Worker CPU limit |
+| `NEHA_WORKER_MEMORY_REQUEST` | `512Mi` | Worker memory request |
+| `NEHA_WORKER_MEMORY_LIMIT` | `2Gi` | Worker memory limit |
+| `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | `1Gi` | Worker ephemeral-storage limit |
+
+The Supervisor refuses to start when a value is not a positive Kubernetes
+quantity or when a request exceeds its own limit. A missing variable keeps the
+default, so an older deployment that sets none behaves as before except for the
+PVC default, which moved from `10Gi` to `5Gi`; the Supervisor never resizes an
+existing PVC. The production StorageClass must allow volume expansion
+(`allowVolumeExpansion: true`) to grow a workspace later.
+
+Requests keep Worker Pods in the `Burstable` QoS class instead of `BestEffort`;
+limits cap CPU, memory, and ephemeral storage. The memory-backed `/tmp` and
+`/dev/shm` emptyDir volumes (256Mi each) count inside the Worker memory limit. A
+reset Job gets its own lightweight quota (requests 50m/64Mi, limits
+200m/128Mi, ephemeral-storage 128Mi) so it does not reserve a Worker-sized
+scheduling slot.
+
+`deploy/k8s/base/limit-range.yaml` installs the `neha-worker-limits` LimitRange
+in `neha-workers`. Its `Container` defaults match the table above and its `max`
+is the hard ceiling for one container. Raising a `NEHA_WORKER_*_LIMIT` above
+that `max` makes Worker Pod creation fail, so raise the LimitRange in the same
+change. Set each Worker node's kubelet `podPidsLimit` to `2048`: it bounds forks
+inside one Worker while leaving room for a browser and a toolchain.
+
+`deploy/k8s/tests/audit.py` checks that the Supervisor variables are valid
+Kubernetes quantities and stay within the LimitRange ceiling.
+
 ## Deploy
 
 1. Build the Server image. The Cluster Dockerfile includes the PostgreSQL and
@@ -178,6 +220,41 @@ spec:
 Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
+
+## SaaS egress hardening (optional)
+
+The default Cluster overlay gives Workers public IPv4 and IPv6 egress plus DNS
+and the Gateway. A public SaaS that must stop abuse from Worker network traffic
+can compose the optional
+[`saas-egress-proxy`](../deploy/k8s/overlays/cluster/saas-egress-proxy/)
+component instead:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deploy/k8s/overlays/cluster
+components:
+  - deploy/k8s/overlays/cluster/saas-egress-proxy
+```
+
+The component deletes `allow-public-ipv4` and `allow-public-ipv6` and adds
+`allow-egress-proxy`, leaving Workers with DNS (TCP/UDP 53), the Gateway (TCP
+7337), and one Egress Proxy on TCP 3128. The proxy is operator-provided; the
+component ships only the NetworkPolicy. Reverting is removing the `components:`
+entry and re-applying the Cluster overlay.
+
+A NetworkPolicy sees addresses and ports, never SMTP or HTTP, so the Egress
+Proxy or NAT Gateway enforces the anti-abuse policy: block SMTP submission
+ports TCP 25, 465, and 587; apply per-tenant connection-count and bandwidth
+limits; give hosted Workers egress IPs distinct from the business main site;
+and log each connection with the `neha.computer` Pod label. For a NAT Gateway
+instead of a Pod proxy, replace the peer in `worker-egress-proxy-policy.yaml`
+with the gateway's `ipBlock` and transport port.
+
+`deploy/k8s/tests/audit.py` renders the composed overlay and asserts that
+Workers keep only those three destinations and that no Worker egress rule
+permits a direct `ipBlock` or an SMTP port.
 
 ## External sign-in
 

@@ -54,6 +54,18 @@ spec:
               value: neha-rwo
             - name: NEHA_WORKER_RUNTIME_CLASS
               value: kata
+            - name: NEHA_WORKER_STORAGE_SIZE
+              value: 5Gi
+            - name: NEHA_WORKER_CPU_REQUEST
+              value: 250m
+            - name: NEHA_WORKER_CPU_LIMIT
+              value: "2"
+            - name: NEHA_WORKER_MEMORY_REQUEST
+              value: 512Mi
+            - name: NEHA_WORKER_MEMORY_LIMIT
+              value: 2Gi
+            - name: NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT
+              value: 1Gi
             - name: NEHA_SPACE_URL
               value: http://neha-space.neha-system.svc.cluster.local:7337
             - name: NEHA_PUBLIC_HOST

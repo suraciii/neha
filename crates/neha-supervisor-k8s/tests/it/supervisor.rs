@@ -70,6 +70,16 @@ impl TestApp {
         Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
+    fn with_storage_size(storage_size: &str) -> Self {
+        let config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test")
+            .with_worker_storage_size(storage_size);
+        Self::from_config(config, REQUEST_BUDGET, 64)
+    }
+
     fn from_config(config: Config, budget: Duration, capacity: usize) -> Self {
         Self::from_config_and_clock(config, budget, capacity, None)
     }
@@ -808,6 +818,142 @@ async fn stop_removes_only_the_pod() {
             .get("persistentvolumeclaims", &pvc_name(COMPUTER))
             .unwrap()["metadata"]["annotations"]["neha.epoch"],
         json!("3")
+    );
+}
+
+#[tokio::test]
+async fn unprovisioned_stop_and_reset_are_404_without_creating_epoch_metadata() {
+    let app = TestApp::new();
+    for action in ["stop", "reset"] {
+        let before = app.mock.requests().len();
+        assert_eq!(
+            app.call("POST", &worker_uri(COMPUTER, action), None, Some(7), true,)
+                .await
+                .0,
+            StatusCode::NOT_FOUND,
+            "{action}"
+        );
+        assert!(
+            app.mock.requests()[before..]
+                .iter()
+                .all(|request| request.method == "GET"),
+            "{action} wrote to the API for a Worker that was never provisioned"
+        );
+    }
+    assert!(
+        app.mock.list("configmaps").is_empty(),
+        "an unprovisioned Worker must not create epoch metadata"
+    );
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+}
+
+#[tokio::test]
+async fn unprovisioned_stop_and_reset_still_fence_an_older_epoch() {
+    let app = TestApp::new();
+    app.mock.seed(
+        "configmaps",
+        json!({
+            "metadata": { "name": config_map_name(), "labels": { "neha.space_id": SPACE } },
+            "data": { "neha.epoch": "5" },
+        }),
+    );
+    for action in ["stop", "reset"] {
+        let before = app.mock.requests().len();
+        assert_eq!(
+            app.call("POST", &worker_uri(COMPUTER, action), None, Some(4), true,)
+                .await
+                .0,
+            StatusCode::CONFLICT,
+            "{action} must refuse an epoch older than the Space's durable epoch"
+        );
+        assert!(
+            app.mock.requests()[before..]
+                .iter()
+                .all(|request| request.method == "GET"),
+            "{action} wrote to the API while fencing a stale epoch"
+        );
+    }
+    assert_eq!(
+        app.mock.get("configmaps", &config_map_name()).unwrap()["data"]["neha.epoch"],
+        json!("5")
+    );
+    assert!(app.mock.list("persistentvolumeclaims").is_empty());
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(5), true)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn worker_pod_and_cleanup_job_have_bounded_resources() {
+    let app = TestApp::with_storage_size("8Gi");
+    let (status, body) = app
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["spec"]["resources"]["requests"]["storage"],
+        json!("8Gi")
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    let resources = &pod["spec"]["containers"][0]["resources"];
+    assert_eq!(
+        resources["requests"],
+        json!({ "cpu": "250m", "memory": "512Mi" }),
+        "Worker requests keep the Pod in the Burstable QoS class"
+    );
+    assert_eq!(
+        resources["limits"],
+        json!({ "cpu": "2", "memory": "2Gi", "ephemeral-storage": "1Gi" })
+    );
+
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER_2, None)),
+        Some(2),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call(
+            "POST",
+            &worker_uri(COMPUTER_2, "reset"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let jobs = app.mock.list("jobs");
+    assert_eq!(jobs.len(), 1);
+    let cleanup = &jobs[0]["spec"]["template"]["spec"]["containers"][0]["resources"];
+    assert_eq!(
+        cleanup["requests"],
+        json!({ "cpu": "50m", "memory": "64Mi" }),
+        "a cleanup Job must not reserve a Worker-sized scheduling slot"
+    );
+    assert_eq!(
+        cleanup["limits"],
+        json!({ "cpu": "200m", "memory": "128Mi", "ephemeral-storage": "128Mi" })
     );
 }
 

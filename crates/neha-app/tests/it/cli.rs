@@ -543,11 +543,18 @@ async fn a_hosted_computer_asks_the_configured_supervisor() {
     );
     let invite = invite.expect("a fresh Space prints an invitation");
     run(&home, &credential, &["join", &invite, "--name", "Ada"]);
-    run(
+    let created = run(
         &home,
         &credential,
         &["computer", "create", "--name", "Build Box"],
     );
+    // A strictly lazy Space provisions a Worker only for demand: waking the
+    // Computer is what asks the configured Supervisor for it.
+    let computer = created
+        .split_whitespace()
+        .nth(2)
+        .expect("the create answer names the Computer");
+    run(&home, &credential, &["computer", "wake", computer]);
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

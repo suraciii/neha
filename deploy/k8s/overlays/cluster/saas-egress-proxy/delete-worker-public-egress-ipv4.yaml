@@ -1,0 +1,10 @@
+# Removes the Workers' direct IPv4 internet egress. What remains is the base
+# `allow-dns`, the base `allow-space` (Gateway TCP 7337), and the
+# `allow-egress-proxy` policy in this directory. Workers must reach all public
+# destinations through the Egress Proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-public-ipv4
+  namespace: neha-workers
+$patch: delete

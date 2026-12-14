@@ -387,6 +387,36 @@ impl Screens {
         Ok(cancelled)
     }
 
+    /// Ends every screen this Computer serves, and with them the control a
+    /// User still holds or may reconnect to.
+    ///
+    /// A forced stop takes the desktop down: its viewers cannot go on watching
+    /// a screen no Worker answers, and a held screen, or one inside its
+    /// reconnect grace, is demand that would wake the Computer right again.
+    /// The caller ends the Computer's active Runs before this, so nothing is
+    /// waiting for a resume and no control change reaches the record: this is
+    /// the one release path that does not wake a Run.
+    pub(crate) fn release_computer(&self, computer: Id) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let sessions = inner
+            .sessions
+            .iter()
+            .filter(|(_, entry)| entry.computer == computer)
+            .map(|(session, _)| session.clone())
+            .collect::<Vec<_>>();
+        for session in sessions {
+            if let Some(entry) = inner.sessions.remove(&session) {
+                // The relay's own signal ends it even when its picture queue
+                // is full; the event is a courtesy for a viewer still reading.
+                let _ = entry.cancel.send(true);
+                let _ = entry.to_viewer.try_send(ScreenEvent::Stopped);
+            }
+        }
+        inner.controls.retain(|(held, _), _| *held != computer);
+    }
+
     /// Pauses one Account's recorded screen-control release for tests.
     #[cfg(any(test, feature = "test-support"))]
     #[allow(dead_code)]
@@ -849,6 +879,54 @@ mod tests {
         let closed = screens.close(&viewer.session).expect("the session ends");
         assert_eq!((closed.computer, closed.bot), (computer, bot));
         assert!(screens.close(&viewer.session).is_none());
+    }
+
+    #[test]
+    fn releasing_a_computer_ends_its_screens_and_control_and_leaves_others_alone() {
+        let screens = screens();
+        let computer = Id::new();
+        let other = Id::new();
+        let account = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+
+        // One viewer holds this Computer's screen, another watches it without
+        // control, and a third Computer keeps a control of its own.
+        let held = viewer(&screens, computer, bot, account);
+        screens.claim(&held.session).expect("the screen is free");
+        let mut watching = viewer(&screens, computer, Id::new(), Id::new());
+        let elsewhere = viewer(&screens, other, other_bot, account);
+        screens
+            .claim(&elsewhere.session)
+            .expect("its own screen is free");
+
+        // The account's viewer leaves inside its reconnect grace: the screen
+        // is held with nothing connected, which still keeps the Worker up.
+        let closed = screens.close(&held.session).expect("the session ends");
+        assert!(closed.grace.is_some());
+        assert!(screens.grace_deadline(computer, bot).is_some());
+
+        screens.release_computer(computer);
+
+        assert!(*watching.cancelled.borrow(), "the viewer is told to stop");
+        assert_eq!(
+            watching.to_viewer.try_recv(),
+            Ok(ScreenEvent::Stopped),
+            "the viewer learns why its screen ended"
+        );
+        assert!(screens.close(&watching.session).is_none());
+        assert!(screens.grace_deadline(computer, bot).is_none());
+        assert!(screens.held_on(computer).is_empty());
+        assert_eq!(
+            screens.held(),
+            [(other, other_bot)],
+            "another Computer keeps the control a User holds"
+        );
+        assert_eq!(screens.watched_bots(), [(other, other_bot)]);
+        assert_eq!(
+            screens.control_target(&elsewhere.session),
+            Some((other, other_bot))
+        );
     }
 
     #[test]

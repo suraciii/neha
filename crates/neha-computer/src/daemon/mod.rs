@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use rand::RngExt as _;
@@ -54,6 +54,62 @@ const RECONNECT_MIN: Duration = Duration::from_secs(1);
 
 /// The longest retry delay; a Space that stays away is retried at this pace.
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
+
+/// How long a Worker may stay unable to reach any Space before it ends itself.
+///
+/// A Space that went away for good leaves the container running with nobody to
+/// bill or stop it. Its Supervisor is the authority that restores it, so once a
+/// Worker has been unreachable for this long and has no background process left
+/// to serve, it exits and lets the Supervisor replace it. A Local Computer
+/// never self-exits: it can wait for the Space its User paired.
+const ORPHAN_DISCONNECT: Duration = Duration::from_secs(30 * 60);
+
+/// The environment variable that overrides [`ORPHAN_DISCONNECT`].
+const ORPHAN_DISCONNECT_ENV: &str = "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS";
+
+/// Reads one configured orphan window.
+///
+/// A value that is not a positive number of seconds is not a window this
+/// Worker can honor, and the caller keeps the default instead of guessing.
+fn parse_orphan_disconnect(value: &str) -> Option<Duration> {
+    value
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+}
+
+/// Returns the orphan window this Worker was configured with.
+fn orphan_disconnect_timeout() -> Duration {
+    let Ok(value) = std::env::var(ORPHAN_DISCONNECT_ENV) else {
+        return ORPHAN_DISCONNECT;
+    };
+    let Some(timeout) = parse_orphan_disconnect(&value) else {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.orphan.config",
+            variable = ORPHAN_DISCONNECT_ENV,
+            "the orphan disconnect window is not a positive number of seconds; using the default"
+        );
+        return ORPHAN_DISCONNECT;
+    };
+    timeout
+}
+
+/// Whether a Worker that has been unreachable this long must end itself.
+///
+/// A background process legitimately outlives the channel, so it keeps the
+/// Worker alive past the orphan window. It does not outlive its own hard limit:
+/// a process still running after that limit means the Worker is stuck, not
+/// working, and the Worker ends with it.
+fn orphaned(unreachable: Duration, orphan_after: Duration, background_running: bool) -> bool {
+    if background_running {
+        unreachable >= crate::local::HOSTED_BACKGROUND_MAX_TTL
+    } else {
+        unreachable >= orphan_after
+    }
+}
 
 /// Returns this attempt's base delay and the next backoff state.
 fn next_reconnect_delay(
@@ -167,6 +223,12 @@ pub async fn serve_space(
     )));
     let mut retry = RECONNECT_MIN;
     let mut consecutive_failures = 0_u32;
+    // When this Worker last reached a Space. A Local Computer has no guard, and
+    // a Worker that never answered counts its window from boot.
+    let mut last_reached = worker.then(Instant::now);
+    let orphan_after = worker
+        .then(orphan_disconnect_timeout)
+        .unwrap_or(ORPHAN_DISCONNECT);
     let outcome: Result<()> = loop {
         if *stopped.borrow_and_update() {
             break Ok(());
@@ -257,6 +319,32 @@ pub async fn serve_space(
                 Some(error)
             }
         };
+        if let Some(last_reached) = last_reached.as_mut() {
+            // A channel that was acknowledged reached the Space until this
+            // failure: only a run of attempts that never got through counts as
+            // an orphan.
+            if acknowledged.load(Ordering::Relaxed) {
+                *last_reached = Instant::now();
+            }
+            let unreachable = last_reached.elapsed();
+            let background_running = processes
+                .background_sessions()
+                .iter()
+                .any(|session| !session.exited);
+            if orphaned(unreachable, orphan_after, background_running) {
+                tracing::error!(
+                    target: "neha::computer",
+                    event = "computer.orphan.exit",
+                    space_key = %config.space_key,
+                    space_url = %config.space_url,
+                    computer_id = %config.computer,
+                    unreachable_ms = u64::try_from(unreachable.as_millis()).unwrap_or(u64::MAX),
+                    background_running,
+                    "the Worker cannot reach any Space; exiting so its Supervisor can restore it"
+                );
+                break Ok(());
+            }
+        }
         if acknowledged.load(Ordering::Relaxed) {
             consecutive_failures = 0;
             retry = RECONNECT_MIN;
@@ -336,7 +424,53 @@ fn stop(reason: std::io::Result<signals::StopReason>) {
 mod tests {
     use std::time::Duration;
 
-    use super::{RECONNECT_MIN, boot_token, next_reconnect_delay};
+    use super::{
+        ORPHAN_DISCONNECT, RECONNECT_MIN, boot_token, next_reconnect_delay, orphaned,
+        parse_orphan_disconnect,
+    };
+
+    /// A Worker whose Space went away for good must not sit in its container
+    /// forever, and a background process must not pin it past its own limit.
+    #[test]
+    fn a_worker_ends_only_after_its_orphan_window_and_its_background_work() {
+        let window = ORPHAN_DISCONNECT;
+        assert!(!orphaned(window - Duration::from_secs(1), window, false));
+        assert!(
+            orphaned(window, window, false),
+            "an idle Worker that cannot reach a Space is an orphan"
+        );
+        // A background process legitimately outlives the Space, so it keeps the
+        // Worker serving past the disconnect window...
+        assert!(!orphaned(window, window, true));
+        assert!(!orphaned(window * 3, window, true));
+        // ...but not past the background processes' own hard limit: one still
+        // running after that means the Worker is stuck, so it ends too.
+        assert!(orphaned(
+            crate::local::HOSTED_BACKGROUND_MAX_TTL,
+            window,
+            true
+        ));
+    }
+
+    /// The configured window is used as given, and an unusable value keeps the
+    /// default instead of inventing a boundary.
+    #[test]
+    fn a_configured_orphan_window_replaces_the_default() {
+        assert_eq!(
+            parse_orphan_disconnect(" 120 "),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(parse_orphan_disconnect("7"), Some(Duration::from_secs(7)));
+        for unusable in ["", "0", "-5", "soon", "1.5"] {
+            assert_eq!(parse_orphan_disconnect(unusable), None, "{unusable:?}");
+        }
+        let long = Duration::from_secs(4 * 60 * 60);
+        assert!(
+            !orphaned(Duration::from_secs(3 * 60 * 60), long, false),
+            "a longer configured window is honored when nothing keeps the Worker"
+        );
+        assert!(orphaned(long, long, false));
+    }
 
     /// One daemon process mints its boot id once; two daemons must never share
     /// one, or a restart could reuse an id the Space still remembers.

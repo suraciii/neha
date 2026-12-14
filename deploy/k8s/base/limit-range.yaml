@@ -1,0 +1,29 @@
+# The default and maximum resources of one container in `neha-workers`.
+#
+# Worker Pods always set their own requests and limits, so this range is the
+# fallback for anything else a deployment schedules there (a cleanup Job, an
+# operator helper) and the hard ceiling that keeps one tenant from consuming a
+# node. The Supervisor's `NEHA_WORKER_*_LIMIT` values must not exceed `max`;
+# raise both together and update `docs/cluster.md`.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: neha-worker-limits
+  namespace: neha-workers
+  labels:
+    neha.example.com/part-of: neha
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: "2"
+        memory: 2Gi
+        ephemeral-storage: 1Gi
+      defaultRequest:
+        cpu: 250m
+        memory: 512Mi
+        ephemeral-storage: 1Gi
+      max:
+        cpu: "2"
+        memory: 2Gi
+        ephemeral-storage: 1Gi

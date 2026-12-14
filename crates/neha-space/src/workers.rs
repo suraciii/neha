@@ -65,6 +65,12 @@ pub struct WorkerConfig {
     reset_lost_window: Duration,
     pub(crate) always_on: bool,
     pub(crate) idle: Duration,
+    /// How long a Worker that only a silent Watcher check woke may stay idle.
+    ///
+    /// A Watcher's check is not interactive work: a quiet check that wakes a
+    /// Desktop and then has nothing to do must not keep it billed for the full
+    /// interactive idle window.
+    pub(crate) watcher_idle: Duration,
     desktops_per_user: u32,
     desktops_per_space: u32,
     /// How often a billed Worker session settles and re-reads the policy.
@@ -88,6 +94,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("reset_lost_window", &self.reset_lost_window)
             .field("always_on", &self.always_on)
             .field("idle", &self.idle)
+            .field("watcher_idle", &self.watcher_idle)
             .field("desktops_per_user", &self.desktops_per_user)
             .field("desktops_per_space", &self.desktops_per_space)
             .field("compute_settle", &self.compute_settle)
@@ -231,6 +238,14 @@ impl WorkerConfig {
             .and_then(|value| value.parse::<u64>().ok())
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(600));
+        // A Watcher keeps a shorter idle window than interactive work, but it
+        // never starts one, so it can only keep a Worker up as long as the
+        // interactive setting would.
+        let watcher_idle = env_str(&mut lookup, "NEHA_WORKER_WATCHER_IDLE_SECONDS")
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(60))
+            .min(idle);
         let desktops_per_user = env_str(&mut lookup, "NEHA_DESKTOPS_PER_USER")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(3);
@@ -250,6 +265,7 @@ impl WorkerConfig {
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
             always_on,
             idle,
+            watcher_idle,
             desktops_per_user,
             desktops_per_space,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
@@ -277,6 +293,7 @@ impl WorkerConfig {
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
             always_on,
             idle,
+            watcher_idle: Duration::from_secs(60).min(idle),
             desktops_per_user: 3,
             desktops_per_space: 10,
             compute_settle: crate::compute_meter::DEFAULT_SETTLE_INTERVAL,
@@ -315,6 +332,15 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_reconcile_interval(mut self, interval: Duration) -> Self {
         self.reconcile_interval = interval;
+        self
+    }
+
+    /// Sets the interactive and Watcher idle windows for one test Space.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_idle(mut self, idle: Duration, watcher_idle: Duration) -> Self {
+        self.idle = idle;
+        self.watcher_idle = watcher_idle.min(idle);
         self
     }
 
@@ -560,8 +586,31 @@ pub(crate) struct BillingRecheck {
 
 /// The one worker runtime a Space uses: the Supervisor client, each Desktop's
 /// phase, and the manual holds that keep a Desktop awake without work.
-/// Run demand per Computer: `computer -> { run -> (acting User, holders) }`.
-type RunDemands = Mutex<HashMap<Id, HashMap<Id, (Id, usize)>>>;
+/// Run demand per Computer: `computer -> { run -> demand }`.
+type RunDemands = Mutex<HashMap<Id, HashMap<Id, RunDemand>>>;
+
+/// Why one Run holds demand for a Hosted Computer's Worker.
+///
+/// The kind is fixed by the first acquisition for a Run and decides which idle
+/// window applies after the demand ends: interactive work keeps the full
+/// window, a quiet Watcher check only the short one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DemandKind {
+    /// Interactive Computer work: a User's tool call, a Wake, or a screen.
+    Interactive,
+    /// A quiet Watcher check.
+    Watcher,
+}
+
+/// One Run's demand for one Computer.
+struct RunDemand {
+    /// The User the Run acts for; the first holder's identity is kept.
+    acting: Id,
+    /// How many guards this Run currently holds for the Computer.
+    holders: usize,
+    /// Why this Run needs the Worker.
+    kind: DemandKind,
+}
 
 pub struct WorkerRuntime {
     pub(crate) config: WorkerConfig,
@@ -570,6 +619,13 @@ pub struct WorkerRuntime {
     resets: Mutex<HashMap<Id, ResetTracking>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Instant>>,
+    /// Computers whose current Worker has woken for interactive work since it
+    /// was last stopped. A silent Watcher check is not interactive: it keeps
+    /// only the short Watcher idle window. The mark is placed synchronously
+    /// when the work arrives, so a 50ms command that finishes between two
+    /// manager ticks still upgrades the idle window, and it is cleared only
+    /// after a successful stop.
+    interactive_since_boot: Mutex<HashSet<Id>>,
     /// Computers whose Worker image the Supervisor is pulling.
     pulling: Mutex<HashSet<Id>>,
     /// The create failure that ended each Computer's image pull, so a waiting
@@ -660,6 +716,9 @@ pub(crate) struct RunDemandGuard {
     runtime: Arc<WorkerRuntime>,
     computer: Id,
     run: Id,
+    /// Why this guard holds demand; a guard for a Run that already holds a
+    /// Watcher demand must keep that kind rather than upgrade it.
+    kind: DemandKind,
 }
 
 impl Drop for RunDemandGuard {
@@ -667,9 +726,13 @@ impl Drop for RunDemandGuard {
         let empty = if let Ok(mut demands) = self.runtime.run_demands.lock() {
             let empty = match demands.get_mut(&self.computer) {
                 Some(runs) => {
-                    if let Some((_, holders)) = runs.get_mut(&self.run) {
-                        *holders = holders.saturating_sub(1);
-                        if *holders == 0 {
+                    if let Some(demand) = runs.get_mut(&self.run) {
+                        debug_assert_eq!(
+                            demand.kind, self.kind,
+                            "one Run's demand kind is fixed by its first acquisition"
+                        );
+                        demand.holders = demand.holders.saturating_sub(1);
+                        if demand.holders == 0 {
                             runs.remove(&self.run);
                         }
                     }
@@ -711,6 +774,7 @@ impl WorkerRuntime {
             resets: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
             held_until: Mutex::new(HashMap::new()),
+            interactive_since_boot: Mutex::new(HashSet::new()),
             pulling: Mutex::new(HashSet::new()),
             pull_failure: Mutex::new(HashMap::new()),
             start_failure: Mutex::new(HashMap::new()),
@@ -774,23 +838,68 @@ impl WorkerRuntime {
     /// The caller holds the returned guard for the whole turn. The table is
     /// only locked for the insert; the notification happens after the lock is
     /// released, so no lock is held across a wake or an await.
+    ///
+    /// This is interactive demand. A quiet Watcher check registers with
+    /// [`Self::acquire_run_demand_of_kind`] before its first Computer call, so
+    /// the Computer's bind here merges into that Watcher entry instead of
+    /// upgrading it.
     pub(crate) fn acquire_run_demand(
         self: &Arc<Self>,
         computer: Id,
         run: Id,
         acting: Id,
     ) -> RunDemandGuard {
-        if let Ok(mut demands) = self.run_demands.lock() {
+        self.acquire_run_demand_of_kind(computer, run, acting, DemandKind::Interactive)
+    }
+
+    /// Records one Run's demand with the window its work deserves.
+    ///
+    /// A Run's kind is fixed by its first acquisition: a quiet Watcher check
+    /// registers Watcher demand before it binds, so the bind's ordinary
+    /// interactive acquire keeps the short window. An interactive acquisition
+    /// marks the Computer only when its Run holds no demand yet or already
+    /// holds interactive demand (a drain stop cleared the mark, but the Run
+    /// still works interactively). An existing Watcher entry never upgrades,
+    /// so a silent check cannot keep a Desktop billed for the interactive idle
+    /// window.
+    pub(crate) fn acquire_run_demand_of_kind(
+        self: &Arc<Self>,
+        computer: Id,
+        run: Id,
+        acting: Id,
+        kind: DemandKind,
+    ) -> RunDemandGuard {
+        let mut newly_interactive = false;
+        let effective = if let Ok(mut demands) = self.run_demands.lock() {
             let runs = demands.entry(computer).or_default();
             match runs.get_mut(&run) {
-                Some((known, holders)) => {
-                    *known = acting;
-                    *holders += 1;
+                Some(demand) => {
+                    demand.acting = acting;
+                    demand.holders += 1;
+                    // An existing interactive demand stays interactive even
+                    // after a drain stopped the Worker and cleared its mark.
+                    newly_interactive =
+                        kind == DemandKind::Interactive && demand.kind == DemandKind::Interactive;
+                    demand.kind
                 }
                 None => {
-                    runs.insert(run, (acting, 1));
+                    runs.insert(
+                        run,
+                        RunDemand {
+                            acting,
+                            holders: 1,
+                            kind,
+                        },
+                    );
+                    newly_interactive = kind == DemandKind::Interactive;
+                    kind
                 }
             }
+        } else {
+            kind
+        };
+        if newly_interactive {
+            self.mark_interactive(computer);
         }
         if !self.is_draining(computer) && !self.links_online(computer) {
             // Mark an asleep Computer Starting immediately so subscribed clients
@@ -825,6 +934,36 @@ impl WorkerRuntime {
             runtime: Arc::clone(self),
             computer,
             run,
+            kind: effective,
+        }
+    }
+
+    /// Marks one Computer as having woken for interactive work.
+    ///
+    /// A screen watch or a new background process is interactive demand that
+    /// no Run guard records; the manager calls it through this method when it
+    /// opens or takes over a screen, or when the Space registers a background
+    /// process. The mark is cleared only after the Worker actually stops, so
+    /// it never upgrades a Worker that a later silent Watcher check wakes.
+    pub(crate) fn mark_interactive(&self, computer: Id) {
+        if let Ok(mut interactive) = self.interactive_since_boot.lock() {
+            interactive.insert(computer);
+        }
+    }
+
+    /// Whether this Computer's current Worker woke for interactive work.
+    #[must_use]
+    pub(crate) fn was_interactive_since_boot(&self, computer: Id) -> bool {
+        self.interactive_since_boot
+            .lock()
+            .map(|interactive| interactive.contains(&computer))
+            .unwrap_or(false)
+    }
+
+    /// Clears the interactive mark once its Worker was stopped.
+    fn clear_interactive(&self, computer: Id) {
+        if let Ok(mut interactive) = self.interactive_since_boot.lock() {
+            interactive.remove(&computer);
         }
     }
 
@@ -837,6 +976,28 @@ impl WorkerRuntime {
             .unwrap_or(false)
     }
 
+    /// The Runs that currently hold demand on this Computer, in id order.
+    ///
+    /// A Run keeps its demand while its runtime holds the channel, even
+    /// between two Actions. A forced stop needs these ids to end every Run
+    /// that would otherwise wake the Computer again right after it stopped;
+    /// the manager's own demand check reads the same map.
+    #[must_use]
+    pub(crate) fn demanding_runs(&self, computer: Id) -> Vec<Id> {
+        let mut runs: Vec<Id> = self
+            .run_demands
+            .lock()
+            .map(|demands| {
+                demands
+                    .get(&computer)
+                    .map(|runs| runs.keys().copied().collect())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        runs.sort_unstable();
+        runs
+    }
+
     /// The User whose Run first asked for this Computer, in a stable order.
     ///
     /// The manager uses it for Hosted Compute admission. The smallest Run id
@@ -847,7 +1008,7 @@ impl WorkerRuntime {
             demands.get(&computer).and_then(|runs| {
                 runs.iter()
                     .min_by_key(|(run, _)| **run)
-                    .map(|(_, (acting, _))| *acting)
+                    .map(|(_, demand)| demand.acting)
             })
         })
     }
@@ -1479,6 +1640,9 @@ impl WorkerRuntime {
         if let Ok(mut held) = self.held_until.lock() {
             held.insert(computer, Instant::now() + WAKE_HOLD);
         }
+        // A User asked for this Desktop. The hold keeps the Worker up, and the
+        // wake is interactive work even before any Run touches the machine.
+        self.mark_interactive(computer);
     }
 
     /// Ends a manual hold.
@@ -1559,7 +1723,13 @@ impl WorkerRuntime {
     pub async fn stop(&self, computer: Id) -> Result<(), String> {
         self.clear_hold(computer);
         let result = self.stop_worker(computer).await;
-        if result.is_ok() {
+        // The Supervisor answering `stopped` does not mean the channel is
+        // gone yet: a Worker can acknowledge the stop while its link is still
+        // sending an Action. Clearing the drain now would admit a Run that
+        // binds during this shutdown window to a Worker already going away.
+        // The manager's drain tick clears the mark once the link is offline
+        // and the existing rules allow it.
+        if result.is_ok() && !self.links_online(computer) {
             // An explicit stop is the drain's goal reached early: the user or
             // Admin ended the Worker, so the Computer may start again later.
             self.clear_draining(computer);
@@ -1577,6 +1747,10 @@ impl WorkerRuntime {
     pub(crate) async fn stop_worker(&self, computer: Id) -> Result<(), String> {
         self.client.stop(computer, self.epoch()).await?;
         self.set_phase(computer, WorkerPhase::Asleep);
+        // This Worker is down, so the next wake starts a fresh boot: only a
+        // silent Watcher check's short window applies until interactive work
+        // arrives again.
+        self.clear_interactive(computer);
         // Every stop goes through here, each for a container that may predate
         // the current image or resources. The next start compares it again.
         self.mark_reconcile(computer);

@@ -1022,33 +1022,8 @@ async fn a_worker_is_created_and_started_on_demand() {
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
     assert_eq!(bot["computer"]["online"], false);
 
-    // The manager creates the worker without starting it: a Hosted Computer
-    // is offline until a Run needs it.
-    let created = wait_for_call(&calls, "/v1/workers").await;
-    assert_eq!(created.authorization, "Bearer supervisor-secret");
-    let body = created.body.expect("the create call carries a body");
-    let first_token = body["token"].as_str().unwrap().to_owned();
-    assert_eq!(body["computer"], json!(computer));
-    assert!(
-        body["workspace"]
-            .as_str()
-            .is_some_and(|path| path.ends_with(&format!("/workspaces/{computer}"))),
-        "the worker workspace is outside the Space home: {}",
-        body["workspace"]
-    );
-    assert!(body.get("image").is_none(), "an unset image is omitted");
-    assert!(
-        body["token"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty()),
-        "the worker token is empty"
-    );
-    assert!(
-        actions_for(&calls, computer, "start") == 0,
-        "the manager started a worker with no work"
-    );
-
-    // A textual Run needs no Computer: it answers without waking the Worker.
+    // A textual Run needs no Computer: it answers without provisioning or
+    // waking the Worker.
     let chat_run = MessageSend {
         chat,
         text: "hello".to_owned(),
@@ -1065,8 +1040,14 @@ async fn a_worker_is_created_and_started_on_demand() {
     let chat_run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     let shown = wait_for_run(&mut socket, chat_run, "succeeded").await;
     assert_eq!(shown["status"], "succeeded", "{shown}");
-    // Give the manager one reconcile interval to make a wrong start visible.
+    // Give the manager one reconcile interval to make a wrong provision
+    // visible: a strictly lazy Computer asks the Supervisor for nothing.
     tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(
+        creates_for(&calls, computer),
+        0,
+        "a purely textual Run provisioned a Worker"
+    );
     assert_eq!(
         actions_for(&calls, computer, "start"),
         0,
@@ -1094,6 +1075,25 @@ async fn a_worker_is_created_and_started_on_demand() {
     let tool_run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     let started = wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
     assert_eq!(started.authorization, "Bearer supervisor-secret");
+    let created = wait_for_create(&calls, computer).await;
+    assert_eq!(created.authorization, "Bearer supervisor-secret");
+    let body = created.body.expect("the create call carries a body");
+    let first_token = body["token"].as_str().unwrap().to_owned();
+    assert_eq!(body["computer"], json!(computer));
+    assert!(
+        body["workspace"]
+            .as_str()
+            .is_some_and(|path| path.ends_with(&format!("/workspaces/{computer}"))),
+        "the worker workspace is outside the Space home: {}",
+        body["workspace"]
+    );
+    assert!(body.get("image").is_none(), "an unset image is omitted");
+    assert!(
+        body["token"]
+            .as_str()
+            .is_some_and(|token| !token.is_empty()),
+        "the worker token is empty"
+    );
 
     let mut device = connect_worker_channel(&running, &first_token, computer).await;
     assert!(matches!(
@@ -1139,7 +1139,17 @@ async fn a_worker_is_created_and_started_on_demand() {
     )
     .await
     .unwrap();
-    let recreated = wait_for_call(&calls, "/v1/workers").await;
+    // A strictly lazy restart provisions nothing by itself: the Computer is
+    // only created again when a Wake demands it, still with the sealed token.
+    let session = neha_space::test_support::server::sign_in(&restarted, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut restarted_socket = open_socket(&restarted.url(), &token).await;
+    command(
+        &mut restarted_socket,
+        CommandCall::ComputerWake { computer },
+    )
+    .await;
+    let recreated = wait_for_create(&calls, computer).await;
     assert_eq!(
         recreated.body.expect("the recreated worker body")["token"],
         json!(first_token),
@@ -1296,8 +1306,11 @@ async fn desktops_have_a_lifecycle() {
     assert_eq!(created["asleep"], true);
     let workspace = running.test_fields().home.workspace_dir(computer);
     assert!(!workspace.exists());
-    let created_worker = wait_for_call(&calls, "/v1/workers").await;
-    assert_eq!(created_worker.epoch, "0");
+    assert_eq!(
+        creates_for(&calls, computer),
+        0,
+        "a new Hosted Computer provisioned a Worker before anything needed it"
+    );
     let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
     assert_eq!(capabilities["used"], 1);
     let listed = command(&mut socket, CommandCall::ComputerList).await;
@@ -1308,12 +1321,14 @@ async fn desktops_have_a_lifecycle() {
         .find(|row| row["id"] == json!(computer))
         .expect("the created Desktop is listed");
     assert_eq!(desktop["asleep"], true);
-    // Wake before the manager has created the worker: the hold makes the
-    // manager create and start it, so the command itself cannot race a start
-    // of a container that does not exist yet.
+    // Wake is the first demand: the hold makes the manager create and start
+    // the Worker, so the command itself cannot race a start of a container
+    // that does not exist yet.
     let woken = command(&mut socket, CommandCall::ComputerWake { computer }).await;
     assert_eq!(woken["computer"]["starting"], true);
     assert_eq!(woken["computer"]["asleep"], false);
+    let created_worker = wait_for_create(&calls, computer).await;
+    assert_eq!(created_worker.epoch, "0");
     wait_for_call(&calls, &format!("/v1/workers/{computer}/start")).await;
     let started = calls
         .lock()
@@ -1974,17 +1989,6 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
     .await;
     let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
-    let created = wait_for_call(&calls, "/v1/workers").await;
-    let token = created.body.as_ref().unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut device = connect_worker_channel(&running, &token, computer).await;
-    assert!(matches!(
-        next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
-    ));
-    wait_worker_online(&mut socket, computer).await;
 
     assert!(
         try_command(&mut socket, CommandCall::ComputerReset { computer },)
@@ -2009,6 +2013,19 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
     .await;
     let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     assert_eq!(sent["targets"][0]["kind"], "queued");
+    // The queued Run is the first demand: once the recovered reset releases
+    // the pump, the manager creates and starts the Worker and the Run binds its
+    // channel.
+    let created = wait_for_call(&calls, "/v1/workers").await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
     let deadline = Instant::now() + Duration::from_secs(5);
     // The Run may reach the Worker only once the reset mark is gone: the
     // manager clears it before the wake that dispatches the Run. Check that
@@ -2093,17 +2110,6 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
     .await;
     let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
-    let created = wait_for_call(&calls, "/v1/workers").await;
-    let token = created.body.as_ref().unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut device = connect_worker_channel(&running, &token, computer).await;
-    assert!(matches!(
-        next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
-    ));
-    wait_worker_online(&mut socket, computer).await;
 
     // A second connection sends the reset while the first keeps working.
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
@@ -2144,6 +2150,18 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
         reset_task.await.unwrap().is_err(),
         "the Supervisor refused the reset"
     );
+    // The released Run is the first demand: the manager creates and starts the
+    // Worker and the Run binds its channel.
+    let created = wait_for_call(&calls, "/v1/workers").await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
     let frame = tokio::time::timeout(Duration::from_secs(5), next_device_frame(&mut device))
         .await
         .expect("a failed reset still wakes the Run it queued");
@@ -2652,6 +2670,205 @@ async fn an_admin_force_stops_another_users_desktop() {
     running.shutdown().await;
 }
 
+/// A forced stop is not undone by the manager: the demand that kept the
+/// Desktop awake ends with the stop, and later reconcile passes neither create
+/// nor start the Worker again.
+///
+/// The demand is the same hold a Wake or a screen takes, which the forced stop
+/// ends synchronously (`WorkerRuntime::stop` clears it before the Supervisor
+/// call). A Run's demand guard is released by its pump after its Run ends, so
+/// a Run-driven variant of this assertion would race that hand-off rather than
+/// test the manager's own bookkeeping; the forced stop's Run cancellation is
+/// covered by the command tests, and this case proves the manager does not
+/// bring a stopped Worker back on its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_force_stop_is_not_undone_by_the_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_reconcile_interval(Duration::from_millis(50));
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Stopped".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    command(&mut socket, CommandCall::ComputerWake { computer }).await;
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &worker_token, computer).await;
+    wait_worker_online(&mut socket, computer).await;
+
+    // A held Desktop has demand the manager sees every pass. The forced stop
+    // must end it, or the next pass would start the Worker it just stopped.
+    let worker = worker_manager(&running);
+    worker.hold(computer);
+
+    let stops_before = actions_for(&calls, computer, "stop");
+    let stopped = command(&mut socket, CommandCall::ComputerAdminStop { computer }).await;
+    assert_eq!(stopped["computer"]["id"], json!(computer), "{stopped}");
+    wait_for_actions(&calls, computer, "stop", stops_before + 1).await;
+    assert_eq!(
+        worker.phase(computer),
+        neha_space::workers::WorkerPhase::Asleep,
+        "the forced stop left the Worker awake"
+    );
+    assert!(
+        !worker.held(computer),
+        "the forced stop kept the demand that would restart the Worker"
+    );
+
+    // The demand ended with the stop, so reconcile passes at the fixture's
+    // 50ms cadence must leave the Worker down.
+    let creates_before = creates_for(&calls, computer);
+    let starts_before = actions_for(&calls, computer, "start");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        creates_for(&calls, computer),
+        creates_before,
+        "the manager created the force-stopped Worker again"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        starts_before,
+        "the manager started the force-stopped Worker again"
+    );
+    assert_eq!(
+        worker.phase(computer),
+        neha_space::workers::WorkerPhase::Asleep,
+        "the force-stopped Worker left Asleep"
+    );
+
+    device.close(None).await.ok();
+    running.shutdown().await;
+}
+
+/// A forced stop is not undone by a Run whose pump has not dropped its demand
+/// guard yet: the record already ended that Run, so the manager must not start
+/// the Worker for the stale guard.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_force_stop_is_not_undone_by_a_cancelled_runs_stale_demand() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_reconcile_interval(Duration::from_millis(50));
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let (provider, provider_task) = fake_tool_provider().await;
+    add_test_provider(&mut socket, provider).await;
+
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Held".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    command(&mut socket, CommandCall::ComputerWake { computer }).await;
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &worker_token, computer).await;
+    wait_worker_online(&mut socket, computer).await;
+
+    // The Run's Action waits for an answer, so the Run holds the Desktop's
+    // demand while the forced stop lands.
+    let bot = command(
+        &mut socket,
+        CommandCall::BotCreate(BotCreate {
+            name: "Held".to_owned(),
+            computer: Some(BotComputer::Id(computer)),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let sent = command(
+        &mut socket,
+        CommandCall::MessageSend(MessageSend {
+            chat,
+            text: "work".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    let _action = wait_for_device_action(&mut device).await;
+
+    let stops_before = actions_for(&calls, computer, "stop");
+    let stopped = command(&mut socket, CommandCall::ComputerAdminStop { computer }).await;
+    assert_eq!(stopped["computer"]["id"], json!(computer), "{stopped}");
+    wait_for_actions(&calls, computer, "stop", stops_before + 1).await;
+    let worker = worker_manager(&running);
+    assert_eq!(
+        worker.phase(computer),
+        neha_space::workers::WorkerPhase::Asleep,
+        "the forced stop left the Worker awake"
+    );
+    let creates_before = creates_for(&calls, computer);
+    let starts_before = actions_for(&calls, computer, "start");
+
+    // The forced stop cancelled the Run in the record; its pump releases the
+    // demand guard a moment later. The manager must already ignore it.
+    let ended = wait_for_run(&mut socket, run, "cancelled").await;
+    assert_eq!(ended["status"], "cancelled", "{ended}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        creates_for(&calls, computer),
+        creates_before,
+        "the manager created the force-stopped Worker again"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        starts_before,
+        "the manager started the force-stopped Worker again"
+    );
+    assert_eq!(
+        worker.phase(computer),
+        neha_space::workers::WorkerPhase::Asleep,
+        "the force-stopped Worker left Asleep"
+    );
+
+    device.close(None).await.ok();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wake_after_a_forced_stop_reconciles_the_worker_before_starting_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -3109,7 +3326,7 @@ async fn an_idle_worker_stops_without_work() {
     let token = session["token"].as_str().unwrap().to_owned();
     let mut socket = open_socket(&running.url(), &token).await;
 
-    let computer = command(
+    let created = command(
         &mut socket,
         CommandCall::ComputerCreate(neha::surface::ComputerCreate {
             name: "Worker".to_owned(),
@@ -3117,29 +3334,205 @@ async fn an_idle_worker_stops_without_work() {
         }),
     )
     .await;
-    let computer: Id = serde_json::from_value(computer["id"].clone()).unwrap();
-    let _created = wait_for_call(&calls, "/v1/workers").await;
-    let stopped = wait_for_call(&calls, &format!("/v1/workers/{computer}/stop")).await;
-    assert_eq!(stopped.authorization, "Bearer supervisor-secret");
-    assert!(
-        !calls
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|call| call.path.ends_with("/start")),
-        "an idle worker was started"
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    assert_eq!(created["asleep"], json!(true));
+    // One reconcile interval is enough for the manager's boot pass to run and
+    // prove that a new Hosted Computer with no demand asks the Supervisor for
+    // nothing: there is no container to start, and no stop for one that was
+    // never created.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(
+        creates_for(&calls, computer),
+        0,
+        "a new Hosted Computer with no demand provisioned a Worker"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "an unprovisioned Computer was started"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "stop"),
+        0,
+        "an unprovisioned Computer was sent a stop"
+    );
+    assert_eq!(running.workers_running(), 0);
+
+    running.shutdown().await;
+}
+
+/// A Worker that reconnects after a Space restart is adopted rather than
+/// created again, and its idle window stops it so it cannot bill forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_space_adopts_an_online_worker_and_stops_it_after_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor.clone(),
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_idle(Duration::from_millis(200), Duration::from_millis(200))
+    .with_reconcile_interval(Duration::from_millis(50));
+    let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
+        .await
+        .unwrap();
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&running.url(), &token).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Adopted".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    command(&mut socket, CommandCall::ComputerWake { computer }).await;
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _device = connect_worker_channel(&running, &worker_token, computer).await;
+    wait_worker_online(&mut socket, computer).await;
+
+    // The Space stops serving; its Supervisor still runs the Worker, and the
+    // daemon reconnects to the restarted Space with its sealed token.
+    running.shutdown().await;
+    calls.lock().unwrap().clear();
+    let restarted = start_with_worker_config(
+        worker_home(&dir),
+        0,
+        Some(
+            WorkerConfig::for_test(
+                supervisor,
+                "supervisor-secret",
+                false,
+                Duration::from_secs(3600),
+            )
+            .with_idle(Duration::from_millis(200), Duration::from_millis(200))
+            .with_reconcile_interval(Duration::from_millis(50)),
+        ),
+    )
+    .await
+    .unwrap();
+    let mut device = connect_worker_channel(&restarted, &worker_token, computer).await;
+    assert!(matches!(
+        next_device_frame(&mut device).await,
+        neha_computer::channel::HostFrame::Welcome
+    ));
+
+    // The adopted Worker is stopped once its idle window passes. Adoption made
+    // no Supervisor create or start request.
+    wait_for_actions(&calls, computer, "stop", 1).await;
+    assert_eq!(
+        creates_for(&calls, computer),
+        0,
+        "the restart created the Worker it should have adopted"
+    );
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "the restart started the Worker it should have adopted"
     );
 
-    // A stopped worker is no longer running. The manager updates its gauge on
-    // the next tick, so give it one tick rather than reading at the same moment.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while running.workers_running() != 0 && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(
-        running.workers_running(),
-        0,
-        "a stopped worker is not running"
+    device.close(None).await.ok();
+    restarted.shutdown().await;
+}
+
+/// A Computer the Supervisor never provisioned can be stopped, reset, and
+/// deleted: `404` means the Worker is already in the state the caller asked
+/// for, and an empty machine's reset is confirmed without creating a volume.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unprovisioned_computer_stop_reset_and_delete_succeed() {
+    use axum::Json;
+    use axum::Router;
+    use axum::routing::{delete, get, post};
+
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = Arc::clone(&calls);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(move || {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().unwrap().push("create".to_owned());
+                    (axum::http::StatusCode::CREATED, Json(json!({})))
+                }
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/stop",
+            post(|| async {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/reset",
+            get(|| async {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            })
+            .post(|| async {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}",
+            delete(|| async {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let _supervisor_task = tokio::spawn(axum::serve(listener, app).into_future());
+    let config = WorkerConfig::for_test(
+        format!("http://{address}"),
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    );
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Empty".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+
+    let stopped = command(&mut socket, CommandCall::ComputerStop { computer }).await;
+    assert_eq!(stopped["computer"]["asleep"], json!(true), "{stopped}");
+
+    let reset = command(&mut socket, CommandCall::ComputerReset { computer }).await;
+    assert_eq!(reset["computer"], json!(computer), "{reset}");
+
+    let deleted = command(&mut socket, CommandCall::ComputerDelete { computer }).await;
+    assert_eq!(deleted["computer"], json!(computer), "{deleted}");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "an unprovisioned Computer asked the Supervisor for a Worker: {:?}",
+        calls.lock().unwrap()
     );
 
     running.shutdown().await;
@@ -3364,6 +3757,12 @@ async fn a_slow_request_does_not_delay_a_later_wake() {
     let worker = worker_manager(&running);
     let slow = Id::new();
     insert_hosted_computer(&running, hosted_view(slow, owner, "Slow"));
+    // A Worker must exist before it can go idle: a Wake provisions and starts
+    // it, then ending the hold leaves the idle stop to reach the Supervisor.
+    worker.wake(slow).await.unwrap();
+    wait_for_create(&calls, slow).await;
+    wait_for_actions(&calls, slow, "start", 1).await;
+    worker.clear_hold(slow);
     worker.notify_demand();
 
     // The idle Computer's stop reaches the Supervisor and stays in flight.
@@ -3426,7 +3825,7 @@ async fn a_demand_burst_during_an_image_pull_waits_for_retry_after() {
         .unwrap()
         .insert(computer.to_string(), 1);
     insert_hosted_computer(&running, hosted_view(computer, owner, "Pulled"));
-    worker.notify_demand();
+    worker.wake(computer).await.unwrap();
     wait_for_create(&calls, computer).await;
 
     // The tick that answered the pull wait records the deadline before it
@@ -3440,7 +3839,7 @@ async fn a_demand_burst_during_an_image_pull_waits_for_retry_after() {
     for _ in 0..2 {
         let other = Id::new();
         insert_hosted_computer(&running, hosted_view(other, owner, "Other"));
-        worker.notify_demand();
+        worker.wake(other).await.unwrap();
         wait_for_create(&calls, other).await;
         drop(worker.lock_lifecycle_for_test(other).await);
     }
@@ -3487,24 +3886,27 @@ async fn an_unwatched_computer_settles_asleep_after_its_image_pull_completes() {
         .unwrap()
         .insert(computer.to_string(), 1);
     insert_hosted_computer(&running, hosted_view(computer, owner, "Pulled"));
-    worker.notify_demand();
+    worker.wake(computer).await.unwrap();
     wait_for_create(&calls, computer).await;
+    // The demand ends while the image is still downloading: the Computer
+    // settles asleep rather than polling a pull nobody wants.
+    worker.clear_hold(computer);
     wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Asleep).await;
+    assert_eq!(
+        actions_for(&calls, computer, "start"),
+        0,
+        "an unwatched Computer started a desktop"
+    );
 
-    // The pull lands; the next create succeeds, and the Desktop stays asleep
-    // because no User, Run, or viewer wants it.
+    // The pull lands; a later Wake creates and starts the Desktop.
     gates
         .create_modes
         .lock()
         .unwrap()
         .remove(&computer.to_string());
+    worker.wake(computer).await.unwrap();
     wait_for_creates(&calls, computer, 2).await;
-    wait_for_phase(&worker, computer, neha_space::workers::WorkerPhase::Asleep).await;
-    assert_eq!(
-        actions_for(&calls, computer, "start"),
-        0,
-        "an unwatched Computer must not start a desktop"
-    );
+    wait_for_actions(&calls, computer, "start", 1).await;
     running.shutdown().await;
 }
 
@@ -3746,22 +4148,28 @@ async fn a_connected_channel_reaches_the_manager_while_a_request_is_in_flight() 
     let slow = Id::new();
     let online = Id::new();
     // The online Computer is held before it is visible, so it is started and
-    // then kept running; the other one is idle and stops at once.
+    // then kept running.
     worker.hold(online);
     {
         let mut state = running.test_fields().state.write().unwrap();
         state
             .computers
             .insert(slow, hosted_view(slow, owner, "Slow"));
-        state
-            .computers
-            .insert(online, hosted_view(online, owner, "Online"));
     }
+    // The slow Computer is provisioned and started first, then its hold ends
+    // so the idle stop reaches the Supervisor and stays in flight.
+    worker.wake(slow).await.unwrap();
+    wait_for_create(&calls, slow).await;
+    wait_for_actions(&calls, slow, "start", 1).await;
+    worker.clear_hold(slow);
+    worker.notify_demand();
+    wait_for_actions(&calls, slow, "stop", 1).await;
+
+    insert_hosted_computer(&running, hosted_view(online, owner, "Online"));
     worker.notify_demand();
 
     // The idle Computer's stop is held in flight; the online Computer is
     // created and started despite it.
-    wait_for_actions(&calls, slow, "stop", 1).await;
     let created = wait_for_create(&calls, online).await;
     let token = created.body.as_ref().unwrap()["token"]
         .as_str()
@@ -3948,8 +4356,11 @@ async fn a_failed_idle_stop_keeps_the_worker_provisioned() {
     let worker = worker_manager(&running);
     let computer = Id::new();
     insert_hosted_computer(&running, hosted_view(computer, owner, "Stuck"));
-    worker.notify_demand();
+    worker.wake(computer).await.unwrap();
     wait_for_create(&calls, computer).await;
+    wait_for_actions(&calls, computer, "start", 1).await;
+    worker.clear_hold(computer);
+    worker.notify_demand();
     // The idle tick tries to stop the Worker and is refused. The next tick
     // retries the stop; a create between the two would repeat the failed
     // container and race the Supervisor's own state.
@@ -3958,11 +4369,6 @@ async fn a_failed_idle_stop_keeps_the_worker_provisioned() {
         creates_for(&calls, computer),
         1,
         "a failed stop made the manager create the Worker again"
-    );
-    assert_eq!(
-        actions_for(&calls, computer, "start"),
-        0,
-        "an idle Worker was started"
     );
     running.shutdown().await;
 }
@@ -4002,7 +4408,9 @@ async fn a_deleted_computer_is_not_recreated_by_a_queued_manager_task() {
         .unwrap()
         .insert(probe.to_string());
     insert_hosted_computer(&running, hosted_view(probe, owner, "Probe"));
-    worker.notify_demand();
+    // The probe needs demand of its own: a strictly lazy Computer with no
+    // demand is never asked of the Supervisor, so it could not show a pass.
+    worker.wake(probe).await.unwrap();
     wait_for_creates(&calls, probe, 1).await;
 
     // The doomed Computer was never provisioned: its create is refused too, so
@@ -4142,6 +4550,9 @@ async fn a_viewer_that_appears_before_the_idle_stop_keeps_the_worker_up() {
     )
     .await;
     let bot: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
+
+    // The probe needs demand of its own to retry its create on every pass.
+    worker.wake(probe).await.unwrap();
 
     // Hold the lifecycle lock so the pass below snapshots the Computer before
     // the viewer exists; the probe proves that pass ran.
@@ -4369,6 +4780,7 @@ async fn a_single_demand_event_does_not_keep_two_in_flight_computers_churning() 
     }
     // Both Computers are demand-driven, and both of their starts are held in
     // flight at the same time.
+    worker.wake(probe).await.unwrap();
     worker.wake(first).await.unwrap();
     worker.wake(second).await.unwrap();
     wait_for_actions(&calls, first, "start", 1).await;
@@ -4834,13 +5246,6 @@ async fn a_draining_computer_waits_for_its_pending_action() {
     let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
     let bot_id: Id = serde_json::from_value(bot["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
-    let created = wait_for_create(&calls, computer).await;
-    let token = created.body.as_ref().unwrap()["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let mut device = connect_worker_channel(&running, &token, computer).await;
-    wait_worker_online(&mut socket, computer).await;
     let sent = command(
         &mut socket,
         CommandCall::MessageSend(MessageSend {
@@ -4858,6 +5263,15 @@ async fn a_draining_computer_waits_for_its_pending_action() {
     )
     .await;
     let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    // The Run's first Computer call provisions the Worker; its token opens the
+    // channel the Action is dispatched over.
+    let created = wait_for_create(&calls, computer).await;
+    let token = created.body.as_ref().unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut device = connect_worker_channel(&running, &token, computer).await;
+    wait_worker_online(&mut socket, computer).await;
     // The Action reaches the channel and stays unanswered: the Space owes the
     // Worker one result while the test decides what happens next.
     let action = loop {
@@ -5309,18 +5723,6 @@ async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
     .await;
     let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
-    let created_worker = wait_for_create(&calls, computer).await;
-    let worker_token = created_worker
-        .body
-        .expect("the worker create carries a body")["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(
-        actions_for(&calls, computer, "start"),
-        0,
-        "creating a Bot started its Worker"
-    );
 
     let sent = command(
         &mut socket,
@@ -5339,6 +5741,15 @@ async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
     )
     .await;
     let run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
+    // The Run's first Computer call is what provisions the Worker; the channel
+    // is connected with the token the create hands back.
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     wait_for_actions(&calls, computer, "start", 1).await;
 
     let mut device = connect_worker_channel(&running, &worker_token, computer).await;
@@ -5403,7 +5814,9 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
         "supervisor-secret",
         false,
         Duration::from_secs(3600),
-    );
+    )
+    .with_idle(Duration::from_secs(600), Duration::from_millis(100))
+    .with_reconcile_interval(Duration::from_millis(50));
     let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
         .await
         .unwrap();
@@ -5441,13 +5854,6 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
-    let created_worker = wait_for_create(&calls, computer).await;
-    let worker_token = created_worker
-        .body
-        .expect("the worker create carries a body")["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
 
     let sent = command(
         &mut socket,
@@ -5496,6 +5902,13 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let check_run: Id = serde_json::from_value(checking["run"].clone()).unwrap();
     wait_for_actions(&calls, computer, "start", 1).await;
 
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut device = connect_worker_channel(&running, &worker_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
@@ -5533,6 +5946,10 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     };
     assert_eq!(firing["outcome"]["kind"], "checked", "{firing}");
     assert_eq!(firing["outcome"]["run"], json!(check_run), "{firing}");
+
+    // The silent check is not interactive work: the Worker it woke stops after
+    // the short Watcher idle window, not the interactive one.
+    wait_for_actions(&calls, computer, "stop", 1).await;
 
     // With the Home draining, a later quiet check is refused at its first
     // Computer Action and never starts another Worker.
@@ -5599,6 +6016,11 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let home: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
+    // A strictly lazy Home has no Worker until something needs it. The Wake
+    // provisions and starts it so its channel can stay up while draining; the
+    // granted Local action itself must never start it again.
+    let worker = worker_manager(&running);
+    worker.wake(home).await.unwrap();
     let created_worker = wait_for_create(&calls, home).await;
     let worker_token = created_worker
         .body
@@ -5614,6 +6036,7 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
         neha_computer::channel::HostFrame::Welcome
     ));
     wait_worker_online(&mut socket, home).await;
+    let starts_before_drain = actions_for(&calls, home, "start");
     command(
         &mut socket,
         CommandCall::ComputerGrantAdd {
@@ -5623,7 +6046,6 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
     )
     .await;
 
-    let worker = worker_manager(&running);
     let reason = "the Deployment Hosted Compute credit is exhausted";
     worker.mark_draining(home, reason);
     worker.notify_demand();
@@ -5663,7 +6085,7 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
     assert_eq!(shown["status"], "succeeded", "{shown}");
     assert_eq!(
         actions_for(&calls, home, "start"),
-        0,
+        starts_before_drain,
         "the draining Home was never started"
     );
     assert!(
@@ -5725,13 +6147,6 @@ async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let computer: Id = serde_json::from_value(created["bot"]["computer"].clone()).unwrap();
-    let created_worker = wait_for_create(&calls, computer).await;
-    let worker_token = created_worker
-        .body
-        .expect("the worker create carries a body")["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     let granted = command(
         &mut socket,
         CommandCall::ComputerGrantAdd {
@@ -5783,6 +6198,13 @@ async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
 
     // The asleep Home is woken only now, for the destination write.
     wait_for_actions(&calls, computer, "start", 1).await;
+    let created_worker = wait_for_create(&calls, computer).await;
+    let worker_token = created_worker
+        .body
+        .expect("the worker create carries a body")["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut device = connect_worker_channel(&running, &worker_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,

@@ -38,6 +38,7 @@ use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
 use crate::store::ProjectedStore;
+use crate::workers::DemandKind;
 
 use super::recovery::CommandRecovery;
 use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
@@ -159,6 +160,7 @@ pub(crate) async fn finish_quiet_run(
     let shared = computer_view
         .as_ref()
         .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let hosted_worker = kind.as_deref() == Some("hosted") && links.hosted_workers();
     let inner = match (kind.as_deref(), links.hosted_workers()) {
         (Some("ssh"), _) => {
             // An SSH Computer is dialed by this process: no channel, no local
@@ -438,6 +440,23 @@ pub(crate) async fn finish_quiet_run(
         }
         Err(error) => return Err(quiet_error(error)),
     }
+    // A quiet check that reaches the machine is demand for its Worker, but it
+    // is not interactive work. Registering Watcher demand before the Computer
+    // call fixes the Run's kind, so the bind's ordinary interactive acquire
+    // merges into this entry and the short Watcher idle window survives the
+    // check. The guard is kept until the check's outcome is written.
+    let _watcher_demand = if refused.is_none() && hosted_worker {
+        deps.plane.worker_runtime.as_ref().map(|worker| {
+            worker.acquire_run_demand_of_kind(
+                pending.computer,
+                pending.run,
+                pending.acting,
+                DemandKind::Watcher,
+            )
+        })
+    } else {
+        None
+    };
     let result = match refused {
         Some(reason) => neha_computer::ActionResult::failed(reason),
         None => match parsed {

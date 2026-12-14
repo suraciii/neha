@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,6 +24,19 @@ except ModuleNotFoundError as error:
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = "neha-system"
 WORKERS = "neha-workers"
+EGRESS_PROXY_NAMESPACE = "neha-egress"
+EGRESS_PROXY_LABELS = {"app.kubernetes.io/name": "neha-egress-proxy"}
+EGRESS_PROXY_PORT = 3128
+EGRESS_COMPONENT = ROOT / "overlays" / "cluster" / "saas-egress-proxy"
+WORKER_LIMIT_RANGE = "neha-worker-limits"
+SUPERVISOR_WORKER_DEFAULTS = {
+    "NEHA_WORKER_STORAGE_SIZE": "5Gi",
+    "NEHA_WORKER_CPU_REQUEST": "250m",
+    "NEHA_WORKER_CPU_LIMIT": "2",
+    "NEHA_WORKER_MEMORY_REQUEST": "512Mi",
+    "NEHA_WORKER_MEMORY_LIMIT": "2Gi",
+    "NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT": "1Gi",
+}
 HOST_SECRETS = {
     "neha-database",
     "neha-gateway-secret",
@@ -31,17 +45,89 @@ HOST_SECRETS = {
 }
 
 
-def render(path: Path) -> list[dict[str, Any]]:
+def renderer() -> list[str]:
     kubectl = os.environ.get("KUBECTL") or shutil.which("kubectl")
     kustomize = os.environ.get("KUSTOMIZE") or shutil.which("kustomize")
     if kubectl:
-        command = [kubectl, "kustomize", str(path)]
-    elif kustomize:
-        command = [kustomize, "build", str(path)]
-    else:
-        raise SystemExit("kubectl or kustomize is required for the Cluster manifest audit")
+        return [kubectl, "kustomize"]
+    if kustomize:
+        return [kustomize, "build"]
+    raise SystemExit("kubectl or kustomize is required for the Cluster manifest audit")
+
+
+def render(path: Path, *, load_restrictor: bool = False) -> list[dict[str, Any]]:
+    command = renderer()
+    if load_restrictor:
+        command.extend(["--load-restrictor", "LoadRestrictionsNone"])
+    command.append(str(path))
     output = subprocess.check_output(command, text=True)
     return [document for document in yaml.safe_load_all(output) if document]
+
+
+def render_hardened_egress() -> list[dict[str, Any]]:
+    """Renders the Cluster overlay with the optional egress-hardening component.
+
+    Kustomize cannot make the component reference its own parent overlay, so it
+    renders from a temporary wrapper. A relative resource path keeps the real
+    overlay as the single source of truth.
+    """
+    with tempfile.TemporaryDirectory(prefix="neha-k8s-egress-") as temporary:
+        wrapper = Path(temporary)
+        (wrapper / "kustomization.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "apiVersion": "kustomize.config.k8s.io/v1beta1",
+                    "kind": "Kustomization",
+                    "resources": [os.path.relpath(ROOT / "overlays" / "cluster", wrapper)],
+                    "components": [os.path.relpath(EGRESS_COMPONENT, wrapper)],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return render(wrapper, load_restrictor=True)
+
+
+QUANTITY_SUFFIXES = {
+    "": 1.0,
+    "n": 1e-9,
+    "u": 1e-6,
+    "m": 1e-3,
+    "k": 1e3,
+    "M": 1e6,
+    "G": 1e9,
+    "T": 1e12,
+    "P": 1e15,
+    "E": 1e18,
+    "Ki": 1024.0,
+    "Mi": 1024.0**2,
+    "Gi": 1024.0**3,
+    "Ti": 1024.0**4,
+    "Pi": 1024.0**5,
+    "Ei": 1024.0**6,
+}
+QUANTITY_RE = re.compile(r"^\+?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)([A-Za-z]*[-+]?[0-9]*)$")
+
+
+def quantity(name: str, raw: Any) -> float:
+    """Parses one Kubernetes resource quantity into its base-unit value."""
+    text = str(raw).strip()
+    match = QUANTITY_RE.fullmatch(text)
+    assert match, f"{name}={text!r} is not a Kubernetes resource quantity"
+    number = float(match.group(1))
+    suffix = match.group(2)
+    if suffix in QUANTITY_SUFFIXES:
+        value = number * QUANTITY_SUFFIXES[suffix]
+    else:
+        exponent = suffix[1:] if suffix[:1] in ("e", "E") else ""
+        assert exponent, f"{name}={text!r} is not a Kubernetes resource quantity"
+        try:
+            value = number * 10 ** int(exponent)
+        except ValueError as error:
+            raise AssertionError(
+                f"{name}={text!r} is not a Kubernetes resource quantity"
+            ) from error
+    assert value > 0, f"{name}={text!r} must be positive"
+    return value
 
 
 def load(path: Path) -> list[dict[str, Any]]:
@@ -216,6 +302,140 @@ def ingress_allows(
     return False
 
 
+def supervisor_worker_resources(settings: dict[str, Any]) -> dict[str, str]:
+    """Returns the Supervisor's effective Worker resource settings."""
+    resources = {}
+    for name in SUPERVISOR_WORKER_DEFAULTS:
+        assert name in settings, f"the Supervisor Deployment must set {name}"
+        resources[name] = value(settings[name])
+    return resources
+
+
+def audit_worker_resource_boundaries(
+    cluster: list[dict[str, Any]], settings: dict[str, Any]
+) -> None:
+    """Checks the Worker LimitRange against the Supervisor's Worker settings."""
+    resources = supervisor_worker_resources(settings)
+    cpu_request = quantity("NEHA_WORKER_CPU_REQUEST", resources["NEHA_WORKER_CPU_REQUEST"])
+    cpu_limit = quantity("NEHA_WORKER_CPU_LIMIT", resources["NEHA_WORKER_CPU_LIMIT"])
+    memory_request = quantity(
+        "NEHA_WORKER_MEMORY_REQUEST", resources["NEHA_WORKER_MEMORY_REQUEST"]
+    )
+    memory_limit = quantity(
+        "NEHA_WORKER_MEMORY_LIMIT", resources["NEHA_WORKER_MEMORY_LIMIT"]
+    )
+    ephemeral_limit = quantity(
+        "NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT",
+        resources["NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT"],
+    )
+    quantity("NEHA_WORKER_STORAGE_SIZE", resources["NEHA_WORKER_STORAGE_SIZE"])
+    assert cpu_request <= cpu_limit, (
+        "NEHA_WORKER_CPU_REQUEST must not exceed NEHA_WORKER_CPU_LIMIT"
+    )
+    assert memory_request <= memory_limit, (
+        "NEHA_WORKER_MEMORY_REQUEST must not exceed NEHA_WORKER_MEMORY_LIMIT"
+    )
+
+    limit_range = one(cluster, "LimitRange", WORKER_LIMIT_RANGE, WORKERS)
+    containers = [
+        entry for entry in limit_range["spec"]["limits"] if entry.get("type") == "Container"
+    ]
+    assert len(containers) == 1, "the Worker LimitRange must cover containers once"
+    entry = containers[0]
+    defaults = entry["default"]
+    requested = entry["defaultRequest"]
+    maximum = entry["max"]
+    for resource in ("cpu", "memory", "ephemeral-storage"):
+        for label, section in (
+            ("default", defaults),
+            ("defaultRequest", requested),
+            ("max", maximum),
+        ):
+            assert resource in section, f"the Worker LimitRange {label} must set {resource}"
+        requested_value = quantity(f"LimitRange defaultRequest {resource}", requested[resource])
+        default_value = quantity(f"LimitRange default {resource}", defaults[resource])
+        maximum_value = quantity(f"LimitRange max {resource}", maximum[resource])
+        assert requested_value <= default_value, (
+            f"the Worker LimitRange defaultRequest exceeds its default for {resource}"
+        )
+        assert default_value <= maximum_value, (
+            f"the Worker LimitRange default exceeds its max for {resource}"
+        )
+    assert cpu_limit <= quantity("LimitRange max cpu", maximum["cpu"]), (
+        "NEHA_WORKER_CPU_LIMIT exceeds the Worker LimitRange max"
+    )
+    assert memory_limit <= quantity("LimitRange max memory", maximum["memory"]), (
+        "NEHA_WORKER_MEMORY_LIMIT exceeds the Worker LimitRange max"
+    )
+    assert ephemeral_limit <= quantity(
+        "LimitRange max ephemeral-storage", maximum["ephemeral-storage"]
+    ), "NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT exceeds the Worker LimitRange max"
+
+
+def audit_worker_egress_proxy(egress: list[dict[str, Any]]) -> None:
+    """Checks that the SaaS hardening component removes direct Worker egress."""
+    gateway = one(egress, "Deployment", "neha-gateway", SYSTEM)
+    policies = [document for document in egress if document["kind"] == "NetworkPolicy"]
+    worker = {
+        "kind": "Deployment",
+        "metadata": {"name": "neha-worker", "namespace": WORKERS},
+        "spec": {
+            "template": {
+                "metadata": {"labels": {"neha.worker": "1"}},
+                "spec": {"containers": []},
+            }
+        },
+    }
+    proxy = {
+        "kind": "Deployment",
+        "metadata": {"name": "neha-egress-proxy", "namespace": EGRESS_PROXY_NAMESPACE},
+        "spec": {"template": {"metadata": {"labels": EGRESS_PROXY_LABELS}, "spec": {}}},
+    }
+    dns = {
+        "kind": "Deployment",
+        "metadata": {"name": "kube-dns", "namespace": "kube-system"},
+        "spec": {
+            "template": {
+                "metadata": {"labels": {"k8s-app": "kube-dns"}},
+                "spec": {"containers": []},
+            }
+        },
+    }
+    worker_policies = [policy for policy in policies if selects(policy, worker)]
+    for policy in worker_policies:
+        for rule in policy["spec"].get("egress", []):
+            assert not any("ipBlock" in peer for peer in rule.get("to", [])), (
+                f"NetworkPolicy {policy['metadata']['name']} still grants Workers "
+                "direct internet egress"
+            )
+    assert not any(
+        policy["metadata"]["name"] in {"allow-public-ipv4", "allow-public-ipv6"}
+        for policy in worker_policies
+    ), "the SaaS egress hardening must remove the public egress policies"
+    for destination, port in (
+        (dns, 53),
+        (gateway, 7337),
+        (proxy, EGRESS_PROXY_PORT),
+    ):
+        assert any(
+            egress_allows(policy, worker, destination=destination, port=port)
+            for policy in worker_policies
+        ), (
+            f"Workers lost their egress to {destination['metadata']['name']} "
+            f"on TCP {port}"
+        )
+    for port in (25, 465, 587):
+        for destination in (dns, gateway, proxy):
+            assert not any(
+                egress_allows(policy, worker, destination=destination, port=port)
+                for policy in worker_policies
+            ), f"the Worker egress policies must not permit SMTP on TCP {port}"
+    print(
+        "SaaS egress audit passed: Workers reach only DNS, the Gateway, and "
+        f"the Egress Proxy on TCP {EGRESS_PROXY_PORT}."
+    )
+
+
 def audit(
     cluster: list[dict[str, Any]], jobs: list[dict[str, Any]], multi_space: str
 ) -> None:
@@ -276,6 +496,8 @@ def audit(
         )
     for secret in host_secret_references(host):
         assert secret in HOST_SECRETS, f"Host Pods reference disallowed Secret {secret}"
+
+    audit_worker_resource_boundaries(cluster, supervisor_env)
 
     policies = [document for document in cluster if document["kind"] == "NetworkPolicy"]
     workloads = [*deployments.values(), *jobs]
@@ -407,13 +629,13 @@ def main() -> None:
         expand = load(args.rendered_dir / "cluster-expand.yaml")
         contract = load(args.rendered_dir / "cluster-contract.yaml")
     else:
-        renderer = (
+        available = (
             os.environ.get("KUBECTL")
             or shutil.which("kubectl")
             or os.environ.get("KUSTOMIZE")
             or shutil.which("kustomize")
         )
-        if yaml is None or not renderer:
+        if yaml is None or not available:
             print(
                 "skipped: Cluster manifest audit needs kubectl and PyYAML "
                 "(CI enforces it)"
@@ -434,9 +656,11 @@ def main() -> None:
             cluster_single = load(rendered / "cluster-single.yaml")
             expand = load(rendered / "cluster-expand.yaml")
             contract = load(rendered / "cluster-contract.yaml")
+    egress = render_hardened_egress()
     audit(cluster, [*expand, *contract], "1")
     audit(cluster_single, [*expand, *contract], "0")
     audit_single_origin(cluster_single)
+    audit_worker_egress_proxy(egress)
 
 
 if __name__ == "__main__":

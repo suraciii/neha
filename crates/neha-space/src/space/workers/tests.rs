@@ -21,6 +21,61 @@ use crate::workers::{START_RETRY_BACKOFF, WorkerPhase};
 
 use super::{ManagerSpawn, ManagerState, ManagerTask};
 
+/// A projected Run with the fields the manager's demand check reads.
+fn run_view(id: Id, status: crate::state::RunStatus) -> crate::state::RunView {
+    crate::state::RunView {
+        id,
+        chat: Id::new(),
+        bot: Id::new(),
+        acting: Id::new(),
+        command: Id::new(),
+        settles_command: true,
+        origin: neha::record::RunOrigin::User,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
+        budget_deadline: None,
+        allow_silent: false,
+        message: Id::new(),
+        thread_id: None,
+        seq: neha::seq::Seq::ZERO,
+        started: None,
+        started_at: None,
+        finished_at: None,
+        status,
+        reply: None,
+        usage: None,
+        usage_seq: neha::seq::Seq::ZERO,
+        error: None,
+        approval: None,
+        vault_request: None,
+        question: None,
+        cwd: None,
+        cwd_writable: false,
+        once_grant: None,
+        once_read_grant: None,
+        computer: None,
+        access: None,
+        steps: Vec::new(),
+        actions: Vec::new(),
+        plan: Vec::new(),
+        waiting: None,
+        result: None,
+        delivered: false,
+        tainted: None,
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
+    }
+}
+
 #[test]
 fn an_event_pass_that_skips_an_in_flight_computer_owes_one_follow_up() {
     let computer = Id::new();
@@ -89,7 +144,9 @@ async fn a_queued_manager_task_does_not_restart_a_worker_a_stop_ended() {
     let mut state = ManagerState::default();
     state.provisioned.insert(computer);
     state.running.insert(computer);
-    state.last_active.insert(computer, Instant::now());
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now()));
     // The start is outside the backoff window, so only a live read of the
     // stopped container tells the tick not to start the Worker again.
     state.last_start.insert(
@@ -141,6 +198,278 @@ async fn a_queued_manager_task_does_not_restart_a_worker_a_stop_ended() {
     close_space(&server).await;
 }
 
+/// The manager reads a Run's guard as demand while its projected Run runs.
+#[tokio::test]
+async fn a_live_run_demand_provisions_and_starts_the_worker() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    let run = Id::new();
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(run, run_view(run, crate::state::RunStatus::Running));
+    let _guard = runtime.acquire_run_demand(computer, run, Id::new());
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert_eq!(recorded_operations(&calls, "create", computer), 1);
+    assert_eq!(recorded_operations(&calls, "start", computer), 1);
+    assert!(state.provisioned.contains(&computer));
+    assert!(state.running.contains(&computer));
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A forced stop ends the Run in the record before its pump drops the demand
+/// guard. The stale guard must not make the next manager pass start the Worker
+/// it just stopped.
+#[tokio::test]
+async fn a_cancelled_runs_stale_guard_does_not_restart_a_stopped_worker() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    let live = Id::new();
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(live, run_view(live, crate::state::RunStatus::Running));
+    let _live_guard = runtime.acquire_run_demand(computer, live, Id::new());
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "create", computer), 1);
+    assert_eq!(recorded_operations(&calls, "start", computer), 1);
+
+    // The forced stop stops the Worker and ends the Run in the record; the
+    // pump still holds its guard. A guard for a Run the record no longer has
+    // (or no longer runs) is not demand either.
+    let stopped = runtime.stop_worker(computer).await;
+    assert!(stopped.is_ok(), "{stopped:?}");
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&live)
+        .expect("the Run was projected")
+        .status = crate::state::RunStatus::Cancelled;
+    let _stale_guard = runtime.acquire_run_demand(computer, Id::new(), Id::new());
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now()));
+    let calls_before = calls.lock().unwrap().len();
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        calls_before,
+        "a stale demand guard made the manager provision or start again: {:?}",
+        calls.lock().unwrap()
+    );
+    assert!(!state.running.contains(&computer));
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A Worker that reconnects after a Space restart is adopted instead of being
+/// created again, and its idle clock starts so it is stopped normally.
+#[tokio::test]
+async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(10), Duration::from_secs(10));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    // The previous owner's Worker is still running and reconnects before this
+    // manager ever created it. The Space has no demand for the Computer.
+    let (frames, _frames) = tokio::sync::mpsc::channel(1);
+    let _link = server.links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "adopting an online Worker asked the Supervisor for work: {:?}",
+        calls.lock().unwrap()
+    );
+    assert!(state.provisioned.contains(&computer));
+    assert!(state.running.contains(&computer));
+    assert!(!state.stopped.contains(&computer));
+    assert_eq!(runtime.phase(computer), WorkerPhase::Awake);
+    assert!(
+        state
+            .last_work_active
+            .get(&computer)
+            .copied()
+            .flatten()
+            .is_some(),
+        "the adopted Worker did not start its idle clock"
+    );
+
+    // An adopted Worker is not exempt from the idle stop: once its window
+    // passes with no work, the manager stops it.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(11)));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("create ") || call.starts_with("start "))
+            .count(),
+        0,
+        "the adopted Worker was created or started again"
+    );
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A manual Wake with no work stops when its ten-minute hold ends: the hold
+/// keeps the Desktop awake, it does not refresh the work clock.
+#[tokio::test]
+async fn a_manual_wake_without_work_stops_when_its_hold_ends() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+
+    runtime.wake(computer).await.unwrap();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "start", computer), 1);
+    assert_eq!(
+        state.last_work_active.get(&computer),
+        Some(&None),
+        "a held Desktop recorded work it never did"
+    );
+
+    // Ten minutes later the hold has expired with no work in between. The
+    // Worker stops now; an implementation that refreshed the work clock on
+    // every held pass would wait out a second full idle window.
+    runtime.clear_hold(computer);
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        1,
+        "a manual Wake with no work outlived its hold"
+    );
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A Worker only a silent Watcher check woke keeps the short Watcher idle
+/// window rather than the interactive one.
+#[tokio::test]
+async fn a_silent_watcher_keeps_only_the_short_idle_window() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    // The check did its one shell action and finished; no interactive work
+    // has happened since the Worker booted.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(61)));
+    assert!(!runtime.was_interactive_since_boot(computer));
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        1,
+        "a silent Watcher kept the interactive idle window"
+    );
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A 50ms interactive command upgrades the worker's idle window even though
+/// it began and ended between two manager ticks.
+#[tokio::test]
+async fn a_brief_interactive_command_upgrades_the_idle_window() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(61)));
+
+    // The Run's guard is acquired and dropped around a 50ms command, before
+    // any manager tick observes the demand.
+    drop(runtime.acquire_run_demand(computer, Id::new(), Id::new()));
+    assert!(
+        runtime.was_interactive_since_boot(computer),
+        "a short interactive command did not mark the Worker interactive"
+    );
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "interactive work kept only the Watcher idle window"
+    );
+
+    // The full interactive window then stops it.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(601)));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
 /// A manager task that queued behind a reset must not create or start the
 /// Worker: a foreground reset that hands off to the background
 /// reconciliation still owns the Computer after releasing the lock.
@@ -154,8 +483,10 @@ async fn a_queued_manager_task_does_not_touch_a_computer_the_reset_owns() {
     // applying its own empty snapshot.
     state.provisioned.insert(computer);
     state.running.insert(computer);
-    let last_active = Instant::now() - Duration::from_secs(5);
-    state.last_active.insert(computer, last_active);
+    let last_work_active = Instant::now() - Duration::from_secs(5);
+    state
+        .last_work_active
+        .insert(computer, Some(last_work_active));
     let manager = ManagerSpawn {
         server: &server,
         runtime: &runtime,
@@ -211,8 +542,8 @@ async fn a_queued_manager_task_does_not_touch_a_computer_the_reset_owns() {
     );
     assert!(state.stopped.is_empty());
     assert_eq!(
-        state.last_active.get(&computer),
-        Some(&last_active),
+        state.last_work_active.get(&computer),
+        Some(&Some(last_work_active)),
         "the skipped outcome overwrote the Computer's activity mark"
     );
     assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
@@ -232,7 +563,9 @@ async fn a_quick_rewake_after_a_stop_starts_the_worker_now() {
     let mut state = ManagerState::default();
     state.provisioned.insert(computer);
     state.running.insert(computer);
-    state.last_active.insert(computer, Instant::now());
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now()));
     state.last_start.insert(computer, Instant::now());
     let (frames, _frames) = tokio::sync::mpsc::channel(1);
     let _link = server.links.connect(
@@ -291,7 +624,9 @@ async fn a_collected_outcome_does_not_overwrite_a_later_stops_phase() {
     let mut state = ManagerState::default();
     state.provisioned.insert(computer);
     state.running.insert(computer);
-    state.last_active.insert(computer, Instant::now());
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now()));
     state.last_start.insert(computer, Instant::now());
     runtime.hold(computer);
     let manager = ManagerSpawn {
@@ -395,7 +730,9 @@ async fn a_quick_rewake_without_a_channel_starts_the_worker_inside_the_backoff()
     let mut state = ManagerState::default();
     state.provisioned.insert(computer);
     state.running.insert(computer);
-    state.last_active.insert(computer, Instant::now());
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now()));
     state.last_start.insert(computer, Instant::now());
     runtime.stop(computer).await.unwrap();
     runtime.wake(computer).await.unwrap();
@@ -638,7 +975,14 @@ async fn error_backoff_is_per_computer_and_not_bypassed_by_demand_release() {
     };
     let mut tasks = tokio::task::JoinSet::new();
 
-    let guard = runtime.acquire_run_demand(broken, Id::new(), Id::new());
+    let run = Id::new();
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(run, run_view(run, crate::state::RunStatus::Running));
+    let guard = runtime.acquire_run_demand(broken, run, Id::new());
     let (all, resets) = runtime.take_backoff_resets();
     assert!(!all && resets.contains(&broken));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, broken).await;
@@ -694,26 +1038,39 @@ async fn error_backoff_is_per_computer_and_not_bypassed_by_demand_release() {
 }
 
 #[tokio::test]
-async fn idle_create_failure_and_recovery_never_leaves_start_failed_stuck() {
+async fn an_idle_computer_without_demand_never_provisions_and_demand_recovers() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&attempts);
-    let app = Router::new().route(
-        "/v1/workers",
-        post(move || {
-            let counter = Arc::clone(&counter);
-            async move {
-                if counter.fetch_add(1, Ordering::SeqCst) == 0 {
-                    (
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error": "supervisor booting"})),
-                    )
-                        .into_response()
-                } else {
-                    (axum::http::StatusCode::CREATED, Json(json!({}))).into_response()
+    let starts = Arc::new(AtomicUsize::new(0));
+    let started = Arc::clone(&starts);
+    let app = Router::new()
+        .route(
+            "/v1/workers",
+            post(move || {
+                let counter = Arc::clone(&counter);
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error": "supervisor booting"})),
+                        )
+                            .into_response()
+                    } else {
+                        (axum::http::StatusCode::CREATED, Json(json!({}))).into_response()
+                    }
                 }
-            }
-        }),
-    );
+            }),
+        )
+        .route(
+            "/v1/workers/{computer}/start",
+            post(move || {
+                let started = Arc::clone(&started);
+                async move {
+                    started.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let supervisor_task = tokio::spawn(axum::serve(listener, app).into_future());
@@ -728,20 +1085,33 @@ async fn idle_create_failure_and_recovery_never_leaves_start_failed_stuck() {
     };
     let mut tasks = tokio::task::JoinSet::new();
 
-    // First idle boot tick fails while nobody demanded a wake: must not
-    // latch start_failed onto a sleeping Computer.
+    // Nobody needs this Computer: the boot pass asks the Supervisor for
+    // nothing, so a sleeping Desktop cannot latch a start failure.
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        0,
+        "an idle unprovisioned Computer reached the Supervisor"
+    );
     assert!(!runtime.has_start_failure(computer));
 
-    // Even if a prior start failure was recorded, a successful create clears it.
-    runtime.record_start_failure(computer, "stale failure");
-    assert!(runtime.has_start_failure(computer));
+    // A Wake is the first demand: the Supervisor's create failure is recorded,
+    // and the retry after releasing the error backoff provisions and starts it.
+    runtime.wake(computer).await.unwrap();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert!(
+        runtime.has_start_failure(computer),
+        "a demanded create failure was not recorded"
+    );
+    assert!(!state.provisioned.contains(&computer));
     state.clear_error_backoff_for(computer);
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert!(
         !runtime.has_start_failure(computer),
-        "successful provision must clear any prior start failure even when idle"
+        "a successful provision must clear the recorded start failure"
     );
+    assert!(state.provisioned.contains(&computer));
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
 
     // Explicit wake also clears a stale pull_failure.
     runtime.set_pull_failure_for_test(computer, "pull denied");

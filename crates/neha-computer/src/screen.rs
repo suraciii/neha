@@ -51,6 +51,8 @@ const BROWSER_WINDOW_LIMIT: Duration = Duration::from_millis(600);
 const BROWSER_LIVENESS: Duration = Duration::from_millis(75);
 /// The only environment a desktop's programs see.
 const DESKTOP_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+/// The locale a desktop's browser gets when the Worker process carries none.
+const DESKTOP_LANG: &str = "C.UTF-8";
 /// The displays one Computer hands out by default.
 const DISPLAYS: std::ops::RangeInclusive<u16> = 10..=99;
 /// What a Hosted desktop reports where this platform cannot run one.
@@ -905,6 +907,15 @@ fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> 
         .env("PATH", DESKTOP_PATH)
         .env("DISPLAY", display)
         .env("HOME", folder)
+        // The browser formats and renders text through the container locale,
+        // so it keeps the Worker image's `LANG`; nothing else of the Worker
+        // process reaches a desktop program.
+        .env(
+            "LANG",
+            std::env::var_os("LANG")
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| std::ffi::OsString::from(DESKTOP_LANG)),
+        )
         // Debian's chromium wrapper reorders unknown flags and their separate
         // values, so the profile must be one argument.
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -1299,6 +1310,54 @@ mod tests {
             if name == "DISPLAY" {
                 assert_eq!(value, Some(std::ffi::OsStr::new(":90")));
             }
+        }
+    }
+
+    /// The browser formats and renders text through the container locale, so
+    /// it keeps the Worker image's `LANG` instead of starting with none.
+    #[cfg(unix)]
+    #[test]
+    fn the_browser_keeps_the_worker_locale() {
+        fn language(command: &tokio::process::Command) -> Option<std::ffi::OsString> {
+            command
+                .as_std()
+                .get_envs()
+                .find(|(name, _)| *name == std::ffi::OsStr::new("LANG"))
+                .and_then(|(_, value)| value)
+                .map(std::ffi::OsStr::to_os_string)
+        }
+
+        let original = std::env::var_os("LANG");
+        // SAFETY: nextest runs each test in its own process, and the variable
+        // is restored before this test returns.
+        unsafe { std::env::set_var("LANG", "de_DE.UTF-8") };
+        let command = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+        );
+        assert_eq!(
+            language(&command),
+            Some(std::ffi::OsString::from("de_DE.UTF-8")),
+            "the browser keeps the Worker process locale"
+        );
+
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("LANG") };
+        let command = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+        );
+        assert_eq!(
+            language(&command),
+            Some(std::ffi::OsString::from("C.UTF-8")),
+            "a Worker without LANG still gets a UTF-8 locale"
+        );
+
+        match original {
+            Some(value) => unsafe { std::env::set_var("LANG", value) },
+            None => unsafe { std::env::remove_var("LANG") },
         }
     }
 

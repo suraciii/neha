@@ -1,0 +1,35 @@
+# Routes every Worker's public egress through one Egress Proxy.
+#
+# Replace the namespace and labels when the proxy lives elsewhere. The proxy
+# is operator-provided: this overlay ships the NetworkPolicy, not the proxy
+# Deployment or its NAT Gateway. For a NAT Gateway instead of a Pod proxy,
+# replace the peer below with the gateway's `ipBlock` and transport port, and
+# keep the same no-direct-internet contract.
+#
+# The proxy must block SMTP (TCP 25/465/587), enforce per-tenant connection and
+# bandwidth limits, and use egress IPs distinct from the business main site.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-proxy
+  namespace: neha-workers
+  labels:
+    neha.example.com/part-of: neha
+  annotations:
+    neha.example.com/egress-proxy: replace neha-egress/neha-egress-proxy TCP 3128 with the deployment's proxy
+spec:
+  podSelector:
+    matchLabels:
+      neha.worker: "1"
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: neha-egress
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: neha-egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3128

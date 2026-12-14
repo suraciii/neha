@@ -711,6 +711,13 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 ssh_status: None,
             },
         );
+    // A strictly lazy Space provisions a Worker only for demand. The Wake is
+    // the demand that asks the Supervisor for this Space's own Worker.
+    neha_space::server::test_support::worker_runtime(&runtime.server)
+        .expect("the Space runs workers")
+        .wake(computer)
+        .await
+        .expect("the Wake reaches the Worker manager");
 
     for _ in 0..50 {
         if !calls.lock().expect("calls lock").is_empty() {

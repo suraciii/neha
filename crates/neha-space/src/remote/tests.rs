@@ -1954,6 +1954,440 @@ async fn a_mid_wake_drain_ends_the_wake_wait() {
     assert!(!worker.has_run_demand(computer));
 }
 
+/// Builds a Hosted fixture: a Worker runtime and the Run whose demand it keeps.
+fn hosted_bind_fixture() -> (
+    Arc<crate::workers::WorkerRuntime>,
+    Arc<crate::bot::run::RunQueue>,
+    crate::state::SharedState,
+    Arc<ComputerLinks>,
+    Id,
+    Id,
+) {
+    let state = crate::state::SharedState::from_state(crate::state::State::default());
+    let computer = Id::new();
+    let run = Id::new();
+    let mut view = crate::commands::fixtures::run_view(None);
+    view.id = run;
+    view.computer = Some(computer);
+    view.status = crate::state::RunStatus::Running;
+    state.write().unwrap().runs.insert(run, view);
+    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(60),
+    ))
+    .unwrap();
+    let links = Arc::new(ComputerLinks::new());
+    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    (worker, runs, state, links, computer, run)
+}
+
+/// The authority a Hosted runtime uses to bind and rebind its Computer.
+fn hosted_connector(
+    computer: Id,
+    run: Id,
+    worker: Arc<crate::workers::WorkerRuntime>,
+    runs: &Arc<crate::bot::run::RunQueue>,
+    state: crate::state::SharedState,
+    links: &Arc<ComputerLinks>,
+) -> RemoteConnector {
+    RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        run,
+        true,
+        "action",
+        Arc::clone(links),
+        Some(worker),
+        None,
+        Arc::clone(runs),
+        state,
+        runs.stop_changes(),
+        None,
+    )
+}
+
+/// The authority a lazy runtime uses to bind a paired Local Computer.
+fn local_connector(computer: Id, links: &Arc<ComputerLinks>) -> Arc<RemoteConnector> {
+    let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+    let runs = Arc::new(crate::bot::run::RunQueue::new());
+    Arc::new(RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        false,
+        "action",
+        Arc::clone(links),
+        None,
+        None,
+        Arc::clone(&runs),
+        state,
+        runs.stop_changes(),
+        None,
+    ))
+}
+
+/// Waits until the Computer's current channel holds one request.
+async fn wait_for_pending_request(links: &Arc<ComputerLinks>, computer: Id) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while links.pending_actions(computer) == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the action never waited for room in the channel's queue"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_disconnect_between_actions_rebinds_the_next_action() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    // The first channel is up before the runtime binds, so the first action
+    // takes the hot path and keeps this Run's demand.
+    let (frames_a, mut outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let connector = Arc::new(hosted_connector(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+    ));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(1),
+    ));
+
+    let first = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "first".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing_a.recv().await.expect("the first action") else {
+        panic!("expected an action frame");
+    };
+    link_a.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
+            picture: None,
+        },
+    );
+    let first = first.await.unwrap();
+    assert_eq!(first.status, ActionStatus::Succeeded);
+    assert!(
+        worker.has_run_demand(computer),
+        "the Run's demand holds the Worker between actions"
+    );
+
+    // The Computer reconnects between two actions of the same Run.
+    assert!(links.disconnect(&link_a));
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let second = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "second".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing_b.recv().await.expect("the rebound action") else {
+        panic!("expected an action frame");
+    };
+    link_b.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("second")),
+            picture: None,
+        },
+    );
+    let second = second.await.unwrap();
+    assert_eq!(second.status, ActionStatus::Succeeded, "{second:?}");
+    assert!(
+        outgoing_a.try_recv().is_err(),
+        "the rebound action never reaches the old channel"
+    );
+    assert!(
+        worker.has_run_demand(computer),
+        "the rebind keeps the Run's demand without a gap"
+    );
+
+    drop(runtime);
+    assert!(
+        !worker.has_run_demand(computer),
+        "the last demand goes with the runtime"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_rebind_releases_the_runs_demand_at_once() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    let (frames_a, mut outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    // A rebind that cannot come online ends quickly instead of waiting out
+    // the production wake budget.
+    let connector = Arc::new(
+        hosted_connector(computer, run, Arc::clone(&worker), &runs, state, &links)
+            .with_wait_timeouts(Duration::from_millis(50), Duration::from_millis(50)),
+    );
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let first = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "first".to_owned(),
+                })
+                .await
+        }
+    });
+    let HostFrame::Action { id, .. } = outgoing_a.recv().await.expect("the first action") else {
+        panic!("expected an action frame");
+    };
+    link_a.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("first")),
+            picture: None,
+        },
+    );
+    assert_eq!(first.await.unwrap().status, ActionStatus::Succeeded);
+    assert!(worker.has_run_demand(computer));
+
+    // The Computer goes away and the next bind cannot bring it back.
+    assert!(links.disconnect(&link_a));
+    let second = runtime
+        .execute(Action::Shell {
+            command: "second".to_owned(),
+        })
+        .await;
+    assert_eq!(second.status, ActionStatus::Failed, "{second:?}");
+    assert!(
+        !worker.has_run_demand(computer),
+        "a failed rebind releases the dead channel's demand"
+    );
+    assert_eq!(
+        runtime.channel_version(),
+        None,
+        "the dead channel is cleared, not kept"
+    );
+}
+
+#[tokio::test]
+async fn a_frame_that_never_left_is_sent_once_more_on_the_new_channel() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (frames_a, mut outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    // The writer stalled before the action arrived: every place in its queue
+    // is taken, so the action waits instead of leaving.
+    for _ in 0..crate::computer_link::FRAME_QUEUE {
+        assert!(link_a.notify(HostFrame::Ping), "the queue has room");
+    }
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        local_connector(computer, &links),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    wait_for_pending_request(&links, computer).await;
+
+    // The Computer reconnects while the first frame still has no room.
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    // Room opens on the old channel, which the waiting frame sees closed.
+    assert!(matches!(outgoing_a.recv().await, Some(HostFrame::Ping)));
+    // The action leaves on the replacement channel and is answered there.
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(2), outgoing_b.recv())
+            .await
+            .expect("the action is sent again")
+            .expect("a frame reached the new channel")
+    else {
+        panic!("expected an action frame");
+    };
+    link_b.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    let result = call.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    // The old channel never received the action: its remaining places hold
+    // the notices this test put there.
+    while let Ok(frame) = outgoing_a.try_recv() {
+        assert_eq!(frame, HostFrame::Ping, "the old channel received no action");
+    }
+}
+
+#[tokio::test]
+async fn a_channel_that_closes_before_the_frame_left_is_not_retried_twice() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (frames_a, mut outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    for _ in 0..crate::computer_link::FRAME_QUEUE {
+        assert!(link_a.notify(HostFrame::Ping), "the queue has room");
+    }
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        local_connector(computer, &links),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    wait_for_pending_request(&links, computer).await;
+
+    // The replacement channel is stalled too when it becomes current.
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let filler = frames_b.clone();
+    for _ in 0..crate::computer_link::FRAME_QUEUE {
+        assert!(
+            filler.try_send(HostFrame::Ping).is_ok(),
+            "the replacement queue has room"
+        );
+    }
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    // Room opens on the old channel: the first attempt learns nothing left,
+    // and the action retries on the replacement.
+    assert!(matches!(outgoing_a.recv().await, Some(HostFrame::Ping)));
+    wait_for_pending_request(&links, computer).await;
+    // The replacement closes before its frame leaves as well.
+    assert!(links.disconnect(&link_b));
+    assert!(matches!(outgoing_b.recv().await, Some(HostFrame::Ping)));
+    let result = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("a second close ends the action")
+        .unwrap();
+    assert_eq!(
+        result.status,
+        ActionStatus::Unknown,
+        "a frame that never left either is not replayed: {result:?}"
+    );
+    assert!(result.output.text.contains(OFFLINE), "{result:?}");
+}
+
+#[tokio::test]
+async fn an_action_already_sent_is_not_replayed_when_the_channel_closes() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (frames_a, mut outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        local_connector(computer, &links),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    // The frame left the Space, so it may run on the Computer now.
+    let HostFrame::Action { .. } = outgoing_a.recv().await.expect("the action left") else {
+        panic!("expected an action frame");
+    };
+    // The Computer reconnects while its answer is still owed.
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    let result = call.await.unwrap();
+    assert_eq!(
+        result.status,
+        ActionStatus::Unknown,
+        "an action that may have run is never replayed: {result:?}"
+    );
+    assert!(result.output.text.contains(OFFLINE), "{result:?}");
+    assert!(
+        outgoing_b.try_recv().is_err(),
+        "the replacement channel receives no copy of the action"
+    );
+    assert_eq!(link_b.pending_actions(), 0);
+}
+
 /// Builds one runtime over a Computer that negotiated `version`.
 fn runtime_at_version(
     version: u32,

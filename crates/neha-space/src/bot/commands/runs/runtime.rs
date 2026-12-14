@@ -949,6 +949,26 @@ impl RedactingRuntime<'_> {
             .unwrap_or_default()
     }
 
+    /// Marks the Computer interactive because a Run registered a background
+    /// process on it.
+    ///
+    /// A background process is work a person can follow: when the Run that
+    /// started it ends, the Computer keeps the interactive idle window rather
+    /// than the short one a silent check gets.
+    fn mark_background_interactive(&self, computer: Id) {
+        let runtime = self
+            .plane
+            .as_ref()
+            .and_then(|plane| plane.worker_runtime.as_ref())
+            .or_else(|| {
+                self.deps
+                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
+            });
+        if let Some(runtime) = runtime {
+            runtime.mark_interactive(computer);
+        }
+    }
+
     /// Scrubs one process answer through its session's withheld tail.
     ///
     /// A session's answer is scrubbed with the rules it started under plus the
@@ -1023,6 +1043,10 @@ impl RedactingRuntime<'_> {
                     &reply.session,
                     Some(launch.clone()),
                 );
+                // The process now outlives this action: from here the Desktop
+                // is doing work a person can follow, so it keeps the
+                // interactive idle window once the Run ends.
+                self.mark_background_interactive(computer);
                 let command = match call {
                     neha_computer::ProcessCall::Start { command, .. } => command.as_str(),
                     _ => "",

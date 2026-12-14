@@ -249,6 +249,12 @@ impl SupervisorClient {
             }
         };
         if !response.status().is_success() {
+            // The Supervisor answers 404 when it holds no Worker for this
+            // Computer. An empty machine is a different answer from an
+            // unreadable one: a reset may complete without polling a Job.
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                return Err(ResetStatusError::NotFound);
+            }
             return Err(ResetStatusError::Unavailable);
         }
         // The Supervisor protocol answers an object. Serde would also accept a
@@ -274,7 +280,10 @@ impl SupervisorClient {
         let now = tokio::time::Instant::now();
         let status = match self.reset_status(computer).await {
             Ok(status) => status,
-            Err(ResetStatusError::Unavailable) => {
+            // A tracked reset whose Worker disappeared cannot be confirmed by
+            // polling: wait out the lost window exactly like an unreadable
+            // status instead of reporting a completion it never saw.
+            Err(ResetStatusError::Unavailable | ResetStatusError::NotFound) => {
                 tracking.none_since = None;
                 let since = *tracking.unreadable_since.get_or_insert(now);
                 return if !tracking.saw_running
@@ -417,6 +426,9 @@ impl SupervisorClient {
             {
                 return ResetPostOutcome::Unknown;
             }
+            if status == reqwest::StatusCode::NOT_FOUND {
+                return ResetPostOutcome::NotFound;
+            }
             if status.is_server_error() {
                 return ResetPostOutcome::Unknown;
             }
@@ -499,6 +511,11 @@ impl SupervisorClient {
         match self.post_reset(computer, epoch).await {
             ResetPostOutcome::Accepted(target) => tracking.target = Some(target),
             ResetPostOutcome::Rejected(error) => return Err(error),
+            ResetPostOutcome::NotFound => {
+                return Err(ResetError::Definitive(
+                    "the Supervisor has no Worker for this Computer".to_owned(),
+                ));
+            }
             ResetPostOutcome::Unknown => {
                 return Err(ResetError::Unknown(
                     "the Supervisor reset request was not confirmed".to_owned(),
@@ -518,6 +535,11 @@ impl SupervisorClient {
             request = request.query(&[("space_id", space_id)]);
         }
         let response = self.send(action, request).await?.response(action)?;
+        // The Supervisor answers 404 when the Worker was never provisioned or
+        // is already gone, which is the state the caller asked for.
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
         if response.status().is_success() {
             Ok(())
         } else {

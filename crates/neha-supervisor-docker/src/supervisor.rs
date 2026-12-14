@@ -845,7 +845,18 @@ impl Supervisor {
                             Err(error) => Err(error),
                         }
                     }
-                    None => self.recreate_volume(&volume, computer, space_id).await,
+                    // A reset for a Computer that was never provisioned has
+                    // no container and no volume. Creating the volume here
+                    // would provision an empty machine the Space never asked
+                    // for, so the reset completes cleanly without side
+                    // effects.
+                    None => match self.volume_state(&volume, computer, space_id).await? {
+                        VolumeState::Foreign => Err(foreign_volume(&volume)),
+                        VolumeState::Owned => {
+                            self.recreate_volume(&volume, computer, space_id).await
+                        }
+                        VolumeState::Absent => Ok(()),
+                    },
                 }
             }
             StorageBackend::HostBind {
@@ -3779,6 +3790,38 @@ mod tests {
                 .unwrap()
                 .volumes
                 .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_without_a_worker_or_volume_provisions_nothing() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let generation = supervisor.reset_worker(COMPUTER, None, 0).await.unwrap();
+        assert_eq!(generation, 1);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 1),
+            "a reset of a never-provisioned Computer completes without side effects"
+        );
+        assert!(
+            fake.calls_matching("/volumes/create").is_empty(),
+            "a reset must not create a Workspace volume for an absent Worker"
+        );
+        assert!(
+            !fake
+                .state
+                .lock()
+                .unwrap()
+                .volumes
+                .contains_key(&format!("neha-local-ws-{COMPUTER}")),
+            "no Workspace volume exists after the reset"
+        );
+        assert!(
+            fake.calls()
+                .iter()
+                .all(|call| call.method == DockerMethod::Get),
+            "a no-op reset only reads from the engine"
         );
     }
 
