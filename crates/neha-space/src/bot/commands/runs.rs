@@ -869,6 +869,7 @@ mod tests {
             state.bots.insert(
                 run.bot,
                 BotView {
+                    description: None,
                     id: run.bot,
                     owner: run.acting,
                     ..crate::commands::fixtures::bot_view()

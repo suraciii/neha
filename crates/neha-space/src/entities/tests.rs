@@ -651,6 +651,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         assert!(value.get(field).is_none(), "{field} must not be persisted");
     }
     let bot = BotView {
+        description: None,
         id,
         owner: Id::new(),
         access: BotAccess::OwnerOnly,
@@ -1774,6 +1775,7 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
     base.groups.insert(
         group,
         GroupView {
+            description: None,
             id: group,
             owner: Id::new(),
             name: "group".to_owned(),

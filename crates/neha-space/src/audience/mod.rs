@@ -288,7 +288,8 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         }
         EventKind::GroupBotSubscriptionSet
         | EventKind::GroupBoardSet
-        | EventKind::GroupCanvasSaved => Kind::GroupReaders,
+        | EventKind::GroupCanvasSaved
+        | EventKind::GroupUpdated => Kind::GroupReaders,
         EventKind::GroupDeleted => Kind::GroupDeletion,
         EventKind::GroupGrantSet | EventKind::GroupGrantRevoked => Kind::GroupGrant,
         EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {

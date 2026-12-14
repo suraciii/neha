@@ -112,6 +112,7 @@ macro_rules! with_command_results {
             "chat_list" => ::std::vec::Vec<$crate::state::ChatListEntry>,
             "conversation_list" => ::std::vec::Vec<$crate::state::ConversationView>,
             "group_create" => $crate::responses::GroupCreateResult,
+            "group_update" => $crate::responses::GroupUpdateResult,
             "group_list" => ::std::vec::Vec<$crate::state::GroupView>,
             "group_show" => $crate::state::GroupView,
             "group_grant_set" => $crate::responses::GroupGrantSetResult,
@@ -503,6 +504,10 @@ pub struct BotCreatedView {
     pub manage_bots: bool,
     /// Its name.
     pub name: String,
+    /// A one-line description of what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub description: Option<String>,
     /// The lasting instructions its owner gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -621,6 +626,16 @@ pub struct GroupCreateResult {
     pub user: Id,
     /// Whether the Group is public.
     pub public: bool,
+}
+
+/// The Group a `group_update` changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct GroupUpdateResult {
+    /// The Group.
+    pub group: Id,
+    /// The User who asked.
+    pub user: Id,
 }
 
 /// The grant a `group_grant_set` recorded.
@@ -3529,6 +3544,10 @@ mod tests {
                 CommandCall::GroupCreate(..) => {
                     result_type("group_create").expect("the map answers group_create");
                     "group_create"
+                }
+                CommandCall::GroupUpdate(..) => {
+                    result_type("group_update").expect("the map answers group_update");
+                    "group_update"
                 }
                 CommandCall::GroupList => {
                     result_type("group_list").expect("the map answers group_list");

@@ -149,6 +149,8 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     command(
         &mut fixture.owner,
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot: good,
             name: None,
@@ -180,6 +182,8 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     command(
         &mut fixture.owner,
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot: bad,
             name: None,

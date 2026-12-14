@@ -1302,6 +1302,7 @@ async fn hosted_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -2455,6 +2456,7 @@ async fn create_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -2682,6 +2684,7 @@ fn add_bot(name: &str, computer: Option<Id>) -> CommandCall {
 
 fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
     CommandCall::BotCreate(BotCreate {
+        description: None,
         name: name.to_owned(),
         computer,
         thinking: None,
@@ -3478,6 +3481,8 @@ fn bot_update(
     grant_remove: Option<&str>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         name: None,
@@ -6040,6 +6045,7 @@ fn long_text(prefix: &str, chars: usize) -> String {
 
 fn bot_create() -> CommandCall {
     CommandCall::BotCreate(BotCreate {
+        description: None,
         name: "Scout".to_owned(),
         computer: None,
         thinking: None,

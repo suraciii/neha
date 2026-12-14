@@ -418,6 +418,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             let result: BoardResult = client::command_typed(
                 &credential,
                 CommandCall::BoardCreate {
+                    description: None,
                     name,
                     users,
                     bots,
@@ -497,6 +498,8 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             let _: BoardResult = client::command_typed(
                 &credential,
                 CommandCall::BoardUpdate {
+                    description: None,
+                    clear_description: false,
                     board,
                     name,
                     claimants,
@@ -701,6 +704,7 @@ mod tests {
     #[test]
     fn board_details_keep_every_board_field_at_the_top_level() {
         let view = BoardView {
+            description: None,
             board: Id::new(),
             owner: Id::new(),
             name: "Launch".to_owned(),

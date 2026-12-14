@@ -116,6 +116,8 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                description: None,
+                clear_description: false,
                 picture: None,
                 bot: self.bot,
                 name: None,
@@ -157,6 +159,8 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                description: None,
+                clear_description: false,
                 picture: None,
                 bot: self.bot,
                 name: None,
@@ -927,6 +931,8 @@ async fn a_local_run_also_waits_for_management_approval() {
         &mut local.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot: local.bot,
             name: None,
@@ -1131,6 +1137,7 @@ async fn another_group_writer_cannot_answer_a_management_approval() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Project".to_owned(),
             users: vec![eve],
             bots: vec![fixture.bot],
@@ -1336,6 +1343,7 @@ async fn granting_a_role_or_adding_a_human_still_asks() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Project".to_owned(),
             users: Vec::new(),
             bots: vec![fixture.bot],
@@ -1424,6 +1432,7 @@ async fn never_ask_keeps_a_group_space_management_write() {
             &mut fixture.socket,
             Id::new(),
             CommandCall::GroupCreate(GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.bot],
@@ -1508,6 +1517,7 @@ async fn a_group_raises_the_routine_create_bot_card() {
             &mut fixture.socket,
             Id::new(),
             CommandCall::GroupCreate(GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.bot],
@@ -1591,6 +1601,7 @@ async fn a_tainted_group_management_card_answers_only_its_acting_user() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Project".to_owned(),
             users: vec![eve],
             bots: vec![fixture.bot],
@@ -2336,6 +2347,7 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Shared work".to_owned(),
             users: Vec::new(),
             bots: vec![shared_bot],
@@ -2425,6 +2437,7 @@ async fn routing_a_task_to_a_group_is_refused_without_a_message() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(GroupCreate {
+            description: None,
             name: "Team".to_owned(),
             users: Vec::new(),
             bots: vec![fixture.bot],
@@ -2494,6 +2507,7 @@ async fn deleting_a_board_the_user_cannot_read_reads_as_missing() {
         &mut eve_socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Eve private".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
@@ -2564,6 +2578,7 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Partial".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
@@ -2578,6 +2593,8 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
             board,
             name: None,
             claimants: Some(vec![worker]),

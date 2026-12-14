@@ -213,6 +213,7 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
     let created = command(
         &mut fixture.owner,
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "News".to_owned(),
             users: vec![fixture.member_id],
             bots: vec![fixture.bots[0]],
@@ -1461,6 +1462,7 @@ async fn a_group_reader_lists_and_shows_its_attached_board() {
     let created = command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
+            description: None,
             name: "Launch".to_owned(),
             users: vec![fixture.member_id],
             bots: Vec::new(),
@@ -1503,6 +1505,7 @@ async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
     let created = command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
+            description: None,
             name: "First".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
@@ -1516,6 +1519,7 @@ async fn deleting_one_board_does_not_detach_a_concurrent_attach() {
     let created = command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
+            description: None,
             name: "Second".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
@@ -1589,6 +1593,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
     let board = command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
+            description: None,
             name: "Launch".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
@@ -1964,6 +1969,7 @@ async fn group_addresses_resolve_unique_names_all_replies_and_users() {
     let created = command(
         &mut fixture.owner,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "all".to_owned(),
             computer: Some(neha::surface::BotComputer::Id(fixture.computer)),
             thinking: None,
@@ -2427,6 +2433,7 @@ async fn a_bot_owner_outside_the_group_can_remove_but_not_add_its_bot() {
     let created = command(
         &mut fixture.member,
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Second".to_owned(),
             users: vec![fixture.owner_id],
             bots: vec![bot],
@@ -2479,6 +2486,7 @@ async fn a_bot_owner_outside_the_group_can_remove_but_not_add_its_bot() {
     let refused = try_command(
         &mut fixture.member,
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Refused".to_owned(),
             users: vec![fixture.owner_id],
             bots: vec![bot],

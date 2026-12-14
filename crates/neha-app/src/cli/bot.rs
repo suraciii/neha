@@ -247,6 +247,8 @@ pub(super) enum BotMcpCommand {
 /// A Bot update that changes nothing yet, for a caller to name its one change.
 fn access_update(bot: Id) -> BotUpdate {
     BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         computer: None,
@@ -446,6 +448,7 @@ async fn create(
     let result: BotCreateResult = client::command_typed(
         credential,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: name.clone(),
             computer,
             thinking,
@@ -508,6 +511,8 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
     let result: BotUpdateResult = client::command_typed(
         credential,
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             model,
             thinking,
             reset_model,
@@ -597,6 +602,8 @@ async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
     let result: BotUpdateResult = client::command_typed(
         credential,
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             name: Some(name),
             ..access_update(bot)
         }),
@@ -673,6 +680,8 @@ async fn revoke(
 /// the other list stays untouched so the two levels are independent.
 fn grant_change(bot: Id, granted: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
     BotUpdate {
+        description: None,
+        clear_description: false,
         computer,
         grant_add: (!read_only).then(|| granted.clone()),
         read_grant_add: read_only.then_some(granted),
@@ -683,6 +692,8 @@ fn grant_change(bot: Id, granted: String, read_only: bool, computer: Option<Id>)
 /// The one access change a revoke writes, for the level it names.
 fn revoke_change(bot: Id, revoked: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
     BotUpdate {
+        description: None,
+        clear_description: false,
         computer,
         grant_remove: (!read_only).then(|| revoked.clone()),
         read_grant_remove: read_only.then_some(revoked),
@@ -711,6 +722,8 @@ async fn set_full_access(
     let result = update_access(
         credential,
         BotUpdate {
+            description: None,
+            clear_description: false,
             computer,
             full_access: Some(full_access),
             // The confirmation asked for this range under this rule;

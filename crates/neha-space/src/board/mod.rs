@@ -45,6 +45,7 @@ mod tests {
         state.boards.insert(
             id,
             BoardView {
+                description: None,
                 board: id,
                 owner,
                 name: "Board".to_owned(),
@@ -65,6 +66,7 @@ mod tests {
             state.groups.insert(
                 group,
                 GroupView {
+                    description: None,
                     id: group,
                     owner,
                     name: "Team".to_owned(),

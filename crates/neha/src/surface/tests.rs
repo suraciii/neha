@@ -89,6 +89,7 @@ fn a_subscription_defaults_to_history_and_can_request_the_tail() {
 #[test]
 fn bot_create_keeps_its_old_shape_without_a_computer() {
     let command = CommandCall::BotCreate(BotCreate {
+        description: None,
         name: "Scout".to_owned(),
         computer: None,
 
@@ -116,6 +117,7 @@ fn bot_create_carries_a_local_or_hosted_choice() {
         (BotComputer::Hosted, "hosted"),
     ] {
         let command = CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: Some(choice),
 
@@ -140,6 +142,7 @@ fn bot_create_carries_a_local_or_hosted_choice() {
 fn bot_create_carries_a_computer_id() {
     let computer = Id::new();
     let command = CommandCall::BotCreate(BotCreate {
+        description: None,
         name: "Scout".to_owned(),
         computer: Some(BotComputer::Id(computer)),
 
@@ -156,6 +159,7 @@ fn bot_create_carries_a_computer_id() {
 #[test]
 fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
     let command = CommandCall::BotCreate(BotCreate {
+        description: None,
         name: "Scout".to_owned(),
         computer: None,
         thinking: None,
@@ -310,6 +314,8 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
 fn bot_update_carries_a_model_and_thinking() {
     let (bot, model) = (Id::new(), Id::new());
     let update = CommandCall::BotUpdate(BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         name: None,
@@ -341,6 +347,8 @@ fn bot_update_carries_a_model_and_thinking() {
     assert_eq!(
         old,
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,
@@ -370,6 +378,8 @@ fn bot_update_carries_a_model_and_thinking() {
 fn a_bot_update_can_reset_a_choice() {
     let bot = Id::new();
     let reset = CommandCall::BotUpdate(BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         name: None,
@@ -415,6 +425,8 @@ fn a_bot_update_can_reset_a_choice() {
 fn a_bot_update_names_its_new_name_when_it_has_one() {
     let bot = Id::new();
     let named = CommandCall::BotUpdate(BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         name: Some("Scout".to_owned()),
@@ -450,6 +462,8 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
     assert_eq!(
         old,
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,

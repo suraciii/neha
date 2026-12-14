@@ -396,6 +396,9 @@ pub enum SpaceManagementCall {
 pub struct CreateBotArguments {
     /// The new Bot's name.
     pub name: String,
+    /// A one-line description of what it does.
+    #[serde(default)]
+    pub description: Option<String>,
     /// The Model it uses; absent uses the Space default.
     #[serde(default)]
     pub model: Option<Id>,
@@ -413,6 +416,9 @@ pub struct CreateBotArguments {
 pub struct CreateGroupArguments {
     /// The Group's name.
     pub name: String,
+    /// A one-line description of what the Group is for.
+    #[serde(default)]
+    pub description: Option<String>,
     /// The initial User members.
     #[serde(default)]
     pub users: Vec<Id>,
@@ -433,6 +439,12 @@ pub struct UpdateBotArguments {
     /// Its new name.
     #[serde(default)]
     pub name: Option<String>,
+    /// Its new one-line description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Whether it goes back to having no description.
+    #[serde(default)]
+    pub clear_description: bool,
     /// Its new Model.
     #[serde(default)]
     pub model: Option<Id>,
@@ -505,6 +517,9 @@ pub struct ReadBoardArguments {
 pub struct CreateBoardArguments {
     /// The Board's name.
     pub name: String,
+    /// A one-line description of what the Board is for.
+    #[serde(default)]
+    pub description: Option<String>,
     /// Other Users granted Post, which makes the Board shared.
     #[serde(default)]
     pub users: Vec<Id>,
@@ -554,6 +569,12 @@ pub struct UpdateBoardArguments {
     /// Its new name.
     #[serde(default)]
     pub name: Option<String>,
+    /// Its new one-line description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Whether the description goes back to none.
+    #[serde(default)]
+    pub clear_description: bool,
     /// Its new claimants.
     #[serde(default)]
     pub claimants: Option<Vec<Id>>,

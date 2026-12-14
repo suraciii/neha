@@ -586,6 +586,8 @@ pub enum CommandCall {
     ConversationList,
     /// Creates a Group.
     GroupCreate(GroupCreate),
+    /// Changes a Group's name or discovery description.
+    GroupUpdate(GroupUpdate),
     /// Lists the caller's Groups.
     GroupList,
     /// Shows one Group.
@@ -725,6 +727,9 @@ pub enum CommandCall {
     BoardCreate {
         /// Its name.
         name: String,
+        /// A one-line description of what it is for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
         /// Users who may post.
         #[serde(default)]
         users: Vec<Id>,
@@ -802,6 +807,12 @@ pub enum CommandCall {
         /// Its new labels.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tags: Option<Vec<String>>,
+        /// Its new one-line description.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// Whether the description goes back to none.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear_description: bool,
     },
     /// Deletes a Board.
     BoardDelete {
@@ -2419,6 +2430,9 @@ pub struct BotCreate {
     /// The lasting instructions its owner gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// A one-line description of what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// The inclusive bounds of a d20 dice engine result.
@@ -2911,6 +2925,12 @@ pub struct BotUpdate {
     /// Whether it goes back to having no instructions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_instructions: bool,
+    /// Its new one-line description; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether it goes back to having no description.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_description: bool,
 }
 
 /// How a Bot answers unaddressed Group Messages.
@@ -3021,6 +3041,9 @@ pub struct MessageSend {
 pub struct GroupCreate {
     /// The Group's name.
     pub name: String,
+    /// A one-line description of what the Group is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The initial User members.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<Id>,
@@ -3032,6 +3055,24 @@ pub struct GroupCreate {
     #[ts(as = "Option<bool>")]
     #[ts(optional)]
     pub public: bool,
+}
+
+/// The parameters of `group_update`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupUpdate {
+    /// The Group to change.
+    pub group: Id,
+    /// Its new name; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its new one-line description; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the description goes back to none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_description: bool,
 }
 
 /// One Run a Message queued or resumed.

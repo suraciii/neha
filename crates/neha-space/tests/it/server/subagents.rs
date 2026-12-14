@@ -998,6 +998,7 @@ async fn one_wake_up_per_user_message(group: bool) {
             &mut socket,
             Id::new(),
             CommandCall::GroupCreate(GroupCreate {
+                description: None,
                 name: "Research".to_owned(),
                 users: Vec::new(),
                 bots: vec![bot],

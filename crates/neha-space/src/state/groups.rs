@@ -8,7 +8,7 @@ use neha::id::Id;
 use neha::record::{
     Author, Event, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated,
     GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef,
-    GroupMemberRemoved, GroupPrincipal, GroupRole,
+    GroupMemberRemoved, GroupPrincipal, GroupRole, GroupUpdated,
 };
 
 use super::{CanvasView, ChatStatus, GroupMemberView, GroupView, HasGrants, State, StateAccess};
@@ -81,9 +81,7 @@ where
     if owner != data.owner || state.user(&owner).is_none() {
         return Err("a Group's creator is its Group Owner".to_owned());
     }
-    if data.name.is_empty() || data.name.len() > 80 || data.name.chars().any(char::is_control) {
-        return Err("a Group needs a bounded name without control characters".to_owned());
-    }
+    data.validate().map_err(|error| error.to_string())?;
     if state.group(&data.group).is_some() {
         return Err("a Group is created once".to_owned());
     }
@@ -108,10 +106,34 @@ where
             background: None,
             canvas: None,
             canvas_present: None,
+            description: data.description,
         },
     );
     state.create_group_threads(data.group);
     state.push_group_order(data.group);
+    Ok(())
+}
+
+/// Applies one `neha.group.updated` event.
+pub(super) fn apply_updated<S>(
+    state: &mut S,
+    _event: &Event,
+    data: GroupUpdated,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let group = state
+        .group_mut(&data.group)
+        .ok_or("an updated Group must exist")?;
+    if let Some(name) = data.name {
+        group.name = name;
+    }
+    if data.clear_description {
+        group.description = None;
+    } else if let Some(description) = data.description {
+        group.description = Some(description);
+    }
     Ok(())
 }
 

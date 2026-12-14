@@ -297,6 +297,7 @@ where
             canvas: None,
             canvas_present: None,
             deleted_bots: Vec::new(),
+            description: data.description,
         },
     );
     Ok(())
@@ -322,6 +323,11 @@ where
     }
     if let Some(tags) = data.tags {
         board.tags = tags;
+    }
+    if data.clear_description {
+        board.description = None;
+    } else if let Some(description) = data.description {
+        board.description = Some(description);
     }
     Ok(())
 }

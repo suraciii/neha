@@ -258,6 +258,7 @@ pub(crate) async fn bot_create(
         picture.validate().map_err(ApiError::invalid_argument)?;
     }
     let instructions = check_instructions(arguments.instructions)?;
+    let description = crate::commands::check_description(arguments.description, false)?;
     // A recorded create answers only its creator: its result names the Bot,
     // the Chat, and the Computer, so another account that knows the command
     // id and parameters must not read it.
@@ -420,7 +421,7 @@ pub(crate) async fn bot_create(
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions}),
+        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions, "description": description}),
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -434,6 +435,7 @@ pub(crate) async fn bot_create(
             "manage_bots": false,
             "name": name,
             "instructions": instructions,
+            "description": description,
             "computer": computer,
             "chat": chat,
             "viewer_chat": chat,
@@ -1294,6 +1296,8 @@ pub(crate) async fn bot_delete_inner(
                 name: None,
                 claimants: Some(claimants),
                 tags: None,
+                description: None,
+                clear_description: false,
             })
             .map_err(json_error)?,
         ));
@@ -1832,6 +1836,8 @@ struct CheckedUpdate {
     name: Option<String>,
     /// The instructions the update sets, clears, or leaves unchanged.
     instructions: Option<Option<String>>,
+    /// The description the update sets, clears, or leaves unchanged.
+    description: Option<Option<String>>,
     /// Which parts of the Bot the update changes.
     shape: ChangeShape,
 }
@@ -1849,6 +1855,7 @@ struct ChangeShape {
     response_mode: bool,
     renamed: bool,
     instructions: bool,
+    description: bool,
 }
 
 impl ChangeShape {
@@ -1863,6 +1870,7 @@ impl ChangeShape {
             && !self.response_mode
             && !self.renamed
             && !self.instructions
+            && !self.description
         {
             return Err(ApiError::invalid_argument("a Bot update needs a change"));
         }
@@ -1935,6 +1943,21 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
     } else {
         None
     };
+    if update.description.is_some() && update.clear_description {
+        return Err(ApiError::invalid_argument(
+            "a Bot update sets or clears its description, not both",
+        ));
+    }
+    let description = if update.clear_description {
+        Some(None)
+    } else if let Some(text) = &update.description {
+        Some(crate::commands::check_description(
+            Some(text.clone()),
+            false,
+        )?)
+    } else {
+        None
+    };
     // A reset and a choice answer the same question; taking both would make
     // the result depend on their order, so the Space refuses the request.
     if update.reset_model && update.model.is_some() {
@@ -1964,11 +1987,13 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
         response_mode: update.response_mode.is_some(),
         renamed: name.is_some(),
         instructions: instructions.is_some(),
+        description: description.is_some(),
     };
 
     Ok(CheckedUpdate {
         name,
         instructions,
+        description,
         shape,
     })
 }
@@ -2347,6 +2372,18 @@ fn plan_update(
             }
         }
     }
+    if let Some(description) = &checked.description {
+        match description {
+            Some(text) => {
+                bot.description = Some(text.clone());
+                data["description"] = json!(text);
+            }
+            None => {
+                bot.description = None;
+                data["clear_description"] = json!(true);
+            }
+        }
+    }
     let mut renamed = None;
     if let Some(name) = &checked.name {
         bot.name = name.clone();
@@ -2671,6 +2708,7 @@ mod tests {
             Id::new(),
             fingerprint.to_owned(),
             BotCreate {
+                description: None,
                 name: "Scout".to_owned(),
                 computer: Some(BotComputer::Hosted),
                 thinking: None,
@@ -2684,6 +2722,8 @@ mod tests {
 
     fn model_update(bot: Id, model: Id) -> BotUpdate {
         BotUpdate {
+            description: None,
+            clear_description: false,
             bot,
             name: None,
             picture: None,
@@ -3050,6 +3090,7 @@ mod tests {
             Id::new(),
             "create-bot".to_owned(),
             neha::surface::BotCreate {
+                description: None,
                 name: "Scout".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
                 thinking: None,
@@ -3096,6 +3137,7 @@ mod tests {
             Id::new(),
             "create-bot".to_owned(),
             neha::surface::BotCreate {
+                description: None,
                 name: "Scout".to_owned(),
                 computer: Some(neha::surface::BotComputer::Hosted),
                 thinking: None,

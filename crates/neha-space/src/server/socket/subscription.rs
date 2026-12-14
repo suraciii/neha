@@ -925,6 +925,7 @@ mod tests {
             EventKind::ComputerGrantRemoved,
             EventKind::ChatCreated,
             EventKind::GroupCreated,
+            EventKind::GroupUpdated,
             EventKind::GroupMemberAdded,
             EventKind::GroupMemberRemoved,
             EventKind::GroupDeleted,

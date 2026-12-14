@@ -1362,6 +1362,7 @@ async fn a_member_leaves_one_space_without_revoking_other_spaces() {
             server,
             &member_local,
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Second Membership".to_owned(),
                 users: Vec::new(),
                 bots: Vec::new(),
@@ -1843,6 +1844,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
             &server,
             &member_local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                description: None,
                 name: "Page Bot".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
                 thinking: None,
@@ -1967,6 +1969,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         &server,
         &member_local,
         CommandCall::BotCreate(neha::surface::BotCreate {
+            description: None,
             name: "Secret Bot".to_owned(),
             computer: Some(neha::surface::BotComputer::Id(computer)),
             thinking: None,
@@ -2024,6 +2027,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         &server,
         &member_local,
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Secret Group".to_owned(),
             users: vec![owner_local.id],
             bots: vec![bot],
@@ -2374,6 +2378,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             server,
             &local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                description: None,
                 name: "Queued".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
                 thinking: None,
@@ -2676,6 +2681,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             server,
             &owner_local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                description: None,
                 name: "Shared Run Bot".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
                 thinking: None,

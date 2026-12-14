@@ -947,6 +947,7 @@ async fn never_ask_keeps_the_first_mcp_call_in_a_group() {
             &mut socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![bot],
@@ -1036,6 +1037,7 @@ async fn never_ask_keeps_a_tainted_first_mcp_write_in_a_group() {
             &mut socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![bot],
@@ -1141,6 +1143,7 @@ async fn a_canvas_read_does_not_taint_a_run_across_a_restart() {
             &mut socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![bot],
@@ -1585,6 +1588,8 @@ async fn enable_management(socket: &mut Socket, bot: Id) {
         socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,

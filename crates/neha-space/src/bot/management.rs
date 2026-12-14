@@ -67,6 +67,7 @@ async fn serve(
                 fingerprint,
                 BotCreate {
                     name: arguments.name,
+                    description: arguments.description,
                     computer: arguments.computer,
                     thinking: arguments.thinking,
                     model: arguments.model,
@@ -88,6 +89,8 @@ async fn serve(
                     bot: arguments.bot,
                     computer: None,
                     name: arguments.name,
+                    description: arguments.description,
+                    clear_description: arguments.clear_description,
                     full_access: None,
                     full_access_consent: None,
                     grants: None,
@@ -133,6 +136,7 @@ async fn serve(
                 fingerprint,
                 GroupCreate {
                     name: arguments.name,
+                    description: arguments.description,
                     users: arguments.users,
                     bots: arguments.bots,
                     public: arguments.public,
@@ -610,6 +614,7 @@ async fn run_board_step(
             crate::commands::board_create(
                 envelope(context, account, command, fingerprint),
                 arguments.name.clone(),
+                arguments.description.clone(),
                 arguments.users.clone(),
                 board_members(arguments),
                 arguments.claimants.clone(),
@@ -649,6 +654,8 @@ async fn run_board_step(
                 arguments.name.clone(),
                 arguments.claimants.clone(),
                 arguments.tags.clone(),
+                arguments.description.clone(),
+                arguments.clear_description,
             )
             .await
         }

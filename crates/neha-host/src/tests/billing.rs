@@ -600,6 +600,7 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
         &server,
         &owner_local,
         CommandCall::BotCreate(neha::surface::BotCreate {
+            description: None,
             name: "BotWithDeletedModel".to_owned(),
             model: Some(space_model_id),
             computer: None,

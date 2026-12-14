@@ -953,6 +953,7 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             let result: GroupCreateResult = client::command_typed(
                 &credential,
                 CommandCall::GroupCreate(GroupCreate {
+                    description: None,
                     name: name.clone(),
                     users,
                     bots,
