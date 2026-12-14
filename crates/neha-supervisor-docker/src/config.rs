@@ -347,6 +347,11 @@ pub struct Resources {
     pub pids_limit: i64,
     /// `/dev/shm` size in bytes.
     pub shm_bytes: i64,
+    /// The Worker's orphan-disconnect window in seconds.
+    ///
+    /// `None` means the Supervisor was not configured, so it forwards nothing
+    /// and the Worker keeps its own default.
+    pub orphan_disconnect_seconds: Option<u64>,
 }
 
 impl Default for Resources {
@@ -356,6 +361,7 @@ impl Default for Resources {
             memory_bytes: 2 * 1024 * 1024 * 1024,
             pids_limit: 2048,
             shm_bytes: 256 * 1024 * 1024,
+            orphan_disconnect_seconds: None,
         }
     }
 }
@@ -387,8 +393,30 @@ impl Resources {
             memory_bytes: memory_size(memory, "NEHA_WORKER_MEMORY")?,
             pids_limit: pids,
             shm_bytes: memory_size(shm, "NEHA_WORKER_SHM_SIZE")?,
+            orphan_disconnect_seconds: None,
         })
     }
+}
+
+/// Parses `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS`.
+///
+/// `None` means the Supervisor was not configured, so it forwards nothing and
+/// the Worker keeps its own default window. A configured value must be a
+/// positive whole number of seconds.
+pub fn parse_orphan_disconnect(value: Option<&str>) -> Result<Option<u64>, ConfigError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Some)
+        .ok_or_else(|| {
+            ConfigError::Invalid(format!(
+                "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS must be a positive number of seconds, not {raw:?}"
+            ))
+        })
 }
 
 /// Parses a Docker size such as `2g`, `256m`, `1024k`, or `123`.
@@ -593,6 +621,12 @@ impl Config {
                 "the Worker image is not an image reference".to_owned(),
             ));
         }
+        if self.resources.orphan_disconnect_seconds == Some(0) {
+            return Err(ConfigError::Invalid(
+                "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS must be a positive number of seconds"
+                    .to_owned(),
+            ));
+        }
         if self.resources.memory_bytes < 1
             || self.resources.nano_cpus < 1
             || self.resources.pids_limit < 1
@@ -634,8 +668,26 @@ mod tests {
         assert_eq!(resources.memory_bytes, 2 * 1024 * 1024 * 1024);
         assert_eq!(resources.pids_limit, 2048);
         assert_eq!(resources.shm_bytes, 256 * 1024 * 1024);
+        assert_eq!(resources.orphan_disconnect_seconds, None);
         assert!(Resources::parse(0.0, "2g", 2048, "256m").is_err());
         assert!(Resources::parse(1.0, "2g", 0, "256m").is_err());
+    }
+
+    #[test]
+    fn the_orphan_disconnect_window_is_optional_and_positive() {
+        assert_eq!(parse_orphan_disconnect(None).unwrap(), None);
+        assert_eq!(parse_orphan_disconnect(Some("1800")).unwrap(), Some(1800));
+        assert_eq!(parse_orphan_disconnect(Some(" 900 ")).unwrap(), Some(900));
+        for raw in ["", "0", "-1", "1.5", "abc", "18446744073709551616"] {
+            let error = parse_orphan_disconnect(Some(raw)).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS"),
+                "{error}"
+            );
+            assert!(error.to_string().contains(raw), "{error}");
+        }
     }
 
     #[test]

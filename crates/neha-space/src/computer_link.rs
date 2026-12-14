@@ -693,8 +693,13 @@ impl ComputerLink {
             Ok(Ok(room)) => room,
             // The writer dropped its receiving half, so no frame can leave
             // this channel any more. Nothing was queued; the guard stays armed
-            // so its drop forgets the pending request.
-            Ok(Err(_)) => return RequestAttempt::NotSentClosed,
+            // so its drop forgets the pending request, and the channel closes
+            // now rather than when the reader notices, so a rebind cannot
+            // treat this dead channel as live.
+            Ok(Err(_)) => {
+                self.close();
+                return RequestAttempt::NotSentClosed;
+            }
             // The queue stayed full for the whole deadline: the Computer is
             // wedged, and the request's outcome cannot be known.
             Err(_) => {
@@ -2056,6 +2061,10 @@ mod tests {
         assert!(
             matches!(attempt, RequestAttempt::NotSentClosed),
             "the frame never entered a queue: {attempt:?}"
+        );
+        assert!(
+            link.is_closed(),
+            "a channel whose writer went away is closed, so no rebind reuses it"
         );
         assert_eq!(link.pending_actions(), 0, "the request is forgotten");
     }

@@ -619,13 +619,20 @@ pub struct WorkerRuntime {
     resets: Mutex<HashMap<Id, ResetTracking>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Instant>>,
-    /// Computers whose current Worker has woken for interactive work since it
-    /// was last stopped. A silent Watcher check is not interactive: it keeps
-    /// only the short Watcher idle window. The mark is placed synchronously
-    /// when the work arrives, so a 50ms command that finishes between two
-    /// manager ticks still upgrades the idle window, and it is cleared only
-    /// after a successful stop.
-    interactive_since_boot: Mutex<HashSet<Id>>,
+    /// Interactive work recorded for each Computer since its current Worker
+    /// booted: when it last arrived and a generation naming that mark.
+    ///
+    /// A silent Watcher check is not interactive: it keeps only the short
+    /// Watcher idle window. The mark is placed synchronously when the work
+    /// arrives, so a 50ms command that finishes between two manager ticks is
+    /// still recorded with its own time, and the time is part of the work
+    /// clock the manager reads. A stop clears the entry only when its
+    /// generation is unchanged, so a new Wake, viewer, or Run that marks the
+    /// Computer while the stop is in flight keeps its mark and its window.
+    interactive: Mutex<HashMap<Id, InteractiveActivity>>,
+    /// Monotonic generation source for [`Self::interactive`], never reset on
+    /// clear so a stop cannot mistake a later mark for the one it observed.
+    interactive_generation: AtomicU64,
     /// Computers whose Worker image the Supervisor is pulling.
     pulling: Mutex<HashSet<Id>>,
     /// The create failure that ended each Computer's image pull, so a waiting
@@ -755,6 +762,15 @@ impl Drop for RunDemandGuard {
     }
 }
 
+/// One Computer's interactive work since its current Worker booted.
+#[derive(Clone, Copy, Debug)]
+struct InteractiveActivity {
+    /// When the latest interactive work arrived.
+    last: Instant,
+    /// Monotonic identity of that mark, compared by a stop that raced it.
+    generation: u64,
+}
+
 impl WorkerRuntime {
     /// Builds the runtime for a worker-backed Space.
     pub fn new(config: WorkerConfig) -> Result<Arc<Self>, String> {
@@ -774,7 +790,8 @@ impl WorkerRuntime {
             resets: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
             held_until: Mutex::new(HashMap::new()),
-            interactive_since_boot: Mutex::new(HashSet::new()),
+            interactive: Mutex::new(HashMap::new()),
+            interactive_generation: AtomicU64::new(0),
             pulling: Mutex::new(HashSet::new()),
             pull_failure: Mutex::new(HashMap::new()),
             start_failure: Mutex::new(HashMap::new()),
@@ -938,32 +955,106 @@ impl WorkerRuntime {
         }
     }
 
-    /// Marks one Computer as having woken for interactive work.
+    /// Marks one Computer as having woken for interactive work right now.
     ///
     /// A screen watch or a new background process is interactive demand that
     /// no Run guard records; the manager calls it through this method when it
     /// opens or takes over a screen, or when the Space registers a background
-    /// process. The mark is cleared only after the Worker actually stops, so
-    /// it never upgrades a Worker that a later silent Watcher check wakes.
+    /// process. The mark records the work's own time as well as the window:
+    /// a command that completes between two manager ticks still refreshes the
+    /// idle clock, and the mark is cleared only after the Worker actually
+    /// stops, so it never upgrades a Worker that a later silent Watcher check
+    /// wakes.
     pub(crate) fn mark_interactive(&self, computer: Id) {
-        if let Ok(mut interactive) = self.interactive_since_boot.lock() {
-            interactive.insert(computer);
+        let generation = self.next_interactive_generation();
+        if let Ok(mut interactive) = self.interactive.lock() {
+            interactive.insert(
+                computer,
+                InteractiveActivity {
+                    last: Instant::now(),
+                    generation,
+                },
+            );
         }
+    }
+
+    /// The next monotonic generation for one interactive mark.
+    fn next_interactive_generation(&self) -> u64 {
+        self.interactive_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
     }
 
     /// Whether this Computer's current Worker woke for interactive work.
     #[must_use]
     pub(crate) fn was_interactive_since_boot(&self, computer: Id) -> bool {
-        self.interactive_since_boot
+        self.interactive
             .lock()
-            .map(|interactive| interactive.contains(&computer))
+            .map(|interactive| interactive.contains_key(&computer))
             .unwrap_or(false)
+    }
+
+    /// When interactive work last arrived on this Computer's current Worker.
+    #[must_use]
+    pub(crate) fn last_interactive_activity(&self, computer: Id) -> Option<Instant> {
+        self.interactive
+            .lock()
+            .ok()
+            .and_then(|interactive| interactive.get(&computer).map(|activity| activity.last))
+    }
+
+    /// The generation of the latest interactive mark, or zero when none landed
+    /// since the current Worker booted.
+    #[must_use]
+    pub(crate) fn interactive_generation(&self, computer: Id) -> u64 {
+        self.interactive
+            .lock()
+            .ok()
+            .and_then(|interactive| {
+                interactive
+                    .get(&computer)
+                    .map(|activity| activity.generation)
+            })
+            .unwrap_or(0)
     }
 
     /// Clears the interactive mark once its Worker was stopped.
     fn clear_interactive(&self, computer: Id) {
-        if let Ok(mut interactive) = self.interactive_since_boot.lock() {
+        if let Ok(mut interactive) = self.interactive.lock() {
             interactive.remove(&computer);
+        }
+    }
+
+    /// Clears the interactive mark only when it is still `generation`.
+    ///
+    /// A Wake, viewer, Run, or background process that marked the Computer
+    /// while its stop was in flight owns its mark and time: clearing them
+    /// would erase the new work's window.
+    fn clear_interactive_if_generation(&self, computer: Id, generation: u64) -> bool {
+        if let Ok(mut interactive) = self.interactive.lock()
+            && interactive
+                .get(&computer)
+                .is_some_and(|activity| activity.generation == generation)
+        {
+            interactive.remove(&computer);
+            return true;
+        }
+        false
+    }
+
+    /// Sets a Computer's interactive activity time for a test that simulates
+    /// time passing without sleeping.
+    #[cfg(test)]
+    pub(crate) fn set_interactive_activity_for_test(&self, computer: Id, at: Instant) {
+        let generation = self.next_interactive_generation();
+        if let Ok(mut interactive) = self.interactive.lock() {
+            interactive.insert(
+                computer,
+                InteractiveActivity {
+                    last: at,
+                    generation,
+                },
+            );
         }
     }
 
@@ -1745,12 +1836,16 @@ impl WorkerRuntime {
     /// User's, an Admin's, or a departure — ends the hold, and it goes through
     /// [`Self::stop`].
     pub(crate) async fn stop_worker(&self, computer: Id) -> Result<(), String> {
+        // The mark this stop is about to end. A Wake, viewer, or Run that
+        // marks the Computer while the request is in flight bumps the
+        // generation and keeps its mark and time.
+        let generation = self.interactive_generation(computer);
         self.client.stop(computer, self.epoch()).await?;
         self.set_phase(computer, WorkerPhase::Asleep);
         // This Worker is down, so the next wake starts a fresh boot: only a
         // silent Watcher check's short window applies until interactive work
         // arrives again.
-        self.clear_interactive(computer);
+        self.clear_interactive_if_generation(computer, generation);
         // Every stop goes through here, each for a container that may predate
         // the current image or resources. The next start compares it again.
         self.mark_reconcile(computer);

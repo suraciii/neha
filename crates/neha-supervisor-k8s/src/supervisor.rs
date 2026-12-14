@@ -51,7 +51,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
-use crate::config::{APISERVER_REQUEST_TIMEOUT_SECS, Config, INTENT_WINDOW_MARGIN_SECS};
+use crate::config::{
+    APISERVER_REQUEST_TIMEOUT_SECS, Config, INTENT_WINDOW_MARGIN_SECS, WORKER_ORPHAN_DISCONNECT_ENV,
+};
 use crate::error::Error;
 
 const EPOCH_ANNOTATION: &str = "neha.epoch";
@@ -2446,6 +2448,7 @@ impl Supervisor {
                         computer,
                         public_host,
                         self.config.space_url(),
+                        self.config.worker_orphan_disconnect_seconds(),
                     )),
                     resources: Some(worker_resource_requirements(&self.config)),
                     security_context: Some(container_security_context()),
@@ -2632,8 +2635,13 @@ fn cleanup_resource_requirements() -> ResourceRequirements {
     }
 }
 
-fn worker_environment(computer: &str, public_host: &str, space_url: &str) -> Vec<EnvVar> {
-    vec![
+fn worker_environment(
+    computer: &str,
+    public_host: &str,
+    space_url: &str,
+    orphan_disconnect_seconds: Option<u64>,
+) -> Vec<EnvVar> {
+    let mut environment = vec![
         EnvVar {
             name: "NEHA_WORKER_SPACE_URL".to_owned(),
             value: Some(space_url.to_owned()),
@@ -2676,7 +2684,15 @@ fn worker_environment(computer: &str, public_host: &str, space_url: &str) -> Vec
             value: Some("/workspace".to_owned()),
             ..EnvVar::default()
         },
-    ]
+    ];
+    if let Some(seconds) = orphan_disconnect_seconds {
+        environment.push(EnvVar {
+            name: WORKER_ORPHAN_DISCONNECT_ENV.to_owned(),
+            value: Some(seconds.to_string()),
+            ..EnvVar::default()
+        });
+    }
+    environment
 }
 
 fn container_security_context() -> SecurityContext {

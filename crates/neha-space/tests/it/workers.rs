@@ -957,7 +957,7 @@ async fn wait_for_watcher(running: &neha_space::Running) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_worker_is_created_and_started_on_demand() {
     let dir = tempfile::tempdir().unwrap();
-    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
     let running = start_with_worker_config(
         worker_home(&dir),
         0,
@@ -972,6 +972,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     .unwrap();
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let mut socket = open_socket(&running.url(), &token).await;
 
     let (provider, _provider_task) = fake_text_then_tool_provider().await;
@@ -1041,9 +1042,9 @@ async fn a_worker_is_created_and_started_on_demand() {
     let chat_run: Id = serde_json::from_value(sent["targets"][0]["run"].clone()).unwrap();
     let shown = wait_for_run(&mut socket, chat_run, "succeeded").await;
     assert_eq!(shown["status"], "succeeded", "{shown}");
-    // Give the manager one reconcile interval to make a wrong provision
-    // visible: a strictly lazy Computer asks the Supervisor for nothing.
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    // Let manager passes run and prove it: a strictly lazy Computer asks the
+    // Supervisor for nothing while a demanded probe records each pass.
+    run_manager_passes(&running, &calls, &gates, owner, computer, 2).await;
     assert_eq!(
         creates_for(&calls, computer),
         0,
@@ -2694,7 +2695,7 @@ async fn an_admin_force_stops_another_users_desktop() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admin_force_stop_is_not_undone_by_the_manager() {
     let dir = tempfile::tempdir().unwrap();
-    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
@@ -2703,6 +2704,7 @@ async fn an_admin_force_stop_is_not_undone_by_the_manager() {
     )
     .with_reconcile_interval(Duration::from_millis(50));
     let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let owner = owner_account(&running).await;
 
     let created = command(
         &mut socket,
@@ -2743,11 +2745,11 @@ async fn an_admin_force_stop_is_not_undone_by_the_manager() {
         "the forced stop kept the demand that would restart the Worker"
     );
 
-    // The demand ended with the stop, so reconcile passes at the fixture's
-    // 50ms cadence must leave the Worker down.
+    // The demand ended with the stop, so reconcile passes must leave the
+    // Worker down; a demanded probe proves each pass ran.
     let creates_before = creates_for(&calls, computer);
     let starts_before = actions_for(&calls, computer, "start");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    run_manager_passes(&running, &calls, &gates, owner, computer, 3).await;
     assert_eq!(
         creates_for(&calls, computer),
         creates_before,
@@ -2774,7 +2776,7 @@ async fn an_admin_force_stop_is_not_undone_by_the_manager() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_admin_force_stop_is_not_undone_by_a_cancelled_runs_stale_demand() {
     let dir = tempfile::tempdir().unwrap();
-    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
@@ -2783,6 +2785,7 @@ async fn an_admin_force_stop_is_not_undone_by_a_cancelled_runs_stale_demand() {
     )
     .with_reconcile_interval(Duration::from_millis(50));
     let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let owner = owner_account(&running).await;
     let (provider, provider_task) = fake_tool_provider().await;
     add_test_provider(&mut socket, provider).await;
 
@@ -2858,7 +2861,7 @@ async fn an_admin_force_stop_is_not_undone_by_a_cancelled_runs_stale_demand() {
     // demand guard a moment later. The manager must already ignore it.
     let ended = wait_for_run(&mut socket, run, "cancelled").await;
     assert_eq!(ended["status"], "cancelled", "{ended}");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    run_manager_passes(&running, &calls, &gates, owner, computer, 3).await;
     assert_eq!(
         creates_for(&calls, computer),
         creates_before,
@@ -3319,10 +3322,12 @@ async fn a_hosted_approval_does_not_start_the_worker_until_allowed() {
     running.shutdown().await;
 }
 
+/// A new Hosted Computer with no demand is strictly lazy: the manager asks the
+/// Supervisor for no container, and there is nothing to start or stop.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_idle_worker_stops_without_work() {
+async fn an_idle_worker_without_demand_is_not_provisioned() {
     let dir = tempfile::tempdir().unwrap();
-    let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let (supervisor, calls, _supervisor_task, gates) = fake_supervisor_with(false).await;
     let running = start_with_worker_config(
         worker_home(&dir),
         0,
@@ -3337,6 +3342,7 @@ async fn an_idle_worker_stops_without_work() {
     .unwrap();
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
+    let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
     let mut socket = open_socket(&running.url(), &token).await;
 
     let created = command(
@@ -3349,11 +3355,9 @@ async fn an_idle_worker_stops_without_work() {
     .await;
     let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
     assert_eq!(created["asleep"], json!(true));
-    // One reconcile interval is enough for the manager's boot pass to run and
-    // prove that a new Hosted Computer with no demand asks the Supervisor for
-    // nothing: there is no container to start, and no stop for one that was
-    // never created.
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    // Run manager passes with an observable demanded probe, then check this
+    // Computer asked the Supervisor for nothing.
+    run_manager_passes(&running, &calls, &gates, owner, computer, 2).await;
     assert_eq!(
         creates_for(&calls, computer),
         0,
@@ -3704,6 +3708,49 @@ async fn wait_for_deletes(calls: &Arc<Mutex<Vec<Call>>>, computer: Id, count: us
             "the Space never deleted {computer} {count} times"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Runs `passes` manager reconcile passes and returns only after the task each
+/// pass spawned for `computer` finished, without a wall-clock wait.
+///
+/// A probe Computer whose Worker create the Supervisor refuses is demand for
+/// the pass and proves it ran. The target's lifecycle lock is held across the
+/// pass so its own task queues behind it; once the probe's request is observed
+/// the lock is released and re-acquired, so the queued target task has run and
+/// its Supervisor calls are already recorded.
+async fn run_manager_passes(
+    running: &neha_space::Running,
+    calls: &Arc<Mutex<Vec<Call>>>,
+    gates: &StartGates,
+    owner: Id,
+    computer: Id,
+    passes: usize,
+) {
+    let worker = worker_manager(running);
+    let probe = Id::new();
+    gates
+        .creates_failing
+        .lock()
+        .unwrap()
+        .insert(probe.to_string());
+    insert_hosted_computer(running, hosted_view(probe, owner, "Probe"));
+    for pass in 0..passes {
+        // Hold this Computer's lock so the pass's task for it waits here.
+        let held = worker.lock_lifecycle_for_test(computer).await;
+        if pass == 0 {
+            worker.wake(probe).await.unwrap();
+        } else {
+            worker.notify_demand();
+        }
+        // The probe's refused create proves the pass ran. Both tasks were
+        // spawned before it, so let the target's task reach the held lock,
+        // release it, and queue behind that task: once this returns, the
+        // target's decision for this pass has been made.
+        wait_for_creates(calls, probe, pass + 1).await;
+        tokio::task::yield_now().await;
+        drop(held);
+        drop(worker.lock_lifecycle_for_test(computer).await);
     }
 }
 

@@ -80,6 +80,16 @@ impl TestApp {
         Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
+    fn with_orphan_disconnect_seconds(seconds: u64) -> Self {
+        let config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test")
+            .with_worker_orphan_disconnect_seconds(seconds);
+        Self::from_config(config, REQUEST_BUDGET, 64)
+    }
+
     fn from_config(config: Config, budget: Duration, capacity: usize) -> Self {
         Self::from_config_and_clock(config, budget, capacity, None)
     }
@@ -957,6 +967,68 @@ async fn worker_pod_and_cleanup_job_have_bounded_resources() {
         cleanup["limits"],
         json!({ "cpu": "200m", "memory": "128Mi", "ephemeral-storage": "128Mi" })
     );
+}
+
+#[tokio::test]
+async fn worker_pod_forwards_the_orphan_disconnect_window_only_when_configured() {
+    let default_app = TestApp::new();
+    assert_eq!(
+        default_app
+            .call(
+                "POST",
+                "/v1/workers",
+                Some(worker_body(COMPUTER, None)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        default_app
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let default_pod = default_app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    let default_env = default_pod["spec"]["containers"][0]["env"]
+        .as_array()
+        .unwrap();
+    assert!(
+        !default_env
+            .iter()
+            .any(|entry| entry["name"] == "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS"),
+        "an unconfigured Supervisor leaves the Worker's own default in place: {default_env:?}"
+    );
+
+    let app = TestApp::with_orphan_disconnect_seconds(900);
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    let env = pod["spec"]["containers"][0]["env"].as_array().unwrap();
+    let forwarded = env
+        .iter()
+        .find(|entry| entry["name"] == "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS")
+        .unwrap_or_else(|| panic!("the configured orphan window is missing: {env:?}"));
+    assert_eq!(forwarded["value"], json!("900"));
 }
 
 #[tokio::test]

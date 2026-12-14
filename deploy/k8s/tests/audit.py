@@ -367,6 +367,21 @@ def supervisor_worker_resources(settings: dict[str, Any]) -> dict[str, str]:
     return resources
 
 
+def supervisor_orphan_disconnect_seconds(settings: dict[str, Any]) -> int:
+    """Returns the configured Worker orphan-disconnect window."""
+    entry = settings.get("NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS")
+    assert entry is not None, (
+        "the Supervisor Deployment must set "
+        "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS"
+    )
+    raw = value(entry)
+    assert raw.isdigit() and int(raw) > 0, (
+        "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS must be a positive number of "
+        f"seconds, not {raw!r}"
+    )
+    return int(raw)
+
+
 def worker_container_limit_range(cluster: list[dict[str, Any]]) -> dict[str, Any]:
     """Returns the Container LimitRange and checks its ordering invariants."""
     limit_range = one(cluster, "LimitRange", WORKER_LIMIT_RANGE, WORKERS)
@@ -561,6 +576,29 @@ def audit_worker_resource_boundaries(
     )
     assert memory_request <= memory_limit, (
         "NEHA_WORKER_MEMORY_REQUEST must not exceed NEHA_WORKER_MEMORY_LIMIT"
+    )
+    supervisor_orphan_disconnect_seconds(settings)
+    assert_rejected(
+        "missing NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS",
+        lambda: supervisor_orphan_disconnect_seconds(
+            {
+                name: entry
+                for name, entry in settings.items()
+                if name != "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS"
+            }
+        ),
+    )
+    assert_rejected(
+        "non-positive NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS",
+        lambda: supervisor_orphan_disconnect_seconds(
+            {
+                **settings,
+                "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS": {
+                    "name": "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS",
+                    "value": "0",
+                },
+            }
+        ),
     )
 
     entry = worker_container_limit_range(cluster)
@@ -822,12 +860,39 @@ def validate_cluster_ingress(policies: list[dict[str, Any]]) -> None:
             rule_label = f"{label} ingress[{index}]"
             peer, ports = ingress_rule_key(rule, SYSTEM, rule_label)
             assert (destination, peer, ports) in allowed, (
-                f"{rule_label} is not an allowed neha-system ingress rule"
+               f"{rule_label} is not an allowed neha-system ingress rule"
+            )
+
+
+def validate_default_deny(policies: list[dict[str, Any]]) -> None:
+    """Requires a catch-all default-deny in both audited namespaces.
+
+    NetworkPolicy is additive allow, so the allowlists only restrict what is
+    explicitly allowed; this policy is what denies everything else. Both
+    directions must be denied, the selector must cover every Pod, and the
+    policy itself must carry no allow rules.
+    """
+    for namespace in (WORKERS, SYSTEM):
+        policy = one(policies, "NetworkPolicy", "default-deny", namespace)
+        label = f"NetworkPolicy {namespace}/default-deny"
+        spec = policy["spec"]
+        selector = spec.get("podSelector")
+        assert selector is None or selector == {}, (
+            f"{label} must select every Pod with podSelector {{}}"
+        )
+        policy_types = spec.get("policyTypes", [])
+        assert isinstance(policy_types, list), f"{label} policyTypes must be a list"
+        for direction in ("Ingress", "Egress"):
+            assert direction in policy_types, f"{label} must deny {direction} traffic"
+        for field in ("ingress", "egress"):
+            rules = spec.get(field)
+            assert rules is None or rules == [], (
+                f"{label} must not carry {field} allow rules"
             )
 
 
 def audit_worker_egress_negative_controls(policies: list[dict[str, Any]]) -> None:
-    """Proves the egress and ingress whitelists reject widened policies."""
+    """Proves the egress, ingress, and default-deny checks reject regressions."""
 
     def allow_all_worker_egress() -> None:
         mutated = copy.deepcopy(policies)
@@ -856,6 +921,12 @@ def audit_worker_egress_negative_controls(policies: list[dict[str, Any]]) -> Non
         and policy["metadata"]["name"] == "allow-workers"
         for policy in policies
     ), "the negative-control fixture is missing allow-workers"
+    for namespace in (WORKERS, SYSTEM):
+        assert any(
+            policy["metadata"].get("namespace") == namespace
+            and policy["metadata"]["name"] == "default-deny"
+            for policy in policies
+        ), f"the negative-control fixture is missing {namespace} default-deny"
 
     def mutated_proxy_peer(peer: dict[str, Any]) -> list[dict[str, Any]]:
         mutated = copy.deepcopy(policies)
@@ -891,11 +962,72 @@ def audit_worker_egress_negative_controls(policies: list[dict[str, Any]]) -> Non
 
     assert_rejected("widened neha-system ingress", widened_system_ingress)
 
+    def without_default_deny(namespace: str) -> list[dict[str, Any]]:
+        return [
+            policy
+            for policy in copy.deepcopy(policies)
+            if not (
+                policy["metadata"].get("namespace") == namespace
+                and policy["metadata"]["name"] == "default-deny"
+            )
+        ]
+
+    def missing_worker_default_deny() -> None:
+        validate_default_deny(without_default_deny(WORKERS))
+
+    assert_rejected("missing neha-workers default-deny", missing_worker_default_deny)
+
+    def missing_system_default_deny() -> None:
+        validate_default_deny(without_default_deny(SYSTEM))
+
+    assert_rejected("missing neha-system default-deny", missing_system_default_deny)
+
+    def worker_default_deny_ingress_only() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == WORKERS
+                and policy["metadata"]["name"] == "default-deny"
+            ):
+                policy["spec"]["policyTypes"] = ["Ingress"]
+        validate_default_deny(mutated)
+
+    assert_rejected(
+        "neha-workers default-deny without Egress", worker_default_deny_ingress_only
+    )
+
+    def narrowed_default_deny_selector() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == WORKERS
+                and policy["metadata"]["name"] == "default-deny"
+            ):
+                policy["spec"]["podSelector"] = {"matchLabels": {"neha.worker": "1"}}
+        validate_default_deny(mutated)
+
+    assert_rejected(
+        "narrowed neha-workers default-deny selector", narrowed_default_deny_selector
+    )
+
+    def default_deny_with_allow_rule() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == SYSTEM
+                and policy["metadata"]["name"] == "default-deny"
+            ):
+                policy["spec"]["egress"] = [{}]
+        validate_default_deny(mutated)
+
+    assert_rejected("default-deny carrying an allow rule", default_deny_with_allow_rule)
+
 
 def audit_worker_egress_proxy(egress: list[dict[str, Any]]) -> None:
     """Checks that the SaaS hardening component fails closed for Worker traffic."""
     gateway = one(egress, "Deployment", "neha-gateway", SYSTEM)
     policies = [document for document in egress if document["kind"] == "NetworkPolicy"]
+    validate_default_deny(policies)
     validate_worker_egress(policies)
     validate_cluster_ingress(policies)
     audit_worker_egress_negative_controls(policies)
@@ -1017,6 +1149,7 @@ def audit(
     audit_worker_resource_boundaries(cluster, supervisor_env)
 
     policies = [document for document in cluster if document["kind"] == "NetworkPolicy"]
+    validate_default_deny(policies)
     validate_cluster_ingress(policies)
     workloads = [*deployments.values(), *jobs]
     for workload in workloads:

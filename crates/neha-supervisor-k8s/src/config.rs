@@ -12,6 +12,9 @@ pub const INTENT_WINDOW_MARGIN_SECS: u64 = 5;
 /// Maximum time spent renewing an intent before its POST is allowed.
 pub const INTENT_PREPARATION_BUDGET_SECS: u64 = 5;
 
+/// The environment variable that forwards the Worker's orphan-disconnect window.
+pub(crate) const WORKER_ORPHAN_DISCONNECT_ENV: &str = "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS";
+
 /// Default Worker PVC capacity.
 const DEFAULT_WORKER_STORAGE_SIZE: &str = "5Gi";
 /// Default Worker CPU request.
@@ -46,6 +49,7 @@ pub struct Config {
     worker_memory_request: String,
     worker_memory_limit: String,
     worker_ephemeral_storage_limit: String,
+    worker_orphan_disconnect_seconds: Option<u64>,
 }
 
 impl Config {
@@ -54,6 +58,8 @@ impl Config {
     /// `NEHA_SUPERVISOR_TOKEN`, `NEHA_WORKER_IMAGE`, and `NEHA_SPACE_URL` are
     /// required. The namespace defaults to `neha-workers`. `NEHA_PUBLIC_HOST`
     /// supplies the deployment domain used to validate hosted public Hosts.
+    /// `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` is optional; when set it must be
+    /// a positive number of seconds and is forwarded to every Worker.
     pub fn from_env() -> Result<Self, String> {
         let token = required("NEHA_SUPERVISOR_TOKEN")?;
         let worker_image = required("NEHA_WORKER_IMAGE")?;
@@ -110,6 +116,7 @@ impl Config {
             "NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT",
             DEFAULT_WORKER_EPHEMERAL_STORAGE_LIMIT,
         )?;
+        let worker_orphan_disconnect_seconds = env_optional_seconds(WORKER_ORPHAN_DISCONNECT_ENV)?;
         ensure_request_within_limit(
             "NEHA_WORKER_CPU_REQUEST",
             &worker_cpu_request,
@@ -144,6 +151,7 @@ impl Config {
             worker_memory_request,
             worker_memory_limit,
             worker_ephemeral_storage_limit,
+            worker_orphan_disconnect_seconds,
         })
     }
 
@@ -173,6 +181,7 @@ impl Config {
             worker_memory_request: DEFAULT_WORKER_MEMORY_REQUEST.to_owned(),
             worker_memory_limit: DEFAULT_WORKER_MEMORY_LIMIT.to_owned(),
             worker_ephemeral_storage_limit: DEFAULT_WORKER_EPHEMERAL_STORAGE_LIMIT.to_owned(),
+            worker_orphan_disconnect_seconds: None,
         }
     }
 
@@ -292,6 +301,15 @@ impl Config {
         &self.worker_ephemeral_storage_limit
     }
 
+    /// Returns the configured Worker orphan-disconnect window in seconds.
+    ///
+    /// `None` means the Supervisor forwards no value and the Worker keeps its
+    /// own default.
+    #[must_use]
+    pub fn worker_orphan_disconnect_seconds(&self) -> Option<u64> {
+        self.worker_orphan_disconnect_seconds
+    }
+
     /// Sets the unresolved-write intent window for embedded tests.
     #[must_use]
     pub fn with_intent_window_seconds(mut self, seconds: u64) -> Self {
@@ -348,6 +366,13 @@ impl Config {
         self.worker_ephemeral_storage_limit = limit.into();
         self
     }
+
+    /// Sets the Worker orphan-disconnect window for embedded tests.
+    #[must_use]
+    pub fn with_worker_orphan_disconnect_seconds(mut self, seconds: u64) -> Self {
+        self.worker_orphan_disconnect_seconds = Some(seconds);
+        self
+    }
 }
 
 fn required(name: &str) -> Result<String, String> {
@@ -380,6 +405,24 @@ fn env_quantity(name: &str, default: &str) -> Result<String, String> {
         Err(std::env::VarError::NotPresent) => Ok(default.to_owned()),
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
     }
+}
+
+/// Reads one optional positive whole-seconds value.
+fn env_optional_seconds(name: &str) -> Result<Option<u64>, String> {
+    match std::env::var(name) {
+        Ok(raw) => positive_seconds(name, &raw).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{name} is not UTF-8")),
+    }
+}
+
+/// Parses a positive whole number of seconds.
+fn positive_seconds(name: &str, raw: &str) -> Result<u64, String> {
+    raw.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .ok_or_else(|| format!("{name} must be a positive number of seconds, not {raw:?}"))
 }
 
 /// Parses one Kubernetes resource quantity into its base-unit value.
@@ -562,6 +605,23 @@ mod tests {
             assert!(positive_quantity("TEST", raw).is_ok(), "{raw}");
         }
         assert!(ensure_request_within_limit("REQ", "9007199254740993", "LIMIT", "2").is_err());
+    }
+
+    #[test]
+    fn orphan_disconnect_seconds_must_be_a_positive_whole_number() {
+        assert_eq!(
+            positive_seconds(WORKER_ORPHAN_DISCONNECT_ENV, "1800").unwrap(),
+            1800
+        );
+        assert_eq!(
+            positive_seconds(WORKER_ORPHAN_DISCONNECT_ENV, " 900 ").unwrap(),
+            900
+        );
+        for raw in ["", "0", "-1", "1.5", "abc", "18446744073709551616"] {
+            let error = positive_seconds(WORKER_ORPHAN_DISCONNECT_ENV, raw).unwrap_err();
+            assert!(error.contains(WORKER_ORPHAN_DISCONNECT_ENV), "{error}");
+            assert!(error.contains(raw), "{error}");
+        }
     }
 
     #[test]

@@ -288,6 +288,158 @@ async fn a_cancelled_runs_stale_guard_does_not_restart_a_stopped_worker() {
     close_space(&server).await;
 }
 
+/// A 50ms interactive command that completed between two manager ticks is
+/// work the idle clock must count from its own time, even when the manager
+/// never observed `active`.
+#[tokio::test]
+async fn a_short_interactive_activity_between_ticks_refreshes_the_idle_clock() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    // The manager's own stale mark is well past the idle window.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(599)));
+
+    // The command's mark and time are all that exists: its guard is long gone.
+    let completed = Instant::now() - Duration::from_secs(1);
+    runtime.set_interactive_activity_for_test(computer, completed);
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "a recent interactive command did not protect the Worker"
+    );
+    assert_eq!(
+        state.last_work_active.get(&computer),
+        Some(&Some(completed)),
+        "the work clock did not take the command's own time"
+    );
+
+    // 600s after the command the Worker stops.
+    let expired = Instant::now() - Duration::from_secs(601);
+    runtime.set_interactive_activity_for_test(computer, expired);
+    state.last_work_active.insert(computer, Some(expired));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// Interactive work during a manual Wake's hold buys the full idle window
+/// after the hold ends, instead of stopping at the hand-off.
+#[tokio::test]
+async fn a_manual_wake_with_work_keeps_the_full_idle_window_after_its_hold() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    runtime.wake(computer).await.unwrap();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+
+    // The wake was twenty seconds ago and a short interactive command ran
+    // during the hold ten seconds ago.
+    let woke_ago = Instant::now() - Duration::from_secs(20);
+    runtime.set_interactive_activity_for_test(computer, woke_ago);
+    state.last_work_active.insert(computer, Some(woke_ago));
+    let worked = Instant::now() - Duration::from_secs(10);
+    runtime.set_interactive_activity_for_test(computer, worked);
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(state.last_work_active.get(&computer), Some(&Some(worked)));
+
+    // The hold ends; the work is only ten seconds old, so the ten-minute
+    // window keeps the Worker up.
+    runtime.clear_hold(computer);
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "the Worker stopped at hold expiry despite recent interactive work"
+    );
+
+    // Ten minutes after the work it stops.
+    let expired = Instant::now() - Duration::from_secs(601);
+    runtime.set_interactive_activity_for_test(computer, expired);
+    state.last_work_active.insert(computer, Some(expired));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// Interactive work marked after the manager took its snapshot keeps the
+/// Worker up and refreshes its clock, even though the snapshot looked idle.
+#[tokio::test]
+async fn an_interactive_mark_after_the_snapshot_keeps_the_worker_up() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(601)));
+
+    // Hold the lifecycle lock so the task snapshots the idle state first.
+    let lifecycle = runtime.lock_lifecycle_for_test(computer).await;
+    assert!(state.spawn_computer(
+        &manager,
+        &mut tasks,
+        computer,
+        format!("workspaces/{computer}"),
+        false,
+        false,
+    ));
+    // A 50ms interactive command completes while the task waits for the lock.
+    let worked = Instant::now() - Duration::from_secs(1);
+    runtime.set_interactive_activity_for_test(computer, worked);
+    drop(lifecycle);
+
+    let Ok((task, ManagerTask::Computer(outcome))) = tasks.join_next_with_id().await.unwrap()
+    else {
+        panic!("expected a Computer outcome");
+    };
+    state.finish_task(task);
+    state.apply(&server, &config, outcome);
+
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "a snapshot taken before the work stopped the Worker"
+    );
+    assert_eq!(
+        state.last_work_active.get(&computer),
+        Some(&Some(worked)),
+        "the interactive mark did not refresh the work clock"
+    );
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
 /// A Worker that reconnects after a Space restart is adopted instead of being
 /// created again, and its idle clock starts so it is stopped normally.
 #[tokio::test]
@@ -329,6 +481,10 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
         "an adopted Worker was treated as a silent Watcher boot"
     );
     assert!(
+        runtime.last_interactive_activity(computer).is_some(),
+        "adoption did not record its work time"
+    );
+    assert!(
         state
             .last_work_active
             .get(&computer)
@@ -340,9 +496,9 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
 
     // Past the short Watcher window the adopted Worker stays up: it was not
     // woken by a silent check.
-    state
-        .last_work_active
-        .insert(computer, Some(Instant::now() - Duration::from_secs(61)));
+    let past_61s = Instant::now() - Duration::from_secs(61);
+    runtime.set_interactive_activity_for_test(computer, past_61s);
+    state.last_work_active.insert(computer, Some(past_61s));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(
         recorded_operations(&calls, "stop", computer),
@@ -352,9 +508,9 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
 
     // An adopted Worker is not exempt from the idle stop: once the full
     // interactive window passes with no work, the manager stops it.
-    state
-        .last_work_active
-        .insert(computer, Some(Instant::now() - Duration::from_secs(601)));
+    let past_601s = Instant::now() - Duration::from_secs(601);
+    runtime.set_interactive_activity_for_test(computer, past_601s);
+    state.last_work_active.insert(computer, Some(past_601s));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "stop", computer), 1);
     assert_eq!(
@@ -387,17 +543,28 @@ async fn a_manual_wake_without_work_stops_when_its_hold_ends() {
     let mut state = ManagerState::default();
 
     runtime.wake(computer).await.unwrap();
+    let woke = runtime
+        .last_interactive_activity(computer)
+        .expect("a Wake records its work time");
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "start", computer), 1);
     assert_eq!(
         state.last_work_active.get(&computer),
-        Some(&None),
+        Some(&Some(woke)),
         "a held Desktop recorded work it never did"
+    );
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        Some(woke),
+        "a held pass refreshed the work clock"
     );
 
     // Ten minutes later the hold has expired with no work in between. The
     // Worker stops now; an implementation that refreshed the work clock on
     // every held pass would wait out a second full idle window.
+    let expired = Instant::now() - Duration::from_secs(601);
+    runtime.set_interactive_activity_for_test(computer, expired);
+    state.last_work_active.insert(computer, Some(expired));
     runtime.clear_hold(computer);
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(
@@ -470,7 +637,15 @@ async fn a_brief_interactive_command_upgrades_the_idle_window() {
         runtime.was_interactive_since_boot(computer),
         "a short interactive command did not mark the Worker interactive"
     );
+    assert!(
+        runtime.last_interactive_activity(computer).is_some(),
+        "a short interactive command recorded no work time"
+    );
 
+    // 61s after the command the interactive window (600s) has not passed.
+    let past_61s = Instant::now() - Duration::from_secs(61);
+    runtime.set_interactive_activity_for_test(computer, past_61s);
+    state.last_work_active.insert(computer, Some(past_61s));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(
         recorded_operations(&calls, "stop", computer),
@@ -479,9 +654,9 @@ async fn a_brief_interactive_command_upgrades_the_idle_window() {
     );
 
     // The full interactive window then stops it.
-    state
-        .last_work_active
-        .insert(computer, Some(Instant::now() - Duration::from_secs(601)));
+    let past_601s = Instant::now() - Duration::from_secs(601);
+    runtime.set_interactive_activity_for_test(computer, past_601s);
+    state.last_work_active.insert(computer, Some(past_601s));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "stop", computer), 1);
     supervisor_task.abort();

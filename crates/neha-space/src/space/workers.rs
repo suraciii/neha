@@ -954,6 +954,10 @@ async fn run_computer_tick(
         idle,
         watcher_idle,
     } = tick;
+    // Interactive work can arrive and finish between two manager passes (a
+    // 50ms command, a screen look, a background process registration): its
+    // recorded time is part of the work clock even when no tick saw `active`.
+    last_work_active = last_work_active.max(runtime.last_interactive_activity(computer));
     let mut created_now = false;
     let mut phase = None;
     let mut start_attempted = None;
@@ -1344,14 +1348,25 @@ async fn run_computer_tick(
         }
     } else if !stopped
         && (provisioned || running)
-        && last_work_active.is_none_or(|last| now.duration_since(last) >= effective_idle)
+        && last_work_active.is_none_or(|last| now.saturating_duration_since(last) >= effective_idle)
     {
-        // Demand may have appeared after this pass read it: a Wake, a viewer,
-        // a held screen, or queued work. Stopping would take the Desktop away
-        // from it, so re-read the live demand immediately before the stop.
+        // Demand or interactive work may have appeared after this pass read
+        // it: a Wake, a viewer, a held screen, queued work, or a short
+        // interactive command that has already completed. Stopping would take
+        // the Desktop away from it, so re-read the live demand and the work's
+        // own time immediately before the stop; a new interactive mark also
+        // re-arms the full interactive window.
+        last_work_active = last_work_active.max(runtime.last_interactive_activity(computer));
+        let live_idle = if runtime.was_interactive_since_boot(computer) {
+            idle
+        } else {
+            watcher_idle
+        };
+        let idle_now =
+            last_work_active.is_none_or(|last| now.saturating_duration_since(last) >= live_idle);
         if demanded(&server, &runtime, computer) {
             last_work_active = Some(now);
-        } else {
+        } else if idle_now {
             // The idle path must not end a manual hold: a Wake that lands
             // while this Supervisor call is in flight still has to wake the
             // Worker on the next pass. Explicit stops go through `stop`.

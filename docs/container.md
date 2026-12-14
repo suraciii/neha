@@ -126,6 +126,8 @@ Edit `.env`:
 | `NEHA_WORKER_SHM_SIZE` | `/dev/shm` per worker; `256m` by default |
 | `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running |
 | `NEHA_WORKER_IDLE_SECONDS` | How long a worker with no work stays running; the default is 600 seconds |
+| `NEHA_WORKER_WATCHER_IDLE_SECONDS` | How long a worker stays up after a silent Watcher check woke it with no other work; the default is 60 seconds, clamped to `NEHA_WORKER_IDLE_SECONDS` |
+| `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` | How long a Worker that cannot reach any Space waits before exiting for the Supervisor to replace it; the default is 1800 seconds |
 | `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` | The default hourly rate for worker runtime when the Control Plane names no rate; `0` is Free. `neha operator compute price` sets the rate on the Control Plane |
 | `NEHA_WORKER_EGRESS` | `auto`, `restricted`, or `open`; [Worker egress](#worker-egress) explains the tradeoff |
 | `NEHA_LOG` | The JSON diagnostics level; `info` by default, `debug` for more detail |
@@ -212,7 +214,7 @@ The answer is `ok`. Caddy obtains the certificate on the first request for the d
 
 ## Hosted Computers
 
-A new Bot starts on its owner's Default Computer, a shared Hosted Computer the Space creates on first use. The Space records the Computer and then asks the Supervisor to ensure its Workspace root and create a Worker. The Worker stays stopped until the Computer has work or `NEHA_WORKER_ALWAYS_ON=1` is set.
+A new Bot starts on its owner's Default Computer, a shared Hosted Computer the Space creates on first use. Creating the Computer records it only: the Space asks the Supervisor to ensure its Workspace root and create a Worker the first time work needs it — a Run using the Computer, a Wake, a watched screen, a managed background process, or `NEHA_WORKER_ALWAYS_ON=1`. A Computer that never had work costs no container and no Workspace disk.
 
 Send a Message to a Bot and the Model turn starts without a Worker:
 
@@ -220,7 +222,7 @@ Send a Message to a Bot and the Model turn starts without a Worker:
 2. The first Computer tool records Run demand and the lifecycle manager starts the worker.
 3. The worker connects to the Space on its private network.
 4. The tool and the rest of the turn run through the worker; the demand lasts until the turn ends.
-5. After `NEHA_WORKER_IDLE_SECONDS` with no Run demand, Watch, or Wake, the manager stops the worker again.
+5. After `NEHA_WORKER_IDLE_SECONDS` (default 600) with no Run demand, watched or controlled screen, managed background process, or Wake hold, the manager stops the worker again. A worker that only silent Watcher checks woke stops after `NEHA_WORKER_WATCHER_IDLE_SECONDS` (default 60) instead; any interactive work gives it the full `NEHA_WORKER_IDLE_SECONDS` window.
 
 A worker that has stopped starts again when the next Computer tool needs it. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
 
@@ -234,7 +236,7 @@ A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](
 
 On this deployment every Hosted Computer is a worker-backed Hosted Computer. The browser client's Settings → Personal → Personal Computers list creates one up to the quota, wakes or stops it, and deletes one that holds no Bot. [Computer](computer.md#while-the-machine-is-offline) covers the controls.
 
-The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Space → Space Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down; force stop changes no record.
+The env values above are defaults. An Admin can override the per-User and per-Space quotas in Settings → Space → Space Computers; the effective values govern every creation path. An Admin also reads every Hosted Computer there and can force-stop a worker that must go down. A force stop first ends the Runs working on that Computer (recording them cancelled), releases its screens and reconnect grace, then clears its background processes and stops the Worker, so the stop is not undone by demand. A Worker that reconnects after a Space restart is adopted rather than replaced, and follows the same idle stop.
 
 ## Container MCP servers over internal TLS
 

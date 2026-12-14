@@ -1528,9 +1528,14 @@ async fn a_failed_delete_keeps_reset_tracking() {
         },
     );
     let process = SharedRuntime::default();
+    runtime.mark_interactive(computer);
 
     assert!(runtime.delete(computer, &process).await.is_err());
     assert!(runtime.resets.lock().unwrap().contains_key(&op_id));
+    assert!(
+        runtime.was_interactive_since_boot(computer),
+        "a failed delete cleared the interactive mark"
+    );
 }
 
 #[tokio::test]
@@ -1570,11 +1575,17 @@ async fn a_successful_delete_clears_reset_tracking_and_mark() {
     );
     let process = SharedRuntime::default();
     process.lock().unwrap().begin_reset(computer);
+    runtime.mark_interactive(computer);
 
     runtime.delete(computer, &process).await.unwrap();
 
     assert!(runtime.resets.lock().unwrap().is_empty());
     assert!(!process.lock().unwrap().is_resetting(computer));
+    assert!(
+        !runtime.was_interactive_since_boot(computer),
+        "a successful delete kept the interactive mark of a removed Computer"
+    );
+    assert_eq!(runtime.last_interactive_activity(computer), None);
 }
 
 #[tokio::test]
@@ -2336,4 +2347,56 @@ fn a_watcher_idle_defaults_to_one_minute_and_clamps_to_the_idle_window() {
         (name == "NEHA_WORKER_WATCHER_IDLE_SECONDS").then(|| "15".into())
     });
     assert_eq!(config.watcher_idle, Duration::from_secs(15));
+}
+
+/// A Wake, viewer, Run, or background process that marks the Computer while
+/// its stop is in flight keeps its mark and activity: the stop clears only the
+/// state it observed.
+#[tokio::test]
+async fn a_stop_does_not_clear_interactive_work_marked_while_it_was_in_flight() {
+    let received = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler_received = Arc::clone(&received);
+    let handler_release = Arc::clone(&release);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/stop",
+        post(move || {
+            let handler_received = Arc::clone(&handler_received);
+            let handler_release = Arc::clone(&handler_release);
+            async move {
+                handler_received.notify_one();
+                handler_release.notified().await;
+                axum::http::StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    runtime.mark_interactive(computer);
+    let stopping = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.stop_worker(computer).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), received.notified())
+        .await
+        .expect("the stop reached the Supervisor");
+    // New interactive work lands while the Supervisor has not answered.
+    runtime.mark_interactive(computer);
+    release.notify_one();
+    stopping.await.unwrap().unwrap();
+
+    assert!(
+        runtime.was_interactive_since_boot(computer),
+        "a stop cleared interactive work marked while it was in flight"
+    );
+    assert!(runtime.last_interactive_activity(computer).is_some());
 }

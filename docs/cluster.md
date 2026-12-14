@@ -161,10 +161,12 @@ The Supervisor refuses to start when a value is not a positive Kubernetes
 quantity, when a request exceeds its own limit, or when a value is outside the
 exactly comparable range (at most 15 significant decimal digits and at most
 `2^53` base units: CPU cores, bytes, or ephemeral bytes). A missing variable
-keeps the default, so an older deployment that sets none behaves as before
-except for the PVC default, which moved from `10Gi` to `5Gi`; the Supervisor
-never resizes an existing PVC. The production StorageClass must allow volume
-expansion (`allowVolumeExpansion: true`) to grow a workspace later.
+keeps the default, so a deployment that sets none still starts. What it sees
+differ from the previous release: Worker Pods now carry explicit requests and
+limits, cleanup Jobs a light quota, and `neha-workers` a LimitRange; each new
+Worker PVC defaults to `5Gi` instead of `10Gi`. The Supervisor never resizes an
+existing PVC. The production StorageClass must allow volume expansion
+(`allowVolumeExpansion: true`) to grow a workspace later.
 
 Every managed Pod writes all three resources as explicit requests and limits,
 so the namespace LimitRange defaults never fill one:
@@ -198,6 +200,13 @@ Worker while leaving room for a browser and a toolchain.
 `deploy/k8s/tests/audit.py` checks that the Supervisor variables are valid
 Kubernetes quantities and stay within the LimitRange ceiling, and simulates
 LimitRanger admission for both the Worker Pod and the cleanup Job shapes.
+
+These boundaries apply to Worker Pods created after the upgrade. A Worker that
+is already running keeps its previous resource shape until it stops; the
+Supervisor rebuilds a stopped Worker whose resources differ on its next wake,
+so no existing Workspace is lost and no running Worker is replaced under a
+Bot. Stop a long-lived `always_on` Worker once after the upgrade if it must
+pick up the new limits.
 
 ## Deploy
 
@@ -279,6 +288,12 @@ proxy, replace the peer in `worker-egress-proxy-policy.yaml` with the gateway's
 specific `ipBlock` and keep TCP 3128; every other `ipBlock` egress is rejected.
 The audit also fails closed on `neha-system` ingress rules, so the Gateway and
 Space allowances (including `allow-workers`) cannot be widened.
+
+Both `neha-workers` and `neha-system` must keep a `default-deny` NetworkPolicy
+that selects every Pod (`podSelector: {}`), lists both `Ingress` and `Egress`
+in `policyTypes`, and carries no allow rules. `NetworkPolicy` is additive
+allow, so removing either policy or either direction would silently open
+everything the allowlists do not mention, and the audit rejects that render.
 
 `deploy/k8s/tests/audit.py` renders the composed overlay and asserts that
 Workers keep only those three destinations and that no rule permits a direct

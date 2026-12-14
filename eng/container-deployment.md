@@ -138,7 +138,7 @@ A Hosted Computer is provisioned the first time work needs it, in this order:
 
 1. The Space records the Computer and any Bot it was created for.
 2. The lifecycle manager reads or creates one sealed Computer token in `space_secrets` and records it in identity with `INSERT OR IGNORE`.
-3. Work that needs the Computer — a queued or running run, a wake, a screen watch, an active managed background process, or `NEHA_WORKER_ALWAYS_ON` — makes the manager ask the Supervisor to ensure a worker container with the relative Workspace path and the token. The Supervisor ensures the Workspace root exists and creates the container stopped.
+3. Work that needs the Computer — a Run using it, a wake, a screen watch or control, an active managed background process, or `NEHA_WORKER_ALWAYS_ON` — makes the manager ask the Supervisor to ensure a worker container with the relative Workspace path and the token. The Supervisor ensures the Workspace root exists and creates the container stopped.
 4. The manager starts the worker.
 5. The worker connects out, greets with its Computer id, and the Space marks the Computer online. A wake-up already waiting then starts.
 
@@ -146,7 +146,7 @@ A Computer that was never provisioned and has no demand is never sent to the Sup
 
 The manager polls the record and the run queue once a second. A run on a worker-backed Hosted Computer waits while the Computer is offline, exactly as a run waits for an offline Local Computer. Starting a worker does not block the run queue: the queued run starts when the channel connects and the normal pump wake-up runs.
 
-A worker with no queued, running, or waiting run is stopped after `NEHA_WORKER_IDLE_SECONDS` (default 600). `NEHA_WORKER_ALWAYS_ON=1` keeps it running. Work that arrives after a stop starts it again. An active managed background process counts as work while it runs, so a dev server or a long build keeps the Worker up; the process's maximum lifetime and its unwatched idle limit bound that, so a forgotten process cannot bill without bound.
+A worker that no Run holds demand on, no screen watches or holds, no managed background process keeps, and no Wake holds is stopped after `NEHA_WORKER_IDLE_SECONDS` (default 600). A worker that only silent Watcher checks woke is stopped after `NEHA_WORKER_WATCHER_IDLE_SECONDS` (default 60) instead; any interactive work — a Run, a Wake, a screen watch or control, or a registered background process — gives it the 600-second window, counted from that work. `NEHA_WORKER_ALWAYS_ON=1` keeps it running. Work that arrives after a stop starts it again. An active managed background process counts as work while it runs, so a dev server or a long build keeps the Worker up; the process's maximum lifetime and its unwatched idle limit bound that, so a forgotten process cannot bill without bound.
 
 A failure before step 3 leaves an offline Computer that the manager retries. A failure after step 3 leaves an offline Computer with a token and a stopped or unreachable container; the manager retries the start when work arrives. A space restart reuses the sealed token and asks the Supervisor to ensure the same container, so an existing worker is adopted rather than duplicated.
 
@@ -154,7 +154,7 @@ Reset clears every entry in the Computer's Workspace and keeps the root, and onl
 
 The Supervisor does not delete orphan containers on its own. An operator who deletes the Space's data directory must remove `neha-worker-*` containers explicitly; the guide says how.
 
-Space, Supervisor, and worker images ship as one version. A worker with a mismatched channel version refuses to serve; a mixed-version deployment is not supported. In `auto` egress mode the Supervisor additionally refuses a Worker image without the `org.neha.egress-guard=1` label, because an older image would ignore the guard request and serve without the network policy; the create or start fails with a readable `502` and starts nothing. A running Worker created under `open` carries no `NEHA_WORKER_EGRESS_GUARD=1`, so switching the deployment to `auto` stops and rebuilds it instead of reusing an unguarded container; the start then samples the container for a full second, so a guard that fails slow is removed rather than left behind.
+Space, Supervisor, and worker images ship as one version, and a worker with a mismatched channel version refuses to serve. A rolling Supervisor upgrade keeps the Worker lifecycle calls N-1 compatible: a Space treats an unprovisioned Worker's `404` on stop or reset as the state it asked for, while the Supervisor checks the tombstone and the Space epoch before answering. In `auto` egress mode the Supervisor additionally refuses a Worker image without the `org.neha.egress-guard=1` label, because an older image would ignore the guard request and serve without the network policy; the create or start fails with a readable `502` and starts nothing. A running Worker created under `open` carries no `NEHA_WORKER_EGRESS_GUARD=1`, so switching the deployment to `auto` stops and rebuilds it instead of reusing an unguarded container; the start then samples the container for a full second, so a guard that fails slow is removed rather than left behind.
 
 ## Images and Compose
 

@@ -51,6 +51,9 @@ pub const WORKER_GUARD_CAPABILITIES: [&str; 4] = ["NET_ADMIN", "SETUID", "SETGID
 /// The environment variable that asks the Worker to install its egress policy.
 pub const WORKER_EGRESS_GUARD_ENV: &str = "NEHA_WORKER_EGRESS_GUARD";
 
+/// The environment variable that configures the Worker's orphan-disconnect window.
+pub const WORKER_ORPHAN_DISCONNECT_ENV: &str = "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS";
+
 /// The image label that proves a Worker image carries the `auto` egress guard.
 ///
 /// The Supervisor refuses any `auto` Worker image without it: an older image
@@ -305,6 +308,9 @@ pub fn plan_worker(
     ];
     if target.egress_guard {
         environment.push(format!("{WORKER_EGRESS_GUARD_ENV}=1"));
+    }
+    if let Some(seconds) = target.resources.orphan_disconnect_seconds {
+        environment.push(format!("{WORKER_ORPHAN_DISCONNECT_ENV}={seconds}"));
     }
     let config = CreateContainer {
         image,
@@ -797,6 +803,30 @@ mod tests {
                 "NEHA_WORKER_TOKEN=computer-token",
                 "NEHA_WORKER_WORKSPACE=/workspace",
             ])
+        );
+    }
+
+    #[test]
+    fn a_worker_forwards_a_configured_orphan_disconnect_window() {
+        let mut target = local_target();
+        let default_plan =
+            plan_worker(&request(&format!("workspaces/{COMPUTER}")), &target).unwrap();
+        let default_env = value(&default_plan)["Env"].as_array().unwrap().clone();
+        assert!(
+            !default_env
+                .iter()
+                .any(|entry| entry.as_str().is_some_and(|text| {
+                    text.starts_with(&format!("{WORKER_ORPHAN_DISCONNECT_ENV}="))
+                })),
+            "a default Supervisor must not forward the orphan window: {default_env:?}"
+        );
+
+        target.resources.orphan_disconnect_seconds = Some(900);
+        let plan = plan_worker(&request(&format!("workspaces/{COMPUTER}")), &target).unwrap();
+        let env = value(&plan)["Env"].as_array().unwrap().clone();
+        assert!(
+            env.contains(&json!(format!("{WORKER_ORPHAN_DISCONNECT_ENV}=900"))),
+            "the configured orphan window is missing: {env:?}"
         );
     }
 

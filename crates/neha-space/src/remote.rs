@@ -112,20 +112,24 @@ impl RemoteConnector {
     /// Binds the first live channel or explains why this turn cannot.
     async fn bind(&self) -> Result<(Arc<ComputerLink>, Option<RunDemandGuard>), String> {
         if !self.hosted {
-            let link = self.links.link(self.computer).ok_or_else(|| {
-                let name = self
-                    .state
-                    .read()
-                    .ok()
-                    .and_then(|state| {
-                        state
-                            .computers
-                            .get(&self.computer)
-                            .map(|view| view.name.clone())
-                    })
-                    .unwrap_or_else(|| self.computer.to_string());
-                format!("{name} is offline, so nothing can run there now")
-            })?;
+            let link = self
+                .links
+                .link(self.computer)
+                .filter(|link| !link.is_closed())
+                .ok_or_else(|| {
+                    let name = self
+                        .state
+                        .read()
+                        .ok()
+                        .and_then(|state| {
+                            state
+                                .computers
+                                .get(&self.computer)
+                                .map(|view| view.name.clone())
+                        })
+                        .unwrap_or_else(|| self.computer.to_string());
+                    format!("{name} is offline, so nothing can run there now")
+                })?;
             return Ok((link, None));
         }
         let worker = self
@@ -134,6 +138,7 @@ impl RemoteConnector {
             .ok_or_else(|| "this Space does not run managed Desktops".to_owned())?;
         // A Worker already online is hot: hold demand for this turn and go.
         if let Some(link) = self.links.link(self.computer)
+            && !link.is_closed()
             && worker.draining_reason(self.computer).is_none()
         {
             if let Some((outcome, message)) = self.stopped_or_inactive() {
@@ -324,6 +329,7 @@ impl RemoteConnector {
                 return Err("the Computer did not come online in time".to_owned());
             }
             if let Some(link) = self.links.link(self.computer)
+                && !link.is_closed()
                 && worker.draining_reason(self.computer).is_none()
             {
                 self.record("ready", started.elapsed().as_millis() as u64);
