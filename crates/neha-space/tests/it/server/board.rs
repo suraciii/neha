@@ -424,8 +424,15 @@ fn task_states(events: &[Event]) -> Vec<&str> {
 
 /// Waits for every Subagent Run of one Conversation and returns them in start
 /// order.
+/// Polling budget for a test that waits on a live server.
+///
+/// A loaded CI runner can take longer than five seconds to settle. This is a
+/// hang guard, not a latency budget; a passing case returns as soon as it sees
+/// the expected state.
+const WAIT_STEPS: usize = 3_000;
+
 async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id> {
-    for _ in 0..500 {
+    for _ in 0..WAIT_STEPS {
         {
             let state = running.test_fields().state.read().unwrap();
             let mut runs = state
@@ -461,7 +468,7 @@ async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id
 
 /// Waits for the Task to reach `state` and returns it.
 async fn wait_task_state(socket: &mut Socket, task: Id, state: &str) -> Value {
-    for _ in 0..500 {
+    for _ in 0..WAIT_STEPS {
         let shown = task_show(socket, task).await;
         if shown["state"] == json!(state) {
             return shown;
@@ -1605,7 +1612,7 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
 
     let children = wait_for_subagents(&running, group, 2).await;
     let mut approvals = Vec::new();
-    for _ in 0..500 {
+    for _ in 0..WAIT_STEPS {
         let pending = approvals_in(&mut socket, None)
             .await
             .into_iter()
