@@ -103,6 +103,25 @@ function groupMessage(
   };
 }
 
+// One Thread summary the Space answers with, for the Threads list.
+function groupThread(preview = "Kickoff notes", id = "t1"): ThreadSummary {
+  return {
+    thread: {
+      id,
+      chat: "g1",
+      author: { kind: "user", id: "u3" },
+      preview,
+      created: "2026-01-01T09:00:00.000Z",
+      created_seq: "1",
+      reply_count: 3,
+      participants: [{ kind: "user", id: "u3" }],
+      last_activity: "2026-01-01T09:05:00.000Z",
+      last_activity_seq: "4",
+    },
+    status: "idle",
+  };
+}
+
 async function openGroup(messages: Message[] = [], group = groupFixture()): Promise<View> {
   space.extraBots = [
     space.otherBot,
@@ -809,6 +828,63 @@ describe("App Groups", () => {
     flush(() => fireEvent.click(rosterRow(view, "Launch")));
     await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());
     expect(element(view, "#group-view-threads").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps a refused Threads read apart from an empty list and retries it", async () => {
+    space.refuse.group_threads_list = new Error("the Space failed");
+    const view = await openGroup();
+    await openThreadsView(view);
+    const threads = element<HTMLElement>(view, ".group-threads");
+
+    await waitFor(() => expect(threads.querySelector(".banner--error")).toBeTruthy());
+    expect(threads.textContent).toContain("The Space cannot complete this request.");
+    // A failed read says nothing about how many Threads exist.
+    expect(threads.textContent).not.toContain("No Threads yet.");
+
+    delete space.refuse.group_threads_list;
+    const retry = threads.querySelector<HTMLButtonElement>(".banner__retry");
+    if (!retry) throw new Error("no retry for the Threads read");
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(threads.textContent).toContain("No Threads yet."));
+  });
+
+  it("keeps the Threads it read when a later read is refused", async () => {
+    space.groupThreads = [groupThread()];
+    const view = await openGroup();
+    await openThreadsView(view);
+    const threads = element<HTMLElement>(view, ".group-threads");
+    await waitFor(() => expect(threads.textContent).toContain("Kickoff notes"));
+
+    // Opening a Thread reads the list again. The refusal that comes back is
+    // news above the rows the reader already has, not a replacement for them.
+    space.refuse.group_threads_list = new Error("the Space failed");
+    const threadRow = threads.querySelector<HTMLButtonElement>(".group-threads__row");
+    if (!threadRow) throw new Error("no Thread row");
+    flush(() => fireEvent.click(threadRow));
+    await waitFor(() => expect(threads.querySelector(".banner--error")).toBeTruthy());
+    expect(threads.textContent).toContain("Kickoff notes");
+  });
+
+  it("keeps a known-empty Threads list clear of the first-read wait", async () => {
+    const view = await openGroup();
+    await openThreadsView(view);
+    const threads = element<HTMLElement>(view, ".group-threads");
+    await waitFor(() => expect(threads.textContent).toContain("No Threads yet."));
+
+    const release = space.holdCommand("group_threads_list");
+    try {
+      // The Group changes state, so the list reads again, and the held answer
+      // now holds a Thread. While it waits the known-empty answer stays.
+      space.groupThreads = [groupThread()];
+      record("neha.group.state_changed", { group: "g1", status: "working" });
+      await drain();
+      expect(threads.textContent).toContain("No Threads yet.");
+      expect(threads.querySelector("[role='status']")).toBeNull();
+    } finally {
+      release();
+    }
+    // The refresh really did run: its answer replaces the empty line.
+    await waitFor(() => expect(threads.textContent).toContain("Kickoff notes"));
   });
 
   it("keeps Stream roots oldest-first with latest reply and count", async () => {
