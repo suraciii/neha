@@ -9,13 +9,15 @@
 //! token is generated once and handed to the Supervisor with a Workspace path
 //! relative to the deployment's data directory.
 
+mod client;
+
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use neha::cluster::{CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse};
+use neha::cluster::ResetState;
 use neha::id::Id;
 
 use crate::server::SpaceServer;
@@ -23,6 +25,9 @@ use crate::state::SharedRuntime;
 use neha::diagnostics::scrub_error;
 
 use crate::computer_link::ComputerLinks;
+
+use client::SupervisorClient;
+pub(crate) use client::build_http_client;
 
 /// Returns the Supervisor's base URL when the deployment named a usable one.
 fn supervisor_url_from_env() -> Option<String> {
@@ -378,26 +383,6 @@ impl WorkerConfig {
     }
 }
 
-/// The small internal API the Supervisor exposes.
-struct SupervisorClient {
-    client: Arc<reqwest::Client>,
-    base: String,
-    token: String,
-    space_id: Option<String>,
-    public_host: Option<String>,
-    image: Option<String>,
-    reset_lost_window: Duration,
-    connect_retry: ConnectRetryPolicy,
-}
-
-/// Transport error produced before any HTTP status arrives from the Supervisor.
-enum TransportError {
-    /// The request builder could not be cloned for retries.
-    NotCloneable,
-    /// The HTTP client returned a transport error.
-    Http(reqwest::Error),
-}
-
 /// Test-only hook forcing one `ComputerReset` command settlement to fail so
 /// tests can verify settle-before-release and recovery settlement.
 #[cfg(any(test, feature = "test-support"))]
@@ -457,34 +442,6 @@ impl StartError {
     fn into_message(self) -> String {
         match self {
             Self::MissingContainer(message) | Self::Failed(message) => message,
-        }
-    }
-}
-
-/// One Supervisor answer, classified before the Space retries anything.
-enum SupervisorReply {
-    /// The ordinary answer; the caller reads its status and body.
-    Response(reqwest::Response),
-    /// The Worker image is still downloading. Retrying inside this request
-    /// only repeats the wait, so the Space treats it as progress.
-    ImagePulling {
-        /// The `Retry-After` the Supervisor published, when it did.
-        retry_after: Duration,
-    },
-}
-
-impl SupervisorReply {
-    /// Returns the response, or the failure a non-create caller reports.
-    ///
-    /// Only a create can normally observe `image_pulling`; a start, stop,
-    /// delete, or status read that sees it is a Supervisor failure like any
-    /// other transient status.
-    fn response(self, operation: &str) -> Result<reqwest::Response, String> {
-        match self {
-            Self::Response(response) => Ok(response),
-            Self::ImagePulling { .. } => Err(format!(
-                "the Supervisor {operation} request answered 503: the Worker image is being pulled"
-            )),
         }
     }
 }
@@ -577,537 +534,6 @@ impl std::fmt::Display for ResetError {
 
 impl std::error::Error for ResetError {}
 
-impl SupervisorClient {
-    #[cfg(test)]
-    fn new(config: &WorkerConfig) -> Result<Self, String> {
-        Self::with_http(config, Arc::new(build_http_client()?))
-    }
-
-    fn with_http(config: &WorkerConfig, client: Arc<reqwest::Client>) -> Result<Self, String> {
-        Ok(Self {
-            client,
-            base: config.supervisor_url.clone(),
-            token: config.supervisor_token.clone(),
-            space_id: config.space_id.clone(),
-            public_host: config.public_host.clone(),
-            image: config.image.clone(),
-            reset_lost_window: config.reset_lost_window,
-            connect_retry: config.connect_retry,
-        })
-    }
-
-    /// Returns the shared pool for hosting structure tests.
-    #[cfg(any(test, feature = "test-support"))]
-    fn http_for_test(&self) -> &Arc<reqwest::Client> {
-        &self.client
-    }
-
-    async fn create(
-        &self,
-        computer: Id,
-        workspace: &str,
-        token: &str,
-        epoch: u64,
-    ) -> Result<CreateOutcome, String> {
-        let body = CreateWorkerRequest {
-            computer: computer.to_string(),
-            workspace: workspace.to_owned(),
-            space_id: self.space_id.clone(),
-            public_host: self.public_host.clone(),
-            token: token.to_owned(),
-            image: self.image.clone(),
-        };
-        let request = self
-            .client
-            .post(format!("{}/v1/workers", self.base))
-            .bearer_auth(&self.token)
-            .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
-            .json(&body);
-        let response = self.send("create", request).await?;
-        match response {
-            SupervisorReply::ImagePulling { retry_after } => {
-                Ok(CreateOutcome::ImagePulling { retry_after })
-            }
-            SupervisorReply::Response(response) => {
-                if response.status().is_success() {
-                    Ok(CreateOutcome::Created)
-                } else {
-                    let status = response.status();
-                    let body = response.text().await.unwrap_or_default();
-                    // A Local Supervisor turns its recorded pull failure into
-                    // a coded 502; every other non-success create stays an
-                    // ordinary error the manager only warns about.
-                    if supervisor_body_code(&body).as_deref() == Some("image_pull_failed") {
-                        let detail = supervisor_body_error(&body).unwrap_or_else(|| {
-                            format!("the Supervisor create request answered {status}")
-                        });
-                        return Ok(CreateOutcome::PullFailed(scrub_error(&detail)));
-                    }
-                    Err(supervisor_status_failure("create", status, &body))
-                }
-            }
-        }
-    }
-
-    async fn start(&self, computer: Id, epoch: u64) -> Result<(), StartError> {
-        let mut request = self
-            .client
-            .post(format!("{}/v1/workers/{computer}/start", self.base))
-            .bearer_auth(&self.token)
-            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
-        if let Some(space_id) = &self.space_id {
-            request = request.query(&[("space_id", space_id)]);
-        }
-        let response = self
-            .send("start", request)
-            .await
-            .map_err(StartError::Failed)?
-            .response("start")
-            .map_err(StartError::Failed)?;
-        if response.status().is_success() {
-            Ok(())
-        } else if response.status() == reqwest::StatusCode::NOT_FOUND {
-            Err(StartError::MissingContainer(
-                supervisor_response_failure("start", response).await,
-            ))
-        } else {
-            Err(StartError::Failed(
-                supervisor_response_failure("start", response).await,
-            ))
-        }
-    }
-
-    async fn stop(&self, computer: Id, epoch: u64) -> Result<(), String> {
-        self.post(computer, "stop", epoch).await
-    }
-
-    async fn delete(&self, computer: Id, epoch: u64) -> Result<(), String> {
-        let mut request = self
-            .client
-            .delete(format!("{}/v1/workers/{computer}", self.base))
-            .bearer_auth(&self.token)
-            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
-        if let Some(space_id) = &self.space_id {
-            request = request.query(&[("space_id", space_id)]);
-        }
-        let response = self.send("delete", request).await?.response("delete")?;
-        // The Supervisor answers 404 when the worker is already gone, which is
-        // the state the caller asked for.
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(());
-        }
-        if response.status().is_success() {
-            Ok(())
-        } else {
-            Err(supervisor_response_failure("delete", response).await)
-        }
-    }
-
-    async fn reset_status(&self, computer: Id) -> Result<ResetStatus, ResetStatusError> {
-        let mut request = self
-            .client
-            .get(format!("{}/v1/workers/{computer}/reset", self.base))
-            .bearer_auth(&self.token);
-        if let Some(space_id) = &self.space_id {
-            request = request.query(&[("space_id", space_id)]);
-        }
-        let response = match self.send("read reset", request).await {
-            Ok(SupervisorReply::Response(response)) => response,
-            Ok(SupervisorReply::ImagePulling { .. }) | Err(_) => {
-                return Err(ResetStatusError::Unavailable);
-            }
-        };
-        if !response.status().is_success() {
-            return Err(ResetStatusError::Unavailable);
-        }
-        // The Supervisor protocol answers an object. Serde would also accept a
-        // positional array for a derived struct, which the previous explicit
-        // field reads refused; keep that refusal so a malformed reply cannot
-        // settle a reset.
-        let value: serde_json::Value = response
-            .json()
-            .await
-            .map_err(|_| ResetStatusError::Invalid)?;
-        if !value.is_object() || !value.get("state").is_some_and(serde_json::Value::is_string) {
-            return Err(ResetStatusError::Invalid);
-        }
-        let status: ResetStatusResponse =
-            serde_json::from_value(value).map_err(|_| ResetStatusError::Invalid)?;
-        Ok(ResetStatus {
-            state: status.state,
-            generation: status.generation,
-        })
-    }
-
-    async fn poll_reset(&self, computer: Id, tracking: &mut ResetTracking) -> ResetPoll {
-        let now = tokio::time::Instant::now();
-        let status = match self.reset_status(computer).await {
-            Ok(status) => status,
-            Err(ResetStatusError::Unavailable) => {
-                tracking.none_since = None;
-                let since = *tracking.unreadable_since.get_or_insert(now);
-                return if !tracking.saw_running
-                    && now.duration_since(since) >= self.reset_lost_window
-                {
-                    ResetPoll::Failed(ResetError::Definitive(
-                        "the Supervisor lost the reset; reset again".to_owned(),
-                    ))
-                } else {
-                    ResetPoll::Unavailable
-                };
-            }
-            Err(ResetStatusError::Invalid) => {
-                tracking.none_since = None;
-                let error = ResetError::Unknown("the Supervisor reset state is invalid".to_owned());
-                let since = *tracking.unreadable_since.get_or_insert(now);
-                return if !tracking.saw_running
-                    && now.duration_since(since) >= self.reset_lost_window
-                {
-                    ResetPoll::Failed(ResetError::Definitive(
-                        "the Supervisor lost the reset; reset again".to_owned(),
-                    ))
-                } else {
-                    ResetPoll::Invalid(error)
-                };
-            }
-        };
-        tracking.unreadable_since = None;
-        if status.state == ResetState::None {
-            tracking.none_since.get_or_insert(now);
-        } else {
-            tracking.none_since = None;
-        }
-        if status.generation < tracking.before {
-            return ResetPoll::Failed(ResetError::Definitive(
-                "the Supervisor lost the reset; reset again".to_owned(),
-            ));
-        }
-        if status.state == ResetState::None
-            && tracking
-                .none_since
-                .is_some_and(|since| now.duration_since(since) >= self.reset_lost_window)
-        {
-            return ResetPoll::Failed(ResetError::Definitive(
-                "the Supervisor lost the reset; reset again".to_owned(),
-            ));
-        }
-        let matches_target = match tracking.target {
-            Some(target) => status.generation == target,
-            None => status.generation > tracking.before,
-        };
-        if matches_target {
-            return match status.state {
-                ResetState::Complete => ResetPoll::Complete,
-                ResetState::Failed => ResetPoll::Failed(ResetError::Definitive(
-                    "the reset failed; reset again".to_owned(),
-                )),
-                ResetState::None => ResetPoll::Pending,
-                ResetState::Running => {
-                    tracking.saw_running = true;
-                    ResetPoll::Pending
-                }
-            };
-        }
-        let acceptable_newer = match tracking.target {
-            Some(target) => status.generation > target,
-            None => status.generation > tracking.before,
-        };
-        if acceptable_newer {
-            return match status.state {
-                ResetState::Complete | ResetState::Failed if tracking.target.is_some() => {
-                    ResetPoll::Released
-                }
-                ResetState::Complete => ResetPoll::Complete,
-                ResetState::Failed => ResetPoll::Failed(ResetError::Definitive(
-                    "the reset failed; reset again".to_owned(),
-                )),
-                ResetState::None => ResetPoll::Pending,
-                ResetState::Running => {
-                    tracking.saw_running = true;
-                    ResetPoll::Pending
-                }
-            };
-        }
-        if !tracking.saw_running && now.duration_since(tracking.started) >= self.reset_lost_window {
-            return ResetPoll::Failed(ResetError::Definitive(
-                "the Supervisor lost the reset; reset again".to_owned(),
-            ));
-        }
-        ResetPoll::Pending
-    }
-
-    async fn post_reset(&self, computer: Id, epoch: u64) -> ResetPostOutcome {
-        let mut request = self
-            .client
-            .post(format!("{}/v1/workers/{computer}/reset", self.base))
-            .bearer_auth(&self.token)
-            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
-        if let Some(space_id) = &self.space_id {
-            request = request.query(&[("space_id", space_id)]);
-        }
-        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
-        let mut maybe_accepted = false;
-        let mut delay = SUPERVISOR_RETRY_BASE;
-        for attempt in 1..=SUPERVISOR_ATTEMPTS {
-            let response = match self
-                .send_retrying_connect("reset", &request, connect_deadline)
-                .await
-            {
-                Ok(response) => response,
-                Err(_) => return ResetPostOutcome::Unknown,
-            };
-            let status = response.status();
-            if matches!(
-                status,
-                reqwest::StatusCode::SERVICE_UNAVAILABLE | reqwest::StatusCode::TOO_MANY_REQUESTS
-            ) {
-                maybe_accepted = true;
-                if attempt == SUPERVISOR_ATTEMPTS {
-                    return ResetPostOutcome::Unknown;
-                }
-                let mut wait = delay;
-                if let Some(retry_after) = response
-                    .headers()
-                    .get(reqwest::header::RETRY_AFTER)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.parse::<u64>().ok())
-                {
-                    wait = wait.max(Duration::from_secs(retry_after).min(Duration::from_secs(5)));
-                }
-                tokio::time::sleep(wait).await;
-                delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
-                continue;
-            }
-            if maybe_accepted
-                && matches!(
-                    status,
-                    reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::CONFLICT
-                )
-            {
-                return ResetPostOutcome::Unknown;
-            }
-            if status.is_server_error() {
-                return ResetPostOutcome::Unknown;
-            }
-            if !status.is_success() {
-                return ResetPostOutcome::Rejected(ResetError::Definitive(
-                    supervisor_response_failure("reset", response).await,
-                ));
-            }
-            // An accepted reset is an object; a positional array is malformed,
-            // and the outcome must stay unknown exactly as before.
-            let value: serde_json::Value = match response.json().await {
-                Ok(value) => value,
-                Err(_) => return ResetPostOutcome::Unknown,
-            };
-            if !value.is_object() {
-                return ResetPostOutcome::Unknown;
-            }
-            let accepted: ResetAcceptedResponse = match serde_json::from_value(value) {
-                Ok(accepted) => accepted,
-                Err(_) => return ResetPostOutcome::Unknown,
-            };
-            return ResetPostOutcome::Accepted(accepted.generation);
-        }
-        ResetPostOutcome::Unknown
-    }
-
-    async fn wait_for_reset(
-        &self,
-        computer: Id,
-        tracking: &mut ResetTracking,
-    ) -> Result<(), ResetError> {
-        let mut delay = RESET_POLL_BASE;
-        loop {
-            match self.poll_reset(computer, tracking).await {
-                ResetPoll::Complete => return Ok(()),
-                ResetPoll::Failed(error) => return Err(error),
-                ResetPoll::Released => {
-                    return Err(ResetError::Unknown(
-                        "a newer reset generation replaced this operation".to_owned(),
-                    ));
-                }
-                ResetPoll::Invalid(error) => return Err(error),
-                ResetPoll::Pending | ResetPoll::Unavailable => {}
-            }
-            let remaining = RESET_TIMEOUT.saturating_sub(tracking.started.elapsed());
-            if remaining.is_zero() {
-                return Err(ResetError::Unknown(
-                    "the Supervisor reset did not finish; retry the reset".to_owned(),
-                ));
-            }
-            tokio::time::sleep(delay.min(remaining)).await;
-            delay = (delay * 2).min(RESET_POLL_MAX);
-        }
-    }
-
-    #[cfg(test)]
-    async fn reset(&self, computer: Id, epoch: u64) -> Result<(), ResetError> {
-        let before = match self.reset_status(computer).await {
-            Ok(status) => status.generation,
-            Err(_) => {
-                return Err(ResetError::Definitive(
-                    "cannot read the Supervisor reset generation; reset again".to_owned(),
-                ));
-            }
-        };
-        let mut tracking = ResetTracking {
-            op_id: Id::new(),
-            computer,
-            command: Id::new(),
-            result: serde_json::json!({}),
-            before,
-            target: None,
-            started: tokio::time::Instant::now(),
-            unreadable_since: None,
-            none_since: None,
-            saw_running: false,
-            foreground: true,
-            confirmed_complete: false,
-        };
-        match self.post_reset(computer, epoch).await {
-            ResetPostOutcome::Accepted(target) => tracking.target = Some(target),
-            ResetPostOutcome::Rejected(error) => return Err(error),
-            ResetPostOutcome::Unknown => {
-                return Err(ResetError::Unknown(
-                    "the Supervisor reset request was not confirmed".to_owned(),
-                ));
-            }
-        }
-        self.wait_for_reset(computer, &mut tracking).await
-    }
-
-    async fn post(&self, computer: Id, action: &str, epoch: u64) -> Result<(), String> {
-        let mut request = self
-            .client
-            .post(format!("{}/v1/workers/{computer}/{action}", self.base))
-            .bearer_auth(&self.token)
-            .header(neha::cluster::EPOCH_HEADER, epoch.to_string());
-        if let Some(space_id) = &self.space_id {
-            request = request.query(&[("space_id", space_id)]);
-        }
-        let response = self.send(action, request).await?.response(action)?;
-        if response.status().is_success() {
-            Ok(())
-        } else {
-            Err(supervisor_response_failure(action, response).await)
-        }
-    }
-
-    /// Sends one request, retrying TCP connect refusals up to
-    /// `connect_deadline`.
-    ///
-    /// A connect refusal guarantees no bytes reached the Supervisor, so
-    /// retrying survives a Supervisor `Recreate` restart window cleanly and is
-    /// safe even for non-idempotent POSTs such as `/reset`.
-    async fn send_retrying_connect(
-        &self,
-        operation: &str,
-        request: &reqwest::RequestBuilder,
-        connect_deadline: tokio::time::Instant,
-    ) -> Result<reqwest::Response, TransportError> {
-        let mut delay = self.connect_retry.base;
-        let mut attempt: usize = 0;
-        loop {
-            attempt += 1;
-            let Some(cloned) = request.try_clone() else {
-                return Err(TransportError::NotCloneable);
-            };
-            match cloned.send().await {
-                Ok(response) => return Ok(response),
-                Err(error) if error.is_connect() => {
-                    let remaining =
-                        connect_deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        return Err(TransportError::Http(error));
-                    }
-                    tracing::debug!(
-                        operation,
-                        attempt,
-                        "the Supervisor connection was refused; retrying"
-                    );
-                    tokio::time::sleep(delay.min(remaining)).await;
-                    delay = delay.saturating_mul(2).min(self.connect_retry.max_delay);
-                }
-                Err(error) => return Err(TransportError::Http(error)),
-            }
-        }
-    }
-
-    /// Sends one request, retrying only the Supervisor's bounded transient
-    /// failures. A 409 or 400 is final; the caller needs its status and body
-    /// to act on it.
-    ///
-    /// A `503` whose body names `image_pulling` is a wait, not a failure: the
-    /// pull of the 1.83 GB Worker image takes minutes, so retrying four times
-    /// inside one request only burns the caller's pass. It returns after the
-    /// first attempt and the manager asks again on its next interval.
-    ///
-    /// A refused connection is a transient failure too: recreating the
-    /// Supervisor process leaves a multi-second window with no endpoint, so
-    /// connect refusals use their own capped exponential backoff budget
-    /// separate from the short HTTP `503`/`429` retry loop.
-    async fn send(
-        &self,
-        operation: &str,
-        request: reqwest::RequestBuilder,
-    ) -> Result<SupervisorReply, String> {
-        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
-        let mut delay = SUPERVISOR_RETRY_BASE;
-        for attempt in 1..=SUPERVISOR_ATTEMPTS {
-            let response = match self
-                .send_retrying_connect(operation, &request, connect_deadline)
-                .await
-            {
-                Ok(response) => response,
-                Err(TransportError::NotCloneable) => {
-                    return Err("the Supervisor request cannot be retried".to_owned());
-                }
-                Err(TransportError::Http(error)) => {
-                    return Err(supervisor_failure(operation, &error));
-                }
-            };
-            let status = response.status();
-            if !matches!(
-                status,
-                reqwest::StatusCode::SERVICE_UNAVAILABLE | reqwest::StatusCode::TOO_MANY_REQUESTS
-            ) {
-                return Ok(SupervisorReply::Response(response));
-            }
-            // Both transient statuses carry a bounded, small body. Reading it
-            // is what lets a 503 tell the image pull apart from a request
-            // budget timeout, and the final attempt already needs the text for
-            // its error.
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.parse::<u64>().ok())
-                .map(Duration::from_secs);
-            let body = response.text().await.unwrap_or_default();
-            if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
-                && supervisor_body_code(&body).as_deref() == Some("image_pulling")
-            {
-                return Ok(SupervisorReply::ImagePulling {
-                    retry_after: retry_after
-                        .unwrap_or(DEFAULT_IMAGE_PULL_RETRY)
-                        .min(IMAGE_PULL_RETRY_MAX),
-                });
-            }
-            if attempt == SUPERVISOR_ATTEMPTS {
-                return Err(supervisor_status_failure(operation, status, &body));
-            }
-            let mut wait = delay;
-            if let Some(retry_after) = retry_after {
-                wait = wait.max(retry_after.min(Duration::from_secs(5)));
-            }
-            tokio::time::sleep(wait).await;
-            delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
-        }
-        unreachable!("the retry loop returns on its final attempt")
-    }
-}
-
 /// Stops and removes every worker that belongs to one Space.
 #[doc(hidden)]
 pub async fn stop_space_workers(
@@ -1121,20 +547,9 @@ pub async fn stop_space_workers(
         .parse::<Id>()
         .map_err(|_| "the Space is not an identifier".to_owned())?;
     let client = SupervisorClient::with_http(config, http)?;
-    let response = client
-        .client
-        .delete(format!("{}/v1/spaces/{space_id}/workers", client.base))
-        .bearer_auth(&client.token)
-        .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
-        .query(&[("keep_data", if keep_data { "true" } else { "false" })]);
-    let response = client
-        .send("delete Space workers", response)
-        .await?
-        .response("delete Space workers")?;
-    if response.status() != reqwest::StatusCode::NO_CONTENT {
-        return Err(supervisor_response_failure("delete Space workers", response).await);
-    }
-    Ok(())
+    client
+        .delete_space_workers(space_id, keep_data, epoch)
+        .await
 }
 
 /// The lifecycle of a worker-backed Desktop as this Space knows it.
@@ -2608,82 +2023,6 @@ impl WorkerRuntime {
             })
             .unwrap_or_default()
     }
-}
-
-/// Builds the Worker Supervisor pool with its standalone timeout policy.
-pub(crate) fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "the worker Supervisor client cannot be built".to_owned())
-}
-
-/// A Supervisor failure without its display text.
-///
-/// Reqwest formats a custom HTTP reason phrase into its error, and a proxy or
-/// Supervisor controls that phrase. Only the fixed operation and a status
-/// code or transport class leave the Space.
-fn supervisor_failure(operation: &str, error: &reqwest::Error) -> String {
-    if let Some(status) = error.status() {
-        return format!("the Supervisor {operation} request answered {status}");
-    }
-    if error.is_timeout() {
-        return format!("the Supervisor {operation} request timed out");
-    }
-    if error.is_connect() {
-        return format!("the Supervisor {operation} request could not connect");
-    }
-    format!("the Supervisor {operation} request failed")
-}
-
-/// Formats a non-success answer without trusting an arbitrary reason phrase.
-async fn supervisor_response_failure(operation: &str, response: reqwest::Response) -> String {
-    let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    supervisor_status_failure(operation, status, &body)
-}
-
-/// Formats a non-success status and its already-read body.
-fn supervisor_status_failure(operation: &str, status: reqwest::StatusCode, body: &str) -> String {
-    let detail = supervisor_body_error(body).unwrap_or_else(|| body.to_owned());
-    let summary = scrub_error(&detail);
-    if summary.trim().is_empty() {
-        format!("the Supervisor {operation} request answered {status}")
-    } else {
-        format!(
-            "the Supervisor {operation} request answered {status}: {}",
-            summary.trim()
-        )
-    }
-}
-
-/// The readable `error` a Supervisor body carries, when it carries one.
-fn supervisor_body_error(body: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(|error| error.as_str())
-                .map(str::to_owned)
-        })
-}
-
-/// The stable `code` a Supervisor body carries, when it carries one.
-///
-/// The code is the only part of a `503` that tells the Local image wait apart
-/// from a request-budget timeout, and it is what distinguishes a recorded pull
-/// failure from every other `502`.
-fn supervisor_body_code(body: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .get("code")
-                .and_then(|code| code.as_str())
-                .map(str::to_owned)
-        })
 }
 
 /// Starts the background lifecycle manager for one worker-backed Space.
@@ -4610,7 +3949,9 @@ mod tests {
         let client = SupervisorClient::new(&config).unwrap();
 
         let started = Instant::now();
-        let request = client.client.get(format!("{}/v1/workers", client.base));
+        let request = client
+            .http_for_test()
+            .get(format!("{}/v1/workers", client.base_for_test()));
         let error = match client.send("start", request).await {
             Ok(_) => panic!("a refused connection must not answer the request"),
             Err(error) => error,
@@ -4669,7 +4010,9 @@ mod tests {
         );
         let client = SupervisorClient::new(&config).unwrap();
 
-        let request = client.client.get(format!("{}/v1/workers", client.base));
+        let request = client
+            .http_for_test()
+            .get(format!("{}/v1/workers", client.base_for_test()));
         let reply = client
             .send("health", request)
             .await
@@ -6449,12 +5792,12 @@ mod tests {
         // Keep the client timeout well above a loaded host's status read and
         // far below the blocked POST, so the test observes the timeout it
         // names rather than a slow first read.
-        client.client = Arc::new(
+        client.set_http(Arc::new(
             reqwest::Client::builder()
                 .timeout(Duration::from_millis(250))
                 .build()
                 .unwrap(),
-        );
+        ));
 
         let error = tokio::time::timeout(Duration::from_secs(1), client.reset(computer, 0))
             .await
@@ -6494,12 +5837,12 @@ mod tests {
             Duration::from_secs(1),
         );
         let mut client = SupervisorClient::new(&config).unwrap();
-        client.client = Arc::new(
+        client.set_http(Arc::new(
             reqwest::Client::builder()
                 .timeout(Duration::from_millis(25))
                 .build()
                 .unwrap(),
-        );
+        ));
 
         let error = tokio::time::timeout(Duration::from_secs(1), client.reset(computer, 0))
             .await
@@ -6595,12 +5938,12 @@ mod tests {
         // The gate holds only the reset POST. Leave enough budget for the
         // preceding status GET on a loaded CI runner while still timing out
         // the POST that never answers.
-        client.client = Arc::new(
+        client.set_http(Arc::new(
             reqwest::Client::builder()
                 .timeout(Duration::from_millis(250))
                 .build()
                 .unwrap(),
-        );
+        ));
 
         let error = client.reset(computer, 0).await.unwrap_err();
         assert!(matches!(error, ResetError::Unknown(_)), "{error:?}");
