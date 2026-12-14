@@ -23,6 +23,11 @@ import SettingsAction from "./SettingsAction";
 import type { createInvitationsSectionState } from "./sectionState";
 import "./MembersSection.css";
 
+// The Control Plane states whether the Deployment can deliver direct
+// invitations. An N-1 server omits the field; the Space then keeps the
+// both-mode form it already offered.
+type InvitationDeployment = DeploymentConfig & { direct_invitations?: boolean };
+
 // A pending link has no recipient: the note is the reader's own reminder. An
 // unnamed link still needs a name, so the list numbers every invitation by
 // when it was created. The number is an ordinal in the Space's history, never
@@ -141,6 +146,10 @@ export default function InvitationsSection(
   let recipientInput: HTMLInputElement | undefined;
   let startButton: HTMLButtonElement | undefined;
   let doneButton: HTMLButtonElement | undefined;
+  // A Deployment without direct invitations offers only the shareable link.
+  const deployment = () => props.deployment as InvitationDeployment | null | undefined;
+  const directInvitations = () => deployment()?.direct_invitations !== false;
+  const effectiveKind = (): SpaceInvitationKind => (directInvitations() ? inviteKind() : "link");
   const copyFeedback = createCopyFeedback({
     resetOnFail: false,
     fallbackElement: () => inviteCode,
@@ -159,7 +168,7 @@ export default function InvitationsSection(
   // The form opens from the header action; the first keystroke belongs to the
   // reader's own note, or to the recipient when the direct mode is chosen.
   createEffect(
-    () => (composing() ? inviteKind() : null),
+    () => (composing() ? effectiveKind() : null),
     (kind) => {
       if (kind === null) return;
       queueMicrotask(() => (kind === "direct" ? recipientInput : labelInput)?.focus());
@@ -292,7 +301,7 @@ export default function InvitationsSection(
   const localReach = () => reachesOnlyLocally(location.hostname);
   // The recipient field follows how this Deployment names a person: a Hosted
   // Space asks for an email address, a Local Space for a username.
-  const asksForEmail = () => props.deployment?.require_email !== false;
+  const asksForEmail = () => deployment()?.require_email !== false;
   const recipientLabel = () =>
     t(asksForEmail() ? "settings.people.invite.email" : "settings.people.invite.username");
   const recipientPlaceholder = () =>
@@ -325,7 +334,7 @@ export default function InvitationsSection(
   // The Local reach note explains a link, so it stays with the link mode and
   // the link answer only.
   const localLinkSurface = () =>
-    composing() ? inviteKind() === "link" : created() !== null && createdDirect() === null;
+    composing() ? effectiveKind() === "link" : created() !== null && createdDirect() === null;
 
   function startComposing() {
     // Navigation stays available during a refresh. Only submission writes.
@@ -354,7 +363,8 @@ export default function InvitationsSection(
   // the previous answer and error leave the page, and a use limit belongs to
   // a link only.
   function chooseKind(next: SpaceInvitationKind) {
-    if (inviteKind() === next) return;
+    if (!directInvitations() && next === "direct") return;
+    if (effectiveKind() === next) return;
     setInviteKind(next);
     setRecipient("");
     setMaxUses(1);
@@ -399,7 +409,7 @@ export default function InvitationsSection(
     copyFeedback.reset();
     props.onNote(null);
     const note = inviteLabel().trim();
-    if (inviteKind() === "direct") {
+    if (effectiveKind() === "direct") {
       const target = recipient().trim();
       if (target === "") {
         props.onNote(recipientRequired());
@@ -545,27 +555,29 @@ export default function InvitationsSection(
                 void invite();
               }}
             >
-              <div class="field">
-                <span class="field__label">{t("settings.people.invite.mode")}</span>
-                <SegmentedControl<SpaceInvitationKind>
-                  label={t("settings.people.invite.mode")}
-                  value={inviteKind()}
-                  disabled={props.busy}
-                  items={[
-                    { value: "link", label: t("settings.people.invite.mode.link") },
-                    {
-                      value: "direct",
-                      label: t(
-                        asksForEmail()
-                          ? "settings.people.invite.mode.email"
-                          : "settings.people.invite.mode.username",
-                      ),
-                    },
-                  ]}
-                  onChange={chooseKind}
-                />
-              </div>
-              <Show when={inviteKind() === "direct"}>
+              <Show when={directInvitations()}>
+                <div class="field">
+                  <span class="field__label">{t("settings.people.invite.mode")}</span>
+                  <SegmentedControl<SpaceInvitationKind>
+                    label={t("settings.people.invite.mode")}
+                    value={effectiveKind()}
+                    disabled={props.busy}
+                    items={[
+                      { value: "link", label: t("settings.people.invite.mode.link") },
+                      {
+                        value: "direct",
+                        label: t(
+                          asksForEmail()
+                            ? "settings.people.invite.mode.email"
+                            : "settings.people.invite.mode.username",
+                        ),
+                      },
+                    ]}
+                    onChange={chooseKind}
+                  />
+                </div>
+              </Show>
+              <Show when={effectiveKind() === "direct"}>
                 <Field label={recipientLabel()} forId={recipientId}>
                   <Input
                     id={recipientId}
@@ -597,7 +609,7 @@ export default function InvitationsSection(
                   onInput={(event) => setInviteLabel(event.currentTarget.value)}
                 />
               </Field>
-              <Show when={inviteKind() === "link"}>
+              <Show when={effectiveKind() === "link"}>
                 <Field label={t("settings.people.invite.maxUses")} forId={usesId}>
                   <Select
                     id={usesId}

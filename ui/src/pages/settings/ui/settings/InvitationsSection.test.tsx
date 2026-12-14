@@ -25,10 +25,13 @@ const directInvitation: SpaceInvitation = {
   max_uses: 1,
 };
 
-const localDeployment: DeploymentConfig = {
+type TestDeployment = DeploymentConfig & { direct_invitations?: boolean };
+
+const localDeployment: TestDeployment = {
   initialized: true,
   ux_mode: "single",
   address_mode: "single_origin",
+  deployment_mode: "local",
   require_email: false,
   email_delivery: false,
   email_otp_enabled: false,
@@ -41,6 +44,15 @@ const localDeployment: DeploymentConfig = {
   password_login: true,
   external_providers: [],
   account: null,
+  direct_invitations: false,
+};
+
+const hostedDeployment: TestDeployment = {
+  ...localDeployment,
+  ux_mode: "multi",
+  deployment_mode: "standalone",
+  require_email: true,
+  direct_invitations: true,
 };
 
 beforeEach(() => setLocale("en-US"));
@@ -418,7 +430,11 @@ describe("InvitationsSection", () => {
 
   it("sends a direct invitation by email and shows the sent answer without a link", async () => {
     const onInvite = vi.fn(async () => ({ url: null, invitation: directInvitation }));
-    const view = renderSection({ invitations: [directInvitation], onInvite });
+    const view = renderSection({
+      deployment: hostedDeployment,
+      invitations: [directInvitation],
+      onInvite,
+    });
 
     openForm(view);
     expect(view.getByRole("button", { name: "Shareable link" }).getAttribute("aria-pressed")).toBe(
@@ -444,12 +460,19 @@ describe("InvitationsSection", () => {
     expect(view.getByRole("button", { name: "Done" })).toBeTruthy();
   });
 
-  it("switches modes with an empty recipient and one use, and uses a username on a Local Space", () => {
+  it("keeps both modes on an N-1 Deployment that omits direct invitation capability", () => {
     const onNote = vi.fn();
     const onInvite = vi.fn(async () => null);
-    const view = renderSection({ deployment: localDeployment, onInvite, onNote });
+    const legacyDeployment: TestDeployment = {
+      ...localDeployment,
+      direct_invitations: undefined,
+    };
+    const view = renderSection({ deployment: legacyDeployment, onInvite, onNote });
 
     openForm(view);
+    expect(view.getByRole("button", { name: "Shareable link" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
     flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
     const recipient = view.getByRole("textbox", { name: "Username" }) as HTMLInputElement;
     expect(recipient.type).toBe("text");
@@ -463,6 +486,21 @@ describe("InvitationsSection", () => {
     expect(view.getByLabelText("Uses")).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
     expect((view.getByRole("textbox", { name: "Username" }) as HTMLInputElement).value).toBe("");
+  });
+
+  it("offers only a shareable link on a Deployment without direct invitations", async () => {
+    const onInvite = vi.fn(async () => submittedAnswer());
+    const view = renderSection({ deployment: localDeployment, onInvite });
+
+    openForm(view);
+    expect(view.queryByText("Invitation kind")).toBeNull();
+    expect(view.queryByRole("button", { name: "Shareable link" })).toBeNull();
+    expect(view.queryByRole("button", { name: "By email" })).toBeNull();
+    expect(view.queryByRole("button", { name: "By username" })).toBeNull();
+    expect(view.getByLabelText("Uses")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+
+    await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", 1));
   });
 
   it("lists direct invitations with recipient and status and revokes only pending ones", () => {

@@ -243,7 +243,7 @@ The Bot works in its own directory on the machine, `~/.neha/computer-workspaces/
 
 ## Manage a Bot in the browser
 
-Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot, Group, or Board. Your name at the bottom opens the account menu and **Settings**. The grid button beside it opens **Workspace navigation**: **Boards**, **All Tasks**, **Automations**, and **Plugins**.
+Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot, Group, or Board. Your name at the bottom opens the account menu and **Settings**. The grid button beside it opens **Space navigation**: **Boards**, **All Tasks**, **Automations**, and **Plugins**.
 
 Choose a Bot to open its Chat. The star marks your Primary Bot. While you’re in a different Chat on a computer, hover over the Primary Bot or focus it with the keyboard to preview its latest message without switching Chats. Press Escape to dismiss the preview.
 
@@ -429,13 +429,13 @@ target/debug/neha login --url http://neha-<hash>.localhost:7337 --name Ada
 
 When the Deployment has a new root origin, or the saved credential is gone, pass `--url` with the root origin the CLI prints. Then read the old Chat again; it contains every recorded Message.
 
-On a terminal with no password prompt, sign in with a device code instead. Open terminal sign-in under Settings → Personal → Account & security to copy the command for this Space. Run it on that terminal, then open the printed link and allow the sign-in once; the page shows the code so you can match it with the terminal's. Running `neha device approve <code>` on another signed-in terminal does the same:
+On a terminal with no password prompt, sign in with a device code instead. Open terminal sign-in under **Account & security**—in the Console on a Hosted Deployment, or under Settings → Personal on a Local Deployment—to copy the command for this Space. Run it on that terminal, then open the printed link and allow the sign-in once; the page shows the code so you can match it with the terminal's. Running `neha device approve <code>` on another signed-in terminal does the same:
 
 ```bash
 target/debug/neha login --url http://neha-<hash>.localhost:7337 --device-code
 ```
 
-The terminal's session lasts until it signs out; closing the terminal does not end it. End it from Settings → Personal → Account & security when you no longer need it, and keep its credential private.
+The terminal's session lasts until it signs out; closing the terminal does not end it. End it from **Account & security**—in the Console on a Hosted Deployment, or under Settings → Personal on a Local Deployment—when you no longer need it, and keep its credential private.
 
 Signing in saves the Deployment credential on this machine, so a second terminal does not sign in again. `neha space list` names the reachable Spaces, and `neha space use <address>` picks one without a new code. `neha whoami` prints the live Account and selected Space Membership; `neha logout` ends the Host Session and removes the credential.
 

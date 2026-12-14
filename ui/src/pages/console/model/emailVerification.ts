@@ -15,6 +15,10 @@ export interface EmailVerificationDeps {
   setEmailVerificationError: (message: string | null) => void;
   setConfig: (update: (current: Config | null) => Config | null) => void;
   setAdminAccounts: (update: (current: Account[]) => Account[]) => void;
+  /** Re-reads `GET /api/host/config` so capabilities and the pending badge stay true. */
+  refreshConfig: () => Promise<Config>;
+  /** Runs after the verified Account's config and inbox are refreshed. */
+  onVerified?: () => void | Promise<void>;
   resetEmailVerification: () => void;
   setNotice: (message: string | null) => void;
   refs: { emailCode?: HTMLInputElement; spacesHeading?: HTMLHeadingElement };
@@ -70,12 +74,23 @@ export function createEmailVerification(deps: EmailVerificationDeps) {
       deps.setEmailCodeBusy("verify");
       try {
         const updated = await call<Account>("POST", "/api/host/email/verify", { code });
-        deps.setConfig((current) => (current ? { ...current, account: updated } : current));
+        let refreshed: Config | null = null;
+        try {
+          refreshed = await deps.refreshConfig();
+        } catch {
+          // The verification itself succeeded; keep its Account when the
+          // follow-up read fails so the page never claims it did not verify.
+          refreshed = null;
+        }
+        if (refreshed === null) {
+          deps.setConfig((current) => (current ? { ...current, account: updated } : current));
+        }
         deps.setAdminAccounts((current) =>
           current.map((entry) => (entry.id === updated.id ? { ...entry, ...updated } : entry)),
         );
         deps.resetEmailVerification();
         deps.setNotice(t("console.verify.done"));
+        await deps.onVerified?.();
         queueMicrotask(() => deps.refs.spacesHeading?.focus());
       } catch (reason) {
         deps.setEmailVerificationError(emailVerificationFailure(reason, "console.verify.failed"));

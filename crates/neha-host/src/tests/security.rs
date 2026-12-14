@@ -241,6 +241,7 @@ async fn local_setup_identifier_login_and_single_origin_config_use_usernames() {
             "registration_mode": "invite_only",
             "default_space_quota": 0,
             "email_otp_enabled": false,
+            "direct_invitations": false,
             "initial_credit_enabled": false,
             "account": null,
         })
@@ -370,12 +371,13 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "registration_mode": "invite_only",
             "default_space_quota": 1,
             "email_otp_enabled": false,
+            "direct_invitations": false,
             "initial_credit_enabled": false,
             "console": {
                 "default_section": "spaces",
                 "spaces": {"visible": true, "can_create": true},
                 "invitations": {
-                    "received": true,
+                    "received": false,
                     "can_join_by_link": true,
                     "pending_count": 0,
                 },
@@ -412,6 +414,7 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "address_mode": "subdomain",
             "deployment_mode": "standalone",
             "root_origin": ORIGIN,
+            "direct_invitations": false,
             "allow_private_endpoints": false,
         })
     );
@@ -1604,12 +1607,14 @@ async fn space_invitation_labels_round_trip_without_entering_the_link() {
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Label Space").await;
     let space_id = space["id"].as_str().unwrap();
-    let path = format!("/api/host/spaces/{space_id}/invitations");
+    let address = space["address"].as_str().unwrap();
+    let (host, space_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
+    let path = "/api/space/invitations";
     let created = fixture
         .post(
-            &path,
-            DOMAIN,
-            Some(&root_cookie),
+            path,
+            &host,
+            Some(&space_cookie),
             json!({"label": "  For Ada  "}),
         )
         .await;
@@ -1619,18 +1624,14 @@ async fn space_invitation_labels_round_trip_without_entering_the_link() {
     let url = created["url"].as_str().unwrap();
     assert!(!url.contains("For Ada") && !url.contains("For%20Ada"));
     let listed = fixture
-        .get(
-            &format!("/api/host/spaces/{space_id}/space-invitations"),
-            DOMAIN,
-            Some(&root_cookie),
-        )
+        .get(path, &host, Some(&space_cookie))
         .await
         .json::<Value>()
         .await
         .expect("the invitation list");
-    assert_eq!(listed["invitations"][0]["label"], json!("For Ada"));
+    assert_eq!(listed[0]["label"], json!("For Ada"));
     let empty = fixture
-        .post(&path, DOMAIN, Some(&root_cookie), json!({"label": "   "}))
+        .post(path, &host, Some(&space_cookie), json!({"label": "   "}))
         .await;
     assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -1640,9 +1641,8 @@ async fn space_invitation_labels_round_trip_without_entering_the_link() {
     let absent = fixture
         .client
         .post(format!("{}{path}", fixture.base))
-        .header(reqwest::header::HOST, DOMAIN)
-        .header(reqwest::header::ORIGIN, ORIGIN)
-        .header(reqwest::header::COOKIE, &root_cookie)
+        .header(reqwest::header::HOST, &host)
+        .header(reqwest::header::COOKIE, &space_cookie)
         .send()
         .await
         .expect("the empty POST");
@@ -1654,9 +1654,8 @@ async fn space_invitation_labels_round_trip_without_entering_the_link() {
     let malformed = fixture
         .client
         .post(format!("{}{path}", fixture.base))
-        .header(reqwest::header::HOST, DOMAIN)
-        .header(reqwest::header::ORIGIN, ORIGIN)
-        .header(reqwest::header::COOKIE, &root_cookie)
+        .header(reqwest::header::HOST, &host)
+        .header(reqwest::header::COOKIE, &space_cookie)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body("{")
         .send()
@@ -1670,7 +1669,7 @@ async fn space_invitation_labels_round_trip_without_entering_the_link() {
         &"x".repeat(65),
     ] {
         let refused = fixture
-            .post(&path, DOMAIN, Some(&root_cookie), json!({"label": label}))
+            .post(path, &host, Some(&space_cookie), json!({"label": label}))
             .await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
@@ -1744,23 +1743,29 @@ async fn local_email_invitation_registration_is_refused_without_consuming_anythi
             .is_some()
     );
 
-    let space = fixture
+    let owner_account = fixture
         .hosting
         .cp
         .store()
-        .space_by_address(neha_space::config::DEFAULT_SPACE_ADDRESS)
+        .authenticate(&crate::store::hash_token(super::cookie_token(&root_cookie)))
+        .await
+        .expect("the session lookup")
+        .expect("the Owner")
+        .0;
+    let space_id = fixture
+        .hosting
+        .cp
+        .default_space_id()
         .await
         .expect("the default Space")
         .expect("the Local Space");
-    let created = fixture
-        .post(
-            &format!("/api/host/spaces/{}/invitations", space.id),
-            Some(&root_cookie),
-            json!({}),
-        )
-        .await;
-    assert_eq!(created.status(), StatusCode::OK);
-    let created = created.json::<Value>().await.unwrap();
+    let (url, invitation) = fixture
+        .hosting
+        .cp
+        .create_space_invitation_idempotent(&owner_account, space_id, None, 1, None)
+        .await
+        .expect("the Space invitation");
+    let created = json!({"url": url, "invitation": invitation});
     let token = local_invitation_token(&created);
     let refused = fixture
         .post(

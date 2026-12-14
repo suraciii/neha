@@ -2796,6 +2796,7 @@ dependencies = [
  "neha-computer",
  "neha-gateway",
  "neha-host",
+ "neha-host-api",
  "neha-space",
  "neha-space-api",
  "neha-supervisor-docker",

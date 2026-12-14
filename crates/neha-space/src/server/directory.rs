@@ -22,6 +22,7 @@ use super::{ApiError, Authed, SpaceServer};
 
 /// The optional body accepted when creating a Space invitation.
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CreateInvitation {
     /// The optional recipient note.
     pub label: Option<String>,
@@ -121,19 +122,6 @@ pub(super) async fn leave_space(
 ) -> Result<Response, ApiError> {
     directory(&server)?
         .leave_space(&server.space_id, session.id)
-        .await
-        .map_err(directory_error)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-/// Resets another Member's Authenticator under Operator authority.
-pub(super) async fn reset_authenticator(
-    State(server): State<Arc<SpaceServer>>,
-    Authed { session, .. }: Authed,
-    Path(local_user_id): Path<String>,
-) -> Result<Response, ApiError> {
-    directory(&server)?
-        .reset_authenticator(&server.space_id, session.id, parse_id(&local_user_id)?)
         .await
         .map_err(directory_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())

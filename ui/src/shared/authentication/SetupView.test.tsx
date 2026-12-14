@@ -128,6 +128,42 @@ describe("one-step setup", () => {
     );
   });
 
+  it("uses Deployment copy for a multi-Space Hosted setup", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      answer({ totp_required: true, challenge: "challenge-1" }),
+    );
+    const view = render(() => (
+      <SetupView
+        config={{ ...config, ux_mode: "multi", require_email: true, email_delivery: true }}
+        token="setup-secret"
+        onAuthed={vi.fn()}
+      />
+    ));
+
+    expect(view.getByRole("heading", { name: "Set up this Deployment" })).toBeTruthy();
+    expect(
+      view.getByText("Create the first Account and finish setting up this Deployment."),
+    ).toBeTruthy();
+    expect(view.getByRole("button", { name: "Create Account and finish setup" })).toBeTruthy();
+
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "ada@example.test" } }),
+    );
+    flush(() => fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Ada" } }));
+    const passwordInput = view.container.querySelector<HTMLInputElement>('input[name="password"]');
+    if (!passwordInput) throw new Error("missing password input");
+    flush(() => fireEvent.input(passwordInput, { target: { value: "correct horse battery" } }));
+    const form = view.container.querySelector("form");
+    if (!form) throw new Error("missing setup form");
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "This Deployment is already set up. Sign in instead.",
+      ),
+    );
+  });
+
   it("accepts a visible token on a bare multi-Space setup URL", async () => {
     history.replaceState({}, "", "/setup");
     const fetchSpy = vi

@@ -327,6 +327,23 @@ impl ControlPlane {
         self.config.mailer.is_some()
     }
 
+    /// Returns whether this Deployment offers direct (named-recipient) Space
+    /// invitations.
+    ///
+    /// A Local deployment has no Console inbox, and a Hosted deployment without
+    /// a way to verify an email address cannot finish an email-addressed
+    /// invitation, so both rely on invitation links only.
+    #[must_use]
+    pub fn direct_space_invitations_enabled(&self) -> bool {
+        if self.proxy.deployment() == neha_space::config::DeploymentMode::Local {
+            return false;
+        }
+        if !self.policy.security.require_email {
+            return false;
+        }
+        self.mailer().is_some() || !self.external_providers().is_empty()
+    }
+
     /// Returns the configured Account email gateway, if any.
     #[must_use]
     pub fn mailer(&self) -> Option<&Mailer> {

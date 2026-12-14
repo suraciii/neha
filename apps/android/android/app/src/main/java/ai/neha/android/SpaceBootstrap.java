@@ -199,6 +199,31 @@ final class SpaceBootstrap {
     }
 
     /**
+     * Whether {@code pathname} belongs to the Hosted Console's routes.
+     *
+     * <p>The Console owns {@code /console} and its sections, the entry files
+     * {@code /console.html} and {@code /host.html}, and the top-level pages
+     * earlier releases used ({@code /admin*}, {@code /account},
+     * {@code /your-spaces}). Matching is strict about segment boundaries, so
+     * {@code /console-other}, {@code /administrator}, and
+     * {@code /account-extra} stay ordinary Space paths; a trailing slash names
+     * the same page. This mirrors the Control Plane's {@code is_console_path}
+     * and the Desktop shell's {@code isConsolePath}.
+     */
+    static boolean isConsolePath(String pathname) {
+        String path = normalizePath(pathname);
+        if (path == null) return false;
+        return "/console".equals(path)
+            || "/console.html".equals(path)
+            || "/host.html".equals(path)
+            || path.startsWith("/console/")
+            || "/admin".equals(path)
+            || path.startsWith("/admin/")
+            || "/account".equals(path)
+            || "/your-spaces".equals(path);
+    }
+
+    /**
      * Whether {@code url} is the canonical root login redirect for a Space:
      * same origin as {@code rootOrigin}, path {@code /login}, a single nonempty
      * {@code space} query parameter, and no fragment or credentials.
@@ -220,22 +245,32 @@ final class SpaceBootstrap {
         if (!isRootOriginUrl(rootOrigin, url)) return false;
         URI uri = parseUri(url.trim());
         if (uri == null) return false;
-        String path = uri.getRawPath();
+        String path = normalizePath(uri.getRawPath());
         if (path == null) return false;
-        if (path.length() > 1 && path.endsWith("/")) {
-            path = path.substring(0, path.length() - 1);
-        }
-        return "/console".equals(path)
-            || path.startsWith("/console/")
-            || "/admin".equals(path)
-            || path.startsWith("/admin/")
-            || "/your-spaces".equals(path)
-            || "/console.html".equals(path)
-            || "/host.html".equals(path)
-            || "/account".equals(path)
+        return isConsolePath(path)
             || "/space-invite".equals(path)
             || "/invite".equals(path)
             || "/device".equals(path);
+    }
+
+    /**
+     * Whether {@code url} is a Hosted Console page running in the Space's own
+     * WebView.
+     *
+     * <p>A single-origin Space shares its origin with the deployment root, so
+     * its Console runs in the Space WebView. A Subdomain Space keeps the
+     * Console on the validated root origin, which the shell opens in its root
+     * overlay; a {@code /console/...} path on the Space subdomain is an
+     * ordinary Space path. A Space whose bootstrap is not known yet is judged
+     * by its origin and path, since the Console may be what it is showing.
+     */
+    static boolean isConsolePage(String spaceOrigin, SpaceBootstrap bootstrap, String url) {
+        if (bootstrap != null && bootstrap.isSubdomain()) return false;
+        String normalizedSpace = parseOrigin(spaceOrigin);
+        String normalizedUrl = parseOrigin(url);
+        if (normalizedSpace == null || !normalizedSpace.equals(normalizedUrl)) return false;
+        URI uri = parseUri(url.trim());
+        return uri != null && isConsolePath(uri.getRawPath());
     }
 
     /**
@@ -322,6 +357,15 @@ final class SpaceBootstrap {
         } catch (IllegalArgumentException invalid) {
             return null;
         }
+    }
+
+    /** Trims trailing slashes from a path so a trailing slash names the same page. */
+    private static String normalizePath(String path) {
+        if (path == null) return null;
+        if (path.isEmpty()) return "/";
+        int end = path.length();
+        while (end > 1 && path.charAt(end - 1) == '/') end--;
+        return end == path.length() ? path : path.substring(0, end);
     }
 
     private static boolean hasSingleNonEmptyQueryParam(String rawQuery, String paramName) {

@@ -530,14 +530,15 @@ async fn space_invitations_enforce_ownership_validity_and_space_status() {
     let (member, member_cookie) = fixture.account_cookie("member@example.com", 1).await;
 
     let forbidden = fixture
-        .post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            DOMAIN,
-            Some(&member_cookie),
-            json!({}),
-        )
+        ._running
+        .hosting
+        .cp
+        .create_space_invitation_idempotent(&member, space_key, None, 1, None)
         .await;
-    assert_eq!(forbidden.status(), StatusCode::NOT_FOUND);
+    assert!(matches!(
+        forbidden,
+        Err(crate::types::HostingError::NotFound(_))
+    ));
     let anonymous = fixture
         .post(
             "/api/host/space-invitations/accept",
@@ -941,19 +942,19 @@ async fn space_invitation_revoke_enforces_pending_state_ownership_and_origin() {
         .create_space_invitation(&root_cookie, space_id)
         .await;
     let foreign_id = foreign["invitation"]["id"].as_str().unwrap();
-    let refused = fixture
+    let removed = fixture
         .client
         .post(format!(
             "{}/api/host/spaces/{space_id}/space-invitations/{foreign_id}/revoke",
             fixture.base
         ))
         .header(reqwest::header::HOST, DOMAIN)
-        .header(reqwest::header::ORIGIN, "https://other.test")
+        .header(reqwest::header::ORIGIN, ORIGIN)
         .header(reqwest::header::COOKIE, &root_cookie)
         .send()
         .await
-        .expect("the foreign-origin response");
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        .expect("the removed route response");
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         fixture
             ._running
@@ -2705,4 +2706,777 @@ async fn received_invitations_require_a_verified_email_when_mail_is_configured()
         .await
         .expect("the verified config");
     assert_eq!(config["console"]["invitations"]["pending_count"], json!(1));
+}
+
+fn invitation_mailer() -> Mailer {
+    Mailer::http("http://127.0.0.1:1/mail", None, "no-reply@neha.test")
+}
+
+#[tokio::test]
+async fn an_unverified_account_cannot_hijack_a_direct_invitation_by_changing_its_email() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let owner: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Owner");
+    let owner_id: Id = owner["id"].as_str().expect("an id").parse().expect("an id");
+    let space = fixture.create_space(&root_cookie, "Private Space").await;
+    let space_id: Id = space["id"]
+        .as_str()
+        .expect("a Space id")
+        .parse()
+        .expect("an id");
+    assert!(
+        !fixture
+            ._running
+            .hosting
+            .cp
+            .direct_space_invitations_enabled(),
+        "a deployment without mail or an external provider offers no direct invitations"
+    );
+    let seeded = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .create_direct_space_invitation(
+            owner_id,
+            space_id,
+            Duration::from_secs(3600),
+            None,
+            "victim@example.com",
+            None,
+        )
+        .await
+        .expect("a seeded pending direct invitation");
+    let (attacker, attacker_cookie) = fixture
+        .redeem_account(&root_cookie, "attacker@example.com", 1)
+        .await;
+    let attacker_id: Id = attacker["id"]
+        .as_str()
+        .expect("an Account id")
+        .parse()
+        .expect("an id");
+
+    let changed = fixture
+        .post(
+            "/api/host/email/change/request",
+            DOMAIN,
+            Some(&attacker_cookie),
+            json!({
+                "email": "victim@example.com",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    let changed: Value = changed.json().await.expect("the changed Account");
+    assert_eq!(changed["sent"], json!(false));
+    assert_eq!(changed["account"]["email"], json!("victim@example.com"));
+    assert_eq!(changed["account"]["email_verified"], json!(false));
+
+    // The pending invitation now addresses the attacker's unverified address,
+    // yet every inbox endpoint refuses to act on it.
+    let refused = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&attacker_cookie),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.json::<Value>().await.expect("the inbox refusal"),
+        json!({
+            "code": "email_unverified",
+            "message": "verify your email address before opening Space invitations",
+        })
+    );
+    for path in [
+        format!("/api/host/space-invitations/received/{}/accept", seeded.id),
+        format!("/api/host/space-invitations/received/{}/decline", seeded.id),
+    ] {
+        let refused = fixture
+            .post(&path, DOMAIN, Some(&attacker_cookie), json!({}))
+            .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(
+            refused.json::<Value>().await.expect("the gate refusal")["code"],
+            json!("email_unverified")
+        );
+    }
+    let store = fixture._running.hosting.cp.store();
+    assert_eq!(
+        store
+            .space_membership(space_id, attacker_id)
+            .await
+            .expect("the Membership"),
+        None,
+        "an unverified account must not join the target Space"
+    );
+    let still_pending = store
+        .space_invitation_by_id(seeded.id)
+        .await
+        .expect("the invitation")
+        .expect("the invitation row");
+    assert!(still_pending.used_at.is_none());
+    assert!(still_pending.declined_at.is_none());
+    let config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&attacker_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Account config");
+    assert_eq!(config["console"]["invitations"]["received"], json!(false));
+    assert_eq!(config["console"]["invitations"]["pending_count"], json!(0));
+}
+
+#[tokio::test]
+async fn direct_invitations_are_disabled_without_a_verification_mechanism() {
+    let fixture = Fixture::start_multi().await;
+    let root_cookie = fixture.set_up().await;
+    let owner: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Owner");
+    let owner_id: Id = owner["id"].as_str().expect("an id").parse().expect("an id");
+    let space = fixture.create_space(&root_cookie, "No Mail").await;
+    let space_id: Id = space["id"]
+        .as_str()
+        .expect("a Space id")
+        .parse()
+        .expect("an id");
+    let address = space["address"].as_str().expect("a Space address");
+    let (member, member_cookie) = fixture
+        .account_cookie_named("member@example.com", "Member", 1)
+        .await;
+    let seeded = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .create_direct_space_invitation(
+            owner_id,
+            space_id,
+            Duration::from_secs(3600),
+            None,
+            "member@example.com",
+            None,
+        )
+        .await
+        .expect("a seeded direct invitation");
+
+    let config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Owner config");
+    assert_eq!(config["direct_invitations"], json!(false));
+    assert_eq!(
+        config["console"]["invitations"],
+        json!({"received": false, "can_join_by_link": true, "pending_count": 0})
+    );
+
+    let (host, space_cookie) = fixture
+        .enter_space(&root_cookie, &space_id.to_string(), address)
+        .await;
+    let bootstrap: Value = fixture
+        .get("/api/space/bootstrap", &host, None)
+        .await
+        .json()
+        .await
+        .expect("the Space bootstrap");
+    assert_eq!(bootstrap["direct_invitations"], json!(false));
+
+    let refused = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({"recipient": "member@example.com"}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused.json::<Value>().await.expect("the direct refusal"),
+        json!({
+            "code": "direct_invitations_unavailable",
+            "message": "direct invitations are not available on this deployment",
+        })
+    );
+
+    // Link invitations remain available and bring the Member in.
+    let link = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(link.status(), StatusCode::OK);
+    let link: Value = link.json().await.expect("the link invitation");
+    let token = space_invitation_token(&link);
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .mark_email_verified(member.id)
+        .await
+        .expect("verify the member");
+    let accepted = fixture
+        .accept_space_invitation(&member_cookie, &token)
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted: Value = accepted.json().await.expect("the accepted link");
+    let handoff = reqwest::Url::parse(accepted["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (member_host, member_space_cookie) = fixture.exchange_handoff(&handoff, address).await;
+
+    let count = fixture
+        .get(
+            "/api/space/invitations/received-count",
+            &member_host,
+            Some(&member_space_cookie),
+        )
+        .await;
+    assert_eq!(count.status(), StatusCode::OK);
+    assert_eq!(
+        count.json::<Value>().await.expect("the Space badge count"),
+        json!({"pending_count": 0})
+    );
+    let inbox: Value = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&member_cookie),
+        )
+        .await
+        .json()
+        .await
+        .expect("the disabled inbox");
+    assert_eq!(inbox["invitations"], json!([]));
+    let member_config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&member_cookie))
+        .await
+        .json()
+        .await
+        .expect("the member config");
+    assert_eq!(
+        member_config["console"]["invitations"],
+        json!({"received": false, "can_join_by_link": true, "pending_count": 0})
+    );
+    for path in [
+        format!("/api/host/space-invitations/received/{}/accept", seeded.id),
+        format!("/api/host/space-invitations/received/{}/decline", seeded.id),
+    ] {
+        let refused = fixture
+            .post(&path, DOMAIN, Some(&member_cookie), json!({}))
+            .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            refused.json::<Value>().await.expect("the refusal")["code"],
+            json!("direct_invitations_unavailable")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_received_direct_invitation_retries_with_a_display_name_after_a_name_conflict() {
+    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Shared Names").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let (host, space_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
+
+    // A direct invitation to an Account whose default name is the Owner's.
+    let created = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({"recipient": "recipient@example.com"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.expect("the direct invitation");
+    let invitation_id = created["invitation"]["id"]
+        .as_str()
+        .expect("an invitation id")
+        .to_owned();
+    let (recipient, recipient_cookie) = fixture
+        .account_cookie_named("recipient@example.com", "Owner", 1)
+        .await;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .mark_email_verified(recipient.id)
+        .await
+        .expect("verify the recipient");
+    let accept_path = format!("/api/host/space-invitations/received/{invitation_id}/accept");
+
+    let too_long = "x".repeat(65);
+    for (body, code) in [
+        (json!({"display_name": "   "}), "invalid_display_name"),
+        (json!({"display_name": too_long}), "invalid_display_name"),
+        (
+            json!({"display_name": "Fine", "unknown": true}),
+            "invalid_argument",
+        ),
+    ] {
+        let refused = fixture
+            .post(&accept_path, DOMAIN, Some(&recipient_cookie), body)
+            .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            refused.json::<Value>().await.expect("the refusal")["code"],
+            json!(code)
+        );
+    }
+    let pending = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space_invitation_by_id(invitation_id.parse().expect("an id"))
+        .await
+        .expect("the invitation")
+        .expect("the invitation row");
+    assert!(
+        pending.used_at.is_none(),
+        "a malformed accept body must not consume the invitation"
+    );
+
+    // An absent body is still valid, and the default name conflicts.
+    let conflict = fixture
+        .client
+        .post(format!("{}{accept_path}", fixture.base))
+        .header(reqwest::header::HOST, DOMAIN)
+        .header(reqwest::header::ORIGIN, ORIGIN)
+        .header(reqwest::header::COOKIE, &recipient_cookie)
+        .send()
+        .await
+        .expect("the absent-body accept");
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        conflict.json::<Value>().await.expect("the name conflict"),
+        json!({
+            "code": "name_taken",
+            "message": "choose another name for this Space",
+        })
+    );
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .space_membership(space_key, recipient.id)
+            .await
+            .expect("the committed Membership")
+            .as_deref(),
+        Some("member")
+    );
+
+    let retried = fixture
+        .post(
+            &accept_path,
+            DOMAIN,
+            Some(&recipient_cookie),
+            json!({"display_name": "  Second Name  "}),
+        )
+        .await;
+    assert_eq!(retried.status(), StatusCode::OK);
+    let retried: Value = retried.json().await.expect("the retried acceptance");
+    let handoff = reqwest::Url::parse(retried["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (space_host, space_session) = fixture.exchange_handoff(&handoff, address).await;
+    let space_me: Value = fixture
+        .get("/api/me", &space_host, Some(&space_session))
+        .await
+        .json()
+        .await
+        .expect("the Space Membership");
+    assert_eq!(space_me["display_name"], json!("Second Name"));
+    assert_eq!(space_me["role"], json!("member"));
+    let replay = fixture
+        .post(&accept_path, DOMAIN, Some(&recipient_cookie), json!({}))
+        .await;
+    assert_eq!(replay.status(), StatusCode::OK);
+
+    // Entering a Space directly accepts a display name after the same conflict.
+    let link = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(link.status(), StatusCode::OK);
+    let link: Value = link.json().await.expect("the link invitation");
+    let link_token = space_invitation_token(&link);
+    let (enterer, enterer_cookie) = fixture
+        .account_cookie_named("enterer@example.com", "Owner", 1)
+        .await;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .mark_email_verified(enterer.id)
+        .await
+        .expect("verify the entering Account");
+    let link_conflict = fixture
+        .post(
+            "/api/host/space-invitations/accept",
+            DOMAIN,
+            Some(&enterer_cookie),
+            json!({"token": link_token}),
+        )
+        .await;
+    assert_eq!(link_conflict.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        link_conflict.json::<Value>().await.expect("the conflict")["code"],
+        json!("name_taken")
+    );
+    let enter_path = format!("/api/host/spaces/{space_id}/enter");
+    let invalid_enter = fixture
+        .post(
+            &enter_path,
+            DOMAIN,
+            Some(&enterer_cookie),
+            json!({"display_name": "  "}),
+        )
+        .await;
+    assert_eq!(invalid_enter.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        invalid_enter.json::<Value>().await.expect("the refusal")["code"],
+        json!("invalid_display_name")
+    );
+    let unknown_enter = fixture
+        .post(
+            &enter_path,
+            DOMAIN,
+            Some(&enterer_cookie),
+            json!({"display_nam": "Typo"}),
+        )
+        .await;
+    assert_eq!(unknown_enter.status(), StatusCode::BAD_REQUEST);
+    let entered = fixture
+        .post(
+            &enter_path,
+            DOMAIN,
+            Some(&enterer_cookie),
+            json!({"display_name": "  Entered Name  "}),
+        )
+        .await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    let entered: Value = entered.json().await.expect("the handoff");
+    let handoff = reqwest::Url::parse(entered["url"].as_str().expect("a handoff URL"))
+        .expect("a handoff URL");
+    let (enter_host, enter_session) = fixture.exchange_handoff(&handoff, address).await;
+    let enter_me: Value = fixture
+        .get("/api/me", &enter_host, Some(&enter_session))
+        .await
+        .json()
+        .await
+        .expect("the entered Membership");
+    assert_eq!(enter_me["display_name"], json!("Entered Name"));
+    assert_eq!(enter_me["role"], json!("member"));
+}
+
+#[tokio::test]
+async fn received_direct_invitations_filter_member_state_and_emit_decline_events() {
+    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Inbox Filter").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let space_key: Id = space_id.parse().expect("a Space identifier");
+    let (host, space_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
+
+    let (joined, joined_cookie) = fixture
+        .account_cookie_named("joined@example.com", "Joined", 1)
+        .await;
+    let (leaver, leaver_cookie) = fixture
+        .account_cookie_named("leaver@example.com", "Leaver", 1)
+        .await;
+    let (decliner, decliner_cookie) = fixture
+        .account_cookie_named("decliner@example.com", "Decliner", 1)
+        .await;
+    for account in [&joined, &leaver, &decliner] {
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .mark_email_verified(account.id)
+            .await
+            .expect("verify the Account");
+    }
+
+    async fn create_direct(fixture: &Fixture, host: &str, cookie: &str, recipient: &str) -> Id {
+        let created = fixture
+            .post(
+                "/api/space/invitations",
+                host,
+                Some(cookie),
+                json!({"recipient": recipient}),
+            )
+            .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        let created: Value = created.json().await.expect("the direct invitation");
+        created["invitation"]["id"]
+            .as_str()
+            .expect("an invitation id")
+            .parse()
+            .expect("an id")
+    }
+    let _joined_invitation =
+        create_direct(&fixture, &host, &space_cookie, "joined@example.com").await;
+    let _leaver_invitation =
+        create_direct(&fixture, &host, &space_cookie, "leaver@example.com").await;
+    let declined_id = create_direct(&fixture, &host, &space_cookie, "decliner@example.com").await;
+    let link = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({"max_uses": 0}),
+        )
+        .await;
+    assert_eq!(link.status(), StatusCode::OK);
+    let link: Value = link.json().await.expect("the reusable link");
+    let token = space_invitation_token(&link);
+    for cookie in [&joined_cookie, &leaver_cookie] {
+        let accepted = fixture
+            .post(
+                "/api/host/space-invitations/accept",
+                DOMAIN,
+                Some(cookie),
+                json!({"token": token}),
+            )
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+    }
+    let left = fixture
+        .post(
+            &format!("/api/host/spaces/{space_id}/leave"),
+            DOMAIN,
+            Some(&leaver_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(left.status(), StatusCode::NO_CONTENT);
+
+    for (cookie, name) in [
+        (&joined_cookie, "active member"),
+        (&leaver_cookie, "left member"),
+    ] {
+        let inbox: Value = fixture
+            .get("/api/host/space-invitations/received", DOMAIN, Some(cookie))
+            .await
+            .json()
+            .await
+            .expect("the filtered inbox");
+        assert_eq!(inbox["invitations"], json!([]), "{name}");
+        let config: Value = fixture
+            .get("/api/host/config", DOMAIN, Some(cookie))
+            .await
+            .json()
+            .await
+            .expect("the filtered config");
+        assert_eq!(
+            config["console"]["invitations"]["pending_count"],
+            json!(0),
+            "{name}"
+        );
+    }
+
+    let decliner_inbox: Value = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&decliner_cookie),
+        )
+        .await
+        .json()
+        .await
+        .expect("the decliner inbox");
+    assert_eq!(
+        decliner_inbox["invitations"]
+            .as_array()
+            .expect("invitations")
+            .len(),
+        1
+    );
+    assert_eq!(
+        decliner_inbox["invitations"][0]["id"],
+        json!(declined_id.to_string())
+    );
+
+    let runtime = fixture
+        ._running
+        .hosting
+        .spaces
+        .lock()
+        .await
+        .get(&space_key)
+        .cloned()
+        .expect("the open Space");
+    let before = runtime
+        .server
+        .store
+        .events_from(Seq::ZERO, 2000)
+        .await
+        .expect("the Record before decline")
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::InvitationChanged)
+        .count();
+    let declined = fixture
+        .post(
+            &format!("/api/host/space-invitations/received/{declined_id}/decline"),
+            DOMAIN,
+            Some(&decliner_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(declined.status(), StatusCode::NO_CONTENT);
+    let after = runtime
+        .server
+        .store
+        .events_from(Seq::ZERO, 2000)
+        .await
+        .expect("the Record after decline")
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::InvitationChanged)
+        .count();
+    assert_eq!(after, before + 1, "a decline appends its invitation event");
+    let listed: Vec<Value> = fixture
+        .get("/api/space/invitations", &host, Some(&space_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Owner's invitations");
+    let row = listed
+        .iter()
+        .find(|row| row["id"] == json!(declined_id.to_string()))
+        .expect("the declined invitation");
+    assert_eq!(row["status"], json!("declined"));
+}
+
+#[tokio::test]
+async fn direct_invitations_have_a_per_space_pending_limit() {
+    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let root_cookie = fixture.set_up().await;
+    let owner: Value = fixture
+        .get("/api/host/me", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Owner");
+    let owner_id: Id = owner["id"].as_str().expect("an id").parse().expect("an id");
+    let space = fixture.create_space(&root_cookie, "Limit Space").await;
+    let space_id: Id = space["id"]
+        .as_str()
+        .expect("a Space id")
+        .parse()
+        .expect("an id");
+    let address = space["address"].as_str().expect("a Space address");
+    let (host, space_cookie) = fixture
+        .enter_space(&root_cookie, &space_id.to_string(), address)
+        .await;
+    let store = fixture._running.hosting.cp.store();
+    for index in 0..100 {
+        store
+            .create_direct_space_invitation(
+                owner_id,
+                space_id,
+                Duration::from_secs(3600),
+                None,
+                &format!("limit-{index}@example.com"),
+                None,
+            )
+            .await
+            .expect("a pending direct invitation");
+    }
+    let refused = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({"recipient": "limit-100@example.com"}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        refused.json::<Value>().await.expect("the limit refusal"),
+        json!({
+            "code": "invitation_limit_reached",
+            "message": "this Space already has the maximum number of pending direct invitations",
+        })
+    );
+    let link = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        link.status(),
+        StatusCode::OK,
+        "the direct-invitation limit must not block link invitations"
+    );
+}
+
+#[tokio::test]
+async fn creating_a_space_invitation_refuses_unknown_fields() {
+    let fixture = Fixture::start_with_mailer(invitation_mailer()).await;
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "Strict Body").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let (host, space_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
+    let refused = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({"email": "recipient@example.com"}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused
+            .json::<Value>()
+            .await
+            .expect("the strict body refusal")["code"],
+        json!("invalid_argument")
+    );
+    let listed: Vec<Value> = fixture
+        .get("/api/space/invitations", &host, Some(&space_cookie))
+        .await
+        .json()
+        .await
+        .expect("the invitation list");
+    assert!(
+        listed.is_empty(),
+        "a misspelled field must not mint an anonymous link: {listed:?}"
+    );
 }

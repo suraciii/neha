@@ -24,6 +24,14 @@ impl SingleFixture {
         deployment: neha_space::config::DeploymentMode,
         hosted: bool,
     ) -> Self {
+        Self::start_with_mailer(deployment, hosted, None).await
+    }
+
+    pub(super) async fn start_with_mailer(
+        deployment: neha_space::config::DeploymentMode,
+        hosted: bool,
+        mailer: Option<Mailer>,
+    ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
         std::fs::create_dir_all(ui.join("assets")).expect("the client assets directory");
@@ -64,7 +72,7 @@ impl SingleFixture {
                 ui: Some(ui),
                 multi_space: false,
                 worker_config: None,
-                mailer: None,
+                mailer,
             },
             listener,
             deployment,
@@ -317,6 +325,7 @@ async fn single_origin_routes_pages_and_apis_and_shares_the_host_cookie_without_
             "ux_mode": "single",
             "address_mode": "single_origin",
             "deployment_mode": "local",
+            "direct_invitations": false,
             "root_origin": fixture.origin,
         })
     );
@@ -658,27 +667,6 @@ impl SingleFixture {
         serde_json::from_value(config["default_space_id"].clone()).expect("the default Space id")
     }
 
-    /// Creates one Local Account and its Host Session without a Membership.
-    async fn local_invitee_cookie(&self, name: &str) -> (crate::HostAccount, String) {
-        let account = self
-            ._running
-            .hosting
-            .cp
-            .store()
-            .create_local_account(name, name, "unused-password-hash", false, 1)
-            .await
-            .expect("the invitee Account");
-        let token = Id::new().to_string();
-        self._running
-            .hosting
-            .cp
-            .store()
-            .create_session(account.id, "browser", "", &crate::store::hash_token(&token))
-            .await
-            .expect("the invitee Host Session");
-        (account, format!("neha_host={token}"))
-    }
-
     /// Creates one email Account and its Host Session without a Membership.
     async fn email_invitee_cookie(&self, email: &str) -> (crate::HostAccount, String) {
         let account = self
@@ -978,327 +966,72 @@ async fn local_space_invitation_registration_uses_the_username_path_and_is_idemp
 }
 
 #[tokio::test]
-async fn single_origin_direct_invitations_reach_their_recipient_and_join_the_space() {
+async fn local_single_origin_direct_invitations_are_unavailable_and_links_still_work() {
     let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
     let owner_cookie = fixture.set_up(false).await;
-    let space_id = fixture.space_id().await;
-    let space = fixture
-        ._running
-        .hosting
-        .cp
-        .store()
-        .space(space_id)
+    let config: Value = fixture
+        .get("/api/host/config", Some(&owner_cookie))
         .await
-        .expect("the default Space")
-        .expect("the default Space row");
-    let (_member, member_cookie) = fixture.add_member("Member").await;
-    let (recipient, recipient_cookie) = fixture.local_invitee_cookie("Colleague").await;
+        .json()
+        .await
+        .expect("the Local config");
+    assert_eq!(config["direct_invitations"], json!(false));
+    assert_eq!(config["console"], Value::Null);
+    let bootstrap: Value = fixture
+        .get("/api/space/bootstrap", Some(&owner_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Local bootstrap");
+    assert_eq!(bootstrap["direct_invitations"], json!(false));
 
-    // Only the Owner or an Admin may invite.
     let refused = fixture
         .post(
             "/api/space/invitations",
-            Some(&member_cookie),
+            Some(&owner_cookie),
             json!({"recipient": "colleague"}),
         )
         .await;
-    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused.json::<Value>().await.expect("the direct refusal")["code"],
+        json!("direct_invitations_unavailable")
+    );
 
-    // A direct invitation names its normalized recipient and reveals no link.
+    // Link invitations remain the Local way to bring another Account in.
     let created = fixture
-        .post(
-            "/api/space/invitations",
-            Some(&owner_cookie),
-            json!({"label": "Teammate", "recipient": "Colleague"}),
-        )
+        .post("/api/space/invitations", Some(&owner_cookie), json!({}))
         .await;
     assert_eq!(created.status(), StatusCode::OK);
-    let created: Value = created.json().await.expect("the direct invitation");
-    assert_eq!(created["url"], Value::Null);
-    assert_eq!(created["invitation"]["kind"], json!("direct"));
-    assert_eq!(created["invitation"]["recipient"], json!("colleague"));
-    assert_eq!(created["invitation"]["status"], json!("pending"));
-    assert_eq!(created["invitation"]["max_uses"], json!(1));
-    assert!(created["invitation"].get("token").is_none());
-    let invitation_id = created["invitation"]["id"]
-        .as_str()
-        .expect("an invitation id")
-        .to_owned();
-
-    // The recipient's inbox, badge, and Console count see it; nobody else does.
-    let inbox = fixture
-        .get(
-            "/api/host/space-invitations/received",
-            Some(&recipient_cookie),
-        )
-        .await;
-    assert_eq!(inbox.status(), StatusCode::OK);
-    let inbox: Value = inbox.json().await.expect("the received list");
-    let invitations = inbox["invitations"]
-        .as_array()
-        .expect("the received invitations");
-    assert_eq!(invitations.len(), 1);
-    let view = &invitations[0];
-    assert_eq!(view["id"], json!(invitation_id));
-    assert_eq!(view["space_id"], json!(space_id.to_string()));
-    assert_eq!(view["space_name"], json!(space.name));
-    assert_eq!(view["space_address"], json!(space.address));
-    assert_eq!(view["inviter"], json!("Owner"));
-    assert_eq!(view["role"], json!("member"));
-    assert!(view["created_at"].is_number());
-    assert!(view["expires_at"].is_number());
-    for other in [&member_cookie, &owner_cookie] {
-        let empty = fixture
-            .get("/api/host/space-invitations/received", Some(other))
-            .await;
-        assert_eq!(empty.status(), StatusCode::OK);
-        assert_eq!(
-            empty.json::<Value>().await.expect("the empty inbox")["invitations"],
-            json!([])
-        );
-    }
-    let count = fixture
-        .get("/api/space/invitations/received-count", Some(&owner_cookie))
-        .await;
-    assert_eq!(count.status(), StatusCode::OK);
-    assert_eq!(
-        count.json::<Value>().await.expect("the count"),
-        json!({"pending_count": 0})
-    );
-    let config: Value = fixture
-        .get("/api/host/config", Some(&recipient_cookie))
-        .await
-        .json()
-        .await
-        .expect("the recipient config");
-    assert_eq!(
-        config["console"],
-        Value::Null,
-        "a Local deployment has no Console"
-    );
-    let owner_list: Vec<Value> = fixture
-        .get("/api/space/invitations", Some(&owner_cookie))
-        .await
-        .json()
-        .await
-        .expect("the Owner's invitations");
-    let row = owner_list
-        .iter()
-        .find(|row| row["id"] == json!(invitation_id))
-        .expect("the invitation row");
-    assert_eq!(row["kind"], json!("direct"));
-    assert_eq!(row["recipient"], json!("colleague"));
-    assert_eq!(row["status"], json!("pending"));
-
-    // One live invitation per recipient, and one use for a direct invitation.
-    let duplicate = fixture
-        .post(
-            "/api/space/invitations",
-            Some(&owner_cookie),
-            json!({"recipient": "colleague"}),
-        )
-        .await;
-    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        duplicate
-            .json::<Value>()
-            .await
-            .expect("the duplicate refusal"),
-        json!({
-            "code": "invitation_already_pending",
-            "message": "an invitation for that recipient is already pending",
-        })
-    );
-    let invalid = fixture
-        .post(
-            "/api/space/invitations",
-            Some(&owner_cookie),
-            json!({"recipient": "someone", "max_uses": 2}),
-        )
-        .await;
-    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        invalid.json::<Value>().await.expect("the invalid body")["message"],
-        json!("a direct invitation admits exactly one Account")
-    );
-
-    // Declining hides the invitation and is idempotent.
-    for _ in 0..2 {
-        let declined = fixture
-            .post(
-                &format!("/api/host/space-invitations/received/{invitation_id}/decline"),
-                Some(&recipient_cookie),
-                json!({}),
-            )
-            .await;
-        assert_eq!(declined.status(), StatusCode::NO_CONTENT);
-    }
-    let empty = fixture
-        .get(
-            "/api/host/space-invitations/received",
-            Some(&recipient_cookie),
-        )
-        .await
-        .json::<Value>()
-        .await
-        .expect("the emptied inbox");
-    assert_eq!(empty["invitations"], json!([]));
-    let count = fixture
-        .get("/api/space/invitations/received-count", Some(&owner_cookie))
-        .await
-        .json::<Value>()
-        .await
-        .expect("the Owner's cleared count");
-    assert_eq!(count, json!({"pending_count": 0}));
-    let owner_list: Vec<Value> = fixture
-        .get("/api/space/invitations", Some(&owner_cookie))
-        .await
-        .json()
-        .await
-        .expect("the Owner's invitations");
-    let row = owner_list
-        .iter()
-        .find(|row| row["id"] == json!(invitation_id))
-        .expect("the declined row");
-    assert_eq!(row["status"], json!("declined"));
-
-    // A declined invitation may be addressed to the same recipient again.
-    let recreated = fixture
-        .post(
-            "/api/space/invitations",
-            Some(&owner_cookie),
-            json!({"recipient": "colleague"}),
-        )
-        .await;
-    assert_eq!(recreated.status(), StatusCode::OK);
-    let recreated: Value = recreated.json().await.expect("the recreated invitation");
-    let recreated_id = recreated["invitation"]["id"]
-        .as_str()
-        .expect("the recreated id")
-        .to_owned();
-    assert_ne!(recreated_id, invitation_id);
-
-    // Accepting joins the Space and is idempotent on replay.
-    let accepted = fixture
-        .post(
-            &format!("/api/host/space-invitations/received/{recreated_id}/accept"),
-            Some(&recipient_cookie),
-            json!({}),
-        )
-        .await;
-    assert_eq!(accepted.status(), StatusCode::OK);
-    let accepted: Value = accepted.json().await.expect("the accepted invitation");
-    assert_eq!(accepted["space"]["id"], json!(space_id.to_string()));
-    assert_eq!(accepted["space"]["role"], json!("member"));
-    assert_eq!(accepted["space"]["url"], json!(fixture.origin));
-    assert_eq!(accepted["url"], json!(fixture.origin));
-    let replay = fixture
-        .post(
-            &format!("/api/host/space-invitations/received/{recreated_id}/accept"),
-            Some(&recipient_cookie),
-            json!({}),
-        )
-        .await;
-    assert_eq!(replay.status(), StatusCode::OK);
-    let members: Vec<Value> = fixture
-        .get("/api/space/members", Some(&recipient_cookie))
-        .await
-        .json()
-        .await
-        .expect("the Space Members");
-    assert!(
-        members.iter().any(|member| {
-            member["account_id"] == json!(recipient.id.to_string())
-                && member["role"] == json!("member")
-        }),
-        "{members:?}"
-    );
-
-    // The Space-origin badge counts pending invitations for a signed-in Member.
-    let seeded = fixture
-        ._running
-        .hosting
-        .cp
-        .store()
-        .create_direct_space_invitation(
-            space.owner_account_id,
-            space_id,
-            Duration::from_secs(3600),
-            None,
-            "colleague",
-            None,
-        )
-        .await
-        .expect("a seeded direct invitation");
-    let count = fixture
-        .get(
-            "/api/space/invitations/received-count",
-            Some(&recipient_cookie),
-        )
-        .await;
-    assert_eq!(count.status(), StatusCode::OK);
-    assert_eq!(
-        count.json::<Value>().await.expect("the badge count"),
-        json!({"pending_count": 1})
-    );
-    let declined = fixture
-        .post(
-            &format!("/api/host/space-invitations/received/{}/decline", seeded.id),
-            Some(&recipient_cookie),
-            json!({}),
-        )
-        .await;
-    assert_eq!(declined.status(), StatusCode::NO_CONTENT);
-    let count = fixture
-        .get(
-            "/api/space/invitations/received-count",
-            Some(&recipient_cookie),
-        )
-        .await
-        .json::<Value>()
-        .await
-        .expect("the cleared badge count");
-    assert_eq!(count, json!({"pending_count": 0}));
-
-    let empty = fixture
-        .get(
-            "/api/host/space-invitations/received",
-            Some(&recipient_cookie),
-        )
-        .await
-        .json::<Value>()
-        .await
-        .expect("the consumed inbox");
-    assert_eq!(empty["invitations"], json!([]));
-
-    // The recipient is a Member now, so a new invitation names the conflict.
-    let member_conflict = fixture
-        .post(
-            "/api/space/invitations",
-            Some(&owner_cookie),
-            json!({"recipient": "colleague"}),
-        )
-        .await;
-    assert_eq!(member_conflict.status(), StatusCode::CONFLICT);
-    assert_eq!(
-        member_conflict
-            .json::<Value>()
-            .await
-            .expect("the Member conflict"),
-        json!({
-            "code": "already_member",
-            "message": "that Account is already a Member of this Space",
-        })
-    );
+    let created: Value = created.json().await.expect("the link invitation");
+    assert!(created["url"].is_string());
+    assert_eq!(created["invitation"]["kind"], json!("link"));
 }
 
 #[tokio::test]
 async fn hosted_single_origin_direct_invitations_use_the_email_recipient() {
-    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Standalone, true).await;
+    let fixture = SingleFixture::start_with_mailer(
+        neha_space::config::DeploymentMode::Standalone,
+        true,
+        Some(Mailer::http(
+            "http://127.0.0.1:1/mail",
+            None,
+            "no-reply@neha.test",
+        )),
+    )
+    .await;
     let owner_cookie = fixture.set_up(true).await;
     let space_id = fixture.space_id().await;
     let (recipient, recipient_cookie) =
         fixture.email_invitee_cookie("colleague@example.test").await;
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .mark_email_verified(recipient.id)
+        .await
+        .expect("verify the recipient");
 
     let created = fixture
         .post(
@@ -1745,7 +1478,7 @@ async fn paused_offline_refresh_cannot_overwrite_a_newer_transfer_or_restore_ope
     assert_eq!(operators, [member.id]);
     let refused = fixture
         .post(
-            &format!("/api/space/members/{}/reset-authenticator", member_local.id),
+            &format!("/api/host/admin/accounts/{}/reset-authenticator", member.id),
             Some(&owner_cookie),
             json!({}),
         )
@@ -2469,6 +2202,7 @@ async fn hosted_single_origin_setup_uses_email_and_the_same_shared_cookie() {
             "ux_mode": "single",
             "address_mode": "single_origin",
             "deployment_mode": "standalone",
+            "direct_invitations": false,
             "root_origin": fixture.origin,
         })
     );
@@ -4033,7 +3767,7 @@ async fn standalone_console_serves_console_shell_and_system_config_while_local_s
     );
     assert_eq!(
         console["invitations"],
-        json!({"received": true, "can_join_by_link": false, "pending_count": 0})
+        json!({"received": false, "can_join_by_link": false, "pending_count": 0})
     );
     assert_eq!(console["account"]["credentials"], json!(true));
     assert_eq!(console["account"]["email"], json!(true));

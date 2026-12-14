@@ -19,9 +19,14 @@ export default function SetupView(props: SetupViewProps) {
   const [error, setError] = createSignal<string | null>(null);
   const hosted = () => props.config?.require_email === true;
   // A multi-Space Deployment sets up the Deployment's first Operator; a
-  // single-Space one sets up that Space.
-  const title = () =>
-    t(props.config?.ux_mode === "multi" ? "auth.setup.title.deployment" : "auth.setup.title.space");
+  // single-Space one sets up that Space. The copy follows the same split as
+  // the title so a multi-Space setup never promises a Space-specific result.
+  const multiSpace = () => props.config?.ux_mode === "multi";
+  const title = () => t(multiSpace() ? "auth.setup.title.deployment" : "auth.setup.title.space");
+  const hint = () => t(multiSpace() ? "auth.setup.hint.deployment" : "auth.setup.hint");
+  const action = () => t(multiSpace() ? "auth.setup.action.deployment" : "auth.setup.action");
+  const alreadyInitialized = () =>
+    t(multiSpace() ? "auth.setup.alreadyInitialized.deployment" : "auth.setup.alreadyInitialized");
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -39,7 +44,7 @@ export default function SetupView(props: SetupViewProps) {
         password: password(),
       });
       if ("totp_required" in result) {
-        setError(t("auth.setup.alreadyInitialized"));
+        setError(alreadyInitialized());
         return;
       }
       const account = result;
@@ -54,7 +59,7 @@ export default function SetupView(props: SetupViewProps) {
   }
 
   return (
-    <AuthShell title={title()} hint={t("auth.setup.hint")}>
+    <AuthShell title={title()} hint={hint()}>
       <Show when={tokenDraft().trim() === ""}>
         <p class="form__error" role="alert">
           {t("auth.setup.missingToken")}
@@ -138,7 +143,7 @@ export default function SetupView(props: SetupViewProps) {
           type="submit"
           disabled={pending() || tokenDraft().trim() === ""}
         >
-          {pending() ? t("auth.working") : t("auth.setup.action")}
+          {pending() ? t("auth.working") : action()}
         </button>
       </form>
     </AuthShell>

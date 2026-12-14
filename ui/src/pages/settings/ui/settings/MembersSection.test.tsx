@@ -55,10 +55,13 @@ const impact: DepartureImpact = {
   groups_needing_successor: 0,
 };
 
-const localDeployment: DeploymentConfig = {
+type TestDeployment = DeploymentConfig & { direct_invitations?: boolean };
+
+const localDeployment: TestDeployment = {
   initialized: true,
   ux_mode: "single",
   address_mode: "single_origin",
+  deployment_mode: "local",
   require_email: false,
   email_delivery: false,
   email_otp_enabled: false,
@@ -71,6 +74,7 @@ const localDeployment: DeploymentConfig = {
   password_login: true,
   external_providers: [],
   account: null,
+  direct_invitations: false,
 };
 
 const directInvitation: SpaceInvitation = {
@@ -83,6 +87,18 @@ const directInvitation: SpaceInvitation = {
   use_count: 0,
   kind: "direct",
   recipient: "grace",
+};
+
+const linkInvitation: SpaceInvitation = {
+  id: "l1",
+  label: "Grace",
+  created_at: 1_700_000_000_000_000,
+  expires_at: 1_700_086_400_000_000,
+  status: "pending",
+  max_uses: 1,
+  use_count: 0,
+  kind: "link",
+  recipient: null,
 };
 
 beforeEach(() => setLocale("en-US"));
@@ -314,27 +330,27 @@ describe("MembersSection", () => {
     expect(onLeave).not.toHaveBeenCalled();
   });
 
-  it("invites a Local Space member by username through the embedded invitations form", async () => {
-    const onInvite = vi.fn(async () => ({ url: null, invitation: directInvitation }));
+  it("offers only a shareable link on a Local Space through the embedded invitations form", async () => {
+    const onInvite = vi.fn(async () => ({
+      url: `${location.origin}/space-invite#one-time`,
+      invitation: linkInvitation,
+    }));
     const view = renderSection({
       deployment: localDeployment,
       invitationsState: createInvitationsSectionState(),
       canManageInvitations: true,
-      invitations: [directInvitation],
+      invitations: [],
       invitationsStatus: "ready",
       onInvite,
     });
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Invite member" })));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
-    const recipient = view.getByRole("textbox", { name: "Username" });
-    flush(() => fireEvent.input(recipient, { target: { value: "grace" } }));
+    expect(view.queryByRole("button", { name: "By username" })).toBeNull();
+    expect(view.queryByRole("button", { name: "By email" })).toBeNull();
+    expect(view.getByLabelText("Uses")).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
 
-    await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", undefined, "grace"));
-    await waitFor(() => expect(view.getByText("Invitation sent to grace")).toBeTruthy());
-    expect(view.container.querySelector(".invite__link")).toBeNull();
-    expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
+    await waitFor(() => expect(onInvite).toHaveBeenCalledWith("", 1));
   });
 
   it("revokes a pending direct invitation from the embedded list", async () => {

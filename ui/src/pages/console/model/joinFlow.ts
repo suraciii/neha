@@ -25,7 +25,7 @@ export interface JoinFlowDeps {
   /** Moves the Console to the signed-in Account's Your Spaces page. */
   onJoined: () => void;
   resetEmailVerification: () => void;
-  loadAccountData: (account: Account) => Promise<void>;
+  loadAccountData: () => Promise<void>;
   refs: JoinRefs;
 }
 
@@ -124,7 +124,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
       if (!answer.account) throw new HostError(t("console.error.generic"));
       finishInvite(answer.account);
       deps.setNotice(answer.consumed ? t("console.join.accepted") : t("console.join.not_consumed"));
-      await deps.loadAccountData(answer.account);
+      await deps.loadAccountData();
     });
   }
 
@@ -149,7 +149,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
       });
       finishInvite(account);
       deps.setNotice(t("console.join.redeemed"));
-      await deps.loadAccountData(account);
+      await deps.loadAccountData();
     });
   }
 

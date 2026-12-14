@@ -22,6 +22,12 @@ deployment_mode: DeploymentMode,
  */
 root_origin: string,
 /**
+ * Whether this Deployment offers direct (named-recipient) Space
+ * invitations. Absent from a Space built before the field existed; the
+ * client reads that as true so Local/older Spaces keep their old UI.
+ */
+direct_invitations?: boolean,
+/**
  * Whether this Deployment permits endpoints on private networks.
  *
  * Absent from a Space built before the field existed; a Hosted form then
