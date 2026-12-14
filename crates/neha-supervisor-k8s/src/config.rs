@@ -341,6 +341,13 @@ impl Config {
         self.worker_storage_size = storage_size.into();
         self
     }
+
+    /// Sets the Worker ephemeral-storage limit for embedded tests.
+    #[must_use]
+    pub fn with_worker_ephemeral_storage_limit(mut self, limit: impl Into<String>) -> Self {
+        self.worker_ephemeral_storage_limit = limit.into();
+        self
+    }
 }
 
 fn required(name: &str) -> Result<String, String> {
@@ -376,7 +383,7 @@ fn env_quantity(name: &str, default: &str) -> Result<String, String> {
 }
 
 /// Parses one Kubernetes resource quantity into its base-unit value.
-fn quantity_value(raw: &str) -> Option<f64> {
+pub(crate) fn quantity_value(raw: &str) -> Option<f64> {
     let digits = raw.strip_prefix('+').unwrap_or(raw);
     if digits.starts_with('-') {
         return None;
@@ -429,11 +436,48 @@ fn quantity_multiplier(suffix: &str) -> Option<f64> {
     multiplier.is_finite().then_some(multiplier)
 }
 
+/// Largest base-unit magnitude whose integer part compares exactly in `f64`.
+const QUANTITY_MAX_BASE: f64 = 9_007_199_254_740_992.0;
+/// Largest number of decimal significant digits accepted for a quantity.
+const QUANTITY_MAX_DIGITS: usize = 15;
+
+/// Counts the significant decimal digits of a quantity's numeric part.
+fn quantity_digits(raw: &str) -> usize {
+    let digits = raw.strip_prefix('+').unwrap_or(raw);
+    let mut count = 0;
+    let mut leading = true;
+    for character in digits.chars() {
+        if character == '.' {
+            continue;
+        }
+        if !character.is_ascii_digit() {
+            break;
+        }
+        if leading && character == '0' {
+            continue;
+        }
+        leading = false;
+        count += 1;
+    }
+    count
+}
+
 /// Validates one positive Kubernetes resource quantity.
+///
+/// Values beyond `2^53` base units or with more than 15 significant decimal
+/// digits are rejected: their ordering is no longer exact in `f64`, so the
+/// request-versus-limit comparison could silently accept a wrong pair.
 fn positive_quantity(name: &str, raw: &str) -> Result<f64, String> {
-    quantity_value(raw)
+    let value = quantity_value(raw)
         .filter(|value| *value > 0.0)
-        .ok_or_else(|| format!("{name} is not a positive Kubernetes resource quantity: {raw:?}"))
+        .ok_or_else(|| format!("{name} is not a positive Kubernetes resource quantity: {raw:?}"))?;
+    if quantity_digits(raw) > QUANTITY_MAX_DIGITS || value > QUANTITY_MAX_BASE {
+        return Err(format!(
+            "{name} is outside the exactly comparable resource range (at most \
+             {QUANTITY_MAX_DIGITS} significant digits and 2^53 base units): {raw:?}"
+        ));
+    }
+    Ok(value)
 }
 
 /// Refuses a request that is larger than its own limit.
@@ -500,6 +544,24 @@ mod tests {
         assert!(error.contains("REQ") && error.contains("LIMIT"), "{error}");
         let error = ensure_request_within_limit("REQ", "2Gi", "LIMIT", "512Mi").unwrap_err();
         assert!(error.contains("2Gi"), "{error}");
+    }
+
+    #[test]
+    fn resource_quantities_must_stay_within_the_exact_comparison_range() {
+        for (name, raw) in [
+            ("NEHA_WORKER_CPU_REQUEST", "9007199254740993"),
+            ("NEHA_WORKER_CPU_LIMIT", "9007199254740992"),
+            ("NEHA_WORKER_MEMORY_REQUEST", "1Ei"),
+            ("NEHA_WORKER_MEMORY_LIMIT", "9007199254740993m"),
+        ] {
+            let error = positive_quantity(name, raw).unwrap_err();
+            assert!(error.contains(name), "{error}");
+            assert!(error.contains(raw), "{error}");
+        }
+        for raw in ["2", "250m", "1.5Gi", "128Mi", "1"] {
+            assert!(positive_quantity("TEST", raw).is_ok(), "{raw}");
+        }
+        assert!(ensure_request_within_limit("REQ", "9007199254740993", "LIMIT", "2").is_err());
     }
 
     #[test]

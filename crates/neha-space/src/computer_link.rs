@@ -621,9 +621,10 @@ impl ComputerLink {
     /// the queue, and the frame enters at once or not at all: a refusal that
     /// lands after the wait queues nothing.
     ///
-    /// A channel that closes before the frame enters the queue answers
-    /// [`RequestAttempt::NotSentClosed`]: nothing ran, so a caller that can
-    /// bind a replacement channel may send the same request once more.
+    /// A channel that closes, or whose writer goes away, before the frame
+    /// enters the queue answers [`RequestAttempt::NotSentClosed`]: nothing
+    /// ran, so a caller that can bind a replacement channel may send the same
+    /// request once more.
     ///
     /// Dropping this future after the frame has been queued cancels the
     /// request on the Computer too, as [`request`](Self::request) does.
@@ -684,12 +685,23 @@ impl ComputerLink {
         // The writer's queue is bounded: a Computer that stops reading must
         // not grow the Space's memory. Room that cannot be had in time fails
         // this request and closes the channel, so its run ends instead of
-        // waiting forever.
+        // waiting forever. A writer that went away while the frame waited is
+        // not the same loss: the receiver is dropped, nothing entered the
+        // queue, and the request may be sent again over a replacement channel.
         let room = tokio::time::timeout(FRAME_TIMEOUT, self.frames.clone().reserve_owned()).await;
-        let Ok(Ok(room)) = room else {
-            guard.armed = false;
-            self.close();
-            return RequestAttempt::Answered(Answer::Gone(OFFLINE.to_owned()));
+        let room = match room {
+            Ok(Ok(room)) => room,
+            // The writer dropped its receiving half, so no frame can leave
+            // this channel any more. Nothing was queued; the guard stays armed
+            // so its drop forgets the pending request.
+            Ok(Err(_)) => return RequestAttempt::NotSentClosed,
+            // The queue stayed full for the whole deadline: the Computer is
+            // wedged, and the request's outcome cannot be known.
+            Err(_) => {
+                guard.armed = false;
+                self.close();
+                return RequestAttempt::Answered(Answer::Gone(OFFLINE.to_owned()));
+            }
         };
         // The channel may close while the frame waited for room. Nothing has
         // left, so say so: the caller can bind a replacement channel and send
@@ -2015,6 +2027,36 @@ mod tests {
             queued += 1;
         }
         assert_eq!(queued, FRAME_QUEUE - 1, "the closed channel took no frame");
+        assert_eq!(link.pending_actions(), 0, "the request is forgotten");
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_writer_went_away_reports_it_never_sent() {
+        let (_links, _computer, link, outgoing) = connected();
+        // Nobody drains the queue, so it is full before the request.
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        let request = tokio::spawn({
+            let link = Arc::clone(&link);
+            async move {
+                link.request_authorized(8, super::HostFrame::Ping, || None)
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(link.pending_actions(), 1, "the request waits for room");
+        // The socket writer ends and drops its receiving half, which is how a
+        // real disconnect wakes a reservation that never got room.
+        drop(outgoing);
+        let attempt = tokio::time::timeout(std::time::Duration::from_secs(5), request)
+            .await
+            .expect("a writer that went away ends the wait")
+            .unwrap();
+        assert!(
+            matches!(attempt, RequestAttempt::NotSentClosed),
+            "the frame never entered a queue: {attempt:?}"
+        );
         assert_eq!(link.pending_actions(), 0, "the request is forgotten");
     }
 }

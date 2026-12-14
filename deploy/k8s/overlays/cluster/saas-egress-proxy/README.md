@@ -13,8 +13,10 @@ part of the default `cluster` or `cluster-single` render.
   namespace. The base `allow-dns` (TCP/UDP 53) and `allow-space` (Gateway TCP
   7337) policies stay in place.
 - Ships no proxy or NAT gateway. Provide one, or replace the peer in
-  `worker-egress-proxy-policy.yaml` with the gateway's `ipBlock` and transport
-  port.
+  `worker-egress-proxy-policy.yaml` with the gateway's specific `ipBlock` while
+  keeping TCP 3128. An `ipBlock` peer is accepted only as the Egress Proxy hop
+  on TCP 3128; catch-all ranges (`0.0.0.0/0`, `::/0`) and every other
+  `ipBlock` egress are rejected by the audit.
 
 ## Apply it
 
@@ -49,6 +51,11 @@ anti-abuse policy:
 - Log the Worker identity (the `neha.computer` Pod label) with each connection
   so abuse traces back to one tenant.
 
-`deploy/k8s/tests/audit.py` renders this component and asserts that Workers
-keep only DNS, Gateway TCP 7337, and the proxy port, and that no Worker egress
-rule permits a direct `ipBlock` or an SMTP port.
+`deploy/k8s/tests/audit.py` renders this component and validates every
+`neha-workers` egress rule fail-closed against the fixed allowlist: DNS 53,
+Gateway TCP 7337, and the Egress Proxy on TCP 3128 (a proxy Pod selector, or a
+specific `ipBlock` on TCP 3128). An empty or omitted `to`, an empty or omitted
+`ports` list, a wildcard selector, a non-TCP protocol other than DNS, a port
+range or `endPort`, any other port (including SMTP 25/465/587), and any other
+destination are rejected. It also checks that `neha-system` ingress rules,
+including `allow-workers`, are not widened.

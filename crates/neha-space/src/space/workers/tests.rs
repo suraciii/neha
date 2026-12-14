@@ -294,7 +294,9 @@ async fn a_cancelled_runs_stale_guard_does_not_restart_a_stopped_worker() {
 async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
     let (supervisor, calls, supervisor_task) = recording_supervisor().await;
     let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
-    let config = config.with_idle(Duration::from_secs(10), Duration::from_secs(10));
+    // Distinguish the interactive idle window from the short Watcher one: an
+    // adopted Worker keeps the interactive window.
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
     let manager = ManagerSpawn {
         server: &server,
         runtime: &runtime,
@@ -323,6 +325,10 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
     assert!(!state.stopped.contains(&computer));
     assert_eq!(runtime.phase(computer), WorkerPhase::Awake);
     assert!(
+        runtime.was_interactive_since_boot(computer),
+        "an adopted Worker was treated as a silent Watcher boot"
+    );
+    assert!(
         state
             .last_work_active
             .get(&computer)
@@ -332,11 +338,23 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
         "the adopted Worker did not start its idle clock"
     );
 
-    // An adopted Worker is not exempt from the idle stop: once its window
-    // passes with no work, the manager stops it.
+    // Past the short Watcher window the adopted Worker stays up: it was not
+    // woken by a silent check.
     state
         .last_work_active
-        .insert(computer, Some(Instant::now() - Duration::from_secs(11)));
+        .insert(computer, Some(Instant::now() - Duration::from_secs(61)));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "an adopted Worker stopped after the Watcher idle window"
+    );
+
+    // An adopted Worker is not exempt from the idle stop: once the full
+    // interactive window passes with no work, the manager stops it.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(601)));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "stop", computer), 1);
     assert_eq!(

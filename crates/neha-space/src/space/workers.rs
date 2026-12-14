@@ -1002,13 +1002,16 @@ async fn run_computer_tick(
     // adopted, not re-created: the Supervisor still runs the container the
     // previous owner provisioned, and leaving it unaccounted would bill it
     // forever. The adoption starts its idle clock; it is no longer exempt from
-    // the normal stop.
+    // the normal stop. A reconnecting Worker is not a boot a silent Watcher
+    // check caused: it was already running before the restart and may carry a
+    // User's session, so it keeps the full interactive idle window.
     if !provisioned && server.links.online(computer) {
         provisioned = true;
         running = true;
         stopped = false;
         last_work_active = Some(now);
         phase = Some(WorkerPhase::Awake);
+        runtime.mark_interactive(computer);
     }
 
     if !provisioned {

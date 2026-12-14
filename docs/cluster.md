@@ -158,28 +158,46 @@ they stay deployment configuration and never become Worker input.
 | `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | `1Gi` | Worker ephemeral-storage limit |
 
 The Supervisor refuses to start when a value is not a positive Kubernetes
-quantity or when a request exceeds its own limit. A missing variable keeps the
-default, so an older deployment that sets none behaves as before except for the
-PVC default, which moved from `10Gi` to `5Gi`; the Supervisor never resizes an
-existing PVC. The production StorageClass must allow volume expansion
-(`allowVolumeExpansion: true`) to grow a workspace later.
+quantity, when a request exceeds its own limit, or when a value is outside the
+exactly comparable range (at most 15 significant decimal digits and at most
+`2^53` base units: CPU cores, bytes, or ephemeral bytes). A missing variable
+keeps the default, so an older deployment that sets none behaves as before
+except for the PVC default, which moved from `10Gi` to `5Gi`; the Supervisor
+never resizes an existing PVC. The production StorageClass must allow volume
+expansion (`allowVolumeExpansion: true`) to grow a workspace later.
 
-Requests keep Worker Pods in the `Burstable` QoS class instead of `BestEffort`;
-limits cap CPU, memory, and ephemeral storage. The memory-backed `/tmp` and
-`/dev/shm` emptyDir volumes (256Mi each) count inside the Worker memory limit. A
-reset Job gets its own lightweight quota (requests 50m/64Mi, limits
-200m/128Mi, ephemeral-storage 128Mi) so it does not reserve a Worker-sized
-scheduling slot.
+Every managed Pod writes all three resources as explicit requests and limits,
+so the namespace LimitRange defaults never fill one:
+
+| Container | requests | limits |
+| --- | --- | --- |
+| Worker | cpu `NEHA_WORKER_CPU_REQUEST`, memory `NEHA_WORKER_MEMORY_REQUEST`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | cpu `NEHA_WORKER_CPU_LIMIT`, memory `NEHA_WORKER_MEMORY_LIMIT`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` |
+| reset cleanup Job | cpu 50m, memory 64Mi, ephemeral-storage 128Mi | cpu 200m, memory 128Mi, ephemeral-storage 128Mi |
+
+The Worker's ephemeral-storage request equals its limit, so any valid
+`NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` keeps request ≤ limit; CPU and memory
+requests below their limits keep Worker Pods in the `Burstable` QoS class
+instead of `BestEffort`. Limits cap CPU, memory, and ephemeral storage. The
+memory-backed `/tmp` and `/dev/shm` emptyDir volumes (256Mi each) count inside
+the Worker memory limit. The reset Job gets its own lightweight quota so it
+does not reserve a Worker-sized scheduling slot.
 
 `deploy/k8s/base/limit-range.yaml` installs the `neha-worker-limits` LimitRange
-in `neha-workers`. Its `Container` defaults match the table above and its `max`
-is the hard ceiling for one container. Raising a `NEHA_WORKER_*_LIMIT` above
-that `max` makes Worker Pod creation fail, so raise the LimitRange in the same
-change. Set each Worker node's kubelet `podPidsLimit` to `2048`: it bounds forks
-inside one Worker while leaving room for a browser and a toolchain.
+in `neha-workers`. Its `Container` `default` (limits) matches the Worker table
+above, its `defaultRequest` is cpu 250m, memory 512Mi, and ephemeral-storage
+128Mi, and its `max` is the hard ceiling for one container. The Supervisor's
+managed Pods always set requests and limits themselves; `default` and
+`defaultRequest` apply only to external or temporary Pods an operator schedules
+in `neha-workers`. An external Pod whose limit is below `defaultRequest` while
+its matching request is omitted is rejected at admission, so set both
+explicitly for such a Pod. Raising a `NEHA_WORKER_*_LIMIT` above `max` makes
+Worker Pod creation fail, so raise the LimitRange in the same change. Set each
+Worker node's kubelet `podPidsLimit` to `2048`: it bounds forks inside one
+Worker while leaving room for a browser and a toolchain.
 
 `deploy/k8s/tests/audit.py` checks that the Supervisor variables are valid
-Kubernetes quantities and stay within the LimitRange ceiling.
+Kubernetes quantities and stay within the LimitRange ceiling, and simulates
+LimitRanger admission for both the Worker Pod and the cleanup Job shapes.
 
 ## Deploy
 
@@ -248,13 +266,23 @@ A NetworkPolicy sees addresses and ports, never SMTP or HTTP, so the Egress
 Proxy or NAT Gateway enforces the anti-abuse policy: block SMTP submission
 ports TCP 25, 465, and 587; apply per-tenant connection-count and bandwidth
 limits; give hosted Workers egress IPs distinct from the business main site;
-and log each connection with the `neha.computer` Pod label. For a NAT Gateway
-instead of a Pod proxy, replace the peer in `worker-egress-proxy-policy.yaml`
-with the gateway's `ipBlock` and transport port.
+and log each connection with the `neha.computer` Pod label.
+
+The Worker egress allowlist is fixed: DNS 53, Gateway TCP 7337, and the Egress
+Proxy on TCP 3128. `deploy/k8s/tests/audit.py` validates every Worker egress
+rule fail-closed: an empty or omitted destination or port list, a wildcard
+selector, a non-TCP protocol (except DNS), a port range or `endPort`, any other
+port, or any other destination rejects the render. An `ipBlock` peer is
+accepted only as the Egress Proxy hop on TCP 3128 and must name a specific
+network; catch-all ranges fail. For a NAT Gateway or proxy VM instead of a Pod
+proxy, replace the peer in `worker-egress-proxy-policy.yaml` with the gateway's
+specific `ipBlock` and keep TCP 3128; every other `ipBlock` egress is rejected.
+The audit also fails closed on `neha-system` ingress rules, so the Gateway and
+Space allowances (including `allow-workers`) cannot be widened.
 
 `deploy/k8s/tests/audit.py` renders the composed overlay and asserts that
-Workers keep only those three destinations and that no Worker egress rule
-permits a direct `ipBlock` or an SMTP port.
+Workers keep only those three destinations and that no rule permits a direct
+internet `ipBlock` or an SMTP port.
 
 ## External sign-in
 

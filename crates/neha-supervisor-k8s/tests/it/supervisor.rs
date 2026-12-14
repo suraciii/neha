@@ -915,8 +915,9 @@ async fn worker_pod_and_cleanup_job_have_bounded_resources() {
     let resources = &pod["spec"]["containers"][0]["resources"];
     assert_eq!(
         resources["requests"],
-        json!({ "cpu": "250m", "memory": "512Mi" }),
-        "Worker requests keep the Pod in the Burstable QoS class"
+        json!({ "cpu": "250m", "memory": "512Mi", "ephemeral-storage": "1Gi" }),
+        "Worker requests keep the Pod in the Burstable QoS class and set every \
+         resource explicitly so the LimitRange defaultRequest never applies"
     );
     assert_eq!(
         resources["limits"],
@@ -948,8 +949,9 @@ async fn worker_pod_and_cleanup_job_have_bounded_resources() {
     let cleanup = &jobs[0]["spec"]["template"]["spec"]["containers"][0]["resources"];
     assert_eq!(
         cleanup["requests"],
-        json!({ "cpu": "50m", "memory": "64Mi" }),
-        "a cleanup Job must not reserve a Worker-sized scheduling slot"
+        json!({ "cpu": "50m", "memory": "64Mi", "ephemeral-storage": "128Mi" }),
+        "a cleanup Job must not reserve a Worker-sized scheduling slot and must \
+         set every request explicitly"
     );
     assert_eq!(
         cleanup["limits"],

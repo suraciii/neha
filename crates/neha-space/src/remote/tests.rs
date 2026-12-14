@@ -2273,6 +2273,70 @@ async fn a_frame_that_never_left_is_sent_once_more_on_the_new_channel() {
 }
 
 #[tokio::test]
+async fn an_action_whose_writer_went_away_is_sent_once_more_on_the_new_channel() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (frames_a, outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    // The writer stalled before the action arrived: every place in its queue
+    // is taken, so the action waits instead of leaving.
+    for _ in 0..crate::computer_link::FRAME_QUEUE {
+        assert!(link_a.notify(HostFrame::Ping), "the queue has room");
+    }
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        local_connector(computer, &links),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    wait_for_pending_request(&links, computer).await;
+
+    // The socket writer ends, dropping its receiving half, and the Computer
+    // reconnects on a new channel.
+    drop(outgoing_a);
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    // The action that never left is sent once on the replacement channel.
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(2), outgoing_b.recv())
+            .await
+            .expect("the action is sent again")
+            .expect("a frame reached the new channel")
+    else {
+        panic!("expected an action frame");
+    };
+    link_b.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    let result = call.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(link_a.pending_actions(), 0, "the old request is forgotten");
+}
+
+#[tokio::test]
 async fn a_channel_that_closes_before_the_frame_left_is_not_retried_twice() {
     let links = Arc::new(ComputerLinks::new());
     let computer = Id::new();

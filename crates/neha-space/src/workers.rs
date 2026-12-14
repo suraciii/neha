@@ -1797,6 +1797,9 @@ impl WorkerRuntime {
             }
             self.clear_hold(computer);
             self.clear_draining(computer);
+            // The Computer is gone: its interactive history must not outlive
+            // it in this long-lived Space's memory.
+            self.clear_interactive(computer);
         }
         result
     }
