@@ -10,6 +10,7 @@ import {
   setTimeZonePreference,
   subscribeEffectiveTimeZone,
   TIME_ZONE_STORAGE_KEY,
+  timeZoneOffsetLabel,
   timeZonePreference,
   validTimeZone,
 } from "./timeZone";
@@ -238,5 +239,15 @@ describe("listTimeZones", () => {
     expect(shanghai?.searchText).toContain("utc+8");
     expect(shanghai?.searchText).toContain("+08:00");
     expect(shanghai?.searchText).toContain("gmt+8");
+  });
+
+  it("labels one zone's offset without building the full list", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-15T12:00:00Z"));
+    expect(timeZoneOffsetLabel("UTC")).toBe("UTC+00:00");
+    expect(timeZoneOffsetLabel("Asia/Shanghai")).toBe("UTC+08:00");
+    expect(timeZoneOffsetLabel("Asia/Kolkata")).toBe("UTC+05:30");
+    expect(timeZoneOffsetLabel("+08:00")).toBeNull();
+    expect(timeZoneOffsetLabel("Not/A_Zone")).toBeNull();
   });
 });

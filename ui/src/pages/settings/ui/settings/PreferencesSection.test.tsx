@@ -148,6 +148,24 @@ describe("PreferencesSection", () => {
     expect(browser.queryByRole("heading", { name: "Display" })).toBeNull();
   });
 
+  it("keeps the browser grouping for an older desktop shell without getPreferences", () => {
+    const previous = Object.getOwnPropertyDescriptor(window, "nehaDesktop");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      writable: true,
+      value: { setLocale: async () => ({ ok: true }) },
+    });
+    try {
+      const view = renderSection(async () => true);
+      expect(view.getByRole("heading", { name: "This browser only" })).toBeTruthy();
+      expect(view.queryByRole("heading", { name: "This app" })).toBeNull();
+      expect(view.queryByRole("heading", { name: "Display" })).toBeNull();
+    } finally {
+      if (previous) Object.defineProperty(window, "nehaDesktop", previous);
+      else Reflect.deleteProperty(window, "nehaDesktop");
+    }
+  });
+
   it("offers follow-system, English, and Chinese and follows the resolved system language", () => {
     // A Chinese device with an explicit English interface: the follow-system
     // option names what the device resolves to, not the page's language.
