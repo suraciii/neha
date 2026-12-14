@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  actualSizeScale,
   clampScale,
   clampTransform,
   fitScale,
@@ -121,6 +122,13 @@ describe("the toolbar's zoom", () => {
   it("shows a percentage of the display's own pixels", () => {
     expect(zoomPercent(0.3047)).toBe(30);
     expect(zoomPercent(1)).toBe(100);
+  });
+
+  it("offers 100% for the Fit toggle unless the display already fits larger", () => {
+    expect(actualSizeScale(fitScale(display, phone))).toBe(1);
+    expect(actualSizeScale(2)).toBe(2);
+    expect(actualSizeScale(Number.NaN)).toBe(1);
+    expect(actualSizeScale(0)).toBe(1);
   });
 });
 

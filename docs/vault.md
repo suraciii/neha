@@ -178,6 +178,8 @@ A Bot controlling a Computer screen or Local desktop app can also type a single-
 - If you submitted or granted that entry during the current Run (including one-off passwords or verification codes), the Bot types it directly without asking a second time.
 - If the Bot autofills a pre-existing saved entry from an earlier Run into a screen or app, Neha shows a one-time Approval Card (`Allow once` / `Deny`) naming the entry and field before typing.
 
+You can also fill a field yourself while you hold control of a Screen. The panel's **Vault** button lists your saved logins, and choosing a field types it on the Screen from the Space's sealed copy. This is your own action, not a Bot action: no Approval Card is shown, the value is not returned to your browser, and the fill writes no `neha.vault.used` event, record entry, or log line. The Space accepts only your persistent entries and only single-line text, integer, or number fields; multiline secret and file fields are refused. The Computer must accept composed text.
+
 Neha refuses a name whose variable would replace the environment the Space sets, such as `PATH` or a name starting with `NEHA_` (enforced by Vault name validation; see [Vault](../specs/vault.md)).
 
 A secret is a convenience for a Bot, not a boundary against it: the Bot's shell and screen actions can use the value, and redaction keeps it out of the Bot's context only. Save only values you would let that Bot use unattended.

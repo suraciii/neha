@@ -200,3 +200,13 @@ export function steppedScale(
 export function zoomPercent(scale: number): number {
   return Math.round(scale * 100);
 }
+
+/**
+ * The zoom a Fit / 100% toggle asks for: one display pixel per CSS pixel, or
+ * the fitted scale when the whole display already fits larger than 1:1 and
+ * cannot be shown smaller without leaving the frame.
+ */
+export function actualSizeScale(fit: number): number {
+  if (!Number.isFinite(fit) || fit <= 0) return 1;
+  return clampScale(1, fit);
+}

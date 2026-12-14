@@ -67,8 +67,8 @@ async fn local_bot(socket: &mut Socket, computer: Id, name: &str) -> (Id, Id) {
 }
 
 // A viewer, even one watching a read-only Local screen, learns once what its
-// daemon can receive: text input, the horizontal wheel axis, and the platform
-// it runs on.
+// daemon can receive: text input, Vault fill, the horizontal wheel axis, and
+// the platform it runs on.
 #[tokio::test]
 async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
     let (_dir, running, invite) = running().await;
@@ -104,7 +104,7 @@ async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
             "type": "capabilities",
             "text": true,
             "wheel_x": true,
-            "vault_fill": false,
+            "vault_fill": true,
             "os": "linux",
         })
     );
@@ -116,7 +116,8 @@ async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
 }
 
 // A version 19 daemon declared neither text input nor the horizontal wheel
-// axis, and named no platform: the viewer is told exactly that.
+// axis, and named no platform: the viewer is told exactly that, and a Vault
+// fill cannot ride on a text event the daemon does not take.
 #[tokio::test]
 async fn a_version_19_daemon_reports_no_text_or_horizontal_wheel() {
     let (_dir, running, invite) = running().await;
@@ -311,6 +312,99 @@ async fn old_control_input_falls_back_and_is_bounded() {
             );
         }
         other => panic!("expected the button marker, got {other:?}"),
+    }
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A Vault fill needs the daemon's text event. A version 19 daemon refuses it
+// without unsealing anything or ending the watch, and the screen keeps its
+// control.
+#[tokio::test]
+async fn a_version_19_daemon_refuses_a_vault_fill_as_unsupported() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = old_local_daemon(&running, &machine, computer, true).await;
+    wait_online(&mut socket, computer).await;
+
+    let password = "Old-Daemon-Pass-123!";
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: "bank".to_owned(),
+            label: "Bank".to_owned(),
+            hint: "Bank sign-in".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Login),
+            schema: None,
+            values: Some(std::collections::BTreeMap::from([
+                ("url".to_owned(), json!("https://bank.example.test")),
+                ("username".to_owned(), json!("ada@example.test")),
+            ])),
+            secrets: Some(std::collections::BTreeMap::from([(
+                "password".to_owned(),
+                password.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(Vec::new())),
+        }),
+    )
+    .await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    send_viewer(
+        &mut viewer,
+        json!({"type": "vault_fill", "entry": "bank", "field": "password"}),
+    )
+    .await;
+    let refused = next_viewer_text(&mut viewer).await;
+    assert_eq!(
+        refused["code"],
+        json!("text_unsupported"),
+        "the old daemon cannot take a text event: {refused}"
+    );
+    assert!(
+        !refused.to_string().contains(password),
+        "the refusal never carries the value: {refused}"
+    );
+
+    // The watch still holds control: the viewer's next input reaches the
+    // Computer.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "button", "button": 1, "pressed": true}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, session);
+            assert_eq!(
+                event,
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                }
+            );
+        }
+        other => panic!("expected the button after the refused fill, got {other:?}"),
     }
 
     viewer.close(None).await.ok();

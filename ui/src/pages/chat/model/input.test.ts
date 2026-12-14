@@ -7,9 +7,12 @@ import {
   KEYSYMS,
   keysymFor,
   type ScreenView,
+  type TouchMode,
 } from "./input";
+import { LONG_PRESS_ARM_MS, LONG_PRESS_MS } from "./trackpad";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -70,10 +73,13 @@ function pressKey(canvas: HTMLCanvasElement, type: "keydown" | "keyup", key: str
 function pointer(
   canvas: HTMLCanvasElement,
   type: string,
-  init: MouseEventInit & { pointerId?: number },
+  init: MouseEventInit & { pointerId?: number; timeStamp?: number },
 ) {
   const event = new MouseEvent(type, init);
   Object.defineProperty(event, "pointerId", { value: init.pointerId ?? 1 });
+  if (init.timeStamp !== undefined) {
+    Object.defineProperty(event, "timeStamp", { value: init.timeStamp });
+  }
   canvas.dispatchEvent(event);
   return event;
 }
@@ -86,12 +92,37 @@ function touch(
   pointerId: number,
   clientX: number,
   clientY: number,
+  timeStamp?: number,
 ) {
   const event = new MouseEvent(type, { clientX, clientY, cancelable: true });
   Object.defineProperty(event, "pointerId", { value: pointerId });
   Object.defineProperty(event, "pointerType", { value: "touch" });
+  if (timeStamp !== undefined) {
+    Object.defineProperty(event, "timeStamp", { value: timeStamp });
+  }
   canvas.dispatchEvent(event);
   return event;
+}
+
+// A manual animation-frame queue so a test decides exactly when coalesced
+// cursor or pointer movement is sent.
+function manualFrames() {
+  const frames: FrameRequestCallback[] = [];
+  const request = vi.fn((callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  });
+  const cancel = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", request);
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  return {
+    request,
+    cancel,
+    flush: () => {
+      const next = frames.shift();
+      if (next) next(0);
+    },
+  };
 }
 
 // The wheel is measured against the same display as the pointer.
@@ -487,5 +518,641 @@ describe("the picture's own gestures", () => {
       new MouseEvent("dblclick", { clientX: 300, clientY: 300, cancelable: true }),
     );
     expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("direct touch beyond a tap", () => {
+  const view: ScreenView = {
+    zoomAt: vi.fn(),
+    panBy: vi.fn(),
+    toggleZoom: vi.fn(),
+  };
+
+  it("long-presses into a right click with a progress ring and vibration, never a left click", () => {
+    vi.useFakeTimers();
+    const vibrate = vi.fn();
+    Object.defineProperty(navigator, "vibrate", { configurable: true, value: vibrate });
+    try {
+      const onLongPress = vi.fn();
+      const onRipple = vi.fn();
+      const { canvas, events } = attach(() => true, view, { onLongPress, onRipple });
+      touch(canvas, "pointerdown", 1, 330, 220);
+      vi.advanceTimersByTime(LONG_PRESS_ARM_MS - 1);
+      expect(onLongPress).not.toHaveBeenCalled();
+      // At the arm point the ring starts from zero.
+      vi.advanceTimersByTime(1);
+      expect(onLongPress).toHaveBeenLastCalledWith({ progress: 0, x: 640, y: 400 });
+      // It fills linearly between the arm and the click.
+      vi.advanceTimersByTime(100);
+      const mid = onLongPress.mock.lastCall?.[0] as { progress: number };
+      expect(mid.progress).toBeGreaterThan(0);
+      expect(mid.progress).toBeLessThan(1);
+      vi.advanceTimersByTime(LONG_PRESS_MS - LONG_PRESS_ARM_MS - 100);
+      expect(vibrate).toHaveBeenCalledWith(12);
+      expect(onLongPress).toHaveBeenLastCalledWith({ progress: 1, x: 640, y: 400 });
+      expect(onRipple).toHaveBeenLastCalledWith({ kind: "right", x: 640, y: 400 });
+      expect(events.filter((event) => event.kind === "button")).toEqual([
+        { kind: "button", button: 3, pressed: true },
+        { kind: "button", button: 3, pressed: false },
+      ]);
+
+      // Lifting the finger clears the ring and does not click left.
+      touch(canvas, "pointerup", 1, 330, 220);
+      expect(onLongPress).toHaveBeenLastCalledWith(null);
+      expect(events.some((event) => event.kind === "button" && event.button === 1)).toBe(false);
+    } finally {
+      Reflect.deleteProperty(navigator, "vibrate");
+    }
+  });
+
+  it("cancels the long press when the finger moves and turns it into a left drag", () => {
+    vi.useFakeTimers();
+    const onLongPress = vi.fn();
+    const onRipple = vi.fn();
+    const { canvas, events } = attach(() => true, view, { onLongPress, onRipple });
+    touch(canvas, "pointerdown", 1, 330, 220);
+    vi.advanceTimersByTime(LONG_PRESS_ARM_MS);
+    expect(onLongPress).toHaveBeenLastCalledWith({ progress: 0, x: 640, y: 400 });
+
+    touch(canvas, "pointermove", 1, 340, 220);
+    expect(onLongPress).toHaveBeenLastCalledWith(null);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 660, y: 400 },
+    ]);
+    vi.advanceTimersByTime(LONG_PRESS_MS);
+    expect(events.some((event) => event.kind === "button" && event.button === 3)).toBe(false);
+    expect(onRipple).not.toHaveBeenCalled();
+
+    touch(canvas, "pointerup", 1, 340, 220);
+    expect(events.slice(-2)).toEqual([
+      { kind: "pointer", x: 660, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onRipple).not.toHaveBeenCalled();
+  });
+
+  it("sends wheel turns from a one-finger drag in scrolling mode, with both axes and direction reset", () => {
+    const onRipple = vi.fn();
+    const { canvas, events } = attach(() => true, view, {
+      scrollMode: () => true,
+      wheelX: () => true,
+      onRipple,
+    });
+    touch(canvas, "pointerdown", 1, 330, 220);
+    // A diagonal drag up and to the right: wheel deltas are the opposite of
+    // the finger's natural scroll (up => positive deltaY, right => negative dx).
+    touch(canvas, "pointermove", 1, 380, 170);
+    expect(events).toEqual([{ kind: "wheel", delta: 1, dx: -1 }]);
+    // Turning the vertical direction drops the old residual; the next 50px
+    // down in total is one opposite notch.
+    touch(canvas, "pointermove", 1, 380, 190);
+    expect(events).toHaveLength(1);
+    touch(canvas, "pointermove", 1, 380, 220);
+    expect(events).toEqual([
+      { kind: "wheel", delta: 1, dx: -1 },
+      { kind: "wheel", delta: -1 },
+    ]);
+    expect(events.every((event) => event.kind === "wheel")).toBe(true);
+    touch(canvas, "pointerup", 1, 380, 220);
+    expect(onRipple).not.toHaveBeenCalled();
+
+    // A tap still clicks left at the touch point.
+    touch(canvas, "pointerdown", 2, 330, 220);
+    touch(canvas, "pointerup", 2, 330, 220);
+    expect(events.slice(-4)).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onRipple).toHaveBeenCalledWith({ kind: "left", x: 640, y: 400 });
+  });
+
+  it("reports a left-click ripple for a touch tap but leaves a mouse click alone", () => {
+    const onRipple = vi.fn();
+    const { canvas, events } = attach(() => true, view, { onRipple });
+    touch(canvas, "pointerdown", 1, 330, 220);
+    touch(canvas, "pointerup", 1, 330, 220);
+    expect(onRipple).toHaveBeenCalledWith({ kind: "left", x: 640, y: 400 });
+    expect(events.filter((event) => event.kind === "button")).toEqual([
+      { kind: "button", button: 1, pressed: true },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    pointer(canvas, "pointerdown", { clientX: 330, clientY: 220, button: 0, pointerId: 3 });
+    pointer(canvas, "pointerup", { clientX: 330, clientY: 220, button: 0, pointerId: 3 });
+    expect(onRipple).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a direct drag when scrolling mode toggles mid-gesture", () => {
+    let scroll = false;
+    const onRipple = vi.fn();
+    const { canvas, events, flush } = attach(() => true, view, {
+      scrollMode: () => scroll,
+      onRipple,
+    });
+    touch(canvas, "pointerdown", 1, 330, 220);
+    touch(canvas, "pointermove", 1, 340, 220);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 660, y: 400 },
+    ]);
+    events.length = 0;
+
+    scroll = true;
+    flush();
+    // The held left button is released before the mode changes, and the lift
+    // that follows does not click.
+    expect(events).toEqual([
+      { kind: "pointer", x: 660, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    touch(canvas, "pointerup", 1, 340, 220);
+    expect(events).toHaveLength(2);
+    expect(onRipple).not.toHaveBeenCalled();
+
+    // The next drag scrolls instead of moving the pointer.
+    touch(canvas, "pointerdown", 2, 300, 200);
+    touch(canvas, "pointermove", 2, 300, 150);
+    expect(events.at(-1)).toEqual({ kind: "wheel", delta: 1 });
+  });
+});
+
+describe("trackpad mode", () => {
+  const view = () => ({
+    zoomAt: vi.fn(),
+    panBy: vi.fn(),
+    toggleZoom: vi.fn(),
+  });
+
+  it("moves the virtual cursor relatively, coalesces moves per frame, and clamps at the edge", () => {
+    const frames = manualFrames();
+    const onCursor = vi.fn();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onCursor,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    // The cursor starts centered whatever point of the canvas the finger
+    // touched.
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 640, y: 400 });
+    touch(canvas, "pointermove", 1, 305, 300);
+    touch(canvas, "pointermove", 1, 310, 300);
+    // Two moves before a frame coalesce into one 10 CSS px (20 display px)
+    // delta, accelerated by the pointer curve.
+    expect(frames.request).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    frames.flush();
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 663, y: 400 });
+    expect(events).toEqual([{ kind: "pointer", x: 663, y: 400 }]);
+
+    // A fast flick covers most of the display and stops on its last pixel.
+    touch(canvas, "pointermove", 1, 410, 300);
+    frames.flush();
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 1279, y: 400 });
+    expect(events.at(-1)).toEqual({ kind: "pointer", x: 1279, y: 400 });
+    // Further movement while clamped neither redraws nor floods the wire.
+    const sent = events.length;
+    const drawn = onCursor.mock.calls.length;
+    touch(canvas, "pointermove", 1, 420, 300);
+    frames.flush();
+    expect(events).toHaveLength(sent);
+    expect(onCursor).toHaveBeenCalledTimes(drawn);
+    detach();
+  });
+
+  it("clicks at the cursor on a single tap and sends two click pairs on a double tap", () => {
+    const onRipple = vi.fn();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onRipple,
+    });
+    // The finger's own canvas point does not move the cursor.
+    touch(canvas, "pointerdown", 1, 100, 100);
+    touch(canvas, "pointerup", 1, 100, 100);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onRipple).toHaveBeenLastCalledWith({ kind: "left", x: 640, y: 400 });
+    events.length = 0;
+
+    touch(canvas, "pointerdown", 2, 500, 350);
+    touch(canvas, "pointerup", 2, 500, 350);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onRipple).toHaveBeenCalledTimes(2);
+    detach();
+  });
+
+  it("drags after a quick second touch and releases without a stray click", () => {
+    const frames = manualFrames();
+    const onRipple = vi.fn();
+    const onCursor = vi.fn();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onRipple,
+      onCursor,
+    });
+    touch(canvas, "pointerdown", 1, 200, 200);
+    touch(canvas, "pointerup", 1, 200, 200);
+    expect(onRipple).toHaveBeenCalledTimes(1);
+    events.length = 0;
+
+    // A quick second touch that moves > slop holds the left button at the
+    // cursor and drags; it must not send a second click on lift.
+    touch(canvas, "pointerdown", 2, 200, 200);
+    touch(canvas, "pointermove", 2, 210, 200);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+    ]);
+    frames.flush();
+    expect(events.at(-1)).toEqual({ kind: "pointer", x: 663, y: 400 });
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 663, y: 400 });
+    touch(canvas, "pointerup", 2, 210, 200);
+    expect(events.slice(-2)).toEqual([
+      { kind: "pointer", x: 663, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(events.filter((event) => event.kind === "button")).toEqual([
+      { kind: "button", button: 1, pressed: true },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onRipple).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("starts tap-and-drag after holding the second touch, then moves and releases", () => {
+    vi.useFakeTimers();
+    const frames = manualFrames();
+    const onRipple = vi.fn();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onRipple,
+    });
+    touch(canvas, "pointerdown", 1, 200, 200);
+    touch(canvas, "pointerup", 1, 200, 200);
+    events.length = 0;
+
+    touch(canvas, "pointerdown", 2, 200, 200);
+    expect(events).toEqual([]);
+    vi.advanceTimersByTime(LONG_PRESS_ARM_MS);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+    ]);
+    touch(canvas, "pointermove", 2, 210, 200);
+    frames.flush();
+    expect(events.at(-1)).toEqual({ kind: "pointer", x: 663, y: 400 });
+    touch(canvas, "pointerup", 2, 210, 200);
+    expect(events.slice(-2)).toEqual([
+      { kind: "pointer", x: 663, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onRipple).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("right-clicks at the cursor on a short still two-finger tap and ignores the remaining finger", () => {
+    const onRipple = vi.fn();
+    const onPanEnd = vi.fn();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onRipple,
+      onPanEnd,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 400, 300);
+    expect(events).toEqual([]);
+    touch(canvas, "pointerup", 1, 300, 300);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 3, pressed: true },
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 3, pressed: false },
+    ]);
+    expect(onRipple).toHaveBeenLastCalledWith({ kind: "right", x: 640, y: 400 });
+    expect(onPanEnd).not.toHaveBeenCalled();
+
+    events.length = 0;
+    touch(canvas, "pointermove", 2, 350, 300);
+    touch(canvas, "pointerup", 2, 350, 300);
+    expect(events).toEqual([]);
+    expect(onRipple).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("scrolls with two fingers on both axes without clicking or zooming", () => {
+    const screenView = view();
+    const onRipple = vi.fn();
+    const { canvas, events, detach } = attach(() => true, screenView, {
+      touchMode: () => "trackpad",
+      wheelX: () => true,
+      onRipple,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 400, 300);
+    // Moving both fingers up 45px stays under the 15% distance change at
+    // every intermediate event, so it scrolls instead of pinching.
+    touch(canvas, "pointermove", 1, 300, 255);
+    touch(canvas, "pointermove", 2, 400, 255);
+    expect(events).toEqual([{ kind: "wheel", delta: 1 }]);
+    expect(screenView.zoomAt).not.toHaveBeenCalled();
+    expect(onRipple).not.toHaveBeenCalled();
+    touch(canvas, "pointerup", 1, 300, 255);
+    touch(canvas, "pointerup", 2, 400, 255);
+    expect(events.some((event) => event.kind === "button")).toBe(false);
+    events.length = 0;
+
+    // Two fingers moving right scroll the other way on the horizontal axis.
+    touch(canvas, "pointerdown", 3, 300, 300);
+    touch(canvas, "pointerdown", 4, 300, 400);
+    touch(canvas, "pointermove", 3, 350, 300);
+    touch(canvas, "pointermove", 4, 350, 400);
+    expect(events).toEqual([{ kind: "wheel", delta: 0, dx: -1 }]);
+    expect(screenView.zoomAt).not.toHaveBeenCalled();
+    expect(onRipple).not.toHaveBeenCalled();
+    detach();
+  });
+
+  it("pinches locally only once the finger distance changes 15%, with no wheel or click", () => {
+    const screenView = view();
+    const onRipple = vi.fn();
+    const onPanEnd = vi.fn();
+    const { canvas, events, detach } = attach(() => true, screenView, {
+      touchMode: () => "trackpad",
+      onRipple,
+      onPanEnd,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 400, 300);
+    // 100 -> 105 is only 5%: still undecided, so no zoom, pan, or wheel.
+    touch(canvas, "pointermove", 2, 405, 300);
+    expect(screenView.zoomAt).not.toHaveBeenCalled();
+    expect(screenView.panBy).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+    // 100 -> 115 is exactly 15%: a local pinch around the centre, and the
+    // centre's move pans the picture locally. No wheel and no right-click.
+    touch(canvas, "pointermove", 2, 415, 300);
+    expect(screenView.zoomAt).toHaveBeenLastCalledWith(115 / 100, 357.5, 300);
+    expect(screenView.panBy).toHaveBeenLastCalledWith(7.5, 0);
+    touch(canvas, "pointermove", 2, 440, 300);
+    expect(screenView.zoomAt).toHaveBeenLastCalledWith(140 / 115, 370, 300);
+    expect(screenView.panBy).toHaveBeenLastCalledWith(12.5, 0);
+    expect(events).toEqual([]);
+    expect(onRipple).not.toHaveBeenCalled();
+
+    touch(canvas, "pointerup", 1, 300, 300);
+    // The remaining finger is inert: no cursor move, click, or right-click.
+    touch(canvas, "pointermove", 2, 500, 500);
+    touch(canvas, "pointerup", 2, 500, 500);
+    expect(events).toEqual([]);
+    expect(onRipple).not.toHaveBeenCalled();
+    expect(onPanEnd).toHaveBeenCalledTimes(1);
+    detach();
+  });
+
+  it("clears the cursor and releases a held drag when the mode or control changes", () => {
+    const frames = manualFrames();
+    let mode: TouchMode = "trackpad";
+    let controlled = true;
+    const onCursor = vi.fn();
+    const { canvas, events, detach, flush } = attach(() => controlled, view(), {
+      touchMode: () => mode,
+      onCursor,
+    });
+    // First tap click, then a quick second touch that drags and holds the
+    // left button.
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerup", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 300, 300);
+    touch(canvas, "pointermove", 2, 310, 300);
+    frames.flush();
+    expect(events.at(-1)).toEqual({ kind: "pointer", x: 663, y: 400 });
+    expect(events.some((event) => event.kind === "button" && event.pressed)).toBe(true);
+    events.length = 0;
+
+    // Switching to direct touch mid-gesture releases the button at the cursor
+    // and removes the cursor; lifting the old finger clicks nothing.
+    mode = "direct";
+    flush();
+    expect(events).toEqual([
+      { kind: "pointer", x: 663, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+    events.length = 0;
+    touch(canvas, "pointerup", 2, 310, 300);
+    expect(events).toEqual([]);
+
+    // Back in trackpad mode the cursor starts centered again; losing control
+    // clears it without leaving a remote press.
+    mode = "trackpad";
+    flush();
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 640, y: 400 });
+    touch(canvas, "pointerdown", 3, 300, 300);
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 640, y: 400 });
+    controlled = false;
+    flush();
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+    events.length = 0;
+    touch(canvas, "pointerup", 3, 300, 300);
+    expect(events).toEqual([]);
+    detach();
+  });
+});
+
+describe("local pan inertia input", () => {
+  it("reports a watched mouse drag's release velocity and sends nothing remote", () => {
+    const screenView = { zoomAt: vi.fn(), panBy: vi.fn(), toggleZoom: vi.fn() };
+    const onPanEnd = vi.fn();
+    const { canvas, events, detach } = attach(() => false, screenView, { onPanEnd });
+    pointer(canvas, "pointerdown", {
+      clientX: 100,
+      clientY: 100,
+      button: 0,
+      pointerId: 1,
+      timeStamp: 0,
+    });
+    pointer(canvas, "pointermove", {
+      clientX: 150,
+      clientY: 100,
+      pointerId: 1,
+      timeStamp: 16,
+    });
+    pointer(canvas, "pointerup", {
+      clientX: 150,
+      clientY: 100,
+      button: 0,
+      pointerId: 1,
+      timeStamp: 32,
+    });
+    expect(screenView.panBy).toHaveBeenCalledWith(50, 0);
+    expect(onPanEnd).toHaveBeenCalledWith({ x: 3.125, y: 0 });
+    expect(events).toEqual([]);
+
+    // Holding still before lifting ends the pan with no velocity.
+    pointer(canvas, "pointerdown", {
+      clientX: 200,
+      clientY: 200,
+      button: 0,
+      pointerId: 2,
+      timeStamp: 300,
+    });
+    pointer(canvas, "pointermove", {
+      clientX: 240,
+      clientY: 200,
+      pointerId: 2,
+      timeStamp: 316,
+    });
+    pointer(canvas, "pointerup", {
+      clientX: 240,
+      clientY: 200,
+      button: 0,
+      pointerId: 2,
+      timeStamp: 500,
+    });
+    expect(onPanEnd).toHaveBeenLastCalledWith({ x: 0, y: 0 });
+    detach();
+  });
+
+  it("reports a watched one-finger pan's release velocity and keeps the remote input silent", () => {
+    const screenView = { zoomAt: vi.fn(), panBy: vi.fn(), toggleZoom: vi.fn() };
+    const onPanEnd = vi.fn();
+    const { canvas, events, detach } = attach(() => false, screenView, { onPanEnd });
+    touch(canvas, "pointerdown", 1, 100, 100, 0);
+    touch(canvas, "pointermove", 1, 120, 100, 16);
+    touch(canvas, "pointerup", 1, 120, 100, 32);
+    expect(screenView.panBy).toHaveBeenCalledWith(20, 0);
+    expect(onPanEnd).toHaveBeenCalledWith({ x: 1.25, y: 0 });
+    expect(events).toEqual([]);
+    detach();
+  });
+});
+
+describe("detaching during a gesture", () => {
+  it("releases a direct touch drag's held left button", () => {
+    const { canvas, events, detach } = attach(() => true);
+    touch(canvas, "pointerdown", 1, 330, 220);
+    touch(canvas, "pointermove", 1, 340, 220);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 660, y: 400 },
+    ]);
+    events.length = 0;
+    detach();
+    expect(events).toEqual([
+      { kind: "pointer", x: 660, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+  });
+
+  it("cancels a pending trackpad cursor frame", () => {
+    const frames = manualFrames();
+    const onCursor = vi.fn();
+    const { canvas, events, detach } = attach(() => true, undefined, {
+      touchMode: () => "trackpad",
+      onCursor,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointermove", 1, 310, 300);
+    expect(frames.request).toHaveBeenCalledTimes(1);
+    detach();
+    expect(frames.cancel).toHaveBeenCalled();
+    // Even if a browser ran the cancelled callback, a detached adapter sends
+    // nothing and does not redraw the cursor.
+    frames.flush();
+    expect(events).toEqual([]);
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+  });
+
+  it("clears the long-press ring and timer without sending a late click", () => {
+    vi.useFakeTimers();
+    const onLongPress = vi.fn();
+    const first = attach(() => true, undefined, { onLongPress });
+    touch(first.canvas, "pointerdown", 1, 330, 220);
+    vi.advanceTimersByTime(LONG_PRESS_ARM_MS);
+    expect(onLongPress).toHaveBeenLastCalledWith({ progress: 0, x: 640, y: 400 });
+    first.detach();
+    expect(onLongPress).toHaveBeenLastCalledWith(null);
+    const sent = first.events.length;
+    vi.advanceTimersByTime(LONG_PRESS_MS * 2);
+    expect(first.events).toHaveLength(sent);
+    expect(first.events.some((event) => event.kind === "button")).toBe(false);
+  });
+
+  it("releases a trackpad drag's held button and clears the cursor", () => {
+    vi.useFakeTimers();
+    const onCursor = vi.fn();
+    const { canvas, events, detach } = attach(() => true, undefined, {
+      touchMode: () => "trackpad",
+      onCursor,
+    });
+    // A tap, then a second touch held long enough to start the drag.
+    touch(canvas, "pointerdown", 1, 200, 200);
+    touch(canvas, "pointerup", 1, 200, 200);
+    events.length = 0;
+    touch(canvas, "pointerdown", 2, 200, 200);
+    vi.advanceTimersByTime(LONG_PRESS_ARM_MS);
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+    ]);
+    detach();
+    expect(events.slice(-2)).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+    const sent = events.length;
+    vi.advanceTimersByTime(LONG_PRESS_MS * 2);
+    expect(events).toHaveLength(sent);
+  });
+
+  it("clears the cursor on blur even when the panel's send wrapper flushes the adapter", () => {
+    vi.useFakeTimers();
+    const canvas = makeCanvas();
+    const events: ControlEvent[] = [];
+    const onCursor = vi.fn();
+    let attachment: ReturnType<typeof attachInput> | null = null;
+    attachment = attachInput(
+      canvas,
+      (event) => {
+        // The panel flushes the adapter before every frame it sends.
+        attachment?.flush();
+        events.push(event);
+      },
+      {
+        controlled: () => true,
+        displaySize: () => ({ width: canvas.width, height: canvas.height }),
+        touchMode: () => "trackpad",
+        onCursor,
+      },
+    );
+    touch(canvas, "pointerdown", 1, 200, 200);
+    touch(canvas, "pointerup", 1, 200, 200);
+    events.length = 0;
+    touch(canvas, "pointerdown", 2, 200, 200);
+    vi.advanceTimersByTime(LONG_PRESS_ARM_MS);
+    expect(events).toContainEqual({ kind: "button", button: 1, pressed: true });
+    events.length = 0;
+
+    canvas.dispatchEvent(new FocusEvent("blur"));
+    expect(events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+    attachment.detach();
   });
 });

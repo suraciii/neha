@@ -30,9 +30,9 @@ Close the panel whenever you like. The Screen may stay up for up to a minute aft
 
 ## Take control
 
-Choose **Take control** in the panel. It says you have the Screen, and your keyboard and mouse reach the Screen: click, scroll, and type as if it were in front of you. On a phone, tap the keyboard button to open the system keyboard, and use the key row above it for Esc, Tab, Ctrl, Alt, the arrow keys, and paste. On a worker-backed Hosted Computer, the Bot pauses before its next Computer Action. Other Bots have their own Screens.
+Choose **Take control** in the panel. It says you have the Screen, and your keyboard and mouse reach the Screen: click, scroll, and type as if it were in front of you. On a phone, switch the control bar between **Direct touch** (tap, drag, and hold for a right click, with a scroll mode or the right-edge strip for wheel input) and **Trackpad** (slide to move a visible cursor, tap to click, tap-and-drag to hold, two-finger tap for a right click, two-finger slide to scroll, and pinch to zoom). Tap the keyboard button to open the system keyboard; the row above it carries Esc, Tab, modifiers, the arrow keys, paste, and Vault. Use the **Fit / 100%** control to switch between fitting the picture and its actual pixel size; when zoomed, drag with the mouse or two fingers to pan. On a worker-backed Hosted Computer, the Bot pauses before its next Computer Action. Other Bots have their own Screens.
 
-Chinese and other input-method text reaches the Screen as composed text, and the **Paste** action sends text from your own clipboard to the Screen when you ask for it. The Screen’s clipboard is never synchronized automatically.
+Chinese and other input-method text reaches the Screen as composed text, and the **Paste** action sends text from your own clipboard to the Screen when you ask for it. The Screen’s clipboard is never synchronized automatically. While you hold control, the **Vault** button fills a saved login’s field without showing its value: pick a login entry and a field such as Username or Password, and the Space types it from its own sealed copy. The value never returns to your browser, is not written to the record or logs, and does not enter the Bot’s context. Only single-line text, integer, and number fields can be filled; a multiline secret or file field is refused. An older Computer that does not accept composed text reports that the fill is unavailable.
 
 Choose **I'm done**, or close the panel, to give the Screen back. The Bot takes a fresh screenshot or Local application snapshot before its next screen input and continues from what it sees, so anything you changed on the Screen is part of its work.
 
@@ -46,13 +46,13 @@ A terminal can answer that Card too: `neha chat send` prints the Bot's sentence 
 
 ## What is recorded
 
-A change of control is recorded as `neha.computer.control`; when a Bot moves to another Computer, its old Screen's control ends with the move and the record's action is `moved`. The Run that pauses for the User is recorded as `neha.run.waiting`, and its resume as `neha.run.resumed`. The panel does not record what you type or click: a password you enter stays on the Screen and out of the record. What the Bot sees is the next screenshot it takes, kept with its action like any other.
+A change of control is recorded as `neha.computer.control`; when a Bot moves to another Computer, its old Screen's control ends with the move and the record's action is `moved`. The Run that pauses for the User is recorded as `neha.run.waiting`, and its resume as `neha.run.resumed`. The panel does not record what you type or click: a password you enter stays on the Screen and out of the record, and a Vault fill is not recorded or logged at all. What the Bot sees is the next screenshot it takes, kept with its action like any other.
 
 ## What the Bot sees
 
 A Hosted Computer runs screen actions without asking. An Ask rule you add for a screen tool makes that tool wait for an answer in the Chat.
 
-The Bot then sees a JPEG of its Screen, kept with the action that took it. Its clicks, drags, scrolls, and typing are actions like any other: the record keeps each one, and reopening the Chat shows it with the action. Text is typed with the keyboard map, so a Screen receives Chinese as the characters a keyboard would send.
+The Bot then sees a JPEG of its Screen, kept with the action that took it. Its clicks, drags, scrolls, and typing are actions like any other: the record keeps each one, and reopening the Chat shows it with the action. Typed text is delivered as composed text, so a Screen receives Chinese and other scripts as written; a Local Linux Computer still limits typed text to the first two levels of its X11 keyboard map.
 
 ## What the panel does not do yet
 

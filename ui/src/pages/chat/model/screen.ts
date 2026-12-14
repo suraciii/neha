@@ -58,7 +58,11 @@ export interface ScreenViewer {
 // screen's keyboard and mouse, or sends one input event the Computer injects.
 export type ScreenFrame =
   | { type: "control"; action: "claim" | "release" }
-  | { type: "input"; event: ControlEvent };
+  | { type: "input"; event: ControlEvent }
+  // The viewer asks the Space to fill one Vault entry's field into the focused
+  // text input. The value never travels through the browser; the entry name
+  // and field key are passed through as the User chose them.
+  | { type: "vault_fill"; entry: string; field: string };
 
 // One connection to a screen: the picture and the control protocol share it.
 // The transport keeps the text frames to itself, so the frame buffer client
@@ -113,6 +117,7 @@ export interface Screen {
   claim(): void;
   release(): void;
   send(event: ControlEvent): void;
+  vaultFill(entry: string, field: string): void;
   close(): void;
 }
 
@@ -264,7 +269,13 @@ export function openScreen(
     transport?.close();
     report("failed", error instanceof Error ? error.message : String(error));
     closed = true;
-    return { claim: () => {}, release: () => {}, send: () => {}, close: () => {} };
+    return {
+      claim: () => {},
+      release: () => {},
+      send: () => {},
+      vaultFill: () => {},
+      close: () => {},
+    };
   }
   viewer.addEventListener("connect", () => report("live"));
   viewer.addEventListener("disconnect", (event) => {
@@ -281,6 +292,11 @@ export function openScreen(
     },
     send: (event) => {
       if (!closed && !readOnly) transport?.send({ type: "input", event });
+    },
+    vaultFill: (entry, field) => {
+      // A read-only Local viewer never holds control, so it cannot ask the
+      // Space to fill a password either. The entry name goes out verbatim.
+      if (!closed && !readOnly) transport?.send({ type: "vault_fill", entry, field });
     },
     close: () => {
       if (closed) return;

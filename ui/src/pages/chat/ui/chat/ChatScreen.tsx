@@ -32,7 +32,8 @@ type ChatScreenProps = Pick<
   | "mobile"
   | "conversationId"
   | "retiring"
->;
+  | "vaultEntries"
+> & { commands?: ChatViewProps["commands"] };
 
 // The Screen panel is loaded on demand. While it loads, or when its chunk
 // fails, the Chat still shows a surface with the same room contract: a phone
@@ -283,6 +284,8 @@ export default function ChatScreen(props: ChatScreenProps) {
                   onClaimed={props.onClaimed}
                   readOnly={readOnly()}
                   computer={props.computer}
+                  vaultEntries={props.vaultEntries}
+                  commands={props.commands}
                 />
               )}
             </Show>
