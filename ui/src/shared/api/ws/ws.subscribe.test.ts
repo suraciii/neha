@@ -1,4 +1,6 @@
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { detectBrowserTimeZone, setTimeZonePreference } from "@/shared/lib/timeZone";
 import { PROTOCOL_VERSION } from "../wire";
 import { Commands, type SubscriptionHandlers } from "./ws";
 
@@ -187,7 +189,17 @@ async function settle(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0);
 }
 
+// Carries a zone change through the check macrotask, the close it causes, and
+// the immediate reconnect that follows. The second hop needs a millisecond: a
+// timer scheduled from inside a timer is not due at the same instant.
+async function settleTimeZoneRefresh(): Promise<void> {
+  await settle();
+  await vi.advanceTimersByTimeAsync(1);
+  await settle();
+}
+
 afterEach(() => {
+  flush(() => setTimeZonePreference("system"));
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   FakeSocket.instances = [];
@@ -207,6 +219,14 @@ afterEach(() => {
   FakeSocket.answerCommands = false;
   document.querySelector('meta[name="neha-build"]')?.remove();
 });
+
+// A valid zone the host is not in, so a pinned choice always changes the
+// session zone whatever machine runs the test.
+function pinnedZone(): string {
+  return detectBrowserTimeZone() === "Pacific/Kiritimati"
+    ? "Pacific/Pago_Pago"
+    : "Pacific/Kiritimati";
+}
 
 describe("record subscription", () => {
   it("greets the Space with the protocol version it speaks", async () => {
@@ -741,6 +761,324 @@ describe("record subscription", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(FakeSocket.instances).toHaveLength(1);
       await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("session time zone", () => {
+  it("greets the Space with the zone the reader pinned", async () => {
+    setTimeZonePreference(pinnedZone());
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const commands = new Commands();
+    try {
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const hello = FakeSocket.instances[0]?.sent.find((frame) => frame.type === "hello");
+      expect(hello?.time_zone).toBe(pinnedZone());
+    } finally {
+      await commands.close();
+    }
+  });
+
+  it("reconnects silently with the new zone when the reader changes it while idle", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      try {
+        await commands.subscribe({ onSnapshot: vi.fn() });
+        await settle();
+        expect(FakeSocket.instances).toHaveLength(1);
+
+        setTimeZonePreference(pinnedZone());
+        await settleTimeZoneRefresh();
+
+        expect(FakeSocket.instances[0]?.readyState).toBe(FakeSocket.CLOSED);
+        const second = FakeSocket.instances[1];
+        expect(second).toBeDefined();
+        expect(second?.sent.find((frame) => frame.type === "hello")).toMatchObject({
+          time_zone: pinnedZone(),
+        });
+        // The replacement resumes the record from where the old socket left it.
+        expect(second?.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+          cursor: "5",
+        });
+        expect(commands.isConnected()).toBe(true);
+      } finally {
+        await commands.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for an in-flight command before refreshing the session zone", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      try {
+        await commands.subscribe({ onSnapshot: vi.fn() });
+        await settle();
+        const first = FakeSocket.instances[0];
+        if (!first) throw new Error("no Space socket");
+        const answer = commands.command("chat_read", { chat: "c1" });
+        await settle();
+        const sent = first.sent.find((frame) => frame.type === "command");
+        expect(sent).toBeDefined();
+
+        setTimeZonePreference(pinnedZone());
+        await settleTimeZoneRefresh();
+        // The session stays up while the command is unanswered.
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(commands.isConnected()).toBe(true);
+
+        first.message({ type: "confirmed", id: sent?.id, result: [] });
+        await settleTimeZoneRefresh();
+        await expect(answer).resolves.toEqual([]);
+        expect(
+          FakeSocket.instances[1]?.sent.find((frame) => frame.type === "hello")?.time_zone,
+        ).toBe(pinnedZone());
+      } finally {
+        await commands.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes after an in-flight command times out", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      try {
+        await commands.subscribe({ onSnapshot: vi.fn() });
+        await settle();
+        const answer = commands.command("chat_read", { chat: "c1" }, 1_000);
+        const outcome = answer.then(
+          () => null,
+          (reason: unknown) => reason,
+        );
+        await settle();
+
+        setTimeZonePreference(pinnedZone());
+        await settleTimeZoneRefresh();
+        expect(FakeSocket.instances).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        await settleTimeZoneRefresh();
+
+        await expect(outcome).resolves.toMatchObject({ code: "timeout" });
+        const second = FakeSocket.instances[1];
+        expect(second).toBeDefined();
+        expect(second?.sent.find((frame) => frame.type === "hello")?.time_zone).toBe(pinnedZone());
+      } finally {
+        await commands.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a command waiting on a hello when the zone changes mid-handshake", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.holdHello = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      let answer: Promise<unknown> | null = null;
+      FakeSocket.onHelloSent = () => {
+        // Only the first greeting: the refresh later sends another hello.
+        FakeSocket.onHelloSent = null;
+        answer = commands.command("chat_read", { chat: "c1" });
+      };
+      try {
+        const subscribed = commands.subscribe({ onSnapshot: vi.fn() });
+        subscribed.catch(() => {});
+        await settle();
+        const first = FakeSocket.instances[0];
+        if (!first) throw new Error("no Space socket");
+        if (answer === null) throw new Error("the command did not start");
+        const waiting = answer;
+
+        setTimeZonePreference(pinnedZone());
+        // The check runs while the command still waits for the greeting: it
+        // must not close the socket the command is about to use.
+        await settle();
+        expect(first.readyState).toBe(FakeSocket.OPEN);
+        expect(first.sent.some((frame) => frame.type === "command")).toBe(false);
+
+        // The Space answers the greeting; the command is sent on that socket.
+        FakeSocket.holdHello = false;
+        first.message({
+          type: "hello",
+          version: SERVER_PROTOCOL_VERSION,
+          capabilities: FakeSocket.capabilities,
+        });
+        await settle();
+        const sent = first.sent.find((frame) => frame.type === "command");
+        expect(sent).toBeDefined();
+        expect(commands.isConnected()).toBe(true);
+        // The zone check waits for the in-flight command instead of dropping it.
+        expect(first.readyState).toBe(FakeSocket.OPEN);
+
+        first.message({ type: "confirmed", id: sent?.id, result: [] });
+        await expect(waiting).resolves.toEqual([]);
+        await settleTimeZoneRefresh();
+        const second = FakeSocket.instances[1];
+        expect(second).toBeDefined();
+        expect(second?.sent.find((frame) => frame.type === "hello")).toMatchObject({
+          time_zone: pinnedZone(),
+        });
+      } finally {
+        await commands.close();
+      }
+    } finally {
+      FakeSocket.holdHello = false;
+      FakeSocket.onHelloSent = null;
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes an idle connection when the zone changed during the hello", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.holdHello = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      try {
+        const subscribed = commands.subscribe({ onSnapshot: vi.fn() });
+        subscribed.catch(() => {});
+        await settle();
+        const first = FakeSocket.instances[0];
+        if (!first) throw new Error("no Space socket");
+        expect(first.sent.some((frame) => frame.type === "hello")).toBe(true);
+
+        setTimeZonePreference(pinnedZone());
+        // The change's own check runs while the greeting is unanswered and
+        // must leave the socket alone.
+        await settle();
+        expect(first.readyState).toBe(FakeSocket.OPEN);
+        expect(FakeSocket.instances).toHaveLength(1);
+
+        // The greeting now completes with no command in flight: only the
+        // handshake's own checkpoint can report the zone change.
+        FakeSocket.holdHello = false;
+        first.message({
+          type: "hello",
+          version: SERVER_PROTOCOL_VERSION,
+          capabilities: FakeSocket.capabilities,
+        });
+        await settle();
+        await settleTimeZoneRefresh();
+
+        const second = FakeSocket.instances[1];
+        expect(second).toBeDefined();
+        expect(second?.sent.find((frame) => frame.type === "hello")).toMatchObject({
+          time_zone: pinnedZone(),
+        });
+        expect(commands.isConnected()).toBe(true);
+      } finally {
+        await commands.close();
+      }
+    } finally {
+      FakeSocket.holdHello = false;
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes after a command settles with an error frame", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      try {
+        await commands.subscribe({ onSnapshot: vi.fn() });
+        await settle();
+        const first = FakeSocket.instances[0];
+        if (!first) throw new Error("no Space socket");
+        const answer = commands.command("chat_read", { chat: "c1" });
+        const outcome = answer.then(
+          () => null,
+          (reason: unknown) => reason,
+        );
+        await settle();
+        const sent = first.sent.find((frame) => frame.type === "command");
+        expect(sent).toBeDefined();
+
+        setTimeZonePreference(pinnedZone());
+        await settleTimeZoneRefresh();
+        // The check saw the command in flight and kept the session up.
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(commands.isConnected()).toBe(true);
+
+        first.message({
+          type: "error",
+          id: sent?.id,
+          code: "forbidden",
+          message: "not allowed",
+        });
+        await expect(outcome).resolves.toMatchObject({ code: "forbidden", certain: true });
+        await settleTimeZoneRefresh();
+
+        const second = FakeSocket.instances[1];
+        expect(second).toBeDefined();
+        expect(second?.sent.find((frame) => frame.type === "hello")?.time_zone).toBe(pinnedZone());
+      } finally {
+        await commands.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reconnect when following the system resolves to the same zone", async () => {
+    vi.useFakeTimers();
+    try {
+      const systemZone = detectBrowserTimeZone();
+      if (systemZone === null) throw new Error("the test engine must name a time zone");
+      setTimeZonePreference(systemZone);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      try {
+        await commands.subscribe({ onSnapshot: vi.fn() });
+        await settle();
+
+        setTimeZonePreference("system");
+        await settleTimeZoneRefresh();
+        expect(FakeSocket.instances).toHaveLength(1);
+      } finally {
+        await commands.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers a zone change after a sign-out and a new session", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      try {
+        await commands.subscribe({ onSnapshot: vi.fn() });
+        await settle();
+        await commands.close();
+        await commands.subscribe({ onSnapshot: vi.fn() });
+        await settle();
+        expect(FakeSocket.instances).toHaveLength(2);
+
+        setTimeZonePreference(pinnedZone());
+        await settleTimeZoneRefresh();
+        expect(FakeSocket.instances).toHaveLength(3);
+        expect(
+          FakeSocket.instances[2]?.sent.find((frame) => frame.type === "hello")?.time_zone,
+        ).toBe(pinnedZone());
+      } finally {
+        await commands.close();
+      }
     } finally {
       vi.useRealTimers();
     }

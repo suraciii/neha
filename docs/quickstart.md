@@ -54,7 +54,7 @@ The browser keeps the Host Session in an HttpOnly cookie shared by the Control P
 
 The browser client is served from `ui/dist`, `<executable-dir>/ui`, or `<prefix>/share/neha/ui`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
 
-The sign-in page has a language switch for English and Simplified Chinese. After sign-in, choose the language in Settings → Personal → Preferences. The choice persists in the browser and does not change the record.
+The sign-in page has a language switch for English and Simplified Chinese. After sign-in, choose the language and time zone in Settings → Personal → Preferences. Both default to following the device, can be pinned at any time, and return to following the system when you choose Follow system. The choice belongs to the client, not the Space record; Neha Desktop keeps it across restarts and updates.
 
 ## Join as the Space Owner from the CLI
 
@@ -251,7 +251,7 @@ Select the Bot's name in the Chat header to open its overview. On wide screens i
 
 Drag a divider beside the roster or the overview to resize the columns; double-click a divider to restore its width, and this browser remembers the widths.
 
-**Settings → Personal → Preferences** groups theme, language and Run details for this browser separately from sending and approval choices that follow you across devices. Choose System to follow the device's theme or pick Light or Dark. Open a preference to compare its options before changing it.
+**Settings → Personal → Preferences** groups theme, language, time zone and Run details for this browser separately from sending and approval choices that follow you across devices. In Neha Desktop, language and time zone move to **This app** because the app keeps them across restarts, port changes, and updates; **Display** holds theme and Run details for the current view. Choose **Follow system** to use the device's language or time zone, or **System** for the theme. Open a preference to compare its options before changing it, and search the time zone picker by region, zone name, or UTC offset.
 
 The roster offers New Bot. Name the Bot there, choose its shape and color if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 

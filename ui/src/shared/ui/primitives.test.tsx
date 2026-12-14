@@ -1,4 +1,4 @@
-import { fireEvent, render } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -217,6 +217,33 @@ describe("the popover", () => {
     if (!panel) throw new Error("no popover");
     expect(panel.style.left).toBe("12px");
     expect(panel.style.maxWidth).toBe("366px");
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a caller's minimum width inside a 320px viewport", async () => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 320 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.className.includes("popover") ? rect(296, 100, 0, 0) : rect(40, 32, 700, 600);
+    });
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} open={true} minWidth={320} maxWidth={420} onClose={() => undefined}>
+        <p>Menu</p>
+      </Popover>
+    ));
+    // 320 - 12 - 12 = 296: the caller's minimum yields to the viewport gutter
+    // rather than spilling past the right edge.
+    await waitFor(() => {
+      const panel = document.querySelector<HTMLElement>(".popover");
+      if (!panel) throw new Error("no popover");
+      expect(panel.style.minWidth).toBe("296px");
+      expect(panel.style.maxWidth).toBe("296px");
+      expect(Number.parseFloat(panel.style.minWidth)).toBeLessThanOrEqual(320 - 24);
+    });
     vi.restoreAllMocks();
   });
 });

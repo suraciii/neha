@@ -3,7 +3,15 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dateTimeLabel, dayLabel, firstName, plainPreview, timeOfDay, tokenCount } from "./format";
+import {
+  dateTimeLabel,
+  dayLabel,
+  firstName,
+  isToday,
+  plainPreview,
+  timeOfDay,
+  tokenCount,
+} from "./format";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -38,17 +46,56 @@ describe("dayLabel", () => {
   });
 
   it("names another day in Chinese with its weekday", () => {
-    expect(dayLabel(new Date(2026, 10, 24, 12).toISOString(), "zh-CN")).toBe("11 月 24 日 周二");
+    expect(dayLabel("2026-11-24T12:00:00.000Z", "zh-CN", "UTC")).toBe("11 月 24 日 周二");
   });
 
   it("names another day in English with its weekday", () => {
-    expect(dayLabel(new Date(2026, 10, 24, 12).toISOString(), "en-US")).toBe("Tue, Nov 24");
+    expect(dayLabel("2026-11-24T12:00:00.000Z", "en-US", "UTC")).toBe("Tue, Nov 24");
+  });
+
+  it("asks the named zone's calendar day, not the host's", () => {
+    // Shanghai has already turned to Jan 2 while New York is still on Jan 1.
+    vi.setSystemTime(new Date("2026-01-02T02:00:00.000Z"));
+    const at = "2026-01-01T14:00:00.000Z";
+    expect(dayLabel(at, "en-US", "America/New_York")).toBe("Today · Jan 1");
+    expect(dayLabel(at, "zh-CN", "Asia/Shanghai")).toBe("1 月 1 日 周四");
+  });
+
+  it("does not invent a date for an invalid value", () => {
+    expect(dayLabel("not a date", "en-US", "UTC")).toBe("");
   });
 });
 
 describe("timeOfDay", () => {
-  it("uses a 24-hour clock", () => {
+  it("uses a 24-hour clock in the named zone", () => {
+    const at = "2026-01-01T00:30:00.000Z";
+    expect(timeOfDay(at, "Asia/Shanghai")).toBe("08:30");
+    expect(timeOfDay(at, "America/New_York")).toBe("19:30");
+  });
+
+  it("uses the reader's clock by default", () => {
     expect(timeOfDay(new Date(2026, 10, 26, 9, 44).toISOString())).toBe("09:44");
+  });
+});
+
+describe("isToday", () => {
+  it("compares calendar days in the named zone", () => {
+    const now = new Date("2026-01-01T00:30:00.000Z");
+    const later = new Date("2026-01-01T12:00:00.000Z");
+    expect(isToday(later, "Asia/Shanghai", now)).toBe(true);
+    expect(isToday(later, "America/New_York", now)).toBe(false);
+  });
+
+  it("uses the reader's clock by default", () => {
+    expect(isToday(new Date())).toBe(true);
+  });
+
+  it("does not read an unreadable timestamp as today", () => {
+    // A damaged timestamp must not reach the formatter: formatToParts throws
+    // on an Invalid Date, and the Chat timeline asks about every message.
+    const invalid = new Date("not a time");
+    expect(isToday(invalid)).toBe(false);
+    expect(isToday(new Date(), "UTC", invalid)).toBe(false);
   });
 });
 
@@ -66,21 +113,31 @@ describe("tokenCount", () => {
 });
 
 describe("dateTimeLabel", () => {
-  it("uses the reader's date and a 24-hour time", () => {
+  it("uses the named zone's date and a 24-hour time", () => {
+    const at = "2026-01-01T00:30:00.000Z";
+    expect(dateTimeLabel(at, "en-US", "Asia/Shanghai")).toBe("Jan 1, 2026, 08:30");
+    expect(dateTimeLabel(at, "en-US", "America/New_York")).toBe("Dec 31, 2025, 19:30");
+    expect(dateTimeLabel(at, "zh-CN", "Asia/Shanghai")).toBe("2026 年 1 月 1 日 08:30");
+    expect(dateTimeLabel(at, "zh-CN", "America/New_York")).toBe("2025 年 12 月 31 日 19:30");
+  });
+
+  it("writes midnight as 00:00", () => {
+    // 2026-01-01 00:00 at UTC+8.
+    const midnight = "2025-12-31T16:00:00.000Z";
+    expect(dateTimeLabel(midnight, "en-US", "Asia/Shanghai")).toBe("Jan 1, 2026, 00:00");
+    expect(dateTimeLabel(midnight, "zh-CN", "Asia/Shanghai")).toBe("2026 年 1 月 1 日 00:00");
+  });
+
+  it("uses the reader's clock by default and spaces Chinese date units", () => {
     const at = new Date(2026, 0, 1, 9, 30).toISOString();
     expect(dateTimeLabel(at, "en-US")).toBe("Jan 1, 2026, 09:30");
     expect(dateTimeLabel(at, "zh-CN")).toBe("2026 年 1 月 1 日 09:30");
-    const midnight = new Date(2026, 0, 1, 0, 0).toISOString();
-    expect(dateTimeLabel(midnight, "en-US")).toBe("Jan 1, 2026, 00:00");
-  });
-
-  it("spaces Chinese date units and omits seconds", () => {
-    const at = new Date(2026, 11, 4, 23, 6, 59).toISOString();
-    expect(dateTimeLabel(at, "zh-CN")).toBe("2026 年 12 月 4 日 23:06");
+    const late = new Date(2026, 11, 4, 23, 6, 59).toISOString();
+    expect(dateTimeLabel(late, "zh-CN")).toBe("2026 年 12 月 4 日 23:06");
   });
 
   it("does not invent a time for an invalid value", () => {
-    expect(dateTimeLabel("not a date", "en-US")).toBe("");
+    expect(dateTimeLabel("not a date", "en-US", "UTC")).toBe("");
   });
 });
 

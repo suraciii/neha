@@ -1,0 +1,134 @@
+@layer pages {
+  .time-zone-picker {
+    position: relative;
+    min-width: 0;
+  }
+
+  .time-zone-picker__trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 220px;
+    max-width: 340px;
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft);
+  }
+
+  .time-zone-picker__trigger:hover:not(:disabled) {
+    border-color: var(--ink-4);
+  }
+
+  .time-zone-picker__value {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .time-zone-picker__caret {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .time-zone-picker__popover {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+  }
+
+  .time-zone-picker__list {
+    display: grid;
+    gap: 2px;
+    max-height: 280px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .time-zone-picker__option {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--h-ctl-sm);
+    padding: 4px 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .time-zone-picker__option:hover,
+  .time-zone-picker__option[data-active="true"] {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .time-zone-picker__option[aria-selected="true"] {
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .time-zone-picker__text {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    gap: 1px;
+  }
+
+  .time-zone-picker__id {
+    overflow: hidden;
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .time-zone-picker__local {
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .time-zone-picker__offset {
+    flex: none;
+    color: var(--ink-4);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .time-zone-picker__check {
+    flex: none;
+    color: var(--ink);
+  }
+
+  .time-zone-picker__empty {
+    margin: 0;
+    padding: var(--sp-3) var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+
+  @media (max-width: 900px) {
+    .time-zone-picker__trigger {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .time-zone-picker__option {
+      min-height: var(--h-ctl-md);
+      padding-block: var(--sp-2);
+    }
+  }
+}

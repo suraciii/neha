@@ -1,4 +1,5 @@
 import { type Locale, locale, t } from "@/shared/i18n";
+import { effectiveTimeZone } from "@/shared/lib/timeZone";
 
 export function tokenCount(value: number, language: Locale = locale()): string {
   const count = value.toLocaleString(language);
@@ -35,43 +36,135 @@ export function durationLabel(
   );
 }
 
-export function dateTimeLabel(value: string, language: Locale = locale()): string {
+// One formatter per locale, zone, and shape: a page formats many timestamps,
+// and building the formatter is the expensive part. A zone the engine refuses
+// falls back to the reader's own clock instead of hiding the time.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(
+  language: Locale | "en-GB",
+  tz: string,
+  kind: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const key = `${language}|${tz}|${kind}`;
+  const cached = formatters.get(key);
+  if (cached !== undefined) return cached;
+  let created: Intl.DateTimeFormat;
+  try {
+    created = new Intl.DateTimeFormat(language, { ...options, timeZone: tz });
+  } catch {
+    created = new Intl.DateTimeFormat(language, options);
+  }
+  formatters.set(key, created);
+  return created;
+}
+
+type DatePartType = Intl.DateTimeFormatPart["type"];
+
+// The date and clock one zone shows for an instant, read through
+// formatToParts so no `Date#getHours` (which silently means the host's zone)
+// is involved.
+function zonedFields(
+  date: Date,
+  tz: string,
+): { year: number; month: number; day: number; hour: string; minute: string } {
+  const parts = formatter("en-US", tz, "fields", {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const field = (type: DatePartType): string =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  return {
+    year: Number(field("year")),
+    month: Number(field("month")),
+    day: Number(field("day")),
+    // Some engines still answer midnight as "24" on a 24-hour clock.
+    hour: field("hour") === "24" ? "00" : field("hour"),
+    minute: field("minute"),
+  };
+}
+
+// The viewer's calendar day in the zone, as a whole number of days since the
+// epoch. Comparing these numbers keeps a DST day (23 or 25 hours) from moving
+// a day or week boundary.
+export function zonedDayNumber(date: Date, tz: string): number {
+  const { year, month, day } = zonedFields(date, tz);
+  return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+}
+
+export function dateTimeLabel(
+  value: string,
+  language: Locale = locale(),
+  tz: string = effectiveTimeZone(),
+): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   if (language === "zh-CN") {
-    const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-    return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日 ${time}`;
+    const { year, month, day, hour, minute } = zonedFields(date, tz);
+    return `${year} 年 ${month} 月 ${day} 日 ${hour}:${minute}`;
   }
-  return new Intl.DateTimeFormat(language, {
+  return formatter(language, tz, "dateTime", {
     dateStyle: "medium",
     timeStyle: "short",
     hourCycle: "h23",
   }).format(date);
 }
 
-export function timeOfDay(value: string): string {
+export function timeOfDay(value: string, tz: string = effectiveTimeZone()): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return formatter("en-GB", tz, "time", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
 }
 
-export function isToday(date: Date): boolean {
-  return date.toDateString() === new Date().toDateString();
+// A Date the formatter can read. `formatToParts` throws on an Invalid Date,
+// while a damaged timestamp must simply not count as today.
+function isValidDate(value: Date): boolean {
+  return value instanceof Date && Number.isFinite(value.getTime());
 }
 
-export function dayLabel(value: string, language: Locale = "en-US"): string {
+export function isToday(
+  date: Date,
+  tz: string = effectiveTimeZone(),
+  now: Date = new Date(),
+): boolean {
+  if (!isValidDate(date) || !isValidDate(now)) return false;
+  return zonedDayNumber(date, tz) === zonedDayNumber(now, tz);
+}
+
+export function dayLabel(
+  value: string,
+  language: Locale = "en-US",
+  tz: string = effectiveTimeZone(),
+): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  const sameDay = isToday(date);
+  const sameDay = isToday(date, tz);
   if (language === "zh-CN") {
-    const dateText = `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+    const { month, day } = zonedFields(date, tz);
+    const dateText = `${month} 月 ${day} 日`;
     if (sameDay) return `${t("format.today", undefined, language)} · ${dateText}`;
-    const weekday = date.toLocaleDateString("zh-CN", { weekday: "short" });
+    const weekday = formatter("zh-CN", tz, "weekday", { weekday: "short" }).format(date);
     return `${dateText} ${weekday}`;
   }
-  const dateText = date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const dateText = formatter("en-US", tz, "monthDay", {
+    month: "short",
+    day: "numeric",
+  }).format(date);
   if (sameDay) return `${t("format.today", undefined, language)} · ${dateText}`;
-  return date.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  return formatter("en-US", tz, "weekdayMonthDay", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }).format(date);
 }
 
 export function firstName(name: string): string {

@@ -36,6 +36,7 @@ const {
   setRemoteBootstrap,
   setRemoteLocalComputer,
   setQuitOnClose,
+  setTimeZone,
   settledRemoteUrl,
   spaceEntries,
   spaceLabel,
@@ -1025,4 +1026,46 @@ test("v3 model persists allowlisted locale and rejects unknown values", () => {
 
   assert.equal(setLocale(saved, "fr-FR").locale, "zh-CN");
   assert.equal(readModel({ ...wire, locale: "fr-FR" }).locale, null);
+
+  // null restores "follow the system" and omits the key again.
+  const following = setLocale(saved, null);
+  assert.equal(following.locale, null);
+  assert.equal("locale" in serialize(following), false);
+  assert.equal(readModel(serialize(following)).locale, null);
+});
+
+test("v3 model persists the time zone and keeps aliases under their modern names", () => {
+  const fresh = emptyModel();
+  assert.equal(fresh.timeZone, null);
+  assert.equal("timeZone" in serialize(fresh), false);
+
+  const saved = setTimeZone(fresh, "asia/shanghai");
+  assert.equal(saved.timeZone, "Asia/Shanghai", "case is normalized to the IANA spelling");
+  const wire = serialize(saved);
+  assert.equal(wire.timeZone, "Asia/Shanghai");
+  assert.deepEqual(readModel(wire).timeZone, "Asia/Shanghai");
+
+  // A v3 file written before the field existed reads as "follow this computer".
+  const legacy = readModel({ version: 3, remotes: [] });
+  assert.equal(legacy.timeZone, null);
+  assert.equal("timeZone" in serialize(legacy), false);
+
+  for (const value of ["EST5EDT", "GMT", "America/Ciudad_Juarez"]) {
+    assert.equal(setTimeZone(fresh, value).timeZone, value, value);
+  }
+  assert.equal(setTimeZone(fresh, "EST5EDT").timeZone, "EST5EDT");
+  assert.equal(setTimeZone(fresh, "asia/kolkata").timeZone, "Asia/Kolkata");
+  assert.equal(setTimeZone(fresh, "europe/kyiv").timeZone, "Europe/Kyiv");
+  assert.equal(setTimeZone(fresh, "Etc/UTC").timeZone, "UTC");
+
+  // An invalid name keeps the saved choice and never reaches the file.
+  for (const value of ["+08:00", "-05:00", "SystemV/EST5", "Not/A_Zone", "", "UTC+8"]) {
+    assert.equal(setTimeZone(saved, value).timeZone, "Asia/Shanghai", value);
+    assert.equal(readModel({ ...wire, timeZone: value }).timeZone, null, value);
+  }
+
+  const following = setTimeZone(saved, null);
+  assert.equal(following.timeZone, null);
+  assert.equal("timeZone" in serialize(following), false);
+  assert.equal(readModel(serialize(following)).timeZone, null);
 });
