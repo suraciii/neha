@@ -157,6 +157,39 @@ export function openShortcutLayer(layer: ShortcutLayer): () => void {
   };
 }
 
+/**
+ * Opens the surface Escape closes next and makes everything it covers inert.
+ *
+ * A reader nested in `.main` covers its siblings on every level up to `.main`:
+ * the Page viewer and the Run reader sit in the Chat pane, so the Computer
+ * panel beside that pane is covered too. The Roster outside `.main` keeps the
+ * keyboard. Returns the cleanup that removes the layer and restores the
+ * siblings.
+ */
+export function openCoveredLayer(
+  layer: ShortcutLayer,
+  root: Element | null | undefined,
+): () => void {
+  const remove = openShortcutLayer(layer);
+  const main = root?.closest(".main");
+  const covered: Element[] = [];
+  let node: Element | null = root ?? null;
+  while (node) {
+    const parent = node.parentElement;
+    if (!parent) break;
+    for (const sibling of [...parent.children]) {
+      if (sibling !== node) covered.push(sibling);
+    }
+    if (parent === main) break;
+    node = parent;
+  }
+  for (const element of covered) element.setAttribute("inert", "");
+  return () => {
+    remove();
+    for (const element of covered) element.removeAttribute("inert");
+  };
+}
+
 /** Closes the surface that covers the others; returns whether one was open. */
 export function closeShortcutLayer(): boolean {
   const top = layers.at(-1);

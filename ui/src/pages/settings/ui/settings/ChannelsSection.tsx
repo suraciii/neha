@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { QrCode } from "@/shared/account";
 import {
   api,
   type Bot,
@@ -14,7 +15,6 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Radio from "@/shared/ui/Radio";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
-import QrCode from "../QrCode";
 import "./ChannelsSection.css";
 import "./SettingsGroup.css";
 

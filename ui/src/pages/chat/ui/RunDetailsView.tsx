@@ -28,7 +28,7 @@ import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
 import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
@@ -683,29 +683,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
 
   onSettled(() => {
     back?.focus();
-    const remove = openShortcutLayer({ id: "run-details", close: props.onClose });
-    // `.main` is the reader's parent; its other children are the covered Chat
-    // and panels. The Roster is outside `.main` and stays reachable.
-    // Mark every covered sibling on the way up to `.main`: the Page viewer is
-    // nested in the Chat pane, so the Computer panel beside that pane is
-    // covered too. The Roster is outside `.main` and stays reachable.
-    const main = root?.closest(".main");
-    const covered: Element[] = [];
-    let node: Element | null = root ?? null;
-    while (node) {
-      const parent = node.parentElement;
-      if (!parent) break;
-      for (const sibling of [...parent.children]) {
-        if (sibling !== node) covered.push(sibling);
-      }
-      if (parent === main) break;
-      node = parent;
-    }
-    for (const element of covered) element.setAttribute("inert", "");
-    return () => {
-      remove();
-      for (const element of covered) element.removeAttribute("inert");
-    };
+    return openCoveredLayer({ id: "run-details", close: props.onClose }, root);
   });
   // A phone sheet is modal; the desktop reader covers only `.main`, so the
   // Roster beside it keeps the keyboard.

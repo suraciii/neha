@@ -1,6 +1,6 @@
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { escapeControls } from "@/shared/lib/format/format";
+import { escapeControls } from "@/shared/lib/format";
 
 // The word one SSH Computer shows for where its last connection attempt left
 // it: Ready before the first connection and after an idle close, Connected
