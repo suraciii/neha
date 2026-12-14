@@ -23,7 +23,10 @@ use crate::workers::{
 };
 
 /// Starts the background lifecycle manager for one worker-backed Space.
-pub fn spawn(server: Arc<SpaceServer>, runtime: Arc<WorkerRuntime>) -> tokio::task::JoinHandle<()> {
+pub(super) fn spawn(
+    server: Arc<SpaceServer>,
+    runtime: Arc<WorkerRuntime>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let config = runtime.config.clone();
         let mut state = ManagerState::default();

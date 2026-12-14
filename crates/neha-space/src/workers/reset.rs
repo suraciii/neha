@@ -1,8 +1,9 @@
-//! Worker resets: local tracking, the settle-before-release lease, and the
-//! background reconciliation that survives a lost Supervisor answer.
+//! Worker resets: local tracking and the settle-before-release lease.
 //!
-//! The tracked state itself lives on [`WorkerRuntime`]; these are the rules
-//! that guard it.
+//! The tracked state lives on [`WorkerRuntime`]; these are the rules that
+//! guard it. The background reconciliation that retries a lost Supervisor
+//! answer stays in `workers.rs`, where it also settles the command row and
+//! wakes Runs.
 
 use std::sync::Arc;
 

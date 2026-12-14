@@ -3,7 +3,7 @@
 //! The Supervisor wire protocol: request construction, the bounded retry
 //! budget, and the classification of one answer. This is the only place that
 //! knows the Supervisor's URLs, headers, and status codes. The reset tracking
-//! types, worker phases, and lifecycle coordination stay in `workers.rs`.
+//! types live in `reset.rs`; the runtime and its phases stay in `workers.rs`.
 
 use std::sync::Arc;
 use std::time::Duration;
