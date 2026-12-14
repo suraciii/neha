@@ -57,10 +57,11 @@ BIN=.agents/skills/verify-neha/control-neha.mjs
 node "$BIN" launch --state "$STATE" --hosted single --port 7337
 node "$BIN" setup-owner --state "$STATE" --username owner@example.test
 ORIGIN=http://localhost:7337
+COOKIE=$(node -p 'require(process.argv[1]).owner.cookie' "$STATE")
 
 # A single-origin Hosted Console opens on Account, offers link joining to no
 # one, and carries Administration for the Operator that setup created.
-curl -fsS "$ORIGIN/api/host/config" | node -e '
+curl -fsS -H "Cookie: $COOKIE" "$ORIGIN/api/host/config" | node -e '
   let raw = "";
   process.stdin.on("data", (chunk) => (raw += chunk)).on("end", () => {
     const config = JSON.parse(raw);

@@ -1005,3 +1005,35 @@ test("a saved Console address without metadata probes its Space and still opens 
   assert.equal(rootView.webContents.url, consoleUrl);
   assert.deepEqual(bridged, [], "no Space renderer loads the Console page");
 });
+
+test("an unverifiable Console address falls back to the Space root, never bridged", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const consoleUrl = `${singleSpace}/account`;
+  const shell = await bootShell(t, {
+    savedModel: {
+      version: 3,
+      remotes: [{ url: consoleUrl }],
+      last: singleSpace,
+    },
+    // The N-1 Space answers no bootstrap: its topology cannot be proven.
+    onRequest: async () => ({ status: 404, body: "" }),
+  });
+  await flush();
+  await flush();
+  await flush();
+
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  assert.ok(spaceView, "the Space still opens");
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(
+    spaceView.webContents.loads.some((url) => url.endsWith("/account")),
+    false,
+    "an unverified Console address never loads in the bridged view",
+  );
+  assert.equal(rootView, undefined, "without a proven topology no root view is invented");
+});

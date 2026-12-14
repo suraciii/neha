@@ -98,7 +98,14 @@ pub fn is_space_api_path(path: &str) -> bool {
 pub fn is_console_path(path: &str) -> bool {
     matches!(
         path,
-        "/console" | "/console.html" | "/host.html" | "/admin" | "/account" | "/your-spaces"
+        "/console"
+            | "/console.html"
+            | "/host.html"
+            | "/admin"
+            | "/account"
+            | "/account/"
+            | "/your-spaces"
+            | "/your-spaces/"
     ) || path.starts_with("/console/")
         || path.starts_with("/admin/")
 }
@@ -279,7 +286,9 @@ mod tests {
         assert!(is_console_path("/admin/"));
         assert!(is_console_path("/admin/accounts"));
         assert!(is_console_path("/account"));
+        assert!(is_console_path("/account/"));
         assert!(is_console_path("/your-spaces"));
+        assert!(is_console_path("/your-spaces/"));
         assert!(!is_console_path("/console-other"));
         assert!(!is_console_path("/account-extra"));
         assert!(!is_console_path("/your-spaces-extra"));
@@ -336,6 +345,8 @@ mod tests {
             "/your-spaces",
             "/console.html",
             "/host.html",
+            "/account/",
+            "/your-spaces/",
         ] {
             assert_eq!(
                 classify_single_origin_path("default", path),

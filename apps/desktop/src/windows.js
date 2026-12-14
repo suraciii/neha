@@ -615,6 +615,10 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   // one whose SingleOrigin metadata the probe above just stamped. A Hosted
   // Console shares the Space's origin, so it opens in the bridge-less root
   // view; the shared view (or the native menu) returns to this Space after.
+  // When the probe could not prove a topology (an N-1 server during a rolling
+  // upgrade), a Console address must still never load in the bridged view:
+  // the Space root is the only page that is safe under every topology.
+  let targetUrl = url;
   if (url !== null && key !== selection.LOCAL_KEY) {
     const sharedRoot = selection.singleOriginRootFor(ctx.model, key);
     let savedPath = null;
@@ -623,9 +627,13 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
     } catch {
       savedPath = null;
     }
-    if (sharedRoot !== null && savedPath !== null && selection.isConsolePath(savedPath)) {
-      await openRoot(sharedRoot, url, key);
-      return;
+    if (savedPath !== null && selection.isConsolePath(savedPath)) {
+      if (sharedRoot !== null) {
+        await openRoot(sharedRoot, url, key);
+        return;
+      }
+      const origin = selection.originKey(url);
+      targetUrl = origin === null ? null : `${origin}/`;
     }
   }
   entry = ctx.spaces.get(key);
@@ -636,8 +644,8 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       view: null,
       waiting: 0,
       lastUsed: 0,
-      url: url ?? key,
-      origin: selection.originKey(url ?? key),
+      url: targetUrl ?? key,
+      origin: selection.originKey(targetUrl ?? key),
       online: true,
     };
     entry.view = ctx.createView(entry.url, entry, "space", knownRoot);
