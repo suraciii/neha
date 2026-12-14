@@ -27,13 +27,18 @@ export function createNarrowViewport(query = NARROW_QUERY) {
 //
 // A phone keyboard shrinks `visualViewport` without changing the layout
 // viewport. The CSS uses `--viewport-height` when it is set, so the composer
-// stays above the keyboard instead of behind it.
+// stays above the keyboard instead of behind it. The visual viewport may also
+// sit below the top of the layout viewport when the page is panned to keep a
+// focused field visible, so `--viewport-top` names that offset for a fixed
+// surface that covers the visible part of the page.
 export function watchViewportHeight(target: Window = window): () => void {
   const root = target.document.documentElement;
   const viewport = target.visualViewport;
   const apply = () => {
     const height = viewport?.height ?? target.innerHeight;
+    const top = viewport?.offsetTop ?? 0;
     root.style.setProperty("--viewport-height", `${Math.round(height)}px`);
+    root.style.setProperty("--viewport-top", `${Math.round(top)}px`);
   };
 
   apply();
@@ -45,5 +50,6 @@ export function watchViewportHeight(target: Window = window): () => void {
     viewport?.removeEventListener("resize", apply);
     viewport?.removeEventListener("scroll", apply);
     root.style.removeProperty("--viewport-height");
+    root.style.removeProperty("--viewport-top");
   };
 }

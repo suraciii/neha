@@ -8,6 +8,7 @@ import {
   isFitted,
   maxScale,
   panBy,
+  revealPoint,
   steppedScale,
   zoomAt,
   zoomPercent,
@@ -120,5 +121,71 @@ describe("the toolbar's zoom", () => {
   it("shows a percentage of the display's own pixels", () => {
     expect(zoomPercent(0.3047)).toBe(30);
     expect(zoomPercent(1)).toBe(100);
+  });
+});
+
+describe("revealing a point above a soft keyboard", () => {
+  const zoomed = { scale: 2, x: -100, y: 0 };
+  const bounds = { top: 0, bottom: 400 };
+
+  it("leaves a visible point alone and ignores invalid sizes or points", () => {
+    // The point sits at y = 0 + 100 * 2 = 200, inside the band.
+    const visible = revealPoint(zoomed, display, phone, { x: 100, y: 100 }, bounds);
+    expect(visible).toBe(zoomed);
+    expect(
+      revealPoint(
+        { scale: 1, x: 0, y: 0 },
+        { width: 0, height: 800 },
+        phone,
+        { x: 0, y: 0 },
+        bounds,
+      ),
+    ).toEqual({ scale: 1, x: 0, y: 0 });
+    expect(revealPoint(zoomed, display, phone, { x: Number.NaN, y: 100 }, bounds)).toBe(zoomed);
+    expect(revealPoint(zoomed, display, phone, { x: 100, y: 100 }, { top: 400, bottom: 0 })).toBe(
+      zoomed,
+    );
+  });
+
+  it("moves a point cropped at the bottom or the top to two-fifths of the band", () => {
+    // y = 0 + 300 * 2 = 600 is below the 400px band; the picture moves up so
+    // it lands at 400 * 0.4 = 160, keeping the scale and horizontal offset.
+    const up = revealPoint(zoomed, display, phone, { x: 300, y: 300 }, bounds);
+    expect(up).toEqual({ scale: 2, x: -100, y: -440 });
+    expect(up.y + 300 * up.scale).toBeCloseTo(160, 6);
+
+    // y = -700 + 200 * 2 = -300 is above the band {100..500}; the picture
+    // moves down so the point lands at 100 + 400 * 0.4 = 260.
+    const down = revealPoint(
+      { scale: 2, x: -100, y: -700 },
+      display,
+      phone,
+      { x: 300, y: 200 },
+      { top: 100, bottom: 500 },
+    );
+    expect(down).toEqual({ scale: 2, x: -100, y: -140 });
+    expect(down.y + 200 * down.scale).toBeCloseTo(260, 6);
+  });
+
+  it("clamps at the picture's edges instead of uncovering the frame", () => {
+    // At scale 1 the display is 800px tall in a 640px frame, so y is bounded
+    // by [-160, 0]; a point 700px down cannot reach 160px and stops at -160.
+    const bottom = revealPoint(
+      { scale: 1, x: 0, y: 0 },
+      display,
+      phone,
+      { x: 100, y: 700 },
+      bounds,
+    );
+    expect(bottom).toEqual({ scale: 1, x: 0, y: -160 });
+    // A point above the band with the picture already at the top stays put.
+    const top = revealPoint(
+      { scale: 1, x: 0, y: 0 },
+      display,
+      phone,
+      { x: 100, y: 50 },
+      { top: 100, bottom: 400 },
+    );
+    expect(top).toEqual({ scale: 1, x: 0, y: 0 });
   });
 });

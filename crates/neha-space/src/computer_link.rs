@@ -19,7 +19,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha_computer::channel::{DeviceFrame, HostFrame, WirePicture};
+use neha_computer::channel::{DeviceFrame, HostFrame, PlatformOs, WirePicture};
 use neha_computer::{Action, ActionResult, ActionStatus};
 #[cfg(feature = "test-support")]
 use tokio::sync::Notify;
@@ -267,6 +267,12 @@ pub struct ScreenDeclaration {
     pub local_control: bool,
     /// Explicit opt-in to the Local app command family.
     pub apps: bool,
+    /// Whether the daemon accepts a text input event.
+    pub supports_text_input: bool,
+    /// Whether the daemon accepts the horizontal axis of a wheel event.
+    pub supports_horizontal_wheel: bool,
+    /// The operating system the daemon runs on, when it declared one.
+    pub os: Option<PlatformOs>,
     /// Latest complete observation from the backend.
     pub permissions: Vec<neha_computer::channel::PlatformPermission>,
 }
@@ -376,6 +382,27 @@ impl ComputerLink {
     pub(crate) fn supports_local_control(&self) -> bool {
         let screen = self.screen.lock().expect("computer screen lock");
         screen.available == Some(true) && screen.local_viewing && screen.local_control
+    }
+
+    /// Returns whether the daemon accepts a text input event.
+    pub fn supports_text_input(&self) -> bool {
+        self.screen
+            .lock()
+            .expect("computer screen lock")
+            .supports_text_input
+    }
+
+    /// Returns whether the daemon accepts the horizontal axis of a wheel event.
+    pub fn supports_horizontal_wheel(&self) -> bool {
+        self.screen
+            .lock()
+            .expect("computer screen lock")
+            .supports_horizontal_wheel
+    }
+
+    /// Returns the operating system the daemon declared, when it named one.
+    pub fn platform_os(&self) -> Option<PlatformOs> {
+        self.screen.lock().expect("computer screen lock").os
     }
 
     fn update_permissions(
@@ -872,6 +899,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         // A screen's outcome belongs to its own connection: the Space reads
         // these frames to tell a waiting viewer what happened.
         DeviceFrame::ScreenFailed { .. }
+        | DeviceFrame::ControlRejected { .. }
         | DeviceFrame::ScreenStopped { .. }
         | DeviceFrame::ProcessEnded { .. }
         | DeviceFrame::ProcessWatchFired { .. }
@@ -1072,6 +1100,28 @@ impl ComputerLinks {
     pub(crate) fn supports_local_viewing(&self, computer: Id) -> bool {
         self.link(computer)
             .is_some_and(|link| link.supports_local_viewing())
+    }
+
+    /// Returns whether the Computer's channel accepts a text input event.
+    #[must_use]
+    pub fn supports_text_input(&self, computer: Id) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.supports_text_input())
+    }
+
+    /// Returns whether the Computer's channel accepts the horizontal wheel
+    /// axis.
+    #[must_use]
+    pub fn supports_horizontal_wheel(&self, computer: Id) -> bool {
+        self.link(computer)
+            .is_some_and(|link| link.supports_horizontal_wheel())
+    }
+
+    /// Returns the operating system the Computer's daemon declared, when it
+    /// named one.
+    #[must_use]
+    pub fn platform_os(&self, computer: Id) -> Option<PlatformOs> {
+        self.link(computer).and_then(|link| link.platform_os())
     }
 
     pub(crate) fn screen_viewers(&self, computer: Id) -> u32 {

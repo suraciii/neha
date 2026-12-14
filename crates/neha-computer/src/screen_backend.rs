@@ -99,7 +99,7 @@ impl ScreenBackend for Desktops {
         // A failed release must not prevent the remaining held keys going up.
         let mut result = Ok(());
         for event in events {
-            if let Err(error) = driver.inject(*event) {
+            if let Err(error) = driver.inject(event.clone()) {
                 result = Err(error.to_string());
             }
         }
@@ -153,7 +153,7 @@ fn settle_releases(
     mut inject: impl FnMut(ControlEvent) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut result = Ok(());
-    pending.retain(|event| match inject(*event) {
+    pending.retain(|event| match inject(event.clone()) {
         Ok(()) => false,
         Err(reason) => {
             result = Err(format!("Local input awaits a safe release: {reason}"));
@@ -306,7 +306,7 @@ impl ScreenBackend for LocalScreen {
     fn inject(&self, _: &str, events: &[ControlEvent]) -> Result<(), String> {
         self.release_held(&mut crate::HeldInput::default())?;
         for event in events {
-            self.inject_event(*event)?;
+            self.inject_event(event.clone())?;
         }
         Ok(())
     }
@@ -334,7 +334,7 @@ mod release_tests {
             button: 1,
             pressed: false,
         };
-        let mut outstanding = vec![up, click];
+        let mut outstanding = vec![up.clone(), click];
         assert!(
             settle_releases(&mut outstanding, |event| if event == up {
                 Err("uncertain focus".into())

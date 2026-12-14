@@ -147,6 +147,11 @@ describe("i18n", () => {
       // Keys, units, and label ranges.
       "Enter",
       "Shift",
+      "Esc",
+      "Tab",
+      "Ctrl",
+      "Alt",
+      "Cmd",
       "ms",
       "s",
       "KB",

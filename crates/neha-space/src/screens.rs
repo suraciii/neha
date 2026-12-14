@@ -56,6 +56,8 @@ pub enum ScreenEvent {
     Bytes(Vec<u8>),
     /// The screen could not be served.
     Failed(String),
+    /// The Computer refused one input event without ending the screen.
+    InputRejected(String),
     /// The screen ended.
     Stopped,
     /// The Bot moved to another Computer, so this watch can no longer see its
@@ -83,11 +85,13 @@ pub const SCREEN_QUEUE: usize = 32;
 ///
 /// The event inside an input frame is the Computer's `ControlEvent`: a
 /// `pointer` in display coordinates, a `button` press or release, a wheel
-/// `delta`, or a `key` by keysym. The Space forwards an input frame only while
-/// that session holds control and drops every other viewer's silently. The
-/// Space answers a claim or a release with `/api/screens` JSON carrying
-/// `{"type":"control","controlled":true}` or `...false`, and answers a refused
-/// claim with `{"error":"..."}`.
+/// `delta` (and horizontal `dx`), a `key` by keysym, or submitted `text`. The
+/// Space forwards an input frame only while that session holds control and
+/// drops every other viewer's silently. The Space answers a claim or a release
+/// with `/api/screens` JSON carrying `{"type":"control","controlled":true}` or
+/// `...false`, and answers a refused claim with `{"error":"..."}`. It also
+/// states the Computer's input capabilities once per watch as
+/// `{"type":"capabilities","text":...,"wheel_x":...,"vault_fill":false,...}`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ViewerFrame {

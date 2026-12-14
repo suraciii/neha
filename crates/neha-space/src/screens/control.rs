@@ -53,7 +53,8 @@ enum ClaimState {
     Free,
     /// This session already routes the screen's input.
     ThisSession,
-    /// Another session of the same account holds it.
+    /// Another session of the same account holds it; claiming takes the live
+    /// lease over from it.
     OtherSession,
     /// The account holds it inside its reconnect grace.
     Waiting,
@@ -71,6 +72,21 @@ pub enum ControlClaim {
     /// The session now routes its screen's input, but no control changed
     /// hands: it already held it, or took it back from its account's grace.
     AlreadyHeld,
+    /// The session took over the live lease another session of its account
+    /// held on the same screen, without a new control change in the record.
+    TakenOver {
+        /// The session that routed the screen's input before this claim.
+        previous: String,
+    },
+    /// The account's control of other Bots on the same shared Computer ends
+    /// before this screen's claim applies. The caller records and applies
+    /// each release, then the claim of this screen in `target`.
+    Migrated {
+        /// The changes ending the other Bots' controls, in a fixed order.
+        releases: Vec<ControlChange>,
+        /// What the claim does to the screen this session shows.
+        target: Box<ControlClaim>,
+    },
 }
 
 /// A change in who holds one screen's keyboard and mouse.
@@ -176,7 +192,8 @@ impl ControlChange {
 /// Why the Space refused a claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlRefusal {
-    /// Another viewer of the same screen already holds it.
+    /// Another account holds the screen, or controls another Bot on the same
+    /// shared Computer.
     Taken,
 }
 
@@ -282,6 +299,57 @@ impl Inner {
         self.controls.remove(&(computer, bot));
         Some(change)
     }
+
+    /// The changes ending one account's controls of other Bots on a shared
+    /// Computer, when a claim takes that Computer's screen over.
+    ///
+    /// A shared Local Computer has one keyboard and mouse: a User claiming
+    /// another Bot's screen moves the account's control to it. Another
+    /// account's control of the Computer still refuses the claim.
+    fn migration_releases(
+        &self,
+        computer: Id,
+        bot: Id,
+        account: Id,
+        shared: bool,
+    ) -> Result<Vec<ControlChange>, ControlRefusal> {
+        if !shared {
+            return Ok(Vec::new());
+        }
+        let mut releases = Vec::new();
+        for (&(machine, held_bot), control) in &self.controls {
+            if machine != computer || held_bot == bot {
+                continue;
+            }
+            if control.account != account {
+                return Err(ControlRefusal::Taken);
+            }
+            releases.push(ControlChange::Released {
+                session: control
+                    .session
+                    .clone()
+                    .unwrap_or_else(|| control.last_session.clone()),
+                computer: machine,
+                bot: held_bot,
+                controller: control.account,
+            });
+        }
+        releases.sort_by_key(|change| (change.computer(), change.bot()));
+        Ok(releases)
+    }
+}
+
+/// Wraps one screen's claim in the releases that move a shared Computer's
+/// control to it.
+fn merge_migration(releases: Vec<ControlChange>, target: ControlClaim) -> ControlClaim {
+    if releases.is_empty() {
+        target
+    } else {
+        ControlClaim::Migrated {
+            releases,
+            target: Box::new(target),
+        }
+    }
 }
 
 impl Screens {
@@ -345,26 +413,40 @@ impl Screens {
         let Some(entry) = inner.sessions.get(session) else {
             return Err(ControlRefusal::Taken);
         };
-        match Self::claim_state_locked(&inner, session) {
+        let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
+        let releases = inner.migration_releases(computer, bot, account, entry.shared)?;
+        let target = match Self::claim_state_locked(&inner, session) {
             ClaimState::Free | ClaimState::Expired => {
-                Ok(ControlClaim::Claimed(ControlChange::Claimed {
+                ControlClaim::Claimed(ControlChange::Claimed {
                     session: session.to_owned(),
-                    computer: entry.computer,
-                    bot: entry.bot,
-                    controller: entry.account,
-                }))
+                    computer,
+                    bot,
+                    controller: account,
+                })
             }
-            ClaimState::ThisSession | ClaimState::Waiting => Ok(ControlClaim::AlreadyHeld),
-            ClaimState::OtherSession | ClaimState::OtherAccount => Err(ControlRefusal::Taken),
-        }
+            ClaimState::ThisSession | ClaimState::Waiting => ControlClaim::AlreadyHeld,
+            ClaimState::OtherSession => {
+                let previous = inner
+                    .controls
+                    .get(&(computer, bot))
+                    .and_then(|control| control.session.clone())
+                    .ok_or(ControlRefusal::Taken)?;
+                ControlClaim::TakenOver { previous }
+            }
+            ClaimState::OtherAccount => return Err(ControlRefusal::Taken),
+        };
+        Ok(merge_migration(releases, target))
     }
 
     /// Takes one session's screen for its account.
     ///
     /// A screen has one controller, and this session's account must be it: a
-    /// second viewer — of the same account or another — is refused while a
-    /// controller exists. Control an account left inside its grace is taken
-    /// back without a new change of hands.
+    /// second viewer of the same account takes the live lease over, while
+    /// another account is refused while a controller exists. On a shared
+    /// Computer, control of another Bot of the same account moves here; an
+    /// account's control of that Computer is refused to another account.
+    /// Control an account left inside its grace is taken back without a new
+    /// change of hands.
     pub fn claim(&self, session: &str) -> Result<ControlClaim, ControlRefusal> {
         let Ok(mut inner) = self.inner.lock() else {
             return Err(ControlRefusal::Taken);
@@ -374,7 +456,8 @@ impl Screens {
         };
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
         let shared = entry.shared;
-        match Self::claim_state_locked(&inner, session) {
+        let releases = inner.migration_releases(computer, bot, account, shared)?;
+        let target = match Self::claim_state_locked(&inner, session) {
             ClaimState::Free | ClaimState::Expired => {
                 inner.controls.insert(
                     (computer, bot),
@@ -386,14 +469,14 @@ impl Screens {
                         deadline: None,
                     },
                 );
-                Ok(ControlClaim::Claimed(ControlChange::Claimed {
+                ControlClaim::Claimed(ControlChange::Claimed {
                     session: session.to_owned(),
                     computer,
                     bot,
                     controller: account,
-                }))
+                })
             }
-            ClaimState::ThisSession => Ok(ControlClaim::AlreadyHeld),
+            ClaimState::ThisSession => ControlClaim::AlreadyHeld,
             ClaimState::Waiting => {
                 // The session already open when its account's control lost
                 // its viewer takes the waiting control back.
@@ -401,13 +484,34 @@ impl Screens {
                     control.session = Some(session.to_owned());
                     control.last_session = session.to_owned();
                     control.deadline = None;
-                    Ok(ControlClaim::AlreadyHeld)
+                    ControlClaim::AlreadyHeld
                 } else {
-                    Err(ControlRefusal::Taken)
+                    return Err(ControlRefusal::Taken);
                 }
             }
-            ClaimState::OtherSession | ClaimState::OtherAccount => Err(ControlRefusal::Taken),
+            ClaimState::OtherSession => {
+                let Some(control) = inner.controls.get_mut(&(computer, bot)) else {
+                    return Err(ControlRefusal::Taken);
+                };
+                let Some(previous) = control.session.clone() else {
+                    return Err(ControlRefusal::Taken);
+                };
+                // The same account's new session takes the live lease over:
+                // the record and the generation stay as they are, and the
+                // lease now routes input from the new session.
+                control.session = Some(session.to_owned());
+                control.last_session = session.to_owned();
+                control.deadline = None;
+                ControlClaim::TakenOver { previous }
+            }
+            ClaimState::OtherAccount => return Err(ControlRefusal::Taken),
+        };
+        for change in &releases {
+            if let ControlChange::Released { computer, bot, .. } = change {
+                inner.controls.remove(&(*computer, *bot));
+            }
         }
+        Ok(merge_migration(releases, target))
     }
 
     /// Returns what one claim finds of the screen one session shows.
@@ -420,14 +524,6 @@ impl Screens {
             return ClaimState::OtherSession;
         };
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
-        if entry.shared
-            && inner
-                .controls
-                .keys()
-                .any(|(machine, other)| *machine == computer && *other != bot)
-        {
-            return ClaimState::OtherSession;
-        }
         match inner.controls.get(&(computer, bot)) {
             None => ClaimState::Free,
             Some(control) if control.account == account => {
@@ -468,6 +564,13 @@ impl Screens {
     pub fn release_intent(&self, session: &str) -> Option<ControlChange> {
         let inner = self.inner.lock().ok()?;
         let entry = inner.sessions.get(session)?;
+        let control = inner.controls.get(&(entry.computer, entry.bot))?;
+        // Only the session that routes the screen's input gives control back
+        // through its own release: a session another one replaced must not
+        // unlock the control that took over from it.
+        if control.account != entry.account || control.session.as_deref() != Some(session) {
+            return None;
+        }
         inner.pending_release(entry.computer, entry.bot, entry.account)
     }
 
@@ -531,6 +634,59 @@ impl Screens {
         // key is read from the projection, never guessed.
         let key = self.state.read()?.screen_key(computer, bot);
         Ok(self.scope_guard(key).lock_owned().await)
+    }
+
+    /// Returns the screens a claim of one session must hold ordered with its
+    /// own: its screen and, on a shared Computer, every screen whose control
+    /// it may move to it.
+    pub(crate) fn claim_lock_pairs(&self, session: &str) -> Vec<(Id, Id)> {
+        let Ok(inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let Some(entry) = inner.sessions.get(session) else {
+            return Vec::new();
+        };
+        let (computer, bot) = (entry.computer, entry.bot);
+        let mut pairs = vec![(computer, bot)];
+        if entry.shared {
+            pairs.extend(
+                inner
+                    .controls
+                    .keys()
+                    .filter(|(held, other)| *held == computer && *other != bot)
+                    .copied(),
+            );
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        pairs
+    }
+
+    /// Locks the ordering guards of a set of screens in a fixed order.
+    ///
+    /// Two claims that move a shared Computer's control in opposite directions
+    /// take the same guards in the same order, so neither can wait on the
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::state::StatePoisoned`] when the Hot state cannot be
+    /// read; the guards taken before the failure are dropped.
+    pub(crate) async fn lock_screen_pairs(
+        &self,
+        pairs: &[(Id, Id)],
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, crate::state::StatePoisoned> {
+        let mut keys = Vec::with_capacity(pairs.len());
+        for &(computer, bot) in pairs {
+            keys.push(self.state.read()?.screen_key(computer, bot));
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        let mut guards = Vec::with_capacity(keys.len());
+        for key in keys {
+            guards.push(self.scope_guard(key).lock_owned().await);
+        }
+        Ok(guards)
     }
 
     /// Locks the ordering guards of every screen one Bot's move ends.
@@ -1561,6 +1717,9 @@ pub(crate) enum ClaimOutcome {
     Claimed,
     /// The session already held the screen, or took back its account's grace.
     AlreadyHeld,
+    /// The session took over the live lease another session of its account
+    /// held on the same screen; no new control change was recorded.
+    TakenOver,
     /// The session could not claim the screen.
     Refused(ControlRefusal),
     ReadOnly,
@@ -1587,11 +1746,23 @@ where
     };
     // Every change of one screen's control and the Computer notice it sends
     // happen under the same guard, so a reconnect's restatement can never be
-    // overwritten by a change it raced.
-    let Ok(ordering) = server.screens.lock_control(held_computer, held_bot).await else {
-        // The Space is closing: a poisoned projection records no claim and
-        // moves no live lease.
-        return ClaimOutcome::Unrecorded;
+    // overwritten by a change it raced. A claim on a shared Computer also
+    // holds the guards of the screens whose control it may move from, in a
+    // fixed order, so two opposite moves cannot deadlock over them.
+    let guards = loop {
+        let pairs = server.screens.claim_lock_pairs(session);
+        if pairs.is_empty() {
+            return ClaimOutcome::Refused(ControlRefusal::Taken);
+        }
+        let Ok(guards) = server.screens.lock_screen_pairs(&pairs).await else {
+            // The Space is closing: a poisoned projection records no claim and
+            // moves no live lease.
+            return ClaimOutcome::Unrecorded;
+        };
+        if server.screens.claim_lock_pairs(session) == pairs {
+            break guards;
+        }
+        drop(guards);
     };
     // The claim is planned, recorded, and only then applied: the record takes
     // the change and the waits it settles before the Space holds the screen or
@@ -1603,7 +1774,7 @@ where
     let intent = match server.screens.claim_intent(session) {
         Ok(intent) => intent,
         Err(refusal) => {
-            drop(ordering);
+            drop(guards);
             return ClaimOutcome::Refused(refusal);
         }
     };
@@ -1612,16 +1783,73 @@ where
     if let Some(pause) = pause {
         pause(held_computer).await;
     }
+    let mut resumed = Vec::new();
+    let mut deferred_releases = Vec::new();
+    let intent = match intent {
+        crate::screens::ControlClaim::Migrated { releases, target } => {
+            // A shared Computer has one keyboard and mouse: the account's
+            // control of the Bot it moves from ends in the record and in the
+            // live screens before the new screen's claim is recorded. The old
+            // viewer learns it lost control now, and the old Bot's waiting
+            // Runs resume. The Computer's release notice waits until the new
+            // screen's claim is stated: a release first would let the
+            // daemon's machine lease drop, and another Space could take the
+            // physical machine in the gap before the new claim arrives.
+            for release in &releases {
+                let settled =
+                    match control_resume_drafts(&server.state, release.computer(), release.bot()) {
+                        Ok(settled) => settled,
+                        Err(error) => {
+                            eprintln!("neha: cannot plan a screen migration: {error}");
+                            notify_deferred_releases(server, &deferred_releases);
+                            drop(guards);
+                            enqueue_resumed(server, resumed);
+                            return ClaimOutcome::Unrecorded;
+                        }
+                    };
+                match record_control_change(server, release, settled).await {
+                    Ok(bots) => resumed.extend(bots),
+                    Err(error) => {
+                        eprintln!("neha: cannot record a screen migration: {error}");
+                        notify_deferred_releases(server, &deferred_releases);
+                        drop(guards);
+                        enqueue_resumed(server, resumed);
+                        return ClaimOutcome::Unrecorded;
+                    }
+                }
+                let applied = server.screens.release_held(
+                    release.computer(),
+                    release.bot(),
+                    release.controller(),
+                );
+                debug_assert!(
+                    applied.is_some(),
+                    "the screen's guard holds the control the migration moves from"
+                );
+                deferred_releases.push(release.clone());
+            }
+            *target
+        }
+        intent => intent,
+    };
     // The claim takes the screen a User accepted a takeover request for: their
     // wait becomes a wait for control, in the same append as the control change
     // that made it true.
     let settled = claim_takeover_drafts(&server.state, held_computer, held_bot, account);
     match intent {
         crate::screens::ControlClaim::Claimed(change) => {
-            if let Err(error) = record_control_change(server, &change, settled).await {
-                eprintln!("neha: cannot record a screen claim: {error}");
-                drop(ordering);
-                return ClaimOutcome::Unrecorded;
+            match record_control_change(server, &change, settled).await {
+                Ok(bots) => resumed.extend(bots),
+                Err(error) => {
+                    eprintln!("neha: cannot record a screen claim: {error}");
+                    // The old screen's release is recorded and live already:
+                    // tell the Computer before giving up, or its lease would
+                    // outlive the Space's record of it.
+                    notify_deferred_releases(server, &deferred_releases);
+                    drop(guards);
+                    enqueue_resumed(server, resumed);
+                    return ClaimOutcome::Unrecorded;
+                }
             }
             // The record holds the change: the live lease moves now, and only
             // now does the Computer hear the hold.
@@ -1631,8 +1859,13 @@ where
                 "the screen's guard holds the claim it planned on"
             );
             notify_control_change(&server.links, &server.state, &change);
+            // The new screen holds the shared Computer before the old Bot's
+            // release reaches it, so its lease never has a gap another Space
+            // could claim the machine in.
+            notify_deferred_releases(server, &deferred_releases);
             mark_screen_interactive(server, held_computer);
-            drop(ordering);
+            drop(guards);
+            enqueue_resumed(server, resumed);
             ClaimOutcome::Claimed
         }
         crate::screens::ControlClaim::AlreadyHeld => {
@@ -1645,7 +1878,9 @@ where
                     record_events(server, format!("screen.control:claim:{session}"), settled).await
             {
                 eprintln!("neha: cannot record a screen claim: {error}");
-                drop(ordering);
+                notify_deferred_releases(server, &deferred_releases);
+                drop(guards);
+                enqueue_resumed(server, resumed);
                 return ClaimOutcome::Unrecorded;
             }
             // The claim takes back a control that waited inside its grace only
@@ -1664,10 +1899,67 @@ where
                     held_bot,
                 );
             }
+            notify_deferred_releases(server, &deferred_releases);
             mark_screen_interactive(server, held_computer);
-            drop(ordering);
+            drop(guards);
+            enqueue_resumed(server, resumed);
             ClaimOutcome::AlreadyHeld
         }
+        crate::screens::ControlClaim::TakenOver { previous } => {
+            // The same account's new session takes the live lease over: the
+            // record keeps the one claim and the generation stays as it is.
+            if !settled.is_empty()
+                && let Err(error) =
+                    record_events(server, format!("screen.control:claim:{session}"), settled).await
+            {
+                eprintln!("neha: cannot record a screen claim: {error}");
+                notify_deferred_releases(server, &deferred_releases);
+                drop(guards);
+                enqueue_resumed(server, resumed);
+                return ClaimOutcome::Unrecorded;
+            }
+            let held = server.screens.claim(session);
+            debug_assert!(
+                matches!(held, Ok(crate::screens::ControlClaim::TakenOver { .. })),
+                "the screen's guard holds the claim it planned on"
+            );
+            // The Computer replaces the session that holds the same lease and
+            // lets go of what the old session held down; the old viewer learns
+            // that its keyboard and mouse no longer reach the desktop.
+            notify_control_held(
+                &server.links,
+                &server.state,
+                held_computer,
+                session,
+                held_bot,
+            );
+            server
+                .screens
+                .report(&previous, held_computer, ScreenEvent::ControlReleased);
+            notify_deferred_releases(server, &deferred_releases);
+            mark_screen_interactive(server, held_computer);
+            drop(guards);
+            enqueue_resumed(server, resumed);
+            ClaimOutcome::TakenOver
+        }
+        crate::screens::ControlClaim::Migrated { .. } => {
+            unreachable!("the migration is split from the claim it moves to")
+        }
+    }
+}
+
+/// Tells the Computer about the releases a shared-Computer migration held
+/// back until the new screen's claim was stated.
+fn notify_deferred_releases(server: &Arc<SpaceServer>, releases: &[ControlChange]) {
+    for release in releases {
+        notify_control_change(&server.links, &server.state, release);
+    }
+}
+
+/// Wakes the Bots whose waiting Runs a recorded change resumed.
+fn enqueue_resumed(server: &Arc<SpaceServer>, bots: Vec<Id>) {
+    for bot in bots {
+        server.runs.enqueue_deps(&server.run_deps(), bot);
     }
 }
 
@@ -1982,27 +2274,105 @@ mod tests {
     }
 
     #[test]
-    fn a_second_viewer_cannot_take_a_controlled_screen() {
+    fn a_same_account_second_viewer_takes_over_and_another_account_is_refused() {
         let screens = screens();
         let (computer, bot, account) = (Id::new(), Id::new(), Id::new());
         let first = viewer(&screens, computer, bot, account);
         screens.claim(&first.session).expect("the screen is free");
 
-        // Another account's viewer, and the same account's second tab, are
-        // both refused: a screen has one controller.
-        for other in [Id::new(), account] {
-            let second = viewer(&screens, computer, bot, other);
-            assert_eq!(
-                screens.claim(&second.session),
-                Err(ControlRefusal::Taken),
-                "a screen another viewer holds is refused"
-            );
-            assert!(!screens.controls(&second.session));
-            assert_eq!(
-                ControlRefusal::Taken.to_string(),
-                "another viewer is using this screen"
-            );
-        }
+        let second = viewer(&screens, computer, bot, account);
+        assert_eq!(
+            screens.claim(&second.session),
+            Ok(ControlClaim::TakenOver {
+                previous: first.session.clone(),
+            }),
+            "the same account's second viewer takes the live lease over"
+        );
+        assert!(screens.controls(&second.session));
+        assert!(!screens.controls(&first.session));
+        assert_eq!(
+            screens.release_intent(&first.session),
+            None,
+            "the replaced session cannot unlock the control that took over"
+        );
+        assert!(screens.controls(&second.session));
+        assert_eq!(
+            screens.held_screen(computer, bot),
+            Some(HeldScreen {
+                session: second.session.clone(),
+                bot,
+                controlled: true,
+            })
+        );
+
+        let other = viewer(&screens, computer, bot, Id::new());
+        assert_eq!(
+            screens.claim(&other.session),
+            Err(ControlRefusal::Taken),
+            "another account's viewer is still refused"
+        );
+        assert!(!screens.controls(&other.session));
+        assert_eq!(
+            ControlRefusal::Taken.to_string(),
+            "another viewer is using this screen"
+        );
+    }
+
+    #[test]
+    fn a_shared_computer_moves_control_between_the_same_accounts_bots() {
+        let screens = screens();
+        let computer = Id::new();
+        let account = Id::new();
+        let (alpha, beta) = (Id::new(), Id::new());
+        let first = screens.open_scoped(computer, alpha, account, true);
+        let second = screens.open_scoped(computer, beta, account, true);
+        assert!(matches!(
+            screens.claim(&first.session),
+            Ok(ControlClaim::Claimed(_))
+        ));
+
+        // The plan names the Bot whose control ends and the Bot the claim
+        // moves to, without changing either until it applies.
+        let plan = screens
+            .claim_intent(&second.session)
+            .expect("the account holds the shared Computer");
+        assert_eq!(
+            plan,
+            ControlClaim::Migrated {
+                releases: vec![ControlChange::Released {
+                    session: first.session.clone(),
+                    computer,
+                    bot: alpha,
+                    controller: account,
+                }],
+                target: Box::new(ControlClaim::Claimed(ControlChange::Claimed {
+                    session: second.session.clone(),
+                    computer,
+                    bot: beta,
+                    controller: account,
+                })),
+            }
+        );
+        assert!(screens.controls(&first.session));
+        assert_eq!(screens.claim(&second.session), Ok(plan));
+        assert!(screens.controls(&second.session));
+        assert!(!screens.controls(&first.session));
+        assert_eq!(screens.held(), vec![(computer, beta)]);
+
+        // Another account cannot claim another Bot while this account holds
+        // the Computer, nor take the screen this account holds.
+        let other_account = Id::new();
+        let other_bot = screens.open_scoped(computer, Id::new(), other_account, true);
+        assert_eq!(
+            screens.claim(&other_bot.session),
+            Err(ControlRefusal::Taken),
+            "another account cannot take a controlled shared Computer"
+        );
+        let same_screen = screens.open_scoped(computer, beta, other_account, true);
+        assert_eq!(
+            screens.claim(&same_screen.session),
+            Err(ControlRefusal::Taken)
+        );
     }
 
     #[test]
@@ -2406,6 +2776,7 @@ mod operation_tests {
     };
     use crate::clock::ManualClock;
     use crate::home::Home;
+    use crate::screens::ScreenEvent;
     use crate::server::{start_with_clock, test_support::server_for_test};
 
     #[tokio::test]
@@ -2476,6 +2847,61 @@ mod operation_tests {
         assert_eq!(
             release_control(&server, &second.session).await,
             ReleaseOutcome::Released
+        );
+
+        drop(server);
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_same_account_second_session_takes_over_without_a_new_control_event() {
+        let directory = tempfile::tempdir().expect("temporary home");
+        let home =
+            Home::open_with_ticket_directory(directory.path(), directory.path().join("tickets"))
+                .expect("home");
+        let running = start_with_clock(home, 0, Arc::new(ManualClock::default()))
+            .await
+            .expect("Space");
+        let server = server_for_test(&running);
+        let computer = Id::new();
+        let bot = Id::new();
+        let account = Id::new();
+        let mut first = server.screens.open(computer, bot, account);
+        assert_eq!(
+            claim_control_with_pause(&server, &first.session, account, |_| async {}).await,
+            ClaimOutcome::Claimed
+        );
+        let before = server.store.last_seq().await.expect("record cursor");
+
+        let second = server.screens.open(computer, bot, account);
+        assert_eq!(
+            claim_control_with_pause(&server, &second.session, account, |_| async {}).await,
+            ClaimOutcome::TakenOver
+        );
+        assert!(server.screens.controls(&second.session));
+        assert!(!server.screens.controls(&first.session));
+        assert_eq!(
+            first.to_viewer.try_recv(),
+            Ok(ScreenEvent::ControlReleased),
+            "the replaced viewer is told its keyboard and mouse no longer reach the desktop"
+        );
+        assert_eq!(
+            server.store.last_seq().await.expect("record cursor"),
+            before,
+            "a takeover records no new control event"
+        );
+        assert_eq!(
+            release_control(&server, &first.session).await,
+            ReleaseOutcome::AlreadyFree,
+            "the replaced session cannot unlock the control that took over"
+        );
+        assert!(server.screens.controls(&second.session));
+
+        let other = server.screens.open(computer, bot, Id::new());
+        assert_eq!(
+            claim_control_with_pause(&server, &other.session, other.account, |_| async {}).await,
+            ClaimOutcome::Refused(ControlRefusal::Taken),
+            "another account is still refused"
         );
 
         drop(server);

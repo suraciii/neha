@@ -35,6 +35,28 @@ async fn local_daemon(
     device
 }
 
+/// Connects a version 19 Local daemon that declared none of the unified
+/// control input capabilities.
+async fn old_local_daemon(running: &Running, token: &str, computer: Id, control: bool) -> Socket {
+    let mut device = raw_computer(running, token).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION - 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": control,
+        "permissions": [],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    device
+}
+
 /// Creates a Bot on one paired Local Computer.
 async fn local_bot(socket: &mut Socket, computer: Id, name: &str) -> (Id, Id) {
     let created = command(socket, Id::new(), add_bot(name, Some(computer))).await;
@@ -42,6 +64,259 @@ async fn local_bot(socket: &mut Socket, computer: Id, name: &str) -> (Id, Id) {
         serde_json::from_value(created["bot"]["id"].clone()).unwrap(),
         serde_json::from_value(created["chat"]["id"].clone()).unwrap(),
     )
+}
+
+// A viewer, even one watching a read-only Local screen, learns once what its
+// daemon can receive: text input, the horizontal wheel axis, and the platform
+// it runs on.
+#[tokio::test]
+async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": false,
+        "supports_text_input": true,
+        "supports_horizontal_wheel": true,
+        "os": "linux",
+        "permissions": [],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    assert_eq!(
+        next_viewer_capabilities(&mut viewer).await,
+        json!({
+            "type": "capabilities",
+            "text": true,
+            "wheel_x": true,
+            "vault_fill": false,
+            "os": "linux",
+        })
+    );
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A version 19 daemon declared neither text input nor the horizontal wheel
+// axis, and named no platform: the viewer is told exactly that.
+#[tokio::test]
+async fn a_version_19_daemon_reports_no_text_or_horizontal_wheel() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION - 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
+        "permissions": [],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    assert_eq!(
+        next_viewer_capabilities(&mut viewer).await,
+        json!({
+            "type": "capabilities",
+            "text": false,
+            "wheel_x": false,
+            "vault_fill": false,
+        })
+    );
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A version 19 daemon cannot take a text event or the horizontal wheel axis:
+// printable text falls back to key presses behind the waiting pointer move,
+// unsupported characters are refused without ending the watch, and the wheel
+// is bounded with no horizontal field sent.
+#[tokio::test]
+async fn old_control_input_falls_back_and_is_bounded() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = old_local_daemon(&running, &machine, computer, true).await;
+    wait_online(&mut socket, computer).await;
+    neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(300));
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    // One pointer move goes at once; the second waits for the throttle. The
+    // text submission flushes that waiting move before its first key.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 10, "y": 20}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control { event, .. } => {
+            assert_eq!(event, ControlEvent::Pointer { x: 10, y: 20 });
+        }
+        other => panic!("expected the first pointer, got {other:?}"),
+    }
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 30, "y": 40}}),
+    )
+    .await;
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "text", "text": "a\n\t"}}),
+    )
+    .await;
+    for expected in [
+        ControlEvent::Pointer { x: 30, y: 40 },
+        ControlEvent::Key {
+            keysym: 97,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 97,
+            pressed: false,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0xff0d,
+            pressed: false,
+        },
+        ControlEvent::Key {
+            keysym: 0xff09,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0xff09,
+            pressed: false,
+        },
+    ] {
+        match next_control(&mut device).await {
+            HostFrame::Control {
+                session: sent,
+                event,
+                ..
+            } => {
+                assert_eq!(sent, session);
+                assert_eq!(event, expected);
+            }
+            other => panic!("expected the fallback key sequence, got {other:?}"),
+        }
+    }
+
+    // A character the old daemon cannot type refuses the whole text, forwards
+    // no key presses, and leaves the screen and its control in place.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "text", "text": "café"}}),
+    )
+    .await;
+    let refused = next_viewer_text(&mut viewer).await;
+    assert_eq!(refused["code"], "text_unsupported");
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "button", "button": 1, "pressed": true}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control { event, .. } => {
+            assert_eq!(
+                event,
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                }
+            );
+        }
+        other => panic!("expected the button after the refused text, got {other:?}"),
+    }
+
+    // The wheel is bounded and the old daemon receives no horizontal field.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "wheel", "delta": 20, "dx": 5}}),
+    )
+    .await;
+    let raw = next_raw_host_frame(&mut device).await;
+    assert_eq!(raw["type"], "control");
+    assert_eq!(raw["session"], json!(session));
+    assert_eq!(raw["event"]["kind"], "wheel");
+    assert_eq!(raw["event"]["delta"], 10);
+    assert!(
+        raw["event"].get("dx").is_none(),
+        "a version 19 daemon must never receive the horizontal wheel field: {raw}"
+    );
+
+    // A horizontal-only scroll has nothing the old daemon can take, so it is
+    // not forwarded at all.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "wheel", "delta": 0, "dx": 5}}),
+    )
+    .await;
+    send_viewer(
+        &mut viewer,
+        json!({"type": "input", "event": {"kind": "button", "button": 3, "pressed": false}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control { event, .. } => {
+            assert_eq!(
+                event,
+                ControlEvent::Button {
+                    button: 3,
+                    pressed: false,
+                }
+            );
+        }
+        other => panic!("expected the button marker, got {other:?}"),
+    }
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }
 
 // The owner can take a control-capable Local screen, send input, and give it
@@ -200,17 +475,14 @@ async fn a_local_control_pauses_other_bots_on_the_same_computer_until_release() 
     }
     expect_control_state(&mut viewer, true).await;
 
-    // Bot B may watch the same physical display, but it cannot take the
-    // keyboard and mouse out from under Bot A's controller.
-    let mut competing = open_viewer(&running, bot_b, &owner).await;
-    let (competing_session, _) = next_screen_open(&mut device).await;
-    claim(&mut competing).await;
-    let refused = next_viewer_text(&mut competing).await;
-    assert_eq!(refused["code"], "taken");
-    competing.close(None).await.unwrap();
+    // Bot B may watch the same physical display. It has not claimed it, so
+    // Alpha's control still pauses Beta's app action.
+    let mut watching = open_viewer(&running, bot_b, &owner).await;
+    let (watched_session, _) = next_screen_open(&mut device).await;
+    watching.close(None).await.unwrap();
     assert!(matches!(
         next_host_frame(&mut device).await,
-        HostFrame::ScreenClose { session } if session == competing_session
+        HostFrame::ScreenClose { session } if session == watched_session
     ));
 
     let run = run_of(&submit(&mut socket, chat_b, "list the windows", None).await);
@@ -259,6 +531,280 @@ async fn a_local_control_pauses_other_bots_on_the_same_computer_until_release() 
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_local_screen_moves_control_between_the_same_accounts_bots() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("app_windows", json!({})),
+        tool("app_windows", json!({})),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot_a, chat_a) = local_bot(&mut socket, computer, "Alpha").await;
+    let (bot_b, _chat_b) = local_bot(&mut socket, computer, "Beta").await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    let mut first = open_viewer(&running, bot_a, &owner).await;
+    let (first_session, _) = next_screen_open(&mut device).await;
+    claim(&mut first).await;
+    let claim_generation = match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            controlled,
+            generation,
+            ..
+        } => {
+            assert!(controlled);
+            generation
+        }
+        other => panic!("expected Alpha's control, got {other:?}"),
+    };
+    expect_control_state(&mut first, true).await;
+
+    // Alpha's app action stands aside while Alpha's screen is controlled, so
+    // moving control away has a waiting Run to resume.
+    let run = run_of(&submit(&mut socket, chat_a, "list the windows", None).await);
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "control", "{waiting}");
+
+    // The same account claims Beta's screen on the same physical Computer:
+    // Alpha's control ends in the record first, then Beta's claim is
+    // recorded. The Computer hears Beta's hold before Alpha's release so its
+    // machine lease never has a gap another Space could claim.
+    let mut second = open_viewer(&running, bot_b, &owner).await;
+    let (second_session, _) = next_screen_open(&mut device).await;
+    claim(&mut second).await;
+    let target_generation = match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: held,
+            controlled,
+            held: lease,
+            generation,
+            ..
+        } => {
+            assert_eq!(held, second_session);
+            assert!(controlled, "Beta's screen is controlled");
+            assert!(lease, "Beta's screen is held for the same account");
+            assert!(generation > claim_generation);
+            generation
+        }
+        other => panic!("expected Beta's control before Alpha's release, got {other:?}"),
+    };
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: freed,
+            controlled,
+            held: lease,
+            generation,
+            ..
+        } => {
+            assert_eq!(freed, first_session);
+            assert!(!controlled, "moving Bot ends the old screen's control");
+            assert!(!lease, "moving Bot ends the old screen's hold");
+            assert_eq!(
+                generation, target_generation,
+                "the deferred release states the screen's current generation"
+            );
+        }
+        other => panic!("expected Alpha's deferred release, got {other:?}"),
+    }
+    expect_control_state(&mut first, false).await;
+    expect_control_state(&mut second, true).await;
+
+    let changes = await_screen_control_events(&running, 3).await;
+    assert_eq!(
+        changes.len(),
+        3,
+        "the old screen's end and the new screen's claim are recorded: {changes:?}"
+    );
+    assert_eq!(changes[0]["action"], "claimed");
+    assert_eq!(changes[0]["bot"], json!(bot_a));
+    assert_eq!(changes[1]["action"], "released");
+    assert_eq!(changes[1]["bot"], json!(bot_a));
+    assert_eq!(changes[1]["session"], json!(first_session));
+    assert_eq!(changes[2]["action"], "claimed");
+    assert_eq!(changes[2]["bot"], json!(bot_b));
+    assert_eq!(changes[2]["session"], json!(second_session));
+
+    for _ in 0..100 {
+        if run_events(&running, run, EventKind::RunResumed).await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let resumed = run_events(&running, run, EventKind::RunResumed).await;
+    assert_eq!(
+        resumed.len(),
+        1,
+        "the Bot whose control ended resumes its waiting Run"
+    );
+
+    // Only Beta's viewer routes input now.
+    send_viewer(
+        &mut first,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 1, "y": 2}}),
+    )
+    .await;
+    send_viewer(
+        &mut second,
+        json!({"type": "input", "event": {"kind": "pointer", "x": 3, "y": 4}}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, second_session);
+            assert_eq!(event, ControlEvent::Pointer { x: 3, y: 4 });
+        }
+        other => panic!("expected Beta's pointer, got {other:?}"),
+    }
+
+    first.close(None).await.ok();
+    second.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+// A migration records the old Bot's release before the target claim. When the
+// record refuses the target claim, the old release is still live and recorded:
+// the Computer hears it end, the old viewer learns it lost control, the old
+// Bot's Run resumes, the new viewer is told the claim was not recorded, and a
+// retry claims the screen cleanly.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_migration_whose_target_claim_is_not_recorded_still_ends_the_computer_control() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task) = scripted_provider(vec![
+        tool("app_windows", json!({})),
+        tool("app_windows", json!({})),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot_a, chat_a) = local_bot(&mut socket, computer, "Alpha").await;
+    let (bot_b, _chat_b) = local_bot(&mut socket, computer, "Beta").await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    let mut first = open_viewer(&running, bot_a, &owner).await;
+    let (first_session, _) = next_screen_open(&mut device).await;
+    claim(&mut first).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected Alpha's control, got {other:?}"),
+    }
+    expect_control_state(&mut first, true).await;
+
+    let run = run_of(&submit(&mut socket, chat_a, "list the windows", None).await);
+    let waiting = wait_status(&mut socket, run, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "control", "{waiting}");
+
+    let mut second = open_viewer(&running, bot_b, &owner).await;
+    let (second_session, _) = next_screen_open(&mut device).await;
+    // Only the target claim's append fails; the old Bot's release records.
+    running
+        .test_fields()
+        .store
+        .refuse_next_append_matching_for_test(format!("screen.control:{second_session}:claimed"));
+    claim(&mut second).await;
+    let refused = next_viewer_text(&mut second).await;
+    assert_eq!(
+        refused["error"], "the screen's control could not be recorded",
+        "the failed target claim acknowledges nothing: {refused:?}"
+    );
+    expect_control_state(&mut first, false).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: freed,
+            controlled,
+            held: lease,
+            ..
+        } => {
+            assert_eq!(freed, first_session);
+            assert!(!controlled);
+            assert!(!lease, "the already-recorded release still ends the hold");
+        }
+        other => panic!("expected Alpha's release after the failed claim, got {other:?}"),
+    }
+    let changes = await_screen_control_events(&running, 2).await;
+    assert_eq!(
+        changes.len(),
+        2,
+        "the old release is recorded and the failed claim is not: {changes:?}"
+    );
+    assert_eq!(changes[0]["action"], "claimed");
+    assert_eq!(changes[0]["bot"], json!(bot_a));
+    assert_eq!(changes[1]["action"], "released");
+    assert_eq!(changes[1]["bot"], json!(bot_a));
+    assert_eq!(changes[1]["session"], json!(first_session));
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .held_screen(computer, bot_a)
+            .is_none(),
+        "Alpha's live control ended with its recorded release"
+    );
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .held_screen(computer, bot_b)
+            .is_none(),
+        "the failed target claim holds nothing"
+    );
+    assert!(!running.test_fields().screens.controls(&second_session));
+    for _ in 0..100 {
+        if run_events(&running, run, EventKind::RunResumed).await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        run_events(&running, run, EventKind::RunResumed).await.len(),
+        1,
+        "Alpha's waiting Run resumes even when the target claim fails"
+    );
+
+    // The retry records the target claim and tells the Computer.
+    claim(&mut second).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode {
+            session: held,
+            controlled,
+            held: lease,
+            ..
+        } => {
+            assert_eq!(held, second_session);
+            assert!(controlled);
+            assert!(lease);
+        }
+        other => panic!("expected Beta's control on retry, got {other:?}"),
+    }
+    expect_control_state(&mut second, true).await;
+    let changes = await_screen_control_events(&running, 3).await;
+    assert_eq!(changes.len(), 3, "the retry records one claim: {changes:?}");
+    assert_eq!(changes[2]["action"], "claimed");
+    assert_eq!(changes[2]["bot"], json!(bot_b));
+    assert_eq!(changes[2]["session"], json!(second_session));
+
+    first.close(None).await.ok();
+    second.close(None).await.ok();
     device.close(None).await.ok();
     socket.close(None).await.unwrap();
     provider_task.abort();

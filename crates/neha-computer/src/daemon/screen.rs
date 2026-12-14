@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::channel::{MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS};
 use crate::screen_backend::{ScreenBackend, ScreenOutput};
 use crate::{
     ActionResult, ActionStatus, ControlEvent, Desktops, DeviceFrame, HeldInput,
@@ -785,17 +786,19 @@ impl ControlState {
     /// screen.
     ///
     /// Only a press and a release hold or let go of anything, so pointer
-    /// motion and wheel turns record nothing.
+    /// motion, wheel turns, and a text submission record nothing.
     fn record_input(&mut self, session: &str, bot: &str, event: ControlEvent) {
-        if matches!(
-            event,
-            ControlEvent::Key { .. } | ControlEvent::Button { .. }
-        ) {
-            self.held
-                .entry(session.to_owned())
-                .or_insert_with(|| (bot.to_owned(), HeldInput::default()))
-                .1
-                .record(event);
+        match &event {
+            ControlEvent::Key { .. } | ControlEvent::Button { .. } => {
+                self.held
+                    .entry(session.to_owned())
+                    .or_insert_with(|| (bot.to_owned(), HeldInput::default()))
+                    .1
+                    .record(event);
+            }
+            ControlEvent::Pointer { .. }
+            | ControlEvent::Wheel { .. }
+            | ControlEvent::Text { .. } => {}
         }
     }
 
@@ -1474,13 +1477,70 @@ pub(super) fn close_screen(screens: &Screens, session: &str) {
     }
 }
 
+/// Why one viewer input event did not reach a desktop.
+///
+/// The backend reports both kinds as plain text. A refusal whose message starts
+/// with `unsupported:` names one event the screen cannot take while the target
+/// stays safe; every other refusal is a target that must no longer receive
+/// input from this session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum InjectFailure {
+    /// The event would reach Neha's own process tree or a route that can no
+    /// longer be verified. The Local screen session ends and held input goes
+    /// up.
+    Protected(String),
+    /// This event cannot be injected into the current screen, but the session
+    /// is still safe to use: only this event is refused.
+    Unsupported(String),
+}
+
+impl InjectFailure {
+    fn classify(reason: String) -> Self {
+        if reason.starts_with("unsupported:") {
+            Self::Unsupported(reason)
+        } else {
+            Self::Protected(reason)
+        }
+    }
+}
+
+/// Applies the consequence of one refused viewer input event.
+///
+/// An unsupported event leaves the route, held keys, and machine ownership
+/// untouched so the viewer keeps controlling the screen. A protected target
+/// ends the Local route and puts up everything held; a Hosted screen keeps its
+/// old behavior of silently dropping an event it refused.
+fn refuse_injection(
+    state: &mut ControlState,
+    session: &str,
+    reason: String,
+    release: impl FnOnce(HeldInput),
+) -> Result<(), InjectFailure> {
+    match InjectFailure::classify(reason) {
+        failure @ InjectFailure::Unsupported(_) => Err(failure),
+        failure @ InjectFailure::Protected(_) => {
+            if state.local {
+                if let Some((_, held)) = state.release_input(session) {
+                    release(held);
+                }
+                state.end_route(session);
+                state.refresh_machine();
+                Err(failure)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Injects one viewer input event into one Bot's desktop.
 ///
 /// Only a session the Space named as controlled reaches a desktop, and input
 /// never starts one: a desktop that is not running takes nothing. Injection
 /// runs in the channel's reader, so a long shell command does not hold a
-/// User's click behind it. A desktop that refuses an event has no per-event
-/// answer to tell the Space with; the channel stays usable.
+/// User's click behind it. A refusal that names one unsupported event reaches
+/// the Space as a rejected event while the screen session stays usable; a
+/// protected refusal ends a Local route as it did before.
 ///
 /// Every key and button that reached the desktop is tracked, so the screen can
 /// be given back with a matching release.
@@ -1490,8 +1550,10 @@ pub(super) fn inject_control(
     session: &str,
     bot: &str,
     event: ControlEvent,
-) -> Result<(), String> {
-    let mut state = controls.lock().map_err(|_| "control state unavailable")?;
+) -> Result<(), InjectFailure> {
+    let mut state = controls
+        .lock()
+        .map_err(|_| InjectFailure::Protected("control state unavailable".to_owned()))?;
     if !state.routes(session, bot) {
         return Ok(());
     }
@@ -1499,6 +1561,15 @@ pub(super) fn inject_control(
     // that has not been admitted must not inject anything.
     if !state.may_inject() {
         return Ok(());
+    }
+    if let ControlEvent::Text { text } = &event
+        && (text.chars().count() > MAX_CONTROL_TEXT_CHARS || text.len() > MAX_CONTROL_TEXT_BYTES)
+    {
+        // The bounds keep one submission from pinning the input path. The
+        // event is refused whole; its text is never echoed in the reason.
+        return Err(InjectFailure::Unsupported(
+            "unsupported: text input exceeds the channel limit".to_owned(),
+        ));
     }
     // Keep the cross-process lock for the injection too. The owner already
     // holds it for the whole control lease, so this is the same guard in the
@@ -1511,21 +1582,18 @@ pub(super) fn inject_control(
     } else {
         None
     };
-    match state.inject(desktops, bot, &[event]) {
+    match state.inject(desktops, bot, std::slice::from_ref(&event)) {
         Ok(()) => state.record_input(session, bot, event),
-        Err(reason) if state.local => {
-            // A refused motion must never turn the next button into a click
-            // at the previous position. Put up what this session holds while
-            // this Space still owns the machine, then end the route.
-            if let Some((_, mut held)) = state.release_input(session) {
+        Err(reason) => {
+            return refuse_injection(&mut state, session, reason, |mut held| {
+                // A refused motion must never turn the next button into a
+                // click at the previous position. Put up what this session
+                // holds while this Space still owns the machine, then end the
+                // route.
                 let _ =
                     crate::screen_backend::LocalScreen::from_environment().release_held(&mut held);
-            }
-            state.end_route(session);
-            state.refresh_machine();
-            return Err(reason);
+            });
         }
-        Err(_) => (),
     }
     Ok(())
 }
@@ -2628,6 +2696,89 @@ mod tests {
             state.release_input("session-2").is_none(),
             "session-2 owes no release"
         );
+    }
+
+    #[test]
+    fn an_unsupported_event_keeps_the_route_while_a_protected_target_ends_it() {
+        let mut local = super::ControlState::new(true);
+        let _ = local.set("session-1", "bot-1", true, true, 0);
+        local.record_input(
+            "session-1",
+            "bot-1",
+            ControlEvent::Key {
+                keysym: 0xffe1,
+                pressed: true,
+            },
+        );
+        let failure = super::refuse_injection(
+            &mut local,
+            "session-1",
+            "unsupported: no keycode can produce this input".into(),
+            |_| panic!("an unsupported event must not release held input"),
+        )
+        .expect_err("an unsupported event is reported to the Space");
+        assert!(matches!(failure, super::InjectFailure::Unsupported(_)));
+        assert!(local.routes("session-1", "bot-1"));
+        assert!(
+            local.held.contains_key("session-1"),
+            "the held key stays down for the next event"
+        );
+
+        // A protected target still puts up what the session held and ends its
+        // route, as it did before unsupported events were told apart.
+        let mut local = super::ControlState::new(true);
+        let _ = local.set("session-1", "bot-1", true, true, 0);
+        local.record_input(
+            "session-1",
+            "bot-1",
+            ControlEvent::Key {
+                keysym: 0xffe1,
+                pressed: true,
+            },
+        );
+        let mut released = Vec::new();
+        let failure = super::refuse_injection(
+            &mut local,
+            "session-1",
+            "refused: target belongs to Neha".into(),
+            |mut held| released = held.releases(),
+        )
+        .expect_err("a protected refusal is reported to the Space");
+        assert!(matches!(failure, super::InjectFailure::Protected(_)));
+        assert!(!local.routes("session-1", "bot-1"));
+        assert!(!local.held.contains_key("session-1"));
+        assert_eq!(
+            released,
+            [ControlEvent::Key {
+                keysym: 0xffe1,
+                pressed: false,
+            }]
+        );
+
+        // A Hosted screen keeps its old silence for a protected refusal while
+        // an unsupported event still reaches the Space.
+        let mut hosted = super::ControlState::new(false);
+        let _ = hosted.set("session-1", "bot-1", true, true, 0);
+        assert!(
+            super::refuse_injection(
+                &mut hosted,
+                "session-1",
+                "refused: target belongs to Neha".into(),
+                |_| panic!("a Hosted protected refusal releases nothing here"),
+            )
+            .is_ok()
+        );
+        assert!(hosted.routes("session-1", "bot-1"));
+        assert!(matches!(
+            super::refuse_injection(
+                &mut hosted,
+                "session-1",
+                "unsupported: no keysym".into(),
+                |_| panic!("a Hosted unsupported event releases nothing"),
+            ),
+            Err(super::InjectFailure::Unsupported(_))
+        ));
+        assert!(hosted.routes("session-1", "bot-1"));
     }
 
     #[tokio::test]

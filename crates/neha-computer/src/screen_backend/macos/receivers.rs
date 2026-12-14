@@ -65,9 +65,9 @@ impl Receivers {
         current: impl FnOnce() -> Result<ProcessInstance, String>,
         post_verified: impl FnOnce(ProcessInstance) -> Result<(), String>,
     ) -> Result<(), String> {
-        let transition = match event {
-            ControlEvent::Key { keysym, pressed } => Some((Input::Key(keysym), pressed)),
-            ControlEvent::Button { button, pressed } => Some((Input::Button(button), pressed)),
+        let transition = match &event {
+            ControlEvent::Key { keysym, pressed } => Some((Input::Key(*keysym), *pressed)),
+            ControlEvent::Button { button, pressed } => Some((Input::Button(*button), *pressed)),
             _ => None,
         };
         let captured = match transition {
@@ -86,7 +86,7 @@ impl Receivers {
                 }
                 press => press.map(|p| p.receiver),
             },
-            None if matches!(event, ControlEvent::Pointer { .. }) => self
+            None if matches!(&event, ControlEvent::Pointer { .. }) => self
                 .drag_button()
                 .map(|b| self.0[&Input::Button(b)].receiver),
             None => None,
@@ -143,10 +143,10 @@ mod tests {
         };
         let motion = ControlEvent::Pointer { x: 640, y: 300 };
         let mut posted = Vec::new();
-        for event in [button, key] {
+        for event in [button, key.clone()] {
             routes
                 .deliver(
-                    event,
+                    event.clone(),
                     || Ok(A),
                     |p| {
                         posted.push(p);
@@ -158,7 +158,7 @@ mod tests {
         }
         // B is now under the cursor and owns keyboard focus. Replay the real
         // releases that disconnect cleanup generates, then move once more.
-        for event in [motion, key]
+        for event in [motion.clone(), key]
             .into_iter()
             .chain(held.releases())
             .chain([motion])

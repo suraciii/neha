@@ -61,9 +61,16 @@ use neha::folder::PathStyle;
 /// daemon reports `sandbox: false` and `read_isolation: None`, accepts a run
 /// directory, and ignores the access fields for its file decisions, while a
 /// Hosted worker keeps reporting its container as the sandbox. The access
-/// fields stay on the wire so a Space still speaks to a version 18 daemon,
-/// which it drives with `full_access: true` to reach the same native path.
-pub const CHANNEL_VERSION: u32 = 19;
+/// fields stay on the wire so the pre-19 fence path remains decodable.
+///
+/// Version 20 adds unified control input: [`ControlEvent::Text`] for a text
+/// submission, an optional horizontal axis on [`ControlEvent::Wheel`], the
+/// text and horizontal-wheel capability bits and platform name on
+/// [`DeviceFrame::Hello`], and [`DeviceFrame::ControlRejected`] for one event
+/// the screen cannot take without ending its session. A Space accepts version
+/// 20 and version 19 during a rolling upgrade and sends no text event or
+/// horizontal wheel to a version 19 Computer.
+pub const CHANNEL_VERSION: u32 = 20;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -120,6 +127,26 @@ pub const PROCESS_BACKGROUND_VERSION: u32 = 18;
 /// this one.
 pub const PROCESS_PEEK_VERSION: u32 = 18;
 
+/// The channel version that first carries unified control input.
+///
+/// Text submissions, the horizontal wheel axis, the matching greeting
+/// capability bits, and [`DeviceFrame::ControlRejected`] arrive together in
+/// version 20. A Space sends none of them to a Computer that speaks an older
+/// version: an old daemon would refuse the unknown event or field and drop the
+/// channel. This stays its own number so the next bump does not start dropping
+/// input a Computer already understands.
+pub const CONTROL_INPUT_VERSION: u32 = 20;
+
+/// The channel version that first carries a Local Computer's native execution.
+///
+/// A version 19 Local daemon reports `sandbox: false` and `read_isolation:
+/// None`, accepts a run directory, and stops fencing its file tools, while a
+/// Hosted worker keeps reporting its container as the sandbox. This is kept
+/// separate from [`CHANNEL_VERSION`]: the Space still asks a version 19 Local
+/// daemon for full access on execution frames and keeps the old fence on its
+/// file frames.
+pub const LOCAL_NATIVE_VERSION: u32 = 19;
+
 /// How a [`HostFrame::ProcessRead`] renders its answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +175,14 @@ impl ProcessReadView {
 /// honest and its bytes small, and every reader defaults a missing cursor to
 /// zero.
 fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+/// Whether a wheel axis is at its default zero, so the frame omits it.
+///
+/// A single-axis wheel from before horizontal scrolling has no `dx` field, and
+/// leaving the zero out keeps the old spelling exactly as it was.
+fn is_zero_i32(value: &i32) -> bool {
     *value == 0
 }
 
@@ -213,6 +248,20 @@ pub enum ProcessSignal {
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// The largest text submission one control event may carry, in characters.
+///
+/// Text is typed one character per key event, so a huge paste would hold the
+/// channel's input path for a long time. Keeping a submission short bounds the
+/// work one event can cause while still allowing a pasted URL, code, or
+/// verification code.
+pub const MAX_CONTROL_TEXT_CHARS: usize = 2_000;
+
+/// The largest text submission one control event may carry, in UTF-8 bytes.
+///
+/// The byte bound keeps a submission of multi-byte characters small on the
+/// wire; [`MAX_CONTROL_TEXT_CHARS`] bounds how many keys one event presses.
+pub const MAX_CONTROL_TEXT_BYTES: usize = 8 * 1024;
 
 /// The largest message one screen connection carries, 8 MiB.
 ///
@@ -709,7 +758,12 @@ impl HostFrame {
 /// canvas to the display before it sends the point, so the Computer injects
 /// exactly the point it is told. The Space forwards these event by event and
 /// never changes one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Text is a first-class submission for a soft keyboard, an input method, or an
+/// explicit paste. Its plaintext can hold a password or a one-time code, so it
+/// is never printed by its `Debug` implementation: the manual implementation
+/// below reports only its length.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ControlEvent {
     /// Moves the pointer to a point on the display.
@@ -729,7 +783,12 @@ pub enum ControlEvent {
     /// Turns the wheel.
     Wheel {
         /// How far up (negative) or down (positive).
+        #[serde(default)]
         delta: i32,
+        /// How far left (negative) or right (positive). Absent on a
+        /// single-axis wheel from before horizontal scrolling.
+        #[serde(default, skip_serializing_if = "is_zero_i32")]
+        dx: i32,
     },
     /// Presses or releases a key named by its X keysym.
     Key {
@@ -738,6 +797,45 @@ pub enum ControlEvent {
         /// Whether the key goes down.
         pressed: bool,
     },
+    /// Submits a string of text as one event.
+    ///
+    /// A soft keyboard, an input method's committed text, or an explicit paste
+    /// sends this instead of a key sequence. Newline and tab name Return and
+    /// Tab, and every other character names itself.
+    Text {
+        /// The text to type.
+        text: String,
+    },
+}
+
+impl std::fmt::Debug for ControlEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pointer { x, y } => f
+                .debug_struct("Pointer")
+                .field("x", x)
+                .field("y", y)
+                .finish(),
+            Self::Button { button, pressed } => f
+                .debug_struct("Button")
+                .field("button", button)
+                .field("pressed", pressed)
+                .finish(),
+            Self::Wheel { delta, dx } => f
+                .debug_struct("Wheel")
+                .field("delta", delta)
+                .field("dx", dx)
+                .finish(),
+            Self::Key { keysym, pressed } => f
+                .debug_struct("Key")
+                .field("keysym", keysym)
+                .field("pressed", pressed)
+                .finish(),
+            // A text submission can hold a password or a one-time code. Only
+            // its length is safe to show; the plaintext is never formatted.
+            Self::Text { text } => f.debug_struct("Text").field("len", &text.len()).finish(),
+        }
+    }
 }
 
 /// One picture a screenshot result carries.
@@ -804,6 +902,21 @@ impl ReadIsolationReport {
     }
 }
 
+/// The operating system a Computer runs, as its greeting names it.
+///
+/// The Space tells a viewer so its keyboard help and modifier bar name the
+/// right keys. A greeting written before the field existed carries none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformOs {
+    /// Linux.
+    Linux,
+    /// macOS.
+    Macos,
+    /// Windows.
+    Windows,
+}
+
 /// A frame a Computer sends to the Space.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -855,6 +968,24 @@ pub enum DeviceFrame {
         /// Whether this channel accepts Local application-targeted actions.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_app_control: bool,
+        /// Whether this Computer can inject [`ControlEvent::Text`].
+        ///
+        /// Absent in a greeting written before the capability was declared; the
+        /// Space then sends no text event to it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_text_input: bool,
+        /// Whether this Computer accepts the horizontal axis of
+        /// [`ControlEvent::Wheel`].
+        ///
+        /// Absent in a greeting written before the capability was declared; the
+        /// Space then sends no horizontal wheel to it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_horizontal_wheel: bool,
+        /// The platform this Computer runs on.
+        ///
+        /// Absent in a greeting written before the field existed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<PlatformOs>,
         /// What this granted machine lets a Bot read and refuses, when it
         /// declares a read allowlist. An older daemon reads the whole machine
         /// and reports none. Boxed so the greeting does not enlarge every
@@ -922,6 +1053,17 @@ pub enum DeviceFrame {
         /// The session that failed.
         session: String,
         /// Why it failed, in words a User can act on.
+        reason: String,
+    },
+    /// Refuses one viewer input event without ending the screen session.
+    ///
+    /// The screen stays up and the viewer keeps control: the next event the
+    /// screen can take still arrives. The Space shows the reason as a hint
+    /// rather than treating the screen as gone.
+    ControlRejected {
+        /// The session whose event was refused.
+        session: String,
+        /// Why the event could not be injected.
         reason: String,
     },
     /// Reports that a screen session ended.
@@ -1085,9 +1227,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        CANCEL_VERSION, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        MAX_CHANNEL_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-        PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal,
+        CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame,
+        HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
+        MAX_CONTROL_TEXT_CHARS, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
+        PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
         SECRET_SCREEN_VERSION, SyncedProcessSession, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
@@ -1097,8 +1240,10 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_nineteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 19);
+    fn the_channel_is_pinned_to_version_twenty_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 20);
+        assert_eq!(CONTROL_INPUT_VERSION, 20);
+        assert_eq!(LOCAL_NATIVE_VERSION, 19);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
         assert_eq!(SECRET_SCREEN_VERSION, 16);
@@ -1111,7 +1256,67 @@ mod tests {
         const { assert!(PROCESS_CWD_WAIT_VERSION <= CHANNEL_VERSION) };
         const { assert!(PROCESS_BACKGROUND_VERSION <= CHANNEL_VERSION) };
         const { assert!(PROCESS_PEEK_VERSION <= CHANNEL_VERSION) };
+        const { assert!(CONTROL_INPUT_VERSION <= CHANNEL_VERSION) };
+        const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
+        assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
+        assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
+    }
+
+    #[test]
+    fn control_text_redacts_its_plaintext_in_debug() {
+        let text = "correct-horse-battery-staple";
+        let event = ControlEvent::Text {
+            text: text.to_owned(),
+        };
+        let debug = format!("{event:?}");
+        assert!(!debug.contains("correct-horse"), "{debug}");
+        assert!(!debug.contains("battery"), "{debug}");
+        assert!(debug.contains("Text"), "{debug}");
+        assert!(debug.contains("len"), "{debug}");
+        let frame = HostFrame::Control {
+            session: "session-1".to_owned(),
+            bot: "bot-1".to_owned(),
+            event,
+        };
+        let debug = format!("{frame:?}");
+        assert!(!debug.contains("correct-horse"), "{debug}");
+    }
+
+    #[test]
+    fn text_and_two_axis_wheel_round_trip_as_their_pinned_json() {
+        let text = ControlEvent::Text {
+            text: "你好, world 👋".to_owned(),
+        };
+        let json = json!({ "kind": "text", "text": "你好, world 👋" });
+        assert_eq!(serde_json::to_value(&text).unwrap(), json);
+        assert_eq!(serde_json::from_value::<ControlEvent>(json).unwrap(), text);
+
+        // A single-axis wheel keeps its old spelling: no `dx` field.
+        let vertical = ControlEvent::Wheel { delta: -3, dx: 0 };
+        let json = json!({ "kind": "wheel", "delta": -3 });
+        assert_eq!(serde_json::to_value(&vertical).unwrap(), json);
+        assert_eq!(
+            serde_json::from_value::<ControlEvent>(json).unwrap(),
+            vertical
+        );
+
+        let horizontal = ControlEvent::Wheel { delta: 0, dx: 2 };
+        let json = json!({ "kind": "wheel", "delta": 0, "dx": 2 });
+        assert_eq!(serde_json::to_value(&horizontal).unwrap(), json);
+        assert_eq!(
+            serde_json::from_value::<ControlEvent>(json).unwrap(),
+            horizontal
+        );
+        // Both axes default to zero when an older sender omits them.
+        assert_eq!(
+            serde_json::from_value::<ControlEvent>(json!({ "kind": "wheel", "dx": 2 })).unwrap(),
+            ControlEvent::Wheel { delta: 0, dx: 2 }
+        );
+        assert_eq!(
+            serde_json::from_value::<ControlEvent>(json!({ "kind": "wheel" })).unwrap(),
+            ControlEvent::Wheel { delta: 0, dx: 0 }
+        );
     }
 
     #[test]
@@ -1517,13 +1722,41 @@ mod tests {
                 HostFrame::Control {
                     session: "session-1".to_owned(),
                     bot: "bot-1".to_owned(),
-                    event: ControlEvent::Wheel { delta: -3 },
+                    event: ControlEvent::Wheel { delta: -3, dx: 0 },
                 },
                 json!({
                     "type": "control",
                     "session": "session-1",
                     "bot": "bot-1",
                     "event": { "kind": "wheel", "delta": -3 },
+                }),
+            ),
+            (
+                HostFrame::Control {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    event: ControlEvent::Wheel { delta: 1, dx: -2 },
+                },
+                json!({
+                    "type": "control",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "event": { "kind": "wheel", "delta": 1, "dx": -2 },
+                }),
+            ),
+            (
+                HostFrame::Control {
+                    session: "session-1".to_owned(),
+                    bot: "bot-1".to_owned(),
+                    event: ControlEvent::Text {
+                        text: "你好, world 👋".to_owned(),
+                    },
+                },
+                json!({
+                    "type": "control",
+                    "session": "session-1",
+                    "bot": "bot-1",
+                    "event": { "kind": "text", "text": "你好, world 👋" },
                 }),
             ),
             (
@@ -1846,6 +2079,9 @@ mod tests {
                     supports_local_viewing: false,
                     supports_local_control: false,
                     supports_app_control: false,
+                    supports_text_input: false,
+                    supports_horizontal_wheel: false,
+                    os: None,
                     permissions: vec![],
                     read_isolation: None,
                     origin: None,
@@ -1933,6 +2169,18 @@ mod tests {
                     "type": "screen_failed",
                     "session": "session-1",
                     "reason": "the screen did not start",
+                }),
+            ),
+            (
+                DeviceFrame::ControlRejected {
+                    session: "session-1".to_owned(),
+                    reason: "unsupported: the display's keyboard map does not support this text"
+                        .to_owned(),
+                },
+                json!({
+                    "type": "control_rejected",
+                    "session": "session-1",
+                    "reason": "unsupported: the display's keyboard map does not support this text",
                 }),
             ),
             (
@@ -2192,9 +2440,47 @@ mod tests {
                 supports_full_access: None,
                 supports_cwd: None,
                 path_style: None,
+                supports_text_input: false,
+                supports_horizontal_wheel: false,
+                os: None,
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_greeting_declares_text_input_horizontal_wheel_and_its_platform() {
+        let hello = DeviceFrame::Hello {
+            version: CHANNEL_VERSION,
+            computer: "computer-1".to_owned(),
+            workspace: "/home/me/.neha/workspace".to_owned(),
+            sandbox: true,
+            supports_grants: Some(true),
+            supports_full_access: Some(false),
+            supports_cwd: Some(true),
+            path_style: None,
+            supports_screen: Some(true),
+            supports_local_viewing: true,
+            supports_local_control: true,
+            supports_app_control: true,
+            supports_text_input: true,
+            supports_horizontal_wheel: true,
+            os: Some(PlatformOs::Linux),
+            read_isolation: None,
+            permissions: vec![],
+            origin: None,
+            connection: None,
+        };
+        let json = serde_json::to_value(&hello).unwrap();
+        assert_eq!(json["supports_text_input"], true);
+        assert_eq!(json["supports_horizontal_wheel"], true);
+        assert_eq!(json["os"], "linux");
+        assert_eq!(serde_json::from_value::<DeviceFrame>(json).unwrap(), hello);
+        assert_eq!(serde_json::to_value(PlatformOs::Macos).unwrap(), "macos");
+        assert_eq!(
+            serde_json::to_value(PlatformOs::Windows).unwrap(),
+            "windows"
+        );
     }
 
     #[test]
@@ -2222,7 +2508,7 @@ mod tests {
         );
         assert!(
             serde_json::from_value::<ControlEvent>(json!({ "kind": "tap" })).is_err(),
-            "a control event is one of the four a viewer sends"
+            "a control event is one of the events a viewer sends"
         );
     }
 
