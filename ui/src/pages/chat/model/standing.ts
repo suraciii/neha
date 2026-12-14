@@ -12,6 +12,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import { type Locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
+import { effectiveTimeZone } from "@/shared/lib/timeZone";
 
 export interface StandingWorkState {
   supported: boolean;
@@ -181,7 +182,18 @@ function zoned(
   try {
     return new Intl.DateTimeFormat(locale, { ...options, timeZone, hour12: false }).format(date);
   } catch {
-    return new Intl.DateTimeFormat(locale, { ...options, hour12: false }).format(date);
+    // A saved zone this engine no longer knows falls back to the reader's
+    // display zone, and only then to the host's own clock, so a Standing Work
+    // row always names a time.
+    try {
+      return new Intl.DateTimeFormat(locale, {
+        ...options,
+        timeZone: effectiveTimeZone(),
+        hour12: false,
+      }).format(date);
+    } catch {
+      return new Intl.DateTimeFormat(locale, { ...options, hour12: false }).format(date);
+    }
   }
 }
 

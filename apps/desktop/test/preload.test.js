@@ -49,11 +49,14 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "cancelRemoteLogin",
     "chooseLocal",
     "connectRemote",
+    "getPreferences",
+    "onPreferencesChanged",
     "onRemoteAccessChanged",
     "platform",
     "remoteAccess",
     "setLocale",
     "setRemoteAccess",
+    "setTimeZone",
     "testRemoteAccess",
     "waitRemoteLogin",
   ]);
@@ -84,6 +87,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
   const space = load("space", "https:").exposed;
   assert.deepEqual(Object.keys(space).sort(), ["nehaDesktop"]);
   assert.deepEqual(Object.keys(space.nehaDesktop).sort(), [
+    "getPreferences",
     "getSpaceLabel",
     "hostedRoot",
     "localComputerId",
@@ -93,12 +97,14 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "onLocalComputerState",
     "onNotificationOpen",
     "onOpenPhoneConnect",
+    "onPreferencesChanged",
     "onSpaceAttention",
     "openSpaces",
     "openYourSpaces",
     "pairLocalComputer",
     "retryLocalComputer",
     "setLocale",
+    "setTimeZone",
   ]);
 });
 
@@ -139,6 +145,24 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.deepEqual(calls[4], ["desktop:set-locale", "zh-CN", undefined]);
   await exposed.nehaDesktop.setLocale("zh-CN", { initial: true });
   assert.deepEqual(JSON.parse(JSON.stringify(calls[5])), ["desktop:set-locale", "zh-CN", { initial: true }]);
+  // "Follow the system" is a real choice: null must reach the main process as
+  // null instead of being swallowed into undefined.
+  await exposed.nehaDesktop.setLocale(null);
+  assert.deepEqual(calls[6], ["desktop:set-locale", null, undefined]);
+  await exposed.nehaDesktop.setTimeZone(null);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[7])), ["desktop:set-time-zone", null]);
+  await exposed.nehaDesktop.setTimeZone("Asia/Shanghai");
+  assert.deepEqual(calls[8], ["desktop:set-time-zone", "Asia/Shanghai"]);
+  await exposed.nehaDesktop.getPreferences();
+  assert.deepEqual(calls[9], ["desktop:get-preferences"]);
+  const preferences = [];
+  const stopPreferences = exposed.nehaDesktop.onPreferencesChanged((value) =>
+    preferences.push(value),
+  );
+  listeners.get("desktop:preferences-changed")({}, { locale: "zh-CN" });
+  assert.deepEqual(JSON.parse(JSON.stringify(preferences)), [{ locale: "zh-CN" }]);
+  stopPreferences();
+  assert.equal(removed.at(-1), "desktop:preferences-changed");
   assert.equal(exposed.nehaDesktop.platform, undefined);
 });
 
@@ -153,6 +177,9 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.testRemoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.onRemoteAccessChanged, "function");
   assert.equal(typeof exposed.nehaDesktop.setLocale, "function");
+  assert.equal(typeof exposed.nehaDesktop.setTimeZone, "function");
+  assert.equal(typeof exposed.nehaDesktop.getPreferences, "function");
+  assert.equal(typeof exposed.nehaDesktop.onPreferencesChanged, "function");
   assert.equal(typeof exposed.nehaUpdater.state, "function");
   assert.equal(typeof exposed.nehaUpdater.onChanged, "function");
   assert.equal(exposed.nehaDesktop.platform, "darwin");
@@ -171,6 +198,18 @@ test("a trusted page invokes only the narrow updater bridge", async () => {
     ["updater:install", { confirmed: true }],
     ["updater:dismiss"],
     ["updater:release-notes"],
+  ]);
+});
+
+test("a trusted page passes follow-system nulls through the preference bridge", async () => {
+  const { exposed, calls } = load("trusted", "neha:");
+  await exposed.nehaDesktop.setLocale(null);
+  await exposed.nehaDesktop.setTimeZone(null);
+  await exposed.nehaDesktop.getPreferences();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["desktop:set-locale", null, null],
+    ["desktop:set-time-zone", null],
+    ["desktop:get-preferences"],
   ]);
 });
 

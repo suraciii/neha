@@ -6,6 +6,8 @@
 // credential; the invitation token itself never rides in the link, and the
 // person confirms the deployment before the shell spends the code.
 
+const { messages: desktopMessages } = require("./i18n");
+
 // The server mints 32 random bytes as base64url: exactly 43 characters.
 const CODE = /^[A-Za-z0-9_-]{43}$/;
 const REDEEM_TIMEOUT_MS = 10_000;
@@ -50,18 +52,16 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     const dialog = electron.dialog;
     // Without a way to ask, the shell does not spend the code.
     if (!dialog?.showMessageBox) return false;
-    const chinese = ctx.effectiveLocale?.() === "zh-CN";
+    const copy = desktopMessages(ctx.effectiveLocale?.());
     const options = {
       type: "question",
-      buttons: chinese ? ["取消", "打开"] : ["Cancel", "Open"],
+      buttons: [copy.cancel, copy.open],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      title: chinese ? "在 Neha 中打开邀请" : "Open invitation in Neha",
-      message: chinese ? "在 Neha 中打开这个邀请？" : "Open this invitation in Neha?",
-      detail: chinese
-        ? `来自 ${origin}。桌面端会使用该部署中已登录的账号。`
-        : `From ${origin}. The desktop app will use the account signed in there.`,
+      title: copy.linkConfirmTitle,
+      message: copy.linkConfirmMessage,
+      detail: copy.linkConfirmDetail(origin),
     };
     try {
       const answer = ctx.mainWindow
@@ -77,17 +77,15 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   async function reportFailure(origin) {
     const dialog = electron.dialog;
     if (!dialog?.showMessageBox) return;
-    const chinese = ctx.effectiveLocale?.() === "zh-CN";
+    const copy = desktopMessages(ctx.effectiveLocale?.());
     const options = {
       type: "error",
-      buttons: chinese ? ["好"] : ["OK"],
+      buttons: [copy.ok],
       defaultId: 0,
       noLink: true,
-      title: chinese ? "无法打开邀请" : "Invitation could not open",
-      message: chinese ? "无法打开这个邀请" : "This invitation could not open",
-      detail: chinese
-        ? `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`
-        : `The link from ${origin} may have expired. Return to the invitation page and try again.`,
+      title: copy.linkFailedTitle,
+      message: copy.linkFailedMessage,
+      detail: copy.linkFailedDetail(origin),
     };
     try {
       if (ctx.mainWindow) await dialog.showMessageBox(ctx.mainWindow, options);
