@@ -52,8 +52,8 @@ pub(crate) use journal::memory_pause;
 #[cfg(test)]
 pub(crate) use journal::mid_run_cut;
 pub(crate) use journal::{
-    Compactor, McpCatalog, PromptParts, ReasoningRedactor, RunLog, RunRecorder, TrustedMcp,
-    exceeded_budget,
+    CallIndex, Compactor, InstructionState, McpCatalog, PromptParts, ReasoningRedactor, RunLog,
+    RunRecorder, TrustedMcp, exceeded_budget,
 };
 #[cfg(test)]
 pub(crate) use journal::{

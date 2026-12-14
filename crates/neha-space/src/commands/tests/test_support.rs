@@ -489,14 +489,14 @@ pub(super) fn vault_recorder<'a>(
         },
         history_cursors: Vec::new(),
     };
-    let mut calls_by_step = HashMap::new();
-    calls_by_step.insert(1, calls);
+    let mut call_index = crate::bot::run::CallIndex::default();
+    call_index.remember(1, &calls);
     super::super::RunRecorder {
         log,
         model_name: request.model.name.clone(),
         thinking_level: request.thinking,
         reasoning_redactor: None,
-        calls: calls_by_step,
+        call_index,
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
         pending_takeover: None,
@@ -509,8 +509,7 @@ pub(super) fn vault_recorder<'a>(
         ),
         trusted_mcp: crate::bot::run::TrustedMcp::default(),
         tainted: false,
-        frozen_instruction: None,
-        instruction_refresh: false,
+        instruction: crate::bot::run::InstructionState::default(),
     }
 }
 

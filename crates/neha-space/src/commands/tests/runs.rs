@@ -3804,7 +3804,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         model_name: "test-model".to_owned(),
         thinking_level: None,
         reasoning_redactor: None,
-        calls: HashMap::new(),
+        call_index: crate::bot::run::CallIndex::default(),
         mcp: McpCatalog::default(),
         identities: HashMap::new(),
         pending_takeover: None,
@@ -3828,8 +3828,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         },
         trusted_mcp: crate::bot::run::TrustedMcp::default(),
         tainted: false,
-        frozen_instruction: None,
-        instruction_refresh: false,
+        instruction: crate::bot::run::InstructionState::default(),
     };
     let action = Id::new();
     recorder

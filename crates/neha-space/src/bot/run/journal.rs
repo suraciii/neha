@@ -1154,6 +1154,75 @@ impl TrustedMcp {
     }
 }
 
+/// The system Message a Run sends, frozen for the Provider's cache.
+///
+/// Built once at Run start and kept byte-identical across steps; only a
+/// compaction, which cut away the history the instruction described, replaces
+/// it and asks the next request to carry the new bytes.
+#[derive(Default)]
+pub(crate) struct InstructionState {
+    frozen: Option<String>,
+    refresh: bool,
+}
+
+impl InstructionState {
+    fn is_set(&self) -> bool {
+        self.frozen.is_some()
+    }
+
+    fn set(&mut self, instruction: String) -> String {
+        self.frozen = Some(instruction.clone());
+        instruction
+    }
+
+    fn current(&self) -> String {
+        self.frozen.clone().unwrap_or_default()
+    }
+
+    fn replace(&mut self, instruction: String) -> String {
+        self.frozen = Some(instruction.clone());
+        self.refresh = true;
+        instruction
+    }
+
+    fn take_refreshed(&mut self) -> Option<String> {
+        if !self.refresh {
+            return None;
+        }
+        self.refresh = false;
+        self.frozen.clone()
+    }
+}
+
+/// The calls of each step, so an answer or an approval can name a call's
+/// position in its step.
+#[derive(Default)]
+pub(crate) struct CallIndex {
+    by_step: std::collections::HashMap<u32, Vec<LoopCall>>,
+}
+
+impl CallIndex {
+    pub(crate) fn remember(&mut self, step: u32, calls: &[LoopCall]) {
+        self.by_step.insert(step, calls.to_vec());
+    }
+
+    /// Returns the call's position among the calls of its step.
+    ///
+    /// The loop keeps each step's call identifiers distinct, so the position is
+    /// exact; the record uses it to resume at the same call.
+    fn position(&self, step: u32, call: &LoopCall) -> Result<u32, LoopError> {
+        let calls = self
+            .by_step
+            .get(&step)
+            .ok_or_else(|| LoopError::Record("the step's calls are not recorded".to_owned()))?;
+        calls
+            .iter()
+            .position(|known| known.call == call.call)
+            .and_then(|index| u32::try_from(index).ok())
+            .ok_or_else(|| LoopError::Record("the approved call is not in its step".to_owned()))
+    }
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -1163,9 +1232,8 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) thinking_level: Option<ThinkingLevel>,
     /// The Vault-aware scrubber used before reasoning reaches the Store.
     pub(crate) reasoning_redactor: Option<&'a dyn ReasoningRedactor>,
-    /// The calls of each step the loop asked about, so an approval can name
-    /// the call's position in its step.
-    pub(crate) calls: HashMap<u32, Vec<LoopCall>>,
+    /// The calls of each step the loop asked about.
+    pub(crate) call_index: CallIndex,
     /// The MCP tools this run offers, by the name the Model sees.
     pub(crate) mcp: McpCatalog,
     /// What each started action records, by its identifier.
@@ -1192,15 +1260,9 @@ pub(crate) struct RunRecorder<'a> {
     /// Run. Silent compaction Note flush is skipped once this is true, so
     /// untrusted text cannot persist into L0 memory without review.
     pub(crate) tainted: bool,
-    /// The system Message this Run sends.
-    ///
-    /// Built once at Run start and kept byte-identical across steps; only a
-    /// compaction, which replaces the history the prompt described, rebuilds
-    /// it.
-    pub(crate) frozen_instruction: Option<String>,
-    /// Whether a compaction rebuilt the frozen instruction for the next
-    /// request.
-    pub(crate) instruction_refresh: bool,
+    /// The system Message this Run sends, and whether a compaction asked the
+    /// next request to carry a rebuilt one.
+    pub(crate) instruction: InstructionState,
 }
 
 /// The object-safe asynchronous scrubber one Run applies to Provider reasoning.
@@ -1622,20 +1684,17 @@ impl RunRecorder<'_> {
     /// memory: those results are in the history the Model already read, and a
     /// frozen prefix is what keeps the Provider's cache warm.
     pub(crate) fn start_instruction(&mut self) -> String {
-        if self.frozen_instruction.is_none() {
-            self.frozen_instruction = Some(self.fresh_instruction());
+        if self.instruction.is_set() {
+            return self.instruction.current();
         }
-
-        self.frozen_instruction.clone().unwrap_or_default()
+        let fresh = self.fresh_instruction();
+        self.instruction.set(fresh)
     }
 
     /// Rebuilds the frozen instruction after a compaction replaced history.
     pub(crate) fn refresh_instruction(&mut self) -> String {
         let refreshed = self.fresh_instruction();
-        self.frozen_instruction = Some(refreshed.clone());
-        self.instruction_refresh = true;
-
-        refreshed
+        self.instruction.replace(refreshed)
     }
 
     /// Rebuilds the Servers this Run already reached, once, before the first
@@ -1692,12 +1751,7 @@ impl Recorder for RunRecorder<'_> {
     async fn instruction(&mut self) -> Result<Option<String>, LoopError> {
         // The instruction was frozen at Run start; only a compaction, which
         // cut away the history it described, replaces it.
-        if !self.instruction_refresh {
-            return Ok(None);
-        }
-        self.instruction_refresh = false;
-
-        Ok(self.frozen_instruction.clone())
+        Ok(self.instruction.take_refreshed())
     }
 
     async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
@@ -1943,7 +1997,7 @@ impl Recorder for RunRecorder<'_> {
         deliveries: Vec<Id>,
         continuation: Option<neha_loop::Continuation>,
     ) -> Result<(), LoopError> {
-        self.calls.insert(step, calls.clone());
+        self.call_index.remember(step, &calls);
         let reasoning = match reasoning {
             Some(capture) => {
                 let row = if let Some(redactor) = self.reasoning_redactor {
@@ -4134,16 +4188,7 @@ impl RunRecorder<'_> {
     /// The loop keeps each step's call identifiers distinct, so the position
     /// is exact; the record uses it to resume at the same call.
     pub(super) fn call_index(&self, step: u32, call: &LoopCall) -> Result<u32, LoopError> {
-        let calls = self
-            .calls
-            .get(&step)
-            .ok_or_else(|| LoopError::Record("the step's calls are not recorded".to_owned()))?;
-
-        calls
-            .iter()
-            .position(|known| known.call == call.call)
-            .and_then(|index| u32::try_from(index).ok())
-            .ok_or_else(|| LoopError::Record("the approved call is not in its step".to_owned()))
+        self.call_index.position(step, call)
     }
 
     /// Spawns one Subagent and returns the answer the Model reads.
@@ -5859,5 +5904,71 @@ mod trusted_mcp_tests {
         assert!(!trusted.observe(None, RecordedActionStatus::Succeeded));
         assert!(trusted.observe(Some(server), RecordedActionStatus::Succeeded));
         assert!(trusted.is_trusted(server));
+    }
+}
+
+#[cfg(test)]
+mod instruction_state_tests {
+    use super::InstructionState;
+
+    /// The instruction is frozen once set, and a compaction's replacement is
+    /// handed to exactly one next request.
+    #[test]
+    fn a_replacement_is_delivered_once() {
+        let mut state = InstructionState::default();
+        assert!(!state.is_set());
+        assert_eq!(state.set("first".to_owned()), "first");
+        assert_eq!(state.current(), "first");
+        assert_eq!(state.take_refreshed(), None);
+
+        assert_eq!(state.replace("second".to_owned()), "second");
+        assert_eq!(state.take_refreshed(), Some("second".to_owned()));
+        assert_eq!(state.take_refreshed(), None);
+    }
+}
+
+#[cfg(test)]
+mod call_index_tests {
+    use super::CallIndex;
+    use neha_loop::RecordedCall;
+
+    fn call(id: &str) -> RecordedCall {
+        RecordedCall {
+            call: id.to_owned(),
+            tool: "shell".to_owned(),
+            server: None,
+            tool_name: None,
+            arguments: serde_json::json!({}),
+            refused: None,
+        }
+    }
+
+    /// A call's position is its index among the calls of its step.
+    #[test]
+    fn a_calls_position_is_its_index_in_its_step() {
+        let mut index = CallIndex::default();
+        index.remember(1, &[call("a"), call("b")]);
+        assert_eq!(index.position(1, &call("b")).unwrap(), 1);
+    }
+
+    /// A step the loop never reported and a call outside a recorded step are
+    /// distinct errors: an empty fallback must not read as "not in its step".
+    #[test]
+    fn an_unknown_step_or_call_is_an_error() {
+        use super::LoopError;
+
+        let mut index = CallIndex::default();
+        let missing_step = index.position(2, &call("a")).unwrap_err();
+        assert!(
+            matches!(&missing_step, LoopError::Record(message) if message == "the step's calls are not recorded"),
+            "{missing_step:?}"
+        );
+
+        index.remember(1, &[call("a")]);
+        let missing_call = index.position(1, &call("z")).unwrap_err();
+        assert!(
+            matches!(&missing_call, LoopError::Record(message) if message == "the approved call is not in its step"),
+            "{missing_call:?}"
+        );
     }
 }
