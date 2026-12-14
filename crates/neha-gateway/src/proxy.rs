@@ -49,6 +49,9 @@ const MAX_WAKE_ATTEMPTS: usize = 4;
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(5);
 const SPACE_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_SPACE_CACHE_ENTRIES: usize = 65_536;
+/// The least interval between membership refreshes forced by an unresolved
+/// Space owner, such as a cold Space on a newly registered Pod.
+const OWNER_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
 const TUNNEL_BUFFER: usize = 16 * 1024;
 const SNAPSHOT_GRACE: Duration = Duration::from_secs(15);
 /// The least interval between directory reads triggered by `421` answers.
@@ -142,6 +145,15 @@ impl RunningGateway {
     pub fn set_misdirected_refresh_cooldown_for_test(&self, cooldown: Duration) {
         self.state
             .misdirected_cooldown_ms
+            .store(duration_millis(cooldown), Ordering::SeqCst);
+    }
+
+    /// Sets the minimum interval between membership refreshes triggered by an
+    /// unresolved Space owner.
+    #[cfg(feature = "test-support")]
+    pub fn set_owner_refresh_cooldown_for_test(&self, cooldown: Duration) {
+        self.state
+            .owner_refresh_cooldown_ms
             .store(duration_millis(cooldown), Ordering::SeqCst);
     }
 
@@ -308,6 +320,7 @@ struct CachedPlacement {
 }
 
 impl CachedPlacement {
+    #[cfg(any(test, feature = "test-support"))]
     fn age(&mut self, age: Duration) {
         self.started_at -= age;
         self.fetched_at -= age;
@@ -493,6 +506,7 @@ impl SpaceCache {
         self.addresses.clear();
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn age(&mut self, age: Duration) {
         for entry in self.by_address.values_mut() {
             entry.age(age);
@@ -566,6 +580,8 @@ struct State {
     refresh_lock: tokio::sync::Mutex<()>,
     misdirected_cooldown: Mutex<MisdirectedCooldown>,
     misdirected_cooldown_ms: AtomicU64,
+    owner_refresh: Mutex<Option<Instant>>,
+    owner_refresh_cooldown_ms: AtomicU64,
     owners: Mutex<HashMap<Id, CachedOwner>>,
     space_cache: Mutex<SpaceCache>,
     root_counter: AtomicUsize,
@@ -612,6 +628,8 @@ impl State {
             refresh_lock: tokio::sync::Mutex::new(()),
             misdirected_cooldown: Mutex::new(MisdirectedCooldown::default()),
             misdirected_cooldown_ms: AtomicU64::new(duration_millis(MISDIRECTED_REFRESH_COOLDOWN)),
+            owner_refresh: Mutex::new(None),
+            owner_refresh_cooldown_ms: AtomicU64::new(duration_millis(OWNER_REFRESH_COOLDOWN)),
             owners: Mutex::new(HashMap::new()),
             space_cache: Mutex::new(SpaceCache::default()),
             root_counter: AtomicUsize::new(0),
@@ -686,6 +704,10 @@ impl State {
             .lock()
             .expect("Gateway negative cache")
             .clear();
+        *self
+            .owner_refresh
+            .lock()
+            .expect("Gateway owner refresh cooldown") = None;
         Ok(())
     }
 
@@ -863,6 +885,54 @@ impl State {
         }
     }
 
+    /// Refreshes membership and re-reads one placement when its owner cannot be
+    /// resolved from the current node snapshot.
+    ///
+    /// Concurrent callers serialize on `refresh_lock`; sequential cold-Space
+    /// storms share the short owner-refresh cooldown so an unregistered or
+    /// unreachable owner cannot force one membership read per request.
+    async fn resolve_unresolved_owner(
+        &self,
+        selector: SpaceSelector<'_>,
+    ) -> Result<(Arc<NodeSnapshot>, Option<SpacePlacement>), DirectoryError> {
+        let expired_snapshot = || DirectoryError("the routing snapshot expired".to_owned());
+        #[cfg(feature = "test-support")]
+        if self.refresh_paused.load(Ordering::SeqCst) {
+            let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+            return Ok((snapshot, self.cached_space(selector, Instant::now())));
+        }
+        let _refresh = self.refresh_lock.lock().await;
+        let now = Instant::now();
+        let cooldown = Duration::from_millis(self.owner_refresh_cooldown_ms.load(Ordering::SeqCst));
+        let should_refresh = {
+            let mut last = self
+                .owner_refresh
+                .lock()
+                .expect("Gateway owner refresh cooldown");
+            if last
+                .as_ref()
+                .is_some_and(|at| now.saturating_duration_since(*at) < cooldown)
+            {
+                false
+            } else {
+                *last = Some(now);
+                true
+            }
+        };
+        if should_refresh {
+            self.fetch_nodes().await?;
+            let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+            let placement = self.lookup_space(selector, true).await?;
+            return Ok((snapshot, placement));
+        }
+        let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+        let placement = match self.cached_space(selector, now) {
+            Some(placement) => Some(placement),
+            None => self.lookup_space(selector, false).await?,
+        };
+        Ok((snapshot, placement))
+    }
+
     /// Drops one Space's cached owner so the next route reads its placement.
     fn forget_owner(&self, space: Id) {
         self.owners
@@ -988,6 +1058,19 @@ fn placement_resolves_misdirected(
         Some(owner) if owner != answered && snapshot.node(owner).is_some() => true,
         None => snapshot.node(answered).is_none_or(|node| node.draining),
         _ => false,
+    }
+}
+
+/// Returns whether resolving a Space owner needs a membership refresh.
+///
+/// A named owner that is missing from the snapshot is a newly registered Pod;
+/// a cold Space with no usable Pod to wake is a snapshot that predates Pod
+/// registration. A cold Space with usable Pods already in the snapshot keeps
+/// its existing wake path without an extra directory read.
+fn owner_needs_node_refresh(placement: &SpacePlacement, snapshot: &NodeSnapshot) -> bool {
+    match placement.owner {
+        Some(owner) => snapshot.node(owner).is_none(),
+        None => rendezvous::select(&placement.id.to_string(), &snapshot.nodes).is_none(),
     }
 }
 
@@ -1378,6 +1461,26 @@ impl State {
             if owner.is_none() {
                 return StatusCode::NO_CONTENT.into_response();
             }
+        }
+        if owner.is_none()
+            && route != RouteKind::InternalControl
+            && owner_needs_node_refresh(&placement, &snapshot)
+        {
+            let (next_snapshot, next_placement) =
+                match self.resolve_unresolved_owner(selector).await {
+                    Ok(resolved) => resolved,
+                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                };
+            snapshot = next_snapshot;
+            let Some(current) = next_placement else {
+                return if route == RouteKind::PublicSingle {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                };
+            };
+            placement = current;
+            owner = self.owner(&placement, &snapshot);
         }
         if owner.is_none() && route == RouteKind::InternalActivation {
             let Some(node) = rendezvous::select(&placement.id.to_string(), &snapshot.nodes) else {

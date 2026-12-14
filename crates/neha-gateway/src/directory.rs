@@ -38,7 +38,7 @@ pub struct SpacePlacement {
 /// A complete routing directory fixture.
 ///
 /// The Gateway itself reads membership and Space placement separately; this
-/// shape remains the configuration input for [`MemoryDirectory`] so tests can
+/// shape remains the configuration input for `MemoryDirectory` so tests can
 /// provide a full routing picture at once.
 #[derive(Clone, Debug, Default)]
 pub struct ClusterSnapshot {

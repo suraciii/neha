@@ -688,6 +688,204 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
     gateway.shutdown().await;
 }
 
+/// A Gateway that started before its Space Pod registered membership must
+/// refresh the node snapshot before waking a cold Space instead of returning
+/// 503.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_public_space_refreshes_membership_for_a_newly_registered_pod() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            let recorded = record(&state, request).await;
+            if recorded.target.ends_with("/wake") {
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                (StatusCode::OK, "cold owner").into_response()
+            }
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let initial = snapshot(Vec::new(), vec![placement(id, None)]);
+    let (gateway, directory, _roots) = gateway(vec![], initial).await;
+    directory.set(snapshot(
+        vec![node(backend.addr, false)],
+        vec![placement(id, None)],
+    ));
+
+    assert_eq!(
+        get_response(gateway.addr, "space.neha.example", "/api/me").await,
+        (StatusCode::OK, "cold owner".to_owned())
+    );
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "one wake and one forwarded request");
+        assert!(requests[0].target.ends_with("/wake"));
+        assert_eq!(requests[1].target, "/api/me");
+    }
+    assert_eq!(directory.reads(), 2, "startup plus one owner refresh");
+    assert_eq!(
+        directory.address_reads(),
+        2,
+        "one lookup plus one fresh lookup"
+    );
+    gateway.shutdown().await;
+}
+
+/// When the placement already names an Owner Pod that the startup snapshot
+/// missed, resolving it refreshes membership and forwards directly to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_space_resolves_a_new_pod_owner_after_membership_refresh() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "owner").into_response()
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let (gateway, directory, _roots) = gateway(vec![], snapshot(Vec::new(), Vec::new())).await;
+    directory.set(snapshot(
+        vec![node(backend.addr, false)],
+        vec![placement(id, Some(backend.addr))],
+    ));
+
+    assert_eq!(
+        get_response(gateway.addr, "space.neha.example", "/api/me").await,
+        (StatusCode::OK, "owner".to_owned())
+    );
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "the resolved owner needs no wake");
+        assert_eq!(requests[0].target, "/api/me");
+    }
+    assert_eq!(directory.reads(), 2, "startup plus one owner refresh");
+    assert_eq!(
+        directory.address_reads(),
+        2,
+        "one lookup plus one fresh lookup"
+    );
+    gateway.shutdown().await;
+}
+
+/// If membership stays empty after the owner refresh, the request still fails
+/// with 503 and the owner-refresh cooldown prevents a directory-read storm.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_public_space_without_any_pod_returns_503_without_a_refresh_storm() {
+    let id: Id = SPACE.parse().unwrap();
+    let (gateway, directory, _roots) =
+        gateway(vec![], snapshot(Vec::new(), vec![placement(id, None)])).await;
+    gateway.set_owner_refresh_cooldown_for_test(Duration::from_secs(300));
+
+    for _ in 0..2 {
+        assert_eq!(
+            get_response(gateway.addr, "space.neha.example", "/api/me")
+                .await
+                .0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    assert_eq!(directory.reads(), 2, "startup plus one owner refresh");
+    assert_eq!(
+        directory.address_reads(),
+        2,
+        "one lookup plus one fresh lookup"
+    );
+    gateway.shutdown().await;
+}
+
+/// Internal control still finds a disabled Space by id, refreshes missing
+/// membership for its owner, and keeps cold control from waking anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn internal_control_by_id_refreshes_missing_nodes_for_a_disabled_space() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            record(&state, request).await;
+            StatusCode::OK.into_response()
+        }
+    }))
+    .await;
+    let disabled = Id::new();
+    let cold = ClusterSnapshot {
+        active: HashMap::new(),
+        by_id: HashMap::from([(
+            disabled,
+            SpacePlacement {
+                id: disabled,
+                owner: None,
+                active: false,
+            },
+        )]),
+        nodes: Vec::new(),
+    };
+    let (gateway, directory, _roots) = gateway_with_options(
+        vec![],
+        cold,
+        vec!["127.0.0.1/32".parse().unwrap()],
+        Duration::from_secs(300),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let target = format!("/internal/spaces/{disabled}/freeze");
+    let signed = GatewaySignature::new(SECRET).sign("POST", &target, "gateway.internal:7337");
+    let status = client
+        .post(format!("http://{}{target}", gateway.addr))
+        .header("host", "gateway.internal:7337")
+        .header("x-neha-gateway-signature", signed.clone())
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "cold disabled Space stays drainable without waking a Pod"
+    );
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(directory.id_reads(), 2, "lookup plus fresh lookup");
+
+    directory.set(ClusterSnapshot {
+        active: HashMap::new(),
+        by_id: HashMap::from([(
+            disabled,
+            SpacePlacement {
+                id: disabled,
+                owner: Some(backend.addr),
+                active: false,
+            },
+        )]),
+        nodes: vec![node(backend.addr, false)],
+    });
+    let status = client
+        .post(format!("http://{}{target}", gateway.addr))
+        .header("host", "gateway.internal:7337")
+        .header("x-neha-gateway-signature", signed)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, StatusCode::OK);
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].target, target);
+    }
+    assert_eq!(
+        directory.id_reads(),
+        3,
+        "the stale by-id placement is refreshed"
+    );
+    gateway.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_failure_refreshes_once_and_retries_only_a_changed_owner() {
     let new_requests = Arc::new(Mutex::new(Vec::new()));
