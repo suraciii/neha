@@ -158,6 +158,8 @@ export default function ComputersSection(
     onDelete: (computer: string) => Promise<boolean>;
     onShare: (computer: string) => Promise<boolean>;
     onReset: (computer: string) => Promise<boolean>;
+    /** How many background processes one Computer is running right now. */
+    onRunningProcesses: (computer: string) => Promise<number | null>;
     onAdd: (code: string) => Promise<boolean>;
     onRevoke: (computer: string) => Promise<boolean>;
     onGrantBot: (computer: string, bot: string) => Promise<boolean>;
@@ -209,6 +211,29 @@ export default function ComputersSection(
   // A billed Computer's `Awake · Xm` moves on its own; every row shares one
   // interval, and it only runs while some Computer reports a start.
   const [now, setNow] = createSignal(Date.now());
+  // How many background processes each Computer is running, read when its Stop
+  // or Reset control arms so the confirmation can name what ends with the
+  // machine. The map keeps the answer per Computer while the section stays open.
+  const [runningProcesses, setRunningProcesses] = createSignal<Record<string, number | null>>({});
+  const runningOn = (computer: string): number | null => runningProcesses()[computer] ?? null;
+  async function readRunningProcesses(computer: string): Promise<void> {
+    const count = await props.onRunningProcesses(computer);
+    setRunningProcesses((known) =>
+      known[computer] === count ? known : { ...known, [computer]: count },
+    );
+  }
+  // Both the detail page's control and the row menu arm the same way, so the
+  // confirmation copy is read once and is the same whichever control opened it.
+  function armDesktopStop(computer: string): void {
+    setArmedDesktopStop(computer);
+    setRunningProcesses((known) => ({ ...known, [computer]: null }));
+    void readRunningProcesses(computer);
+  }
+  function armReset(computer: string): void {
+    setArmedReset(computer);
+    setRunningProcesses((known) => ({ ...known, [computer]: null }));
+    void readRunningProcesses(computer);
+  }
   createEffect(
     () => props.computers.some((computer) => computer.awake_since != null),
     (awake) => {
@@ -1656,6 +1681,56 @@ export default function ComputersSection(
     );
   }
 
+  // The stop and reset confirmations name the background processes that end
+  // with the machine. A list that is empty, or a read that failed and answered
+  // zero, keeps the plain wording instead of inventing sessions.
+  function stopConfirmCopy(computer: Computer): string {
+    const name = displayName(computer);
+    const count = runningOn(computer.id);
+    if (count === null || count === 0) {
+      return t("settings.computers.desktop.stop.confirm", { name });
+    }
+    return t(
+      count === 1
+        ? "settings.computers.desktop.stop.confirmProcesses.one"
+        : "settings.computers.desktop.stop.confirmProcesses.other",
+      { name, count },
+    );
+  }
+  function stopHintCopy(computer: Computer): string {
+    const count = runningOn(computer.id);
+    if (count === null) return t("settings.computers.desktop.stop.hintUnknown");
+    if (count === 0) return t("settings.computers.desktop.stop.hint");
+    return t(
+      count === 1
+        ? "settings.computers.desktop.stop.hintProcesses.one"
+        : "settings.computers.desktop.stop.hintProcesses.other",
+      { count },
+    );
+  }
+  function resetConfirmCopy(computer: Computer): string {
+    const name = displayName(computer);
+    const count = runningOn(computer.id);
+    if (count === null || count === 0) return t("settings.computers.reset.confirm", { name });
+    return t(
+      count === 1
+        ? "settings.computers.reset.confirmProcesses.one"
+        : "settings.computers.reset.confirmProcesses.other",
+      { name, count },
+    );
+  }
+  function resetHintCopy(computer: Computer): string {
+    const count = runningOn(computer.id);
+    if (count === null) return t("settings.computers.reset.hintUnknown");
+    if (count === 0) return t("settings.computers.reset.hint");
+    return t(
+      count === 1
+        ? "settings.computers.reset.hintProcesses.one"
+        : "settings.computers.reset.hintProcesses.other",
+      { count },
+    );
+  }
+
   function renderConfirmations(computer: Computer) {
     return (
       <div class="computer-device__confirmations">
@@ -1663,15 +1738,13 @@ export default function ComputersSection(
           <InlineConfirm
             armed={armedDesktopStop() === computer.id}
             label={t("settings.computers.desktop.stop")}
-            confirmLabel={t("settings.computers.desktop.stop.confirm", {
-              name: displayName(computer),
-            })}
-            hint={t("settings.computers.desktop.stop.hint")}
+            confirmLabel={stopConfirmCopy(computer)}
+            hint={stopHintCopy(computer)}
             hiddenTrigger
             tone="neutral"
             disabled={props.busy}
             fallback={() => menuTriggers.get(computer.id)}
-            onArm={() => setArmedDesktopStop(computer.id)}
+            onArm={() => armDesktopStop(computer.id)}
             onCancel={() => setArmedDesktopStop(null)}
             onConfirm={() => stopDesktop(computer.id)}
           />
@@ -1680,15 +1753,13 @@ export default function ComputersSection(
           <InlineConfirm
             armed={armedReset() === computer.id}
             label={t("bot.computer.reset")}
-            confirmLabel={t("settings.computers.reset.confirm", {
-              name: displayName(computer),
-            })}
-            hint={t("settings.computers.reset.hint")}
+            confirmLabel={resetConfirmCopy(computer)}
+            hint={resetHintCopy(computer)}
             hiddenTrigger
             tone="neutral"
             disabled={props.busy}
             fallback={() => menuTriggers.get(computer.id)}
-            onArm={() => setArmedReset(computer.id)}
+            onArm={() => armReset(computer.id)}
             onCancel={() => setArmedReset(null)}
             onConfirm={() => reset(computer.id)}
           />
@@ -1798,7 +1869,7 @@ export default function ComputersSection(
               label: t("settings.computers.desktop.stop"),
               ariaLabel: rowActionLabel(t("settings.computers.desktop.stop"), name),
               disabled: props.busy,
-              onSelect: () => setArmedDesktopStop(computer.id),
+              onSelect: () => armDesktopStop(computer.id),
             },
           ]
         : []),
@@ -1808,7 +1879,7 @@ export default function ComputersSection(
               label: t("bot.computer.reset"),
               ariaLabel: rowActionLabel(t("bot.computer.reset"), name),
               disabled: props.busy,
-              onSelect: () => setArmedReset(computer.id),
+              onSelect: () => armReset(computer.id),
             },
           ]
         : []),

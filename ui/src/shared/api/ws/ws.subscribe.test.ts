@@ -248,6 +248,7 @@ describe("record subscription", () => {
         "presence",
         "standing_work",
         "process_events",
+        "background_processes",
         "mcp_oauth_client",
         "mcp_server_auth_required",
         "computer_changes",
@@ -408,6 +409,7 @@ describe("record subscription", () => {
         "presence",
         "standing_work",
         "process_events",
+        "background_processes",
         "mcp_oauth_client",
         "mcp_server_auth_required",
         "computer_changes",
@@ -466,6 +468,31 @@ describe("record subscription", () => {
     await commands.close();
   });
 
+  it("reports a background-process change without moving the record cursor", async () => {
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const onBackgroundProcessesChanged = vi.fn();
+    const onCursor = vi.fn();
+    const onEvent = vi.fn();
+    const commands = new Commands();
+    commands.onBackgroundProcessesChanged = onBackgroundProcessesChanged;
+
+    await commands.subscribe({ onSnapshot: vi.fn(), onCursor, onEvent });
+    await Promise.resolve();
+    const socket = FakeSocket.instances[0];
+    if (!socket) throw new Error("no Space socket");
+    const cursors = onCursor.mock.calls.length;
+    socket.message({ type: "background_processes_changed", computer: "p1" });
+    socket.message({ type: "background_processes_changed", computer: "" });
+
+    // The wake names the Computer whose list moved; an empty name is no
+    // Computer and must not reach a surface.
+    expect(onBackgroundProcessesChanged).toHaveBeenCalledTimes(1);
+    expect(onBackgroundProcessesChanged).toHaveBeenCalledWith("p1");
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(onCursor).toHaveBeenCalledTimes(cursors);
+    await commands.close();
+  });
+
   it("ignores a delayed close from a socket a newer one replaced", async () => {
     vi.stubGlobal("WebSocket", FakeSocket);
     const handlers: SubscriptionHandlers = { onSnapshot: vi.fn() };
@@ -491,6 +518,8 @@ describe("record subscription", () => {
       vi.stubGlobal("WebSocket", FakeSocket);
       const handlers: SubscriptionHandlers = { onSnapshot: vi.fn(), onError: vi.fn() };
       const commands = new Commands();
+      const onBackgroundProcessesChanged = vi.fn();
+      commands.onBackgroundProcessesChanged = onBackgroundProcessesChanged;
 
       await commands.subscribe(handlers, { cursor: "2" });
       await Promise.resolve();
@@ -504,6 +533,8 @@ describe("record subscription", () => {
       expect(second!.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
         cursor: "5",
       });
+      expect(onBackgroundProcessesChanged).toHaveBeenCalledWith("");
+      expect(onBackgroundProcessesChanged).toHaveBeenCalledTimes(1);
       await commands.close();
     } finally {
       vi.useRealTimers();

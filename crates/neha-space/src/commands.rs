@@ -94,6 +94,7 @@ mod notifications;
 mod oauth_client;
 mod oauth_sign_in;
 pub mod plane;
+pub(crate) mod processes;
 pub mod responses;
 #[cfg(test)]
 use crate::bot::commands::runs::offered_tools;
@@ -386,6 +387,8 @@ pub struct CommandContext<'a> {
     pub identity: &'a Identity,
     /// The live Computer channels.
     pub links: &'a ComputerLinks,
+    /// The process sessions this Space runs itself, for a Hosted Computer.
+    pub(crate) processes: std::sync::Arc<crate::bot::process_sessions::ProcessSessions>,
     /// The Space's SSH connections, one per SSH Computer.
     pub(crate) ssh: &'a crate::ssh::SshPool,
     /// The screens clients are watching.
@@ -669,6 +672,15 @@ async fn execute_inner(
             computer_add(context, account, command_id, fingerprint, code).await
         }
         CommandCall::ComputerList => list_computers(context, account.id).await,
+        CommandCall::ProcessSessionList(filter) => {
+            processes::process_session_list(context, account.id, filter).await
+        }
+        CommandCall::ProcessSessionInspect(request) => {
+            processes::process_session_inspect(context, account.id, request).await
+        }
+        CommandCall::ProcessSessionStop(request) => {
+            processes::process_session_stop(context, account.id, request).await
+        }
         CommandCall::ComputerCreate(arguments) => {
             computer_create(context, account, command_id, fingerprint, arguments).await
         }

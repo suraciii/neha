@@ -11,6 +11,8 @@ import type { ChatStatus, Commands, RunStatus } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { createProcessList } from "@/shared/lib/processes";
+import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
 import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
@@ -366,6 +368,15 @@ export function SubagentPanel(props: {
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
   const background = () => props.group?.background ?? props.chat?.background ?? [];
+  // The Conversation's own background processes, read through the Chat filter
+  // so a computer owner's redacted rows of other conversations never reach
+  // this header. Only a running one earns the pill. The Chat header is not the
+  // Group Thread surface (the Thread draws its own head), so this stays the
+  // Conversation-level read.
+  const processList = createProcessList(props.commands, () => ({
+    chat: props.conversationId,
+  }));
+  const runningProcessesHere = processList.running;
 
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuPanel: HTMLDivElement | undefined;
@@ -478,7 +489,15 @@ export default function ChatHeader(props: ChatHeaderProps) {
     <header
       class={`chat__head${props.group ? " chat__head--group" : ""}${
         props.canStop ? " chat__head--stoppable" : ""
-      }${!props.group && !props.canStop && background().length === 0 && projection() === "idle" ? " chat__head--quiet" : ""}`}
+      }${
+        !props.group &&
+        !props.canStop &&
+        background().length === 0 &&
+        runningProcessesHere().length === 0 &&
+        projection() === "idle"
+          ? " chat__head--quiet"
+          : ""
+      }`}
     >
       <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
         <Icon name="chevron-left" size="sm" />
@@ -569,6 +588,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
           conversationKey={() =>
             `${props.conversationId}/${props.chat?.id ?? ""}/${props.group?.id ?? ""}/${props.threadRequest?.thread ?? ""}/${props.threadRequest?.request ?? ""}`
           }
+        />
+      </Show>
+      <Show when={runningProcessesHere().length > 0}>
+        <BackgroundProcessPill
+          items={runningProcessesHere()}
+          commands={props.commands}
+          onOpen={processList.refresh}
+          onChanged={processList.refresh}
         />
       </Show>
       <Show when={props.group}>

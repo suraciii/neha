@@ -333,7 +333,8 @@ impl CommandClient {
                     | ServerFrame::Event { .. }
                     | ServerFrame::Snapshot { .. }
                     | ServerFrame::Heartbeat { .. }
-                    | ServerFrame::ComputerChanged { .. } => {}
+                    | ServerFrame::ComputerChanged { .. }
+                    | ServerFrame::BackgroundProcessesChanged { .. } => {}
                 }
             }
             bail!("the Space closed the command stream")
@@ -377,7 +378,8 @@ impl CommandClient {
                     | ServerFrame::Confirmed { .. }
                     | ServerFrame::Event { .. }
                     | ServerFrame::Heartbeat { .. }
-                    | ServerFrame::ComputerChanged { .. } => {}
+                    | ServerFrame::ComputerChanged { .. }
+                    | ServerFrame::BackgroundProcessesChanged { .. } => {}
                 }
             }
             bail!("the Space closed the event stream")

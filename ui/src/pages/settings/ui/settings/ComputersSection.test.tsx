@@ -112,6 +112,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onDelete: async () => true,
     onShare: async () => true,
     onReset: async () => true,
+    onRunningProcesses: async () => 0,
     onAdd: async () => true,
     onRevoke: async () => true,
     onGrantBot: async () => true,
@@ -2059,5 +2060,33 @@ describe("ComputersSection pages", () => {
     flush();
     expect(view.container.querySelector(".computers-detail")).toBeNull();
     expect(view.container.querySelector(".computer-grant")).toBeNull();
+  });
+});
+
+describe("ComputersSection background processes", () => {
+  it("names the processes a Computer stop or reset ends", async () => {
+    const onRunningProcesses = vi.fn(async () => 2);
+    const view = renderSection({ computers: [makeComputer()], onRunningProcesses });
+
+    rowMenu(view, "Work");
+    press(menuItem(view, "Stop Work"));
+    await waitFor(() => expect(onRunningProcesses).toHaveBeenCalledWith("c1"));
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Stop Work and 2 background processes?" }),
+      ).toBeTruthy(),
+    );
+    expect(view.getByText(/2 background processes running there end too\./)).toBeTruthy();
+    press(view.getByRole("button", { name: "Cancel" }));
+
+    onRunningProcesses.mockResolvedValueOnce(1);
+    rowMenu(view, "Work");
+    press(menuItem(view, "Reset Workspace Work"));
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: "Reset Work and 1 background process?" }),
+      ).toBeTruthy(),
+    );
+    expect(view.getByText(/ends 1 background process running there\./)).toBeTruthy();
   });
 });

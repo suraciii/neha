@@ -1172,6 +1172,7 @@ impl RedactingRuntime<'_> {
             );
         }
         if let Some(plane) = &self.plane {
+            plane.links.notify_background_changed(computer);
             // A short watch can fire while this answer is still in flight: the
             // row now exists, so its wake must not be lost.
             crate::bot::process_events::flush_early_watch(plane, computer, &row.session_id).await;

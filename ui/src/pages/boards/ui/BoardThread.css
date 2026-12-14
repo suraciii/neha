@@ -118,6 +118,18 @@
     .board-thread__input {
       font-size: 16px;
     }
+
+    /* The Thread head's actions wrap inside the head instead of widening the
+       page: on a phone the state, the Task controls, and the process pill sit
+       at the right and continue on a second line when they run out of room. */
+    .board-thread .page__actions {
+      flex-shrink: 1;
+      min-width: 0;
+    }
+
+    .board-thread__actions {
+      min-width: 0;
+    }
   }
 }
 

@@ -782,7 +782,11 @@ describe("ComputerPanel Subagents", () => {
     expect(panel.container.textContent).toContain("Awake · 14m");
 
     fireEvent.click(panel.getByRole("button", { name: "Stop" }));
-    flush();
+    fireEvent.click(
+      await waitFor(() =>
+        panel.getByRole<HTMLButtonElement>("button", { name: "Stop Studio Laptop?" }),
+      ),
+    );
     await waitFor(() => expect(command).toHaveBeenCalledWith("computer_stop", { computer: "p1" }));
   });
 
@@ -857,6 +861,11 @@ describe("ComputerPanel Hosted Compute controls", () => {
     // The control takes the design system's compact button step.
     expect(stop.classList.contains("btn--sm")).toBe(true);
     fireEvent.click(stop);
+    fireEvent.click(
+      await waitFor(() =>
+        panel.getByRole<HTMLButtonElement>("button", { name: "Stop Studio Laptop?" }),
+      ),
+    );
     await waitFor(() =>
       expect(commands.command).toHaveBeenCalledWith("computer_stop", { computer: "p1" }),
     );
@@ -1288,6 +1297,200 @@ describe("ComputerPanel Hosted start failure", () => {
     );
     await waitFor(() =>
       expect(ownerView.container.textContent).not.toContain(t("computer.panel.wakeFailed")),
+    );
+  });
+});
+
+describe("ComputerPanel background processes", () => {
+  type Session = {
+    session_id: string;
+    computer: string;
+    bot: string;
+    status: "running" | "exited";
+    started_at?: string;
+    exit_code?: number;
+    can_inspect: boolean;
+    can_stop: boolean;
+    label?: string;
+    command?: string;
+    cwd?: string;
+    pty?: boolean;
+  };
+
+  function session(overrides: Partial<Session> = {}): Session {
+    return {
+      session_id: "session-1",
+      computer: "p1",
+      bot: "b1",
+      status: "running",
+      started_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+      can_inspect: true,
+      can_stop: true,
+      label: "Dev server",
+      command: "bun dev --port 4000",
+      cwd: "/workspace/neha/ui",
+      pty: true,
+      ...overrides,
+    };
+  }
+
+  it("hides the section for a Computer with no process", async () => {
+    const panel = view();
+    await waitFor(() =>
+      expect(panel.commands.command).toHaveBeenCalledWith("process_session_list", {
+        computer: "p1",
+      }),
+    );
+    expect(panel.container.querySelector(".computer__processes")).toBeNull();
+  });
+
+  it("renders running, ended, and redacted rows and reads a terminal on demand", async () => {
+    const command = vi.fn(async (name: string, args?: { session_id?: string }) => {
+      if (name === "subagent_list") return { subagents: [] };
+      if (name === "process_session_list") {
+        return {
+          sessions: [
+            session(),
+            session({
+              session_id: "session-2",
+              label: undefined,
+              command: "npm test",
+              status: "exited",
+              exit_code: 3,
+              cwd: "/workspace/neha/api",
+              pty: false,
+            }),
+            // A Computer's owner sees another User's process as its resource
+            // line only: no label, command, directory, or terminal.
+            session({
+              session_id: "session-3",
+              label: undefined,
+              command: undefined,
+              cwd: undefined,
+              pty: undefined,
+              can_inspect: false,
+            }),
+          ],
+        };
+      }
+      if (name === "process_session_inspect") {
+        return {
+          session_id: args?.session_id,
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_stop: true,
+          screen: {
+            columns: 80,
+            rows: 24,
+            cursor_row: 1,
+            cursor_col: 0,
+            content: "$ bun dev\nready on :4000",
+          },
+        };
+      }
+      if (name === "process_session_stop") {
+        return { session_id: args?.session_id, stopped: true };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
+
+    await waitFor(() =>
+      expect(panel.container.querySelector(".computer__processes")).not.toBeNull(),
+    );
+    const section = element<HTMLElement>(panel.container, ".computer__processes");
+    expect(section.querySelectorAll(".process-row")).toHaveLength(3);
+    expect(element(section, "[data-session='session-1'] .process-meta").textContent).toContain(
+      "5m 0s",
+    );
+    expect(element(section, "[data-session='session-2'] .process-meta").textContent).toContain(
+      "Exit code 3",
+    );
+
+    const redacted = element<HTMLElement>(section, "[data-session='session-3']");
+    expect(redacted.querySelector(".process-name")?.textContent).toBe("Another user's process");
+    expect(redacted.querySelector(".process-cwd")).toBeNull();
+    expect(redacted.querySelector(".process-expand")).toBeNull();
+    expect(redacted.querySelector(".process-icon")).toBeNull();
+
+    fireEvent.click(
+      element<HTMLButtonElement>(section, "[data-session='session-1'] .process-expand"),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("process_session_inspect", {
+        computer: "p1",
+        session_id: "session-1",
+        view: "screen",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        panel.container.querySelector("[data-session='session-1'] .process-screen")?.textContent,
+      ).toContain("ready on :4000"),
+    );
+
+    fireEvent.click(
+      element<HTMLButtonElement>(section, "[data-session='session-1'] .process-stop"),
+    );
+    const confirm = await waitFor(() => {
+      const found = panel.container.querySelector<HTMLButtonElement>(
+        "[data-session='session-1'] .process-confirm-stop",
+      );
+      if (!found) throw new Error("the process stop did not arm");
+      return found;
+    });
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("process_session_stop", {
+        computer: "p1",
+        session_id: "session-1",
+      }),
+    );
+  });
+
+  it("names the background processes a Computer stop ends", async () => {
+    const command = vi.fn(async (name: string, args?: { session_id?: string }) => {
+      if (name === "subagent_list") return { subagents: [] };
+      if (name === "computer_capabilities") {
+        return {
+          desktops: true,
+          limit: 3,
+          used: 0,
+          space_limit: 5,
+          space_used: 0,
+          always_on: false,
+          compute_supported: true,
+          compute_rate_micro_usd_per_hour: 0,
+          compute_paused: false,
+        };
+      }
+      if (name === "process_session_list") {
+        return {
+          sessions: [session({ session_id: "s1" }), session({ session_id: "s2", label: "Build" })],
+        };
+      }
+      if (name === "computer_stop") return { computer: { id: "p1" } };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const panel = view({ kind: "hosted", screen: true, owner: "u1", online: true }, null, bot, {
+      commands: { command } as unknown as Commands,
+    });
+
+    const stop = await waitFor(() => {
+      const found = panel.container.querySelector<HTMLButtonElement>(".computer__stop");
+      if (!found) throw new Error("no Computer stop control");
+      return found;
+    });
+    fireEvent.click(stop);
+    await waitFor(() =>
+      expect(panel.container.textContent).toContain(
+        "Stop Studio Laptop and 2 background processes?",
+      ),
+    );
+    expect(panel.container.textContent).toContain(
+      "The Hosted Computer sleeps, 2 background processes end, and its files and Workspace stay saved.",
     );
   });
 });

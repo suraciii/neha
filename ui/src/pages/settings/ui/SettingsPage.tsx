@@ -147,6 +147,18 @@ export default function SettingsPage(props: SettingsPageProps) {
     onDelete: settings.deleteComputer,
     onShare: settings.shareComputer,
     onReset: settings.resetComputer,
+    // The stop and reset confirmations name the background processes that end
+    // with the machine. A failed read answers zero, so the confirmation never
+    // promises sessions it could not see.
+    onRunningProcesses: async (computer: string) => {
+      try {
+        const answer = await commands.command("process_session_list", { computer });
+        const sessions = Array.isArray(answer.sessions) ? answer.sessions : [];
+        return sessions.filter((session) => session.status === "running").length;
+      } catch {
+        return null;
+      }
+    },
     onAdd: settings.addComputer,
     onRevoke: settings.revokeComputer,
     onGrantBot: settings.grantBot,

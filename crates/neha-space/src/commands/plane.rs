@@ -216,6 +216,7 @@ impl CommandPlane {
             channels: None,
             identity: &self.identity,
             links: &self.links,
+            processes: self.process_sessions(),
             ssh: &self.ssh,
             screens: &self.screens,
             presence: &self.presence,

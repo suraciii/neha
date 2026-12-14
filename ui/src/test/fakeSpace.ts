@@ -5421,6 +5421,9 @@ export class FakeCommands {
           | "model_set_enabled"
           | "provider_preview"
           | "control_release"
+          | "process_session_list"
+          | "process_session_inspect"
+          | "process_session_stop"
           | "subagent_show"
           | "subagent_stop";
         const unsupported: UnsupportedCommandName = name;

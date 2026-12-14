@@ -138,6 +138,9 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_create",
   "computer_rename",
   "computer_wake",
+  "process_session_list",
+  "process_session_inspect",
+  "process_session_stop",
   "computer_stop",
   "computer_admin_stop",
   "computer_delete",
@@ -419,10 +422,17 @@ export class Commands {
   // A connected Computer's live capabilities or permissions changed. This is
   // ephemeral and carries no record cursor.
   onComputerChanged: ((computer: string) => void) | null = null;
+  // A Computer's background processes started, changed, or ended. Like a
+  // Computer change it is ephemeral and carries no record cursor, so a client
+  // that misses it reads the list again on its next open.
+  onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
   // The Space refused this build's protocol; the page is done until it reloads.
   onOutdated: ((release: string | null) => void) | null = null;
 
   private connected = false;
+  // Successful hellos, so a reconnect can re-read the ephemeral projections
+  // whose change frames it missed while the socket was down.
+  private connectionGeneration = 0;
   // The protocol the Space answered with. Standing Work belongs to the current
   // protocol; the hello capability below admits its commands and events.
   private serverVersion: number | null = null;
@@ -754,6 +764,7 @@ export class Commands {
             "presence",
             "standing_work",
             "process_events",
+            "background_processes",
             "mcp_oauth_client",
             "mcp_server_auth_required",
             "computer_changes",
@@ -837,6 +848,13 @@ export class Commands {
             );
             return;
           }
+          this.connectionGeneration += 1;
+          if (this.connectionGeneration > 1) {
+            // The change frames are ephemeral: a process that started, ended,
+            // or fired while the socket was down was never delivered. A wake
+            // with no Computer asks every surface to read its list again.
+            this.onBackgroundProcessesChanged?.("");
+          }
           succeed();
         }, fail);
       });
@@ -850,6 +868,12 @@ export class Commands {
         if (frame.type === "computer_changed") {
           if (typeof frame.computer === "string" && frame.computer !== "") {
             this.onComputerChanged?.(frame.computer);
+          }
+          return;
+        }
+        if (frame.type === "background_processes_changed") {
+          if (typeof frame.computer === "string" && frame.computer !== "") {
+            this.onBackgroundProcessesChanged?.(frame.computer);
           }
           return;
         }

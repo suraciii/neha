@@ -69,9 +69,10 @@ pub use action::{
 };
 pub use channel::{
     CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES,
-    MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_VERSION,
-    ProcessReadView, ProcessSignal, SCREEN_CHANGED_WHILE_READY, SECRET_SCREEN_VERSION,
-    SyncedProcessSession, WatchReason, WireAction, WirePicture, screen_input_is_stale,
+    MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
+    PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal,
+    SCREEN_CHANGED_WHILE_READY, SECRET_SCREEN_VERSION, SyncedProcessSession, WatchReason,
+    WireAction, WirePicture, screen_input_is_stale,
 };
 pub use local::{
     LocalRuntime, MachineAccess, ProcessCall, ProcessChunk, ProcessInfo, ProcessListReply,

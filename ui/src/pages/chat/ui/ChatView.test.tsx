@@ -75,8 +75,9 @@ const computer: Computer = {
 };
 
 // The Chat's Page Cards read through the command transport. This view's tests
-// show no Page Card, so the transport answers none.
-const commands = { command: vi.fn() } as unknown as Commands;
+// show no Page Card, so the transport answers no content; the header's
+// background-process read still expects a promise it can settle.
+const commands = { command: vi.fn(async () => ({})) } as unknown as Commands;
 
 // One Message the record holds. The author names the turn's owner and `acting`
 // names the User a Bot worked for.

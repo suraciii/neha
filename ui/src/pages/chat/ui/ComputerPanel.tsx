@@ -17,13 +17,16 @@ import {
   hostedWorkerStateLabel,
 } from "@/shared/lib/computerState";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
+import { createProcessList, runningProcesses, sessionsOf } from "@/shared/lib/processes";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
   formatComputeDuration,
   formatHourlyRate,
 } from "@/shared/lib/usage";
+import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import {
   computerKind,
   computerSharing,
@@ -131,6 +134,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const [stopFailed, setStopFailed] = createSignal(false);
   const [waking, setWaking] = createSignal(false);
   const [wakeFailed, setWakeFailed] = createSignal(false);
+  // The Stop control confirms the sleep when background processes would end
+  // with it, so the count is read when the control arms and again when it
+  // confirms.
+  const [armedStop, setArmedStop] = createSignal(false);
+  const [runningHere, setRunningHere] = createSignal<number | null>(null);
   // A billed Computer's `Awake · Xm` must move on its own; one interval serves
   // the whole panel and only runs while the Computer reports a start.
   const [now, setNow] = createSignal(Date.now());
@@ -273,6 +281,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       setPinned(null);
     },
   );
+  // The shown Computer's processes follow the same pick as its machine card: a
+  // granted machine's rows replace the Home Computer's instead of mixing two
+  // machines' work into one list.
+  const processList = createProcessList(props.commands, () => {
+    const target = chosen();
+    return target === null ? null : { computer: target.id };
+  });
   let workspaceRef: HTMLSpanElement | undefined;
   const copyFeedback = createCopyFeedback({
     fallbackElement: () => workspaceRef,
@@ -384,12 +399,63 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     setStopFailed(false);
     try {
       await props.commands.command("computer_stop", { computer: computer.id });
+      if (props.computer?.id === computer.id) {
+        setArmedStop(false);
+        // The sleeping Computer ended its background processes with it.
+        processList.refresh();
+      }
     } catch {
       if (props.computer?.id === computer.id) setStopFailed(true);
     } finally {
       if (props.computer?.id === computer.id) setStopping(false);
     }
   }
+  // What stopping this Computer would end with it. The count is read when the
+  // control arms, so the confirmation can name the sessions that go down
+  // instead of promising a bare sleep.
+  async function countRunningProcesses(computer: string): Promise<number | null> {
+    try {
+      const answer = await props.commands.command("process_session_list", { computer });
+      return runningProcesses(sessionsOf(answer)).length;
+    } catch {
+      return null;
+    }
+  }
+  async function armStopComputer() {
+    const computer = props.computer;
+    if (computer === null) return;
+    setArmedStop(true);
+    // The count is unknown until the read answers: the confirmation must not
+    // promise "no processes" from a stale list or a failed read.
+    setRunningHere(null);
+    const count = await countRunningProcesses(computer.id);
+    if (props.computer?.id === computer.id) setRunningHere(count);
+  }
+  // The confirmation names the sessions that would end, and says the files
+  // stay, so a sleep reads as reversible for the Workspace and final only for
+  // the running commands. A failed process read leaves the plain wording.
+  const stopConfirmLabel = (): string => {
+    const count = runningHere();
+    const name = displayName();
+    if (count === null || count === 0) return t("computer.panel.stop.confirm", { name });
+    return t(
+      count === 1
+        ? "computer.panel.stop.confirmProcesses.one"
+        : "computer.panel.stop.confirmProcesses.other",
+      { name, count },
+    );
+  };
+  const stopConfirmHint = (): string => {
+    const count = runningHere();
+    if (count === null) return t("computer.panel.stop.hintUnknown");
+    if (count === 0) return t("computer.panel.stop.hint");
+    return t(
+      count === 1
+        ? "computer.panel.stop.hintProcesses.one"
+        : "computer.panel.stop.hintProcesses.other",
+      { count },
+    );
+  };
   async function wakeComputer() {
     const computer = props.computer;
     if (computer === null || waking()) return;
@@ -563,6 +629,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </section>
       </Show>
 
+      {/* The background processes the shown Computer runs. The section hides
+          itself when the list is empty: an idle Computer says nothing rather
+          than offering an empty drawer. */}
+      <BackgroundProcessSection
+        items={processList.items()}
+        commands={props.commands}
+        onChanged={processList.refresh}
+      />
+
       <Show when={props.schedule}>
         {(schedule) => (
           <SidebarSchedule
@@ -724,15 +799,23 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 </Show>
                 <Show when={canStopComputer()}>
                   <div class="computer__controls">
-                    <button
-                      class="btn btn--quiet btn--sm computer__stop"
-                      type="button"
+                    {/* A sleep ends the background processes running here, so
+                        the confirmation names how many go with it rather than
+                        treating the Desktop as empty. */}
+                    <InlineConfirm
+                      armed={armedStop()}
+                      label={t("computer.panel.stop")}
+                      confirmLabel={stopConfirmLabel()}
+                      hint={stopConfirmHint()}
+                      tone="neutral"
                       disabled={stopping()}
-                      onClick={() => void stopComputer()}
-                    >
-                      <Icon name="stop" size="sm" />
-                      {stopping() ? t("computer.panel.stopping") : t("computer.panel.stop")}
-                    </button>
+                      working={stopping()}
+                      class="computer__stop-confirm"
+                      actionClass="btn btn--quiet btn--sm computer__stop"
+                      onArm={() => void armStopComputer()}
+                      onCancel={() => setArmedStop(false)}
+                      onConfirm={stopComputer}
+                    />
                   </div>
                 </Show>
                 <Show when={stopFailed()}>

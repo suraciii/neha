@@ -27,6 +27,7 @@ mod local_computers;
 #[cfg(target_os = "linux")]
 mod local_stop;
 
+mod processes;
 mod questions;
 mod standing_work;
 mod subagents;

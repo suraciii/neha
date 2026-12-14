@@ -14,6 +14,7 @@ import type {
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { messageFor } from "@/shared/lib/errors";
+import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import Icon from "@/shared/ui/Icon";
 import { appContextKey } from "../model/appContext";
 import { SubagentPanel } from "./chat/ChatHeader";
@@ -412,6 +413,13 @@ export default function ThreadView(props: ThreadViewProps) {
             {statusLabel()}
           </span>
         </Show>
+        {/* The Thread's own processes: the Group container plus this Thread, so
+            another Thread's command never shows in this head. */}
+        <BackgroundProcessesPill
+          commands={props.commands}
+          chat={props.group.id}
+          thread={props.thread}
+        />
         <Show when={background().length > 0}>
           <SubagentPanel
             items={background()}

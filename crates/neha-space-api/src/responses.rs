@@ -91,6 +91,9 @@ macro_rules! with_command_results {
             "computer_grant_add" => $crate::responses::ComputerGrantResult,
             "computer_grant_remove" => $crate::responses::ComputerGrantResult,
             "computer_capabilities" => $crate::responses::ComputerCapability,
+            "process_session_list" => ::neha::surface::ProcessSessionListResult,
+            "process_session_inspect" => ::neha::surface::ProcessSessionSnapshot,
+            "process_session_stop" => ::neha::surface::ProcessSessionStopResult,
             "computer_wake" => $crate::responses::ComputerMachineResult,
             "computer_stop" => $crate::responses::ComputerMachineResult,
             "computer_admin_inventory" => $crate::responses::ComputerAdminInventory,
@@ -3401,6 +3404,21 @@ mod tests {
                 CommandCall::ComputerList => {
                     result_type("computer_list").expect("the map answers computer_list");
                     "computer_list"
+                }
+                CommandCall::ProcessSessionList(..) => {
+                    result_type("process_session_list")
+                        .expect("the map answers process_session_list");
+                    "process_session_list"
+                }
+                CommandCall::ProcessSessionInspect(..) => {
+                    result_type("process_session_inspect")
+                        .expect("the map answers process_session_inspect");
+                    "process_session_inspect"
+                }
+                CommandCall::ProcessSessionStop(..) => {
+                    result_type("process_session_stop")
+                        .expect("the map answers process_session_stop");
+                    "process_session_stop"
                 }
                 CommandCall::ComputerCreate(..) => {
                     result_type("computer_create").expect("the map answers computer_create");

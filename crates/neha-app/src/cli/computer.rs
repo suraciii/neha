@@ -1,10 +1,14 @@
 //! The `neha computer` command family.
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::ComputerSharing;
-use neha::surface::{CommandCall, ComputerCreate, ComputerUpdate};
+use neha::surface::{
+    CommandCall, ComputerCreate, ComputerUpdate, ProcessSessionInspect, ProcessSessionItem,
+    ProcessSessionList, ProcessSessionListResult, ProcessSessionSnapshot, ProcessSessionStatus,
+    ProcessSessionStop, ProcessSessionStopResult, ProcessSessionView,
+};
 use neha::time::Timestamp;
 use neha_space::commands::responses::{
     ComputerCapability, ComputerDeleteResult, ComputerGrantResult, ComputerMachineResult,
@@ -158,6 +162,11 @@ pub(super) enum ComputerCommand {
         #[command(subcommand)]
         command: ControlCommand,
     },
+    /// List, read, or stop a Computer's background processes.
+    Process {
+        #[command(subcommand)]
+        command: ProcessCommand,
+    },
     /// List the Computers you own.
     List,
 }
@@ -202,6 +211,46 @@ pub(super) enum ControlCommand {
     Release {
         /// The Bot whose screen you control.
         bot: Id,
+    },
+}
+
+/// Background-process operations under `neha computer process`.
+#[derive(Subcommand)]
+pub(super) enum ProcessCommand {
+    /// List the background processes you may see.
+    List {
+        /// Only processes on this Computer.
+        #[arg(long)]
+        computer: Option<Id>,
+        /// Only processes in this Chat or Group.
+        #[arg(long)]
+        chat: Option<Id>,
+        /// Print the full result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read one background process's terminal screen or output stream.
+    Show {
+        /// The Computer that runs the session.
+        computer: Id,
+        /// The Computer's session id.
+        session_id: String,
+        /// Render the terminal screen; this is the default.
+        #[arg(long, conflicts_with = "stream")]
+        screen: bool,
+        /// Read the raw stdout and stderr stream.
+        #[arg(long)]
+        stream: bool,
+        /// Print the full snapshot as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop one background process.
+    Stop {
+        /// The Computer that runs the session.
+        computer: Id,
+        /// The Computer's session id.
+        session_id: String,
     },
 }
 
@@ -401,6 +450,78 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 println!("Released the screen of Bot {bot}.");
             }
         }
+        ComputerCommand::Process { command } => {
+            let credential = Credential::load()?;
+            match command {
+                ProcessCommand::List {
+                    computer,
+                    chat,
+                    json,
+                } => {
+                    let mut result: ProcessSessionListResult = client::command_typed(
+                        &credential,
+                        CommandCall::ProcessSessionList(ProcessSessionList {
+                            chat,
+                            thread: None,
+                            computer,
+                        }),
+                    )
+                    .await?;
+                    // The Space already omits these fields for a redacted row;
+                    // clear them here too, so one response regression cannot
+                    // leak another User's Conversation, command, or path.
+                    redact_process_list(&mut result);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        print!("{}", process_list_text(&result));
+                    }
+                }
+                ProcessCommand::Show {
+                    computer,
+                    session_id,
+                    screen: _,
+                    stream,
+                    json,
+                } => {
+                    let view = if stream {
+                        ProcessSessionView::Stream
+                    } else {
+                        ProcessSessionView::Screen
+                    };
+                    let result: ProcessSessionSnapshot = client::command_typed(
+                        &credential,
+                        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                            computer,
+                            session_id,
+                            view,
+                        }),
+                    )
+                    .await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else if stream {
+                        print_process_stream(&result)?;
+                    } else {
+                        print_process_screen(&result)?;
+                    }
+                }
+                ProcessCommand::Stop {
+                    computer,
+                    session_id,
+                } => {
+                    let result: ProcessSessionStopResult = client::command_typed(
+                        &credential,
+                        CommandCall::ProcessSessionStop(ProcessSessionStop {
+                            computer,
+                            session_id,
+                        }),
+                    )
+                    .await?;
+                    println!("Stop requested for {}.", result.session_id);
+                }
+            }
+        }
         ComputerCommand::List => {
             let credential = Credential::load()?;
             let result: Vec<ComputerView> =
@@ -435,6 +556,120 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 println!("{footer}");
             }
         }
+    }
+
+    Ok(())
+}
+
+/// Formats one line per background process.
+/// Clears the private fields of a row the reader may not inspect.
+fn redact_process_list(result: &mut ProcessSessionListResult) {
+    for item in &mut result.sessions {
+        if item.can_inspect {
+            continue;
+        }
+        item.chat = None;
+        item.thread = None;
+        item.label = None;
+        item.command = None;
+        item.cwd = None;
+        item.pty = None;
+        item.watch_armed = None;
+    }
+}
+
+fn process_list_text(result: &ProcessSessionListResult) -> String {
+    if result.sessions.is_empty() {
+        return "No background processes.\n".to_owned();
+    }
+    let mut text = String::new();
+    for item in &result.sessions {
+        text.push_str(&process_row(item));
+        text.push('\n');
+    }
+    text
+}
+
+/// Formats one background process as a single line.
+///
+/// The Computer and Bot show their short ids, and an inspectable row shows the
+/// label its starter gave or else the scrubbed command. A redacted row names
+/// neither: its owner sees the resource, not another User's terminal or
+/// command.
+fn process_row(item: &ProcessSessionItem) -> String {
+    let detail = if item.can_inspect {
+        item.label
+            .as_deref()
+            .or(item.command.as_deref())
+            .map_or_else(|| "-".to_owned(), |text| format!("[{}]", escape_text(text)))
+    } else {
+        "[redacted]".to_owned()
+    };
+    let exit = item
+        .exit_code
+        .map_or_else(|| "exit -".to_owned(), |code| format!("exit {code}"));
+    format!(
+        "{}  {}  {}  {}  {detail}  {exit}  {}",
+        escape_text(&item.session_id),
+        short_id(item.computer),
+        short_id(item.bot),
+        process_status_word(item.status),
+        process_capabilities(item),
+    )
+}
+
+/// Returns the last eight characters of an identifier, the way the app marks
+/// two Computers or Bots with the same name.
+fn short_id(id: Id) -> String {
+    let text = id.to_string();
+    text[text.len() - 8..].to_owned()
+}
+
+/// Returns the word a row uses for one process status.
+fn process_status_word(status: ProcessSessionStatus) -> &'static str {
+    match status {
+        ProcessSessionStatus::Running => "running",
+        ProcessSessionStatus::Exited => "exited",
+    }
+}
+
+/// Returns what the caller may do with one process, for its row.
+fn process_capabilities(item: &ProcessSessionItem) -> &'static str {
+    match (item.can_inspect, item.can_stop) {
+        (true, true) => "inspect, stop",
+        (true, false) => "inspect",
+        (false, true) => "stop",
+        (false, false) => "-",
+    }
+}
+
+/// Prints one process's rendered terminal screen exactly as the Computer
+/// rendered it.
+fn print_process_screen(snapshot: &ProcessSessionSnapshot) -> Result<()> {
+    let screen = snapshot.screen.as_ref().with_context(
+        || "this background process has no terminal screen; pass --stream to read its output",
+    )?;
+    print!("{}", screen.content);
+
+    Ok(())
+}
+
+/// Prints one process's raw stream exactly, and names any loss or the end of
+/// the retained output on stderr so stdout stays scriptable.
+fn print_process_stream(snapshot: &ProcessSessionSnapshot) -> Result<()> {
+    let stream = snapshot
+        .stream
+        .as_ref()
+        .context("the Space answered no stream for this background process")?;
+    print!("{}", stream.text);
+    if stream.lost_bytes > 0 {
+        eprintln!(
+            "note: the Computer dropped {} bytes before this output",
+            stream.lost_bytes
+        );
+    }
+    if stream.at_end {
+        eprintln!("note: this is the end of the retained output");
     }
 
     Ok(())
@@ -613,12 +848,15 @@ mod tests {
     use neha::folder::PathStyle;
     use neha::id::Id;
     use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
+    use neha::surface::{ProcessSessionItem, ProcessSessionStatus};
     use neha::time::Timestamp;
     use neha_space::commands::responses::ComputerCapability;
     use neha_space::state::{ComputerView, SshStatus};
 
-    use super::ComputerCommand;
-    use super::{computer_phase, computer_row, hosted_compute_footer};
+    use super::{
+        ComputerCommand, ProcessCommand, computer_phase, computer_row, hosted_compute_footer,
+        process_list_text, process_row,
+    };
     use crate::cli::{Cli, Top};
 
     /// The instant a test's rows are rendered at.
@@ -901,5 +1139,196 @@ mod tests {
             }
             _ => panic!("computer ungrant did not parse"),
         }
+    }
+
+    /// One background process a row reads, with every field a full row shows.
+    fn process() -> ProcessSessionItem {
+        ProcessSessionItem {
+            session_id: "session-1".to_owned(),
+            computer: Id::new(),
+            bot: Id::new(),
+            status: ProcessSessionStatus::Running,
+            started_at: None,
+            exit_code: None,
+            can_inspect: true,
+            can_stop: true,
+            chat: Some(Id::new()),
+            thread: None,
+            label: Some("dev server".to_owned()),
+            command: Some("npm run dev".to_owned()),
+            cwd: Some("/home/ada/app".to_owned()),
+            pty: Some(true),
+            watch_armed: Some(false),
+        }
+    }
+
+    #[test]
+    fn the_process_commands_parse_their_filters_and_view() {
+        let computer = Id::new();
+        let chat = Id::new();
+        let computer_text = computer.to_string();
+        let chat_text = chat.to_string();
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "process",
+            "list",
+            "--computer",
+            computer_text.as_str(),
+            "--chat",
+            chat_text.as_str(),
+            "--json",
+        ])
+        .unwrap()
+        .command
+        {
+            Top::Computer {
+                command:
+                    ComputerCommand::Process {
+                        command:
+                            ProcessCommand::List {
+                                computer: shown,
+                                chat: shown_chat,
+                                json,
+                            },
+                    },
+            } => {
+                assert_eq!(shown, Some(computer));
+                assert_eq!(shown_chat, Some(chat));
+                assert!(json);
+            }
+            _ => panic!("computer process list did not parse"),
+        }
+
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "process",
+            "show",
+            computer_text.as_str(),
+            "session-1",
+        ])
+        .unwrap()
+        .command
+        {
+            Top::Computer {
+                command:
+                    ComputerCommand::Process {
+                        command:
+                            ProcessCommand::Show {
+                                computer: shown,
+                                session_id,
+                                screen,
+                                stream,
+                                json,
+                            },
+                    },
+            } => {
+                assert_eq!(shown, computer);
+                assert_eq!(session_id, "session-1");
+                assert!(!screen && !stream && !json);
+            }
+            _ => panic!("computer process show did not parse"),
+        }
+
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "process",
+            "stop",
+            computer_text.as_str(),
+            "session-1",
+        ])
+        .unwrap()
+        .command
+        {
+            Top::Computer {
+                command:
+                    ComputerCommand::Process {
+                        command:
+                            ProcessCommand::Stop {
+                                computer: shown,
+                                session_id,
+                            },
+                    },
+            } => {
+                assert_eq!(shown, computer);
+                assert_eq!(session_id, "session-1");
+            }
+            _ => panic!("computer process stop did not parse"),
+        }
+    }
+
+    #[test]
+    fn process_show_refuses_the_screen_and_stream_views_together() {
+        let error = Cli::try_parse_from([
+            "neha",
+            "computer",
+            "process",
+            "show",
+            &Id::new().to_string(),
+            "session-1",
+            "--screen",
+            "--stream",
+        ])
+        .err()
+        .expect("the two views conflict")
+        .to_string();
+
+        assert!(error.contains("--screen"), "{error}");
+        assert!(error.contains("--stream"), "{error}");
+    }
+
+    #[test]
+    fn process_rows_name_the_resource_and_hide_another_users_details() {
+        let running = process();
+        let row = process_row(&running);
+        assert!(row.starts_with("session-1  "), "{row}");
+        assert!(
+            row.contains(&running.computer.to_string()[28..]),
+            "the row shows the Computer's short id: {row}"
+        );
+        assert!(
+            row.contains(&running.bot.to_string()[28..]),
+            "the row shows the Bot's short id: {row}"
+        );
+        assert!(
+            row.contains("  running  [dev server]  exit -  inspect, stop"),
+            "{row}"
+        );
+        assert!(
+            !row.contains("npm run dev"),
+            "the label replaces the command: {row}"
+        );
+        assert!(
+            !row.contains("/home/ada/app"),
+            "the row omits the cwd: {row}"
+        );
+
+        let mut command_only = process();
+        command_only.label = None;
+        let row = process_row(&command_only);
+        assert!(row.contains("  running  [npm run dev]  "), "{row}");
+
+        let mut redacted = process();
+        redacted.status = ProcessSessionStatus::Exited;
+        redacted.exit_code = Some(0);
+        redacted.can_inspect = false;
+        redacted.can_stop = true;
+        let row = process_row(&redacted);
+        assert!(row.contains("  exited  [redacted]  exit 0  stop"), "{row}");
+        assert!(!row.contains("dev server"), "{row}");
+        assert!(!row.contains("npm run dev"), "{row}");
+        assert!(!row.contains("/home/ada/app"), "{row}");
+
+        assert_eq!(
+            process_list_text(&neha::surface::ProcessSessionListResult::default()),
+            "No background processes.\n"
+        );
+        let listed = process_list_text(&neha::surface::ProcessSessionListResult {
+            sessions: vec![running],
+        });
+        assert_eq!(listed.lines().count(), 1, "{listed}");
+        assert!(listed.ends_with('\n'), "{listed}");
     }
 }

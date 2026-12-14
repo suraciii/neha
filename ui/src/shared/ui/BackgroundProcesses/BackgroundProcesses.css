@@ -1,0 +1,221 @@
+/* The background-process rows shared by the Activity panel and the Chat
+   header, and the header's quiet pill. One row is a name, its directory, its
+   state, and at most two quiet actions: no card around a card. */
+
+@layer pages {
+  .process-list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .process-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 8px 0;
+  }
+
+  .process-row:first-child {
+    padding-top: 0;
+  }
+
+  .process-row + .process-row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .process-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .process-icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .process-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .process-meta {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  .process-run {
+    color: var(--ink-2);
+  }
+
+  .process-exit {
+    color: var(--ink-4);
+  }
+
+  .process-sep,
+  .process-detail {
+    color: var(--ink-4);
+  }
+
+  .process-cwd {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .process-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .process-stop,
+  .process-expand,
+  .process-cancel,
+  .process-confirm-stop {
+    padding: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .process-stop:hover:not(:disabled),
+  .process-expand:hover:not(:disabled),
+  .process-cancel:hover:not(:disabled),
+  .process-confirm-stop:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  .process-confirm-stop {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .process-error {
+    flex: 1 1 100%;
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .process-note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .process-terminal {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    margin-top: 2px;
+  }
+
+  /* The terminal is a viewport, not a second card: one sunken sheet, no
+     border and no heading of its own. It reads as read-only paper. */
+  .process-screen {
+    max-height: 240px;
+    margin: 0;
+    padding: 8px 10px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    tab-size: 4;
+    white-space: pre;
+  }
+
+  /* The Chat header's pill: the terminal glyph and the count of the
+     Conversation's running processes, the same quiet surface as the
+     Subagent pill beside it. */
+
+  .chat__processes-wrap {
+    display: flex;
+    flex: none;
+    min-width: 0;
+  }
+
+  .chat__processes {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--h-pill-bar);
+    padding: 0 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .chat__processes:hover {
+    border-color: var(--control-line);
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__processes-count {
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    line-height: 1;
+  }
+
+  .chat__processes-panel {
+    padding: 8px;
+  }
+
+  @media (max-width: 900px) {
+    .chat__processes {
+      height: 40px;
+      padding: 0 12px;
+    }
+  }
+
+  /* A phone header has room for one glyph and the count, as the Subagent
+     control beside it does: the two circles line up on the 40px touch step. */
+
+  @media (max-width: 560px) {
+    .chat__processes {
+      width: 40px;
+      min-width: 40px;
+      padding: 0;
+      justify-content: center;
+      gap: 4px;
+    }
+  }
+}

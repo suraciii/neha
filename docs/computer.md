@@ -620,6 +620,40 @@ A run already under way finishes on the old Computer. A run that starts after th
 
 The old Computer may be offline when you move the Bot. If the new Computer is offline too, the move is still recorded; a purely textual Run still answers, and its Computer tools answer offline until the new machine is back.
 
+## Background processes
+
+A Bot's `process_start` tool can keep a background process alive after its Run ends. `neha computer process` reaches the same sessions from the CLI. The Space applies the privacy rule: only the User who authorized a process and still reads its Conversation sees its label, command, working directory, and terminal. A Computer's owner sees the resource line of another User's process, and Space administration adds no privilege.
+
+List the sessions you may see:
+
+```bash
+target/debug/neha computer process list
+target/debug/neha computer process list --computer "$COMPUTER_ID" --chat "$CHAT_ID"
+```
+
+Each line gives the session id, the Computer's and Bot's short ids (their last eight characters), the status, the label or command, the exit code, and what you may do with it. A running process shows `exit -`, and an exited one shows `exit -` when its exit code was not recorded. The last field is `inspect, stop`, `inspect`, `stop`, or `-`. A redacted row shows `[redacted]` in place of the label or command and names no Chat, command, or working directory.
+
+`--computer` and `--chat` narrow the list, and you may combine them; the Space applies both. `--json` prints the full `ProcessSessionListResult`, including the full Computer and Bot ids, the Chat and Thread, the label, the command, the working directory, whether the session runs a terminal, and whether a silence watch is armed. Use it when a script needs an exact value.
+
+Read one session's output:
+
+```bash
+target/debug/neha computer process show "$COMPUTER_ID" "$SESSION_ID"
+target/debug/neha computer process show "$COMPUTER_ID" "$SESSION_ID" --stream
+```
+
+`show` renders the terminal screen by default and prints its logical lines exactly; soft-wrapped rows are joined, and trailing blank rows are dropped. Only a session that runs a terminal has a screen, so a session that runs over pipes answers with an error that names the stream view.
+
+`--stream` prints the raw retained output exactly: stdout first, then stderr. It writes notes about bytes the Computer dropped and the end of the retained output to stderr, so stdout stays clean for a script. `--screen` names the default view explicitly, and it cannot combine with `--stream`. `--json` prints the full `ProcessSessionSnapshot`, including the stdout cursors, the screen geometry, and whichever view the command asked for.
+
+Stop a session:
+
+```bash
+target/debug/neha computer process stop "$COMPUTER_ID" "$SESSION_ID"
+```
+
+A successful stop prints `Stopped <session-id>.`. The User who authorized the process, the Computer's owner, and the Bot's owner after the User's Bot access was withdrawn may stop it. A session that already exited reports the same success. A caller without that authority gets the Space's refusal, and `neha` exits 2. `neha computer list` prints full Computer ids, and `process list` prints the session ids to pass to `show` and `stop`.
+
 ## While the machine is offline
 
 A Local Computer is online while its daemon holds the channel to the Space. A process-local Hosted Computer is always online because it runs in the Space process. A worker-backed Hosted Computer is online only while its worker's channel is up; it may be asleep between runs. If a Computer is offline, `neha computer list` says so. A Message still reaches the Model; a Local Computer tool answers offline, and a worker-backed Hosted Computer wakes on the first Computer tool.
@@ -630,7 +664,7 @@ A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check
 
 On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, or stop it. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section; the stop is live-only and records nothing. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The channel speaks version 18, and a Space accepts versions 17 and 18 during an upgrade. A version 17 daemon still serves managed process sessions without persistent background mode, the rendered terminal screen, or a silence watch; calls that ask for those answer that the Computer must be updated, and a cascade cleanup addressed to an older Computer is dropped instead of breaking its channel. Everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
+The channel speaks version 19, and a Space accepts versions 18 and 19 during an upgrade. A version 18 daemon still serves persistent background sessions but not the read-only terminal inspect a person opens from the client or CLI; that view answers that the Computer must be updated, and the rest keeps working. A version 17 daemon is refused now that the one-version upgrade window has moved. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
 
 A background process survives the Run that started it and the channel it started on. While the daemon holds no channel, the process keeps running and its exit or silence wake waits in the daemon's bounded event buffer. On reconnect the Computer sends a synchronization frame first: metadata and read cursors for every background session it still holds, never their output. The Space then catches up the buffered notices, and a Session the Computer no longer lists is treated as ended. A Restart of the daemon itself ends its background sessions: a new daemon process gets a new identity, so stale session ids can never collide with the old ones.
 
@@ -691,7 +725,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent reviewer of approvals is not available.
-- The screen and process streams are not shown or carried by this channel yet.
+- A background process's terminal is a read-only snapshot. A Computer's owner can stop another User's process but cannot read its terminal, label, command, or working directory.
 - The desktop app enables this computer's fenced Local Computer by default when you start **This computer** and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
 - Local application control has no completed real-machine acceptance. Background operation and macOS TCC responsible-process behavior must be checked for each supported launch path.
 

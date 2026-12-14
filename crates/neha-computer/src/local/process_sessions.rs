@@ -1076,6 +1076,39 @@ impl Session {
         })
     }
 
+    /// Builds one stream answer for a person's inspect without claiming a
+    /// cursor or moving the shared read boundary.
+    fn peek_reply(&self) -> Result<ProcessReply, String> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut budget = MAX_READ_BYTES;
+        let stdout = chunk(
+            &state.stdout,
+            state.stdout.retained_start(),
+            budget,
+            state.stdout_closed,
+        )?;
+        budget = budget.saturating_sub(stdout.text.len());
+        let stderr = chunk(
+            &state.stderr,
+            state.stderr.retained_start(),
+            budget,
+            state.stderr_closed,
+        )?;
+        Ok(ProcessReply {
+            session: self.id.clone(),
+            stdout,
+            stderr,
+            exited: state.exited,
+            exit_code: state.exit_code,
+            signal: state.signal,
+            pty: self.pty,
+            written: 0,
+            note: None,
+            screen: None,
+            watch_id: None,
+        })
+    }
+
     /// Builds one screen answer without touching the stream cursors.
     ///
     /// A screen has no retained byte position: the caller asks to see what the
@@ -3092,6 +3125,25 @@ impl ProcessManager {
             .await?;
         reply.watch_id = watch_id;
         Ok(reply)
+    }
+
+    /// Answers a person's inspect without moving the shared read cursor.
+    ///
+    /// The rendered screen never had a cursor. A stream peek answers the
+    /// retained bytes from their oldest position and leaves `last_read` and
+    /// `last_request` untouched, so the Model's next read continues exactly
+    /// where it stopped.
+    pub async fn peek<'a>(
+        &self,
+        owner: impl Into<SessionOwner<'a>>,
+        session: &str,
+        view: ProcessReadView,
+    ) -> Result<ProcessReply, String> {
+        let session = self.session(owner.into(), session)?;
+        if !view.is_stream() {
+            return session.screen_reply();
+        }
+        session.peek_reply()
     }
 
     /// Writes text, or delivers one signal, into one session.
@@ -7296,6 +7348,81 @@ mod background_tests {
             .await
             .expect("the write disarms");
         assert_eq!(disarmed.watch_id, None, "a disarm arms nothing");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+    /// A person's inspect must never consume the Model's shared read cursor:
+    /// the Bot continues from the byte it stopped at, even after a stream peek.
+    #[tokio::test]
+    async fn a_peek_does_not_move_the_shared_read_cursor() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                background(
+                    "bot-1",
+                    "run-1",
+                    "owner-1",
+                    "printf 'one\\ntwo\\n'; sleep 30",
+                ),
+            )
+            .await
+            .expect("the session starts");
+        let owner = SessionOwner::Background {
+            bot: "bot-1",
+            owner_key: "owner-1",
+        };
+        let first = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors::default(),
+                Duration::from_secs(5),
+                false,
+                View::Stream,
+                None,
+            )
+            .await
+            .expect("the Bot reads");
+        let before = manager
+            .sync_sessions()
+            .into_iter()
+            .find(|sync| sync.session == started.session)
+            .expect("the session syncs")
+            .stdout_cursor;
+        let peeked = manager
+            .peek(owner, &started.session, View::Stream)
+            .await
+            .expect("the inspect reads");
+        assert!(!peeked.stdout.text.is_empty());
+        let after = manager
+            .sync_sessions()
+            .into_iter()
+            .find(|sync| sync.session == started.session)
+            .expect("the session syncs")
+            .stdout_cursor;
+        assert_eq!(
+            before, after,
+            "an inspect never moves the cursor a reconnect sync reports"
+        );
+        let next = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: first.stdout.next_cursor,
+                    stderr: first.stderr.next_cursor,
+                },
+                Duration::ZERO,
+                false,
+                View::Stream,
+                None,
+            )
+            .await;
+        assert!(
+            next.is_ok(),
+            "the Bot continues from its own cursor after an inspect: {next:?}"
+        );
         assert_eq!(manager.shutdown_and_wait().await, 0);
     }
 }
