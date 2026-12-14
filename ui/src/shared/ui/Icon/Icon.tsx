@@ -59,6 +59,8 @@ export type IconName =
   | "server"
   | "branch"
   | "pointer"
+  | "trackpad"
+  | "scroll"
   | "keyboard"
   | "flag"
   | "tag"

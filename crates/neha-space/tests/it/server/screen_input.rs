@@ -1,5 +1,7 @@
 //! Screen input delivery and stale-observation guards.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 // A coalesced pointer move is checked when it would leave, not when the viewer
@@ -65,6 +67,347 @@ async fn a_pending_pointer_move_is_not_sent_after_a_release() {
     expect_no_control(&mut device).await;
 
     controller.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+/// Saves one Vault entry for the signed-in account and returns its identifier.
+async fn save_vault(socket: &mut Socket, set: VaultSet) -> Id {
+    let saved = command(socket, Id::new(), CommandCall::VaultSet(set)).await;
+    id_of(&saved["entry"])
+}
+
+/// Sends one Vault fill and returns the refusal frame the viewer reads.
+async fn refuse_vault_fill(viewer: &mut Socket, entry: &str, field: &str) -> Value {
+    send_viewer(
+        viewer,
+        json!({"type": "vault_fill", "entry": entry, "field": field}),
+    )
+    .await;
+    next_viewer_text(viewer).await
+}
+
+/// Asserts a completed fill sent the viewer no frame before a heartbeat's
+/// answer, so no frame can have carried the value back.
+async fn expect_no_viewer_reply(viewer: &mut Socket) {
+    viewer.send(Message::Ping(Vec::new().into())).await.unwrap();
+    match tokio::time::timeout(Duration::from_secs(5), viewer.next()).await {
+        Ok(Some(Ok(Message::Pong(_)))) => {}
+        Ok(Some(Ok(Message::Text(text)))) => {
+            panic!("the viewer received a frame for a completed fill: {text}")
+        }
+        other => panic!("expected the heartbeat's reply, got {other:?}"),
+    }
+}
+
+// A vault fill types one field of the signed-in owner's own Vault entry into
+// the controlled screen: the password reaches the Computer as one text event,
+// the public username fills without opening the sealed bytes, and the value
+// never comes back to the viewer or enters the Record, the state, or the disk.
+#[tokio::test]
+async fn a_vault_fill_types_the_owners_secret_without_returning_it() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let password = "Vault-Pass-741852!";
+    let username = "ada@example.test";
+    // The entry shares with no Bot: the owner fills it as its owner, without a
+    // Bot permission.
+    let login = save_vault(
+        &mut socket,
+        VaultSet {
+            kind: VaultKind::Secret,
+            name: "bank".to_owned(),
+            label: "Bank".to_owned(),
+            hint: "Bank sign-in".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Login),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("url".to_owned(), json!("https://bank.example.test")),
+                ("username".to_owned(), json!(username)),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                password.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(Vec::new())),
+        },
+    )
+    .await;
+
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    let capabilities = next_viewer_capabilities(&mut viewer).await;
+    assert_eq!(
+        capabilities["vault_fill"],
+        json!(true),
+        "a text-capable daemon accepts a Vault fill: {capabilities}"
+    );
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    // Another viewer of the same screen does not hold control.
+    let mut watcher = open_viewer(&running, bot, &token).await;
+    next_screen_open(&mut device).await;
+
+    send_viewer(
+        &mut viewer,
+        json!({"type": "vault_fill", "entry": "bank", "field": "password"}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, session);
+            assert_eq!(
+                event,
+                ControlEvent::Text {
+                    text: password.to_owned(),
+                }
+            );
+        }
+        other => panic!("expected the Vault text event, got {other:?}"),
+    }
+    expect_no_viewer_reply(&mut viewer).await;
+
+    // The public username fills from the public values even when the sealed
+    // row cannot be opened: a public field never unseals the entry.
+    corrupt_named_generation(&running, login).await;
+    send_viewer(
+        &mut viewer,
+        json!({"type": "vault_fill", "entry": "bank", "field": "username"}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control { event, .. } => {
+            assert_eq!(
+                event,
+                ControlEvent::Text {
+                    text: username.to_owned(),
+                }
+            );
+        }
+        other => panic!("expected the public username event, got {other:?}"),
+    }
+
+    // A viewer without control cannot ask the Space to fill anything, and the
+    // sealed password, now unreadable, is refused safely.
+    let refused = refuse_vault_fill(&mut watcher, "bank", "password").await;
+    assert_eq!(
+        refused["code"],
+        json!("not_controlling"),
+        "a watcher does not control the screen: {refused}"
+    );
+    assert_no_plaintext("a viewer refusal", password, std::slice::from_ref(&refused));
+    let failed = refuse_vault_fill(&mut viewer, "bank", "password").await;
+    assert_eq!(
+        failed["code"],
+        json!("vault_fill_failed"),
+        "an unreadable sealed password is refused: {failed}"
+    );
+    assert_no_plaintext("a failed fill", password, std::slice::from_ref(&failed));
+    expect_no_control(&mut device).await;
+
+    // The value never enters the Record, the state, a listing, or disk.
+    let events = live_record(&running).await;
+    let event_values: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the Record", password, &event_values);
+    let listing = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert_no_plaintext("a Vault listing", password, std::slice::from_ref(&listing));
+    let state = format!("{:?}", *running.test_fields().state.read().unwrap());
+    assert!(
+        !state.contains(password),
+        "the Space state carries the plaintext value: {state}"
+    );
+    assert_not_on_disk(&running.server_home(), password);
+
+    watcher.close(None).await.ok();
+    viewer.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A vault fill types only an eligible field of the signed-in owner's own
+// persistent entry: multiline and file secrets, absent or empty secrets,
+// another owner's entry, and an unknown field are all refused value-free
+// without sending input or ending the watch.
+#[tokio::test]
+async fn a_vault_fill_refuses_fields_it_may_not_type() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+
+    let private_key = "-----BEGIN KEY-----\nline\n-----END KEY-----";
+    save_vault(
+        &mut socket,
+        VaultSet {
+            kind: VaultKind::Secret,
+            name: "prod-ssh".to_owned(),
+            label: "Prod SSH".to_owned(),
+            hint: "Prod host".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Ssh),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("host".to_owned(), json!("10.0.0.1")),
+                ("username".to_owned(), json!("ubuntu")),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "private_key".to_owned(),
+                private_key.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(Vec::new())),
+        },
+    )
+    .await;
+
+    // An optional secret the owner left empty is absent from the sealed
+    // fields, and a fill of it is refused like a missing value.
+    let custom_password = "Custom-Pass-111!";
+    save_vault(
+        &mut socket,
+        VaultSet {
+            kind: VaultKind::Secret,
+            name: "custom".to_owned(),
+            label: "Custom".to_owned(),
+            hint: "Custom sign-in".to_owned(),
+            value: None,
+            template: None,
+            schema: Some(Box::new(neha::vault::VaultSchema::new(
+                vec![
+                    neha::vault::VaultFieldSpec::secret_text("password", "Password"),
+                    neha::vault::VaultFieldSpec::secret_text("pin", "PIN"),
+                ],
+                vec!["password".to_owned()],
+            ))),
+            values: None,
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                custom_password.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(Vec::new())),
+        },
+    )
+    .await;
+
+    // A schema-less entry is its one sealed `value`, and no other field.
+    let legacy_secret = "Legacy-Single-Value-789";
+    save_vault(
+        &mut socket,
+        VaultSet {
+            kind: VaultKind::Secret,
+            name: "legacy".to_owned(),
+            label: "Legacy".to_owned(),
+            hint: "Legacy value".to_owned(),
+            value: Some(legacy_secret.to_owned().into()),
+            template: None,
+            schema: None,
+            values: None,
+            secrets: None,
+            bots: Some(VaultBots::Chosen(Vec::new())),
+        },
+    )
+    .await;
+
+    // Another account's entry under the same name is never reachable.
+    let bob_secret = "Bob-Only-Secret-456!";
+    let (_bob, bob_token) = add_joined_member(&running, "Bob").await;
+    let mut bob = open_socket(&running, &bob_token).await;
+    save_vault(
+        &mut bob,
+        VaultSet {
+            kind: VaultKind::Secret,
+            name: "bob-login".to_owned(),
+            label: "Bob's bank".to_owned(),
+            hint: "Bob's sign-in".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Login),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("url".to_owned(), json!("https://bob.example.test")),
+                ("username".to_owned(), json!("bob@example.test")),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                bob_secret.to_owned().into(),
+            )])),
+            bots: Some(VaultBots::Chosen(Vec::new())),
+        },
+    )
+    .await;
+    bob.close(None).await.unwrap();
+
+    let mut viewer = open_viewer(&running, bot, &token).await;
+    let (session, _) = next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected the control state, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    // The schema-less value fills under its one field key.
+    send_viewer(
+        &mut viewer,
+        json!({"type": "vault_fill", "entry": "legacy", "field": "value"}),
+    )
+    .await;
+    match next_control(&mut device).await {
+        HostFrame::Control {
+            session: sent,
+            event,
+            ..
+        } => {
+            assert_eq!(sent, session);
+            assert_eq!(
+                event,
+                ControlEvent::Text {
+                    text: legacy_secret.to_owned(),
+                }
+            );
+        }
+        other => panic!("expected the legacy value filled, got {other:?}"),
+    }
+
+    for (entry, field, secret) in [
+        ("prod-ssh", "private_key", private_key),
+        ("custom", "pin", custom_password),
+        ("bob-login", "password", bob_secret),
+        ("missing-entry", "value", legacy_secret),
+        ("legacy", "other", legacy_secret),
+    ] {
+        let refused = refuse_vault_fill(&mut viewer, entry, field).await;
+        assert_eq!(
+            refused["code"],
+            json!("vault_fill_failed"),
+            "{entry}.{field} is refused: {refused}"
+        );
+        assert_no_plaintext(
+            "a Vault fill refusal",
+            secret,
+            std::slice::from_ref(&refused),
+        );
+    }
+    expect_no_control(&mut device).await;
+
+    viewer.close(None).await.ok();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
