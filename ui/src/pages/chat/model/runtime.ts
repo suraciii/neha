@@ -16,8 +16,6 @@ import type {
   FileSummary,
   Group,
   GroupApproval,
-  GroupPrincipal,
-  GroupRole,
   InFlightMode,
   McpServer,
   Message,
@@ -59,7 +57,6 @@ import {
   approvalAudience,
   approvalConversation,
   approvalRequested,
-  byGroupApproval,
   isAudienceApproval,
   isWaitingApproval,
   mergeApprovals,
@@ -83,6 +80,7 @@ import { isRequestAnswered, vaultRequested } from "./credentials";
 import { createDesktopNotifications } from "./desktopNotifications";
 import type { GroupEventHost } from "./groupEvents";
 import { applyGroupBoardEvent } from "./groupEvents";
+import { createGroupRuntime } from "./groupRuntime";
 import { preserveMessages, previewOf, readAutomation, readHandoff } from "./messages";
 import { createNotificationMutes } from "./notifications";
 import { isPageEvent } from "./pages";
@@ -781,6 +779,43 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     reset,
   } = runActivity;
 
+  const groups = createGroupRuntime({
+    commands,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    updateShell,
+    accountId: () => account()?.id ?? null,
+    chatOf: registry.chatOf,
+    seedGroups: (list) => seedGroups(list),
+    backToList: () => backToList(),
+    selectGroup: (group) => selectGroup(group),
+    forgetGroup: (id) => forgetGroup(id),
+    noteRun,
+    acceptedUsage: (run) => acceptedUsage(run),
+    setGroupActivities,
+    applyApprovalEvents: () => applyApprovalEvents(),
+    readQuestions: (conversation) => readQuestions(conversation),
+    adoptQuestions: (list) => adoptQuestions(list),
+    isGroupConversation: (id) => isGroupConversation(id),
+    queueAttentionRefresh: () => scheduler.queueAttentionRefresh(),
+  });
+  const {
+    refreshGroups,
+    refreshGroupApprovals,
+    refreshGroupQuestions,
+    showGroupApproval,
+    answerGroupApproval,
+    expireGroupApproval,
+    createGroup,
+    changeGroupGrant,
+    changeGroupSubscription,
+    changeGroupMember,
+    leaveGroup,
+    deleteGroup,
+    reconcileGroupAudience,
+  } = groups;
+
   // The values the Chat on screen shows now, kept for its view once the reader
   // leaves. The fields are replaced by the page, never mutated, so the view sees
   // exactly what it showed a moment ago.
@@ -1193,17 +1228,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // A Group's bounded Cards name no Run, so a Run's end cannot match them by
   // id. Only the Space's attention answer can say whether one closed; both the
   // ordinary and the Subagent end paths ask for that read.
-  function reconcileGroupAudience(run: string) {
-    const owner = registry.chatOf(run);
-    if (
-      owner !== undefined &&
-      chatState.groups.some((group) => group.id === owner) &&
-      (chatState.groupApprovals[owner] ?? []).some(isAudienceApproval)
-    ) {
-      scheduler.queueAttentionRefresh();
-    }
-  }
-
   // The record says this Run ended. Only the Run still followed may settle the
   // Chat: a late answer about an earlier Run must not drop a newer one.
   function finishFollowing(
@@ -1810,120 +1834,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       applyRequestEvents();
     }
     if (activeConversation()) await refreshActive(activeConversation()!, epochs.run());
-  }
-
-  async function refreshGroups() {
-    try {
-      const groups = await commands.command("group_list");
-      const sorted = [...groups].sort((left, right) => left.id.localeCompare(right.id));
-      const current = chatState.activeGroup;
-      const refreshed = current ? sorted.find((group) => group.id === current.id) : undefined;
-      seedGroups(sorted);
-      setGroupActivities((activities) => {
-        const next = { ...activities };
-        for (const group of sorted) {
-          const active = new Set(group.active_runs.map((summary) => summary.run));
-          for (const summary of group.active_runs) {
-            noteRun(summary.run, group.id, summary.bot);
-            if (!next[summary.run]) {
-              next[summary.run] = {
-                run: summary.run,
-                bot: summary.bot,
-                step: 0,
-                actions: [],
-                plan: [],
-                files: [],
-                error: null,
-                usage: acceptedUsage(summary.run),
-              };
-            }
-          }
-          for (const run of Object.keys(next)) {
-            if (registry.chatOf(run) === group.id && !active.has(run)) delete next[run];
-          }
-        }
-        return next;
-      });
-      updateChat({
-        groups: sorted,
-        ...(current && refreshed ? { activeGroup: refreshed } : {}),
-      });
-      if (current && !groups.some((group) => group.id === current.id)) backToList();
-    } catch {
-      // A failed membership read leaves the record events the page already saw.
-    }
-  }
-
-  async function refreshGroupApprovals(group: string) {
-    try {
-      const approvals = await commands.command("approval_list", { chat: group });
-      setChatState((draft) => {
-        draft.groupApprovals[group] = mergeGroupApprovals(
-          approvals,
-          draft.groupApprovals[group] ?? [],
-        );
-      });
-      applyApprovalEvents();
-    } catch {
-      // A failed Approval read leaves the Cards the record already sent.
-    }
-  }
-
-  async function refreshGroupQuestions(group: string) {
-    const questions = await readQuestions(group);
-    if (questions) adoptQuestions(questions);
-  }
-
-  function showGroupApproval(card: GroupApproval) {
-    const conversation = approvalConversation(card);
-    setChatState((draft) => {
-      if (!isAudienceApproval(card) && card.seq) {
-        draft.approvalSeqs[card.approval] ??= card.seq;
-      }
-      const shown = draft.groupApprovals[conversation] ?? [];
-      if (!shown.some((known) => known.approval === card.approval)) {
-        draft.groupApprovals[conversation] = [...shown, card].sort(byGroupApproval);
-      }
-      const group = draft.groups.find((known) => known.id === conversation);
-      if (group && isWaitingApproval(card)) group.status = "waiting";
-      if (draft.activeGroup?.id === conversation && isWaitingApproval(card)) {
-        draft.activeGroup.status = "waiting";
-      }
-    });
-  }
-
-  function answerGroupApproval(approval: string, allow: boolean) {
-    setChatState((draft) => {
-      for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
-        draft.groupApprovals[conversation] = cards.map((card) =>
-          card.approval === approval ? { ...card, decided: allow } : card,
-        );
-      }
-    });
-  }
-
-  function expireGroupApproval(approval: string, conversation: string) {
-    setChatState((draft) => {
-      const cards = draft.groupApprovals[conversation] ?? [];
-      if (!isGroupConversation(conversation)) {
-        const remaining = cards.filter((card) => card.approval !== approval);
-        if (remaining.length === 0) delete draft.groupApprovals[conversation];
-        else draft.groupApprovals[conversation] = remaining;
-        return;
-      }
-      for (const card of cards) {
-        if (card.approval === approval) card.expired = true;
-      }
-      if (cards.some((card) => isWaitingApproval(card) && card.expired !== true)) return;
-      const settle = (group: Group) => {
-        if (group.status === "waiting") {
-          group.status = group.active_runs.length > 0 ? "working" : "idle";
-        }
-      };
-      const group = draft.groups.find((known) => known.id === conversation);
-      if (group) settle(group);
-      if (draft.activeGroup?.id === conversation) settle(draft.activeGroup);
-    });
   }
 
   const groupEvents: GroupEventHost = {
@@ -3949,155 +3859,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     await selectChat(opened);
     return null;
-  }
-
-  async function createGroup(
-    name: string,
-    users: string[],
-    bots: string[],
-    isPublic: boolean,
-  ): Promise<string | null> {
-    updateShell({ error: null });
-    try {
-      const created = await commands.command("group_create", {
-        name,
-        users,
-        bots,
-        public: isPublic,
-      });
-      const group = await commands.command("group_show", { group: created.group });
-      seedGroups([group]);
-      updateChat({
-        groups: [...chatState.groups.filter((known) => known.id !== group.id), group].sort(
-          (left, right) => left.id.localeCompare(right.id),
-        ),
-      });
-      await selectGroup(group);
-      return null;
-    } catch (reason) {
-      return messageFor(reason);
-    }
-  }
-
-  async function changeGroupGrant(
-    group: Group,
-    principal: GroupPrincipal,
-    role: GroupRole | null,
-  ): Promise<string | null> {
-    updateShell({ error: null });
-    const losesAllAccess =
-      role === null &&
-      principal.kind === "user" &&
-      principal.id === account()?.id &&
-      group.everyone === undefined;
-    try {
-      if (role === null) {
-        await commands.command("group_grant_revoke", { group: group.id, principal });
-      } else {
-        await commands.command("group_grant_set", { group: group.id, principal, role });
-      }
-      let shown: Group;
-      try {
-        shown = await commands.command("group_show", { group: group.id });
-      } catch (reason) {
-        if (losesAllAccess) {
-          forgetGroup(group.id);
-          if (chatState.activeGroup?.id === group.id) backToList();
-          return null;
-        }
-        throw reason;
-      }
-      updateChat({
-        groups: chatState.groups.map((known) => (known.id === shown.id ? shown : known)),
-        ...(chatState.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
-      });
-      seedGroups([shown]);
-      if (
-        principal.kind === "user" &&
-        principal.id === account()?.id &&
-        !shown.members.some(
-          (known) => known.member.kind === "user" && known.member.id === principal.id,
-        ) &&
-        shown.everyone === undefined
-      ) {
-        forgetGroup(shown.id);
-        if (chatState.activeGroup?.id === shown.id) backToList();
-      }
-      return null;
-    } catch (reason) {
-      return messageFor(reason);
-    }
-  }
-
-  async function changeGroupSubscription(
-    group: Group,
-    bot: string,
-    subscription: "mentions" | "new_threads",
-  ): Promise<string | null> {
-    updateShell({ error: null });
-    try {
-      await commands.command("group_bot_subscribe", { group: group.id, bot, subscription });
-      const shown = await commands.command("group_show", { group: group.id });
-      seedGroups([shown]);
-      updateChat({
-        groups: chatState.groups.map((known) => (known.id === shown.id ? shown : known)),
-        ...(chatState.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
-      });
-      return null;
-    } catch (reason) {
-      return messageFor(reason);
-    }
-  }
-
-  async function changeGroupMember(
-    group: Group,
-    member: Group["members"][number]["member"],
-    add: boolean,
-  ): Promise<string | null> {
-    updateShell({ error: null });
-    try {
-      await commands.command(add ? "group_member_add" : "group_member_remove", {
-        group: group.id,
-        member,
-      });
-      const shown = await commands.command("group_show", { group: group.id });
-      seedGroups([shown]);
-      updateChat({
-        groups: chatState.groups.map((known) => (known.id === shown.id ? shown : known)),
-        ...(chatState.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
-      });
-      if (!add && member.kind === "user" && member.id === account()?.id) {
-        forgetGroup(shown.id);
-        if (chatState.activeGroup?.id === shown.id) backToList();
-      }
-      return null;
-    } catch (reason) {
-      return messageFor(reason);
-    }
-  }
-
-  async function leaveGroup(group: Group): Promise<string | null> {
-    updateShell({ error: null });
-    try {
-      await commands.command("group_leave", { group: group.id });
-      forgetGroup(group.id);
-      if (chatState.activeGroup?.id === group.id) backToList();
-      return null;
-    } catch (reason) {
-      return messageFor(reason);
-    }
-  }
-
-  async function deleteGroup(group: Group): Promise<string | null> {
-    updateShell({ error: null });
-    try {
-      await commands.command("group_delete", { group: group.id });
-      forgetGroup(group.id);
-      if (chatState.activeGroup?.id === group.id) backToList();
-      return null;
-    } catch (reason) {
-      return messageFor(reason);
-    }
   }
 
   function retireActiveChat() {
