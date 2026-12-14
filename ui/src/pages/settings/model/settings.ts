@@ -57,6 +57,10 @@ import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
 import type { SettingsState } from "./store";
 
+// Space policy fields the Space-origin bootstrap may carry while an older
+// Control Plane config answer omits them.
+type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invitations?: boolean };
+
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
 // theme this browser draws. The dialog shows one list of sections, and the
@@ -277,7 +281,7 @@ export function createSettings(deps: SettingsDeps) {
 
   async function resolveDeployment(
     space: SpaceSettings,
-  ): Promise<DeploymentConfig & { allow_private_endpoints?: boolean }> {
+  ): Promise<DeploymentConfig & DeploymentPolicy> {
     let bootstrap: SpaceBootstrap | null = null;
     try {
       bootstrap = await api.spaceBootstrap();
@@ -290,16 +294,19 @@ export function createSettings(deps: SettingsDeps) {
       const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
       return space.space_name ? { ...derived, space_name: space.space_name } : derived;
     }
+    const bootstrapPolicy = bootstrap as (SpaceBootstrap & DeploymentPolicy) | null;
     try {
       const config = await api.deploymentConfig();
-      // The SingleOrigin host answer predates the Space policy field; the
-      // bootstrap read above is the one that carries the effective value.
-      return bootstrap?.allow_private_endpoints === undefined
-        ? config
-        : {
-            ...config,
-            allow_private_endpoints: bootstrap.allow_private_endpoints,
-          };
+      // The SingleOrigin host answer predates these Space policy fields; the
+      // bootstrap read above is the one that carries their effective values.
+      const policy: DeploymentPolicy = {};
+      if (bootstrapPolicy?.allow_private_endpoints !== undefined) {
+        policy.allow_private_endpoints = bootstrapPolicy.allow_private_endpoints;
+      }
+      if (bootstrapPolicy?.direct_invitations !== undefined) {
+        policy.direct_invitations = bootstrapPolicy.direct_invitations;
+      }
+      return Object.keys(policy).length === 0 ? config : { ...config, ...policy };
     } catch (reason) {
       if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
         return deploymentFromSpaceSettings(space, location.origin);

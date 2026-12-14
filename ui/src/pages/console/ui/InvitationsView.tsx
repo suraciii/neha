@@ -4,9 +4,10 @@
 //! same Deployment. The Control Plane keeps them in an inbox here, where the
 //! Account accepts one into its Space or declines it; a Deployment that also
 //! lets an Account join by link keeps that one path beside the inbox.
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
+import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
 import { call, HostError } from "../model/hostApi";
 import { invitationTime } from "../model/hostFormat";
@@ -21,8 +22,12 @@ export interface InvitationsViewProps {
   capabilities: ConsoleCapabilities;
   rootOrigin: string;
   onJoin: (url: string) => void;
+  /** Moves to Account & security inside the Console, without a page load. */
+  onOpenAccount?: () => void;
   /** Reports how many received invitations still wait, after every change. */
   onPendingCount?: (count: number) => void;
+  /** Reports the inbox reload so an email verification can refresh it. */
+  onReload?: (reload: () => Promise<void>) => void;
 }
 
 type RowAction = { id: string; kind: "accept" | "decline" };
@@ -44,7 +49,12 @@ export default function InvitationsView(props: InvitationsViewProps) {
   const [unverified, setUnverified] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [acting, setActing] = createSignal<RowAction | null>(null);
+  const [nameTakenFor, setNameTakenFor] = createSignal<string | null>(null);
+  const [nameDraft, setNameDraft] = createSignal("");
+  const linkErrorId = createUniqueId();
+  const nameHintId = createUniqueId();
   let field: HTMLInputElement | undefined;
+  let nameField: HTMLInputElement | undefined;
 
   const domain = () => {
     try {
@@ -59,7 +69,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
   }
 
   function messageOf(reason: unknown): string {
-    return reason instanceof Error ? reason.message : t("console.error.generic");
+    return messageFor(reason);
   }
 
   async function loadReceived(): Promise<void> {
@@ -101,18 +111,30 @@ export default function InvitationsView(props: InvitationsViewProps) {
       void loadReceived();
     },
   );
+  props.onReload?.(loadReceived);
 
-  async function act(invitation: ReceivedSpaceInvitation, kind: RowAction["kind"]): Promise<void> {
+  async function act(
+    invitation: ReceivedSpaceInvitation,
+    kind: RowAction["kind"],
+    displayName?: string,
+  ): Promise<void> {
     if (acting() !== null) return;
     setActing({ id: invitation.id, kind });
     setActionError(null);
     const base = `/api/host/space-invitations/received/${encodeURIComponent(invitation.id)}`;
+    let askForName = false;
     try {
       if (kind === "accept") {
-        const answer = await call<AcceptedSpaceInvitationResponse>("POST", `${base}/accept`);
+        const answer = await call<AcceptedSpaceInvitationResponse>(
+          "POST",
+          `${base}/accept`,
+          displayName === undefined ? undefined : { display_name: displayName },
+        );
         const next = invitations().filter((entry) => entry.id !== invitation.id);
         setInvitations(next);
         reportPending(next);
+        setNameTakenFor(null);
+        setNameDraft("");
         // The answer names the way into the Space, so the browser follows it
         // after the list and count already reflect the acceptance.
         if (answer?.url) browserLocation.assign(answer.url);
@@ -123,10 +145,39 @@ export default function InvitationsView(props: InvitationsViewProps) {
         reportPending(next);
       }
     } catch (reason) {
-      setActionError(messageOf(reason));
+      if (kind === "accept" && reason instanceof HostError && reason.code === "name_taken") {
+        // The Space already holds a Member with this display name. The
+        // invitation stays pending while the Account chooses another name.
+        askForName = true;
+        if (displayName !== undefined) setActionError(messageOf(reason));
+      } else {
+        setActionError(messageOf(reason));
+      }
     } finally {
       setActing(null);
     }
+    if (askForName) {
+      setNameTakenFor(invitation.id);
+      if (displayName === undefined) setNameDraft("");
+      queueMicrotask(() => nameField?.focus());
+    }
+  }
+
+  function submitName(invitation: ReceivedSpaceInvitation, event: SubmitEvent) {
+    event.preventDefault();
+    if (acting() !== null) return;
+    const name = nameDraft().trim();
+    if (name === "") {
+      queueMicrotask(() => nameField?.focus());
+      return;
+    }
+    void act(invitation, "accept", name);
+  }
+
+  function cancelName() {
+    setNameTakenFor(null);
+    setNameDraft("");
+    setActionError(null);
   }
 
   const actingOn = (invitation: ReceivedSpaceInvitation, kind: RowAction["kind"]) =>
@@ -162,7 +213,24 @@ export default function InvitationsView(props: InvitationsViewProps) {
           <Show when={unverified()}>
             <div class="host__unverified">
               <p class="host__muted">{t("console.invitations.received.unverified")}</p>
-              <a class="btn btn--quiet" href="/console/account">
+              <a
+                class="btn btn--quiet"
+                href="/console/account"
+                onClick={(event) => {
+                  if (!props.onOpenAccount) return;
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.altKey ||
+                    event.shiftKey
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  props.onOpenAccount();
+                }}
+              >
                 {t("console.invitations.received.unverified.action")}
               </a>
             </div>
@@ -196,7 +264,11 @@ export default function InvitationsView(props: InvitationsViewProps) {
               <ul class="host__spaces host__invitation-list">
                 <For each={invitations()}>
                   {(invitation) => (
-                    <li class="host__space host__invitation">
+                    <li
+                      class={`host__space host__invitation${
+                        nameTakenFor() === invitation.id ? " host__invitation--naming" : ""
+                      }`}
+                    >
                       <div class="host__space-main">
                         <strong>{invitation.space_name}</strong>
                         <span class="host__muted host__invitation-meta">
@@ -207,32 +279,85 @@ export default function InvitationsView(props: InvitationsViewProps) {
                           })}
                         </span>
                       </div>
-                      <div class="host__space-actions">
-                        <button
-                          class="btn btn--primary"
-                          type="button"
-                          onClick={() => void act(invitation, "accept")}
-                          disabled={acting() !== null}
+                      <Show when={nameTakenFor() !== invitation.id}>
+                        <div class="host__space-actions">
+                          <button
+                            class="btn btn--quiet"
+                            type="button"
+                            onClick={() => void act(invitation, "decline")}
+                            disabled={acting() !== null}
+                          >
+                            {t(
+                              actingOn(invitation, "decline")
+                                ? "console.invitations.received.declining"
+                                : "console.invitations.received.decline",
+                            )}
+                          </button>
+                          <button
+                            class="btn btn--primary"
+                            type="button"
+                            onClick={() => void act(invitation, "accept")}
+                            disabled={acting() !== null}
+                          >
+                            {t(
+                              actingOn(invitation, "accept")
+                                ? "console.invitations.received.accepting"
+                                : "console.invitations.received.accept",
+                            )}
+                          </button>
+                        </div>
+                      </Show>
+                      <Show when={nameTakenFor() === invitation.id}>
+                        <form
+                          class="host__invitation-naming"
+                          onSubmit={(event) => submitName(invitation, event)}
                         >
-                          {t(
-                            actingOn(invitation, "accept")
-                              ? "console.invitations.received.accepting"
-                              : "console.invitations.received.accept",
-                          )}
-                        </button>
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          onClick={() => void act(invitation, "decline")}
-                          disabled={acting() !== null}
-                        >
-                          {t(
-                            actingOn(invitation, "decline")
-                              ? "console.invitations.received.declining"
-                              : "console.invitations.received.decline",
-                          )}
-                        </button>
-                      </div>
+                          <strong>{t("console.invitations.nameTaken.title")}</strong>
+                          <p class="host__muted" id={nameHintId}>
+                            {t("console.invitations.nameTaken.hint")}
+                          </p>
+                          <label class="field">
+                            <span class="field__label">
+                              {t("console.invitations.nameTaken.label")}
+                            </span>
+                            <input
+                              ref={nameField}
+                              class="input"
+                              type="text"
+                              autocomplete="nickname"
+                              maxlength={64}
+                              required
+                              aria-describedby={nameHintId}
+                              value={nameDraft()}
+                              onInput={(event) => {
+                                setNameDraft(event.currentTarget.value);
+                                setActionError(null);
+                              }}
+                            />
+                          </label>
+                          <div class="host__invitation-naming-actions">
+                            <button
+                              class="btn btn--quiet"
+                              type="button"
+                              onClick={cancelName}
+                              disabled={acting() !== null}
+                            >
+                              {t("console.invitations.nameTaken.cancel")}
+                            </button>
+                            <button
+                              class="btn btn--primary"
+                              type="submit"
+                              disabled={acting() !== null}
+                            >
+                              {t(
+                                actingOn(invitation, "accept")
+                                  ? "console.invitations.received.accepting"
+                                  : "console.invitations.nameTaken.confirm",
+                              )}
+                            </button>
+                          </div>
+                        </form>
+                      </Show>
                     </li>
                   )}
                 </For>
@@ -253,7 +378,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
         <section class="host__section" aria-labelledby="console-invitation-link-title">
           <h2 id="console-invitation-link-title">{t("console.invitations.link.title")}</h2>
           <p class="host__muted">{t("console.invitations.link.hint")}</p>
-          <form class="host__invite-form" onSubmit={submit}>
+          <form class="host__join-form" onSubmit={submit}>
             <label class="field">
               <span class="field__label">{t("console.invitations.link.label")}</span>
               <input
@@ -264,6 +389,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
                 spellcheck={false}
                 ref={field}
                 aria-invalid={error() === null ? undefined : "true"}
+                aria-describedby={error() === null ? undefined : linkErrorId}
                 placeholder={t("console.invitations.link.placeholder")}
                 value={draft()}
                 onInput={(event) => {
@@ -276,7 +402,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
               {t("console.invitations.link.action")}
             </button>
             <Show when={error()}>
-              <p class="host__error host__invite-hint" role="alert">
+              <p id={linkErrorId} class="host__error" role="alert">
                 {error()}
               </p>
             </Show>

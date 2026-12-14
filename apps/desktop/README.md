@@ -8,7 +8,7 @@ UI build, one design system, and one sign-in.
 Each Space gets a view of its own, so switching keeps every Space's session and
 every page keeps reporting the work it waits on through its title. At most four
 Space views stay alive; a Space beyond that loads again from its cookie when the
-User returns to it. A deployment root gets a separate view outside that limit.
+User returns to it. The Console gets a separate view outside that limit.
 
 The shell uses the local `target/debug/neha` or an explicit `NEHA_BIN`; the
 packaged Windows build stages a release `neha.exe` under `resources`.
@@ -49,15 +49,16 @@ and addresses. Both forms also accept loopback `http://` for development.
 You can still start locally until this computer has a Local Space.
 
 The list is saved in `desktop-space.json` under the app's user data. Opening it
-also asks each deployment root the Account is signed in to for the Spaces it can
+also asks each Control Plane the Account is signed in to for the Spaces it can
 open, and adds the missing ones to **Hosted Spaces**. A catalog Space that leaves
 the Account is forgotten here, closing its page and clearing its cookies; a Space
 removed here stays hidden until Add a Space names it again.
 
 A later launch opens the Space it showed last. A missing or expired session
-shows the Space's own sign-in page for a Local or Standalone Space. A Space that
-uses a deployment root opens that root's sign-in page in the root view and
-returns through `/__auth` after sign-in. The shell never signs in for the User.
+shows the Space's own sign-in page for a Local or single-origin Hosted Space. A
+Space on a subdomain Hosted Deployment signs in at the Control Plane: the shell
+opens its sign-in page in the Console view and returns through `/__auth` after
+sign-in. The shell never signs in for the User.
 A Hosted Space must be served over `https`, normally by a trusted TLS proxy in
 front of its loopback listener with `NEHA_PUBLIC_URL` set; see
 [Quick start](../../docs/quickstart.md#connect-a-client-over-the-network).
@@ -75,28 +76,40 @@ Space's record.
 
 **Remove from this app** asks first, asks the Space to end this computer's
 Space session, removes the entry, and clears the Space cookies it can see. It
-keeps the deployment root session that the other saved Spaces share, so it does
+keeps the Control Plane session that the other saved Spaces share, so it does
 not leave or delete the Space. The Local
 Space entry offers no Remove and no rename.
 
 The window title names the Space: `Acme — Neha`, and `(2) Acme — Neha` while two
-Bots in it wait on the User.
+Bots in it wait on the User. The Console view is titled `Console — Neha`
+(`控制台 — Neha` in Chinese).
 
 Opening a Hosted Space never starts the bundled Space or the local Computer
 daemon.
 
-### Deployment root view
+### Console view
 
-A Space that signs in through a deployment root opens that root from Account →
-Your Spaces in its own view. The root view shares the app's host-only root
-Session for that deployment, so one sign-in covers its Spaces. It creates no
-saved Space entry, never becomes the last Space, and gets no saved-Space
-controls.
+A Hosted Space opens its Console from Account → Your Spaces in its own view.
+The Console view shares the app's host-only Control Plane Session for that
+deployment, so one sign-in covers its Spaces. It creates no saved Space entry,
+never becomes the last Space, and gets no saved-Space controls. Opening the
+Console for a single-origin Hosted Space does not add that origin to the saved
+root list or create a phantom `default.<host>` Space.
 
-The root view stays on its root origin. Its only cross-origin trip is a
-same-deployment Space `/__auth?code=…` handoff with one nonempty code; the shell
-validates the deployment and keeps the code out of saved data and logs. The
-native menu returns to the Space that opened Your Spaces.
+The Console view stays on its root origin. Its only cross-origin trip is a
+same-deployment Space `/__auth` handoff with one nonempty `code` and an optional
+`to=settings`, as in `/__auth?code=…&to=settings`; the shell validates the
+deployment and keeps the code out of saved data and logs. A handoff with
+`to=settings` opens the Space's Settings. The native menu returns to the Space
+that opened Your Spaces.
+
+A single-origin Hosted Deployment serves its Console and its one Space from the
+same origin. For a Hosted Space, the shell still opens `/console*`, `/admin*`,
+`/account`, and `/your-spaces` only in the Console view, which has no preload
+bridge, so a bridged Space view never loads a Console page. A Console link back
+to the Space's own pages switches to the Space's bridged view and loads the
+page there, so the Console view never renders Space UI. A remote Space whose
+topology the shell cannot confirm opens its root rather than a Console address.
 
 Returning to a Space, including a successful handoff, syncs the Account catalog
 and refreshes **Your Spaces** and **Spaces**. A failed return leaves both

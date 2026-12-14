@@ -10,6 +10,7 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import TabBar from "@/shared/ui/TabBar";
 import type { AdminBillingController } from "../model/adminBillingActions";
+import { activeAdminTab, adminTabs } from "../model/adminTabs";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import type {
   AdminAccount,
@@ -38,6 +39,8 @@ export interface AdminViewProps {
   singleSpace?: boolean;
   adminTab: AdminTab;
   onTab: (tab: AdminTab) => void;
+  /** Moves to Account & security inside the Console, without a page load. */
+  onOpenAccount: () => void;
   adminAccounts: AdminAccount[];
   adminSpaces: AdminSpace[];
   adminSystem: AdminSystemView | null;
@@ -87,23 +90,8 @@ export default function AdminView(props: AdminViewProps) {
   // The capability bits, not the topology, decide which Administration
   // sections exist. Admission is its own tab only where Account invitations
   // do not carry it, which is the one-Space case.
-  const tabs = (): AdminTab[] => {
-    const list: AdminTab[] = [];
-    if (props.capabilities.account_invitations) list.push("invitations");
-    if (props.capabilities.accounts) list.push("accounts");
-    if (props.capabilities.spaces) list.push("spaces");
-    if (props.capabilities.models) list.push("models");
-    if (props.capabilities.credits) list.push("credits");
-    if (props.capabilities.admission && !props.capabilities.account_invitations) {
-      list.push("access");
-    }
-    if (props.capabilities.system) list.push("system");
-    return list;
-  };
-  const activeTab = () => {
-    const list = tabs();
-    return list.includes(props.adminTab) ? props.adminTab : (list[0] ?? "accounts");
-  };
+  const tabs = (): AdminTab[] => adminTabs(props.capabilities);
+  const activeTab = () => activeAdminTab(props.capabilities, props.adminTab);
 
   function submitAdmission(event: SubmitEvent) {
     event.preventDefault();
@@ -171,11 +159,25 @@ export default function AdminView(props: AdminViewProps) {
             <strong>{t("console.admin.verify.title")}</strong>
             <p class="host__muted">{t("console.admin.verify.hint")}</p>
           </div>
-          <Show when={!props.singleSpace}>
-            <a class="btn btn--quiet" href="/console/account">
-              {t("console.admin.verify.action")}
-            </a>
-          </Show>
+          <a
+            class="btn btn--quiet"
+            href="/console/account"
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.altKey ||
+                event.shiftKey
+              ) {
+                return;
+              }
+              event.preventDefault();
+              props.onOpenAccount();
+            }}
+          >
+            {t("console.admin.verify.action")}
+          </a>
         </div>
       </Show>
 

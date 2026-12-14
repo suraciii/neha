@@ -206,6 +206,9 @@ pub use neha_space::seam::DEFAULT_SPACE_INVITATION_MAX_USES;
 /// The largest finite use cap a Space invitation accepts (`0` means unlimited).
 pub const MAX_SPACE_INVITATION_MAX_USES: u32 = 10_000;
 
+/// The most pending direct invitations one Space may hold at a time.
+pub const MAX_PENDING_DIRECT_INVITATIONS: u32 = 100;
+
 /// Validates a Space invitation use limit (`0` = unlimited, `1..=10_000` = finite).
 pub fn validate_space_invitation_max_uses(max_uses: u32) -> Result<u32, HostError> {
     if max_uses > MAX_SPACE_INVITATION_MAX_USES {
@@ -273,6 +276,12 @@ pub enum HostError {
     /// A live direct invitation already addresses this recipient in this Space.
     #[error("an invitation for that recipient is already pending")]
     InvitationAlreadyPending,
+    /// The direct invitation's recipient already belongs to the Space.
+    #[error("that Account is already a Member of this Space")]
+    RecipientAlreadyMember,
+    /// The Space already holds the most pending direct invitations it may.
+    #[error("this Space already has the maximum number of pending direct invitations")]
+    InvitationLimitReached,
     /// A previous Membership still awaits Space-side cleanup.
     #[error("the previous Membership is still being cleaned up; try again")]
     MembershipCleanupPending,

@@ -778,12 +778,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <Show when={consoleAccountUrl()}>
               {(url) => (
                 <div class="settings__nav-foot">
-                  <a
-                    class="settings__nav-link"
-                    href={url()}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
+                  <a class="settings__nav-link" href={url()}>
                     <Icon name="shield" size="sm" />
                     <span class="settings__item-name">{t("settings.account.console")}</span>
                   </a>

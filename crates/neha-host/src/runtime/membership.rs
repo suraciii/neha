@@ -805,6 +805,15 @@ impl Hosting {
         local_name: Option<&str>,
         destination: EnterDestination,
     ) -> Result<String, HostingError> {
+        let local_name = match local_name.map(str::trim) {
+            Some(name)
+                if name.is_empty()
+                    || name.chars().count() > neha_space::identity::MAX_DISPLAY_NAME_CHARS =>
+            {
+                return Err(HostingError::Host(HostError::InvalidDisplayName));
+            }
+            name => name,
+        };
         let space = self
             .cp
             .store

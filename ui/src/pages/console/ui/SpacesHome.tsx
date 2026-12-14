@@ -163,10 +163,12 @@ export default function SpacesHome(props: SpacesHomeProps) {
 
   // Your Spaces lists opening, deleting, and leaving a Space: a Space's name,
   // Members, and Invitations belong to its own Settings. A Member therefore
-  // sees no administration action and no ellipsis.
+  // sees no administration action and no ellipsis. A SingleOrigin Hosted
+  // Deployment has one Space at its own origin, so deleting it is never
+  // offered and the Owner sees no ellipsis either.
   function spaceMenuItems(space: Space): ActionMenuItem[] {
     const items: ActionMenuItem[] = [];
-    if (props.actions.ownsSpace(space)) {
+    if (!props.state.singleOrigin && props.actions.ownsSpace(space)) {
       items.push({
         label: t("console.space_delete.action"),
         ariaLabel: t("console.space_delete.aria", { name: space.name }),

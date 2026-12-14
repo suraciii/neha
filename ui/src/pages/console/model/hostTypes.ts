@@ -50,48 +50,18 @@ export type AdminTab =
   | "credits"
   | "system";
 
-// The Control Plane's Console capability shape. `just wire-types` generates the
-// same fields from the Rust DTOs; this mirror lets the Console read them while
-// an N-1 Control Plane sends none.
-export type ConsoleSection = "spaces" | "invitations" | "account" | "admin";
-
-export interface ConsoleSpacesCapability {
-  visible: boolean;
-  can_create: boolean;
-}
-
-export interface ConsoleInvitationsCapability {
-  received: boolean;
-  can_join_by_link: boolean;
-  pending_count: number;
-}
-
-export interface ConsoleAccountCapability {
-  credentials: boolean;
-  email: boolean;
-  external_identities: boolean;
-  sessions: boolean;
-  devices: boolean;
-}
-
-export interface ConsoleAdminCapabilities {
-  accounts: boolean;
-  admission: boolean;
-  account_invitations: boolean;
-  spaces: boolean;
-  models: boolean;
-  credits: boolean;
-  hosted_compute: boolean;
-  system: boolean;
-}
-
-export interface ConsoleCapabilities {
-  default_section: ConsoleSection;
-  spaces: ConsoleSpacesCapability;
-  invitations: ConsoleInvitationsCapability;
-  account: ConsoleAccountCapability;
-  administration?: ConsoleAdminCapabilities | null;
-}
+// The Control Plane's Console capability shapes come from `@/generated/host`,
+// which `just wire-types` generates from the Rust DTOs. An N-1 Control Plane
+// may send none; ConsoleApp derives the same shape from the topology it does
+// send.
+export type {
+  ConsoleAccountCapability,
+  ConsoleAdminCapabilities,
+  ConsoleCapabilities,
+  ConsoleInvitationsCapability,
+  ConsoleSection,
+  ConsoleSpacesCapability,
+} from "@/generated/host";
 
 // The received-invitation inbox the Control Plane serves under
 // `/api/host/space-invitations/received`. The wire shapes and their aliases

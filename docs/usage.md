@@ -8,7 +8,7 @@ Every Provider belongs to one of three scopes:
 
 - **Personal**: configured under Settings → Space → Models → My models for your own private Bots. You pay for these calls. They are invisible to other Members and Admins and exempt from Space quotas.
 - **Space**: configured by an Admin under Settings → Space → Models for everyone in the Space. Subject to Space monthly Member quotas.
-- **Deployment**: configured by a multi-Space Deployment Operator in `/admin` and funded per Space through a dollar credit balance. Subject to both the Space's Deployment credit balance and Space monthly Member quotas.
+- **Deployment**: configured by a multi-Space Deployment Operator in `/console/admin` and funded per Space through a dollar credit balance. Subject to both the Space's Deployment credit balance and Space monthly Member quotas.
 
 ## See your Usage and cost
 
@@ -47,7 +47,7 @@ If the Space has unpriced Space Models while a Member quota is active, Settings 
 
 ## Deployment hosted credits
 
-In a multi-Space Deployment, the Operator configures Deployment Providers, published Models, and authoritative prices in `/admin` (or with `neha operator`).
+In a multi-Space Deployment, the Operator configures Deployment Providers, published Models, and authoritative prices in `/console/admin` (or with `neha operator`).
 
 Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) for Deployment Models and Hosted Compute. The Operator can grant or revoke credits with an audit note, suspend a Space's hosted access, set a one-time default initial credit per Account, pause all Deployment hosted Models globally, or pause Hosted Compute.
 
@@ -55,7 +55,7 @@ Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) 
 
 A worker-backed Hosted Computer runs on the deployment's infrastructure and is billed for the time it is awake. A Local Computer and a process-local Hosted Computer are never billed.
 
-On a Hosted deployment, the Operator sets one hourly rate for every Space, and a rate of `$0` means Free. A single-Space deployment sets it with `neha operator compute price`; a multi-Space deployment sets it in `/admin → Credits` or with the same command. `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the default when the Control Plane names no rate.
+On a Hosted deployment, the Operator sets one hourly rate for every Space, and a rate of `$0` means Free. A single-Space deployment sets it with `neha operator compute price`; a multi-Space deployment sets it in `/console/admin → Credits` or with the same command. `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` supplies the default when the Control Plane names no rate.
 
 The effective rate appears in **Settings → Space → Space Computers**, in **Settings → Personal → Personal Computers**, and under **Activity → Computer** in the Chat overview. A Local Deployment shows runtime without a rate.
 

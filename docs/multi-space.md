@@ -123,15 +123,19 @@ Every Account on a Hosted Deployment has a Console. A multi-Space Deployment
 opens it at the root domain; on a single-origin Hosted Deployment, open it from
 the Account menu inside the default Space. The Console's **Your Spaces** page
 (`/console/spaces`) lists the Spaces the Account owns or belongs to;
-**Invitations** (`/console/invitations`) lists Space invitations addressed to
-the Account and, on a multi-Space Deployment, also joins a Space from an
-invitation link;
+**Invitations** (`/console/invitations`) lists received Space invitations on a
+Hosted Deployment that sends email or offers external sign-in; on a multi-Space
+Deployment it also joins a Space from an invitation link;
 **Account & security** (`/console/account`) holds the Account's sign-in
 settings; and **Administration** (`/console/admin`) appears only to an
-Operator. The old `/admin`, `/your-spaces`, and `/account` addresses redirect
-to these pages. Space Settings on Hosted keeps Space administration and links
-to **Account & security** instead of repeating the forms; a Local Deployment
-has no Console and keeps the account panel inside Settings → Personal.
+Operator. A Hosted Deployment that sends no email and offers no external
+sign-in offers link invitations only; its Console shows no received-invitation
+inbox or email-verification prompt, and omits **Invitations** when it also has
+no link form. The old `/admin`, `/your-spaces`, and `/account` addresses
+redirect to these pages. Space Settings on Hosted keeps Space administration
+and links to **Account & security** instead of repeating the forms; a Local
+Deployment has no Console and keeps the account panel inside Settings →
+Personal.
 
 **Create Space** asks for a name and, optionally, the address:
 
@@ -147,20 +151,20 @@ the address.
 
 **Received invitations** on the Console's **Invitations** page
 (`/console/invitations`) are the Space invitations addressed to the signed-in
-Account. Each shows the Space name, inviter, Member role, and expiry, with
-**Accept** and **Decline**. Accept joins that Space and opens it; Decline
-removes the invitation. The Console navigation and a Space's Account menu show
-the pending count, and accepting or declining updates it. When the Deployment
-sends email, an Account whose email is unverified sees a prompt to verify it in
-**Account & security** instead of the list; nothing is shown or accepted until
-then.
+Account on a Hosted Deployment that sends email or offers external sign-in.
+Each shows the Space name, inviter, Member role, and expiry, with **Accept**
+and **Decline**. Accept joins that Space and opens it; Decline removes the
+invitation. The Console navigation and a Space's Account menu show the pending
+count, and accepting or declining updates it. An Account whose email is
+unverified sees a prompt to verify it in **Account & security** instead of the
+list; nothing is shown or accepted until then.
 
 **Join a Space** is on the same page. On a multi-Space Hosted Deployment, paste
 a Space invitation link (`/space-invite#<token>`) or an Account invitation link
 (`/invite#<token>`) from this deployment; the relative path alone works too.
 The page opens that invitation in place. Any other address is refused with one
 line that says where an invitation comes from. A single-Space Hosted Deployment
-does not show this form; its invitation links open at the deployment root.
+does not show this form; its invitation links open at the root origin.
 
 **Create Space** appears only while the Account's Space quota has room. With no
 quota the page says so and points at **Join a Space**; with the whole quota
@@ -184,10 +188,10 @@ origin's Session.
 **Add a Space** in that picker takes a Space address, or an invitation link
 that Space itself serves. An invitation from a deployment origin — the
 `/space-invite#<token>` or `/invite#<token>` page — belongs in the Console's
-**Invitations** page on a multi-Space Deployment, or opens at the deployment
-root on a single-Space Deployment. The picker's foot opens the Console once
-this app knows a root, and that invitation page keeps the one-time handoff in
-the root view, where the shell can follow it.
+**Invitations** page on a multi-Space Deployment, or opens at the root origin
+on a single-Space Deployment. The picker's foot opens the Console once
+this app knows a root origin, and that invitation page keeps the one-time
+handoff in the Console view, where the shell can follow it.
 
 ## Use it from the CLI
 
@@ -206,14 +210,18 @@ Space and makes it the one later commands use; `neha --target <address>` or
 
 `neha space rename <address> <name>` changes the name; the address stays.
 `neha invitation create [--for <label>] [--max-uses <n>]` makes a link
-invitation for the selected Space, and `neha invitation create --to
-<email-or-username> [--for <label>]` makes a direct invitation; a direct
-invitation admits one Account, so `--to` cannot be combined with `--max-uses`.
-`neha invitation list` and `neha invitation revoke <id>` cover both kinds
-through `/api/space/*`. `neha invitation received [--json]`, `neha invitation
-accept <id>`, and `neha invitation decline <id>` read and answer the signed-in
-Account's received invitations from the deployment root; accepting selects the
-joined Space. `neha user list|role|transfer|remove` manages its Members.
+invitation for the selected Space, and `neha invitation create --to <email>`
+with an optional `--for <label>` makes a direct invitation on a Hosted
+Deployment that sends email or offers external sign-in; a direct invitation
+admits one Account, so `--to` cannot be combined with `--max-uses`, and a Local
+Deployment refuses `--to`. `neha invitation list` and
+`neha invitation revoke <id>` cover both kinds through `/api/space/*`; `list`
+reports each invitation's kind, recipient, and status. On a Hosted Deployment,
+`neha invitation received [--json]`, `neha invitation accept <id>` (with
+optional `--display-name <name>`), and `neha invitation decline <id>` read and
+answer the signed-in Account's received invitations; accepting selects the
+joined Space. `neha invitation create --json` includes the one-time link in
+link mode. `neha user list|role|transfer|remove` manages its Members.
 `neha logout [--all]` ends the Host Session and removes the unified credential;
 every Space it admitted loses access. The retired `neha space invite`, `members`,
 `member`, `accept`, `register`, and `logout` commands are not offered.
@@ -234,7 +242,7 @@ NEHA_HOME/
 
 A Hosted deployment reads `host/config.toml` for its `[storage]` table and its
 external sign-in `[auth]` table. A Cluster deployment can keep both tables in
-the deployment root `config.toml` instead. Set `NEHA_STORAGE_*` to override the
+the root `config.toml` instead. Set `NEHA_STORAGE_*` to override the
 storage table.
 
 A hosted Space's File objects live in the deployment store under
@@ -242,7 +250,7 @@ A hosted Space's File objects live in the deployment store under
 record, secrets, workspaces, and any local File bytes when the deployment uses
 the local store.
 
-A deployment migrates `host.db` in place to the current schema (version 13); an
+A deployment migrates `host.db` in place to the current schema (version 14); an
 older binary refuses the newer database by design. The old flat single-Space
 home is not migrated: archive it and start with an empty root.
 Back up `host/` and every `spaces/<space-id>/` together. Each Space home is the
@@ -402,7 +410,8 @@ and `default_space_quota` (`1` by default in multi-Space mode).
 - Set startup defaults with `NEHA_REGISTRATION_MODE=open` (or `invite_only`) and
   `NEHA_DEFAULT_SPACE_QUOTA=<n>`.
 - Change the live policy without restarting from the Console's
-  **Administration** → **Registration**, or run
+  **Administration** (**Account invitations** → **Registration** on
+  multi-Space, **Access** → **Registration** on single-Space), or run
   `neha operator admission --mode open --default-space-quota 1`.
 - In `invite_only` mode, new people join through an Account invitation or a
   Space invitation; open registration returns `403 registration_closed` and
@@ -583,9 +592,9 @@ Account's sign-in methods, and turn password sign-in off again.
 ## Account invitations
 
 An Operator makes an Account invitation from the Console's **Administration** →
-**Invitations** (`/console/admin/invitations`) or with `neha operator invite`. The
-invitation carries a Space quota and opens at `/invite#<token>`. It lasts seven
-days and may be revoked until used.
+**Account invitations** (`/console/admin/invitations`) or with
+`neha operator invite`. The invitation carries a Space quota and opens at
+`/invite#<token>`. It lasts seven days and may be revoked until used.
 
 A new Account redeems the invitation at that page: it chooses an email,
 display name, and password, and the Account, its quota, the invitation use, and
@@ -600,20 +609,22 @@ Account invitation does not make its holder an Operator.
 
 A Space Owner or Admin may invite another Account to a Space from the Space's
 Settings → Space → Members & invitations, or with `neha invitation create` for
-the selected Space. A Space invitation is either a link at
-`/space-invite#<token>` or a direct invitation naming one Account—by email on
-a Hosted Deployment or by username on a Local Deployment. Both last seven days.
-A Space invitation is not an Account invitation: it grants no Space quota and
-admits its recipient as a Member only.
+the selected Space. A Space invitation is a link at `/space-invite#<token>` or,
+on a Hosted Deployment that sends email or offers external sign-in, a direct
+invitation naming one Account by email. Both last seven days. A Local
+Deployment, and a Hosted Deployment that sends no email and offers no external
+sign-in, offer link invitations only. A Space invitation is not an Account
+invitation: it grants no Space quota and admits its recipient as a Member only.
 
 That view lists pending link invitations with their use limits and expiry, and
 direct invitations with their recipient and whether they are pending or
 declined. The list never shows the token. An Admin can revoke a pending
 invitation; a link stops working immediately, and a direct invitation stops
-being offered. `neha invitation list` reports each invitation's status, and
-`neha invitation revoke <id>` withdraws a pending one. An expired but unused
-invitation can also be marked revoked; a used or already revoked invitation is
-refused, and a declined invitation stays declined.
+being offered. `neha invitation list` reports each invitation's kind,
+recipient, and status, and `neha invitation revoke <id>` withdraws a pending
+one. An expired but unused invitation can also be marked revoked; a used or
+already revoked invitation is refused, and a declined invitation stays
+declined.
 
 The deployment serves this page at its root rather than at the Space subdomain:
 the subdomain redirects a browser without a Space session to the root, so the
@@ -630,33 +641,35 @@ person chooses another name for this Space; the deployment Account keeps its
 own name. A person who already belongs to the Space joins without using
 the invitation. The link does not grant a Space quota.
 
-A direct invitation has no link or QR code. On a Hosted Deployment the invited
-Account signs in and opens the Console's **Invitations** page
-(`/console/invitations`); on a Local Deployment there is no Console, so the
-Account signs in from a terminal with `neha login` and runs
-`neha invitation received`. The received list shows the Space name, inviter,
-Member role, and expiry. Accepting joins the Space—in the Console it opens the
-Space, and `neha invitation accept <id>` selects it—while declining records the
-decline and removes the invitation from the received list. Only the named
-Account accepts or declines it. On a Hosted Deployment, the Console navigation
-and a Space's Account menu show the pending count. On a Hosted Deployment with
-email delivery configured, an unverified Account must verify its email first:
-the Console points to **Account & security**, and the CLI asks for
-`neha email verify`. A revoked, declined, expired, or used invitation cannot
-be accepted.
+A direct invitation has no link or QR code. On a Hosted Deployment that sends
+email or offers external sign-in, the invited Account signs in and opens the
+Console's **Invitations** page (`/console/invitations`), or runs
+`neha invitation received` from a terminal. The received list shows the Space
+name, inviter, Member role, and expiry. The Account must verify its email
+address before anything appears: the Console points to **Account & security**,
+and the CLI asks to verify the email first. Accepting joins the Space—in the
+Console it opens the Space, and `neha invitation accept <id>` selects it—while
+declining records the decline and removes the invitation from the received
+list. Only the named Account accepts or declines it. If the Space already has a
+Member with the Account's display name, accepting answers `409` with code
+`name_taken`; choose another name for this Space in the Console, or pass
+`--display-name <name>` to `neha invitation accept` and retry. On a Hosted
+Deployment, the Console navigation and a Space's Account menu show the pending
+count. A revoked, declined, expired, or used invitation cannot be accepted.
 
-From the selected Space, the Owner or an Admin creates a direct invitation:
+From the selected Space, the Owner or an Admin creates a direct invitation on a
+Hosted Deployment that sends email or offers external sign-in:
 
 ```bash
 neha invitation create --to member@example.com --for "Member"
 ```
 
-On a Local Deployment, `--to` takes the username instead. The invited Account
-answers from its own sign-in:
+The invited Account answers from its own Hosted sign-in:
 
 ```bash
 neha invitation received
 neha invitation accept <id>
+neha invitation accept <id> --display-name "Another name"
 # or
 neha invitation decline <id>
 ```
@@ -665,8 +678,10 @@ On a multi-Space Hosted Deployment, an Account already signed in can paste a
 link invitation into **Join a Space** on the Console's **Invitations** page
 (`/console/invitations`), or into the Space chip's menu while inside another
 Space. Both read it with the same rule and open its invitation page at the
-deployment root. A single-Space Hosted Deployment shows only received
-invitations on that page; the link opens at the deployment root.
+root origin. A single-Space Hosted Deployment has no link form on that page;
+the link opens at the root origin. A Hosted Deployment that sends no email and
+offers no external sign-in shows no received invitations and no verification
+prompt.
 
 The link admits up to its configured `max_uses` Accounts (default `1`, `0` for
 unlimited until revoked or expired), existing or new. A new Account starts with no
@@ -791,9 +806,14 @@ an address does not restore anything.
 
 ## Operator administration
 
-An Operator opens the Console's **Administration** (`/console/admin`) for three
-metadata views: Invitations, Accounts, and Spaces. The views never show a
-Space's Record, Files, Vault, Bots, or Provider keys.
+An Operator opens the Console's **Administration** (`/console/admin`). Its tabs
+follow the capabilities the Control Plane reports: **Account invitations**,
+**Accounts**, **Spaces**, **Models**, **Credits**, and **System**. **Account
+invitations** holds the Registration settings and the Account invitation list.
+On a single-Space Deployment, **Access** replaces **Account invitations** and
+holds the Registration settings; **Spaces**, **Models**, and **Credits** are
+not shown. The administration views never show a Space's Record, Files, Vault,
+Bots, or Provider keys.
 
 An Operator may disable an Account that is not an Operator. Disabling ends its
 root Sessions immediately, cancels its queued and running Runs in every open
@@ -805,8 +825,9 @@ was not open while disabled, its first open after Resume may run the most
 recent due occurrence once.
 
 An Operator may disable a Space. It stops answering and cannot be entered; its
-data, address, and Space Owner's Space quota stay. Resuming serves it again. The same
-page lists Account invitations and creates or revokes one.
+data, address, and Space Owner's Space quota stay. Resuming serves it again. On
+a multi-Space Deployment, the **Account invitations** tab lists Account
+invitations and creates or revokes one.
 
 The commands are also available as `neha operator admission`, `neha operator accounts`,
 `neha operator account disable|resume`, `neha operator spaces`,

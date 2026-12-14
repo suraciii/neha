@@ -769,6 +769,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "ux_mode": "single",
             "address_mode": "single_origin",
             "deployment_mode": "local",
+            "direct_invitations": false,
             "root_origin": fixture.local_origin,
         })
     );
@@ -796,6 +797,7 @@ async fn config_reports_the_external_origin_and_deployment_mode() {
             "ux_mode": "single",
             "address_mode": "single_origin",
             "deployment_mode": "local",
+            "direct_invitations": false,
             "root_origin": EXTERNAL,
         })
     );

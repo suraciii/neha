@@ -562,6 +562,12 @@ pub enum HostingError {
     /// The direct invitation's recipient already belongs to the Space.
     #[error("that Account is already a Member of this Space")]
     RecipientAlreadyMember,
+    /// This Deployment does not offer direct (named-recipient) invitations.
+    #[error("direct invitations are not available on this deployment")]
+    DirectInvitationsUnavailable,
+    /// This Space already holds the most pending direct invitations it may.
+    #[error("this Space already has the maximum number of pending direct invitations")]
+    InvitationLimitReached,
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same

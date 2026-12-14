@@ -106,6 +106,34 @@ function pathnameOf(value) {
   }
 }
 
+/**
+ * Probes whether `origin` serves a Hosted SingleOrigin deployment.
+ *
+ * The deployment config names both the address mode and the deployment mode;
+ * when that endpoint is unavailable, a validated `/api/space/bootstrap` that
+ * claims single-origin is the same proof the Space's own load uses. Anything
+ * else stays unproven so the caller fails closed.
+ */
+async function probeHostedSingleOrigin(origin) {
+  let config = null;
+  try {
+    config = typeof ctx.fetchHostConfig === "function" ? await ctx.fetchHostConfig(origin) : null;
+  } catch (error) {
+    ctx.log("the deployment config could not be read:", error.message);
+  }
+  if (config !== null && typeof config === "object") {
+    return config.address_mode === "single_origin" && config.deployment_mode !== "local";
+  }
+  try {
+    const bootstrap =
+      typeof ctx.fetchSpaceBootstrap === "function" ? await ctx.fetchSpaceBootstrap(origin) : null;
+    return bootstrap?.addressMode === "single_origin";
+  } catch (error) {
+    ctx.log("the Space bootstrap could not be read:", error.message);
+    return false;
+  }
+}
+
 /** A view that runs one page, with the shell's preload and no Node. */
 function createView(
   url,
@@ -167,6 +195,7 @@ function createView(
       if (
         rootNextPath !== null &&
         selection.originKey(next) === viewRoot &&
+        selection.rootNavigationAllowed(viewRoot, next) &&
         ctx.rootReturnKey !== null &&
         selection.singleOriginRootFor(ctx.model, ctx.rootReturnKey) === viewRoot &&
         !selection.isConsolePath(rootNextPath)
@@ -180,18 +209,30 @@ function createView(
       }
     }
     const spaceRoot = spaceRootForView();
-    if (spaceKey !== null && selection.canonicalRootLogin(spaceRoot, next)) {
+    const nextPath = pathnameOf(next);
+    const nextOrigin = selection.originKey(next);
+    // A Subdomain Hosted Space serves its Console and its sign-in, invitation,
+    // and device entries from the deployment root. Such a navigation opens in
+    // the bridge-less root view and keeps this Space as the return target.
+    if (
+      spaceKey !== null &&
+      entry !== null &&
+      spaceRoot !== null &&
+      selection.isSpaceToRootTarget(spaceRoot, next)
+    ) {
       event.preventDefault();
-      const targetKey = entry?.key ?? spaceKey;
-      if (spaceRoot !== null && entry?.loading) {
+      if (entry.loading) {
         entry.rootRedirect = next;
-      } else if (spaceRoot !== null && ctx.activeKey === targetKey) {
-        const returnKey = selection.savedRootFor(ctx.model, targetKey) === spaceRoot ? targetKey : null;
+      } else if (ctx.activeKey === entry.key) {
+        const returnKey =
+          selection.savedRootFor(ctx.model, entry.key) === spaceRoot ? entry.key : null;
         void ctx.openRoot(spaceRoot, next, returnKey).catch((error) =>
           ctx.logLoadError("could not open Your Spaces", spaceRoot, error),
         );
-        return;
+      } else {
+        ctx.log(`blocked a ${redirect ? "redirect" : "navigation"} to ${logs.redactUrl(next)}`);
       }
+      return;
     }
     // A SingleOrigin Hosted Space serves its Console from the Space's own
     // origin, so this click would otherwise load console.html with the Space's
@@ -200,12 +241,11 @@ function createView(
       entry === null || entry.key === selection.LOCAL_KEY
         ? null
         : selection.singleOriginRootFor(ctx.model, entry.key);
-    const nextPath = pathnameOf(next);
     if (
       nextPath !== null &&
       consoleRoot !== null &&
       consoleRoot === spaceKey &&
-      selection.originKey(next) === consoleRoot &&
+      nextOrigin === consoleRoot &&
       selection.isConsolePath(nextPath)
     ) {
       event.preventDefault();
@@ -213,10 +253,71 @@ function createView(
       // the same way the deployment root's sign-in redirect is.
       if (entry.loading) {
         entry.rootRedirect = next;
-      } else {
+      } else if (ctx.activeKey === entry.key) {
         void ctx.openRoot(consoleRoot, next, entry.key, { rememberRoot: false }).catch((error) =>
           ctx.logLoadError("could not open the Console", consoleRoot, error),
         );
+      } else {
+        ctx.log(`blocked a ${redirect ? "redirect" : "navigation"} to ${logs.redactUrl(next)}`);
+      }
+      return;
+    }
+    // A remote Space with no verified address metadata may still be a
+    // SingleOrigin Hosted deployment whose Console shares its origin. That
+    // Console must never load in the bridged view: probe once, open the
+    // bridge-less root view only after the deployment proves Hosted
+    // single-origin, and refuse the navigation otherwise.
+    const savedRemote =
+      spaceKey === null || entry === null || entry.key === selection.LOCAL_KEY
+        ? null
+        : ctx.model.remotes.find(
+            (remote) => selection.originKey(remote.url) === entry.key,
+          );
+    const addressMode = savedRemote?.addressMode;
+    if (
+      nextPath !== null &&
+      spaceKey !== null &&
+      entry !== null &&
+      entry.key !== selection.LOCAL_KEY &&
+      spaceRoot === null &&
+      consoleRoot === null &&
+      addressMode === undefined &&
+      nextOrigin === spaceKey &&
+      selection.isConsolePath(nextPath)
+    ) {
+      event.preventDefault();
+      if (entry.consoleProbe === undefined) {
+        const key = entry.key;
+        const running = (async () => {
+          try {
+            const hosted = await probeHostedSingleOrigin(key);
+            if (!hosted) {
+              ctx.log(
+                `blocked a ${redirect ? "redirect" : "navigation"} to ${logs.redactUrl(next)}`,
+              );
+              return;
+            }
+            const stamped = selection.setRemoteBootstrap(ctx.model, key, {
+              addressMode: "single_origin",
+            });
+            if (stamped !== ctx.model) ctx.writeModel(stamped);
+            if (entry.loading) {
+              entry.rootRedirect = next;
+              return;
+            }
+            if (ctx.activeKey !== key) return;
+            const root = selection.singleOriginRootFor(ctx.model, key) ?? selection.originKey(key);
+            if (root === null) return;
+            const returnKey = selection.rootReturnAllowed(ctx.model, root, key) ? key : null;
+            await ctx.openRoot(root, next, returnKey, { rememberRoot: false });
+          } catch (error) {
+            ctx.logLoadError("could not open the Console", selection.originKey(key), error);
+          }
+        })();
+        entry.consoleProbe = running;
+        void running.finally(() => {
+          if (entry.consoleProbe === running) delete entry.consoleProbe;
+        });
       }
       return;
     }
@@ -519,11 +620,45 @@ async function returnToRootSpace() {
 async function returnToRootSpaceAt(url) {
   const key = ctx.rootReturnKey;
   if (key === null) return;
+  const root = selection.singleOriginRootFor(ctx.model, key);
+  let target;
+  try {
+    target = new URL(String(url));
+  } catch {
+    ctx.log("blocked a navigation to an unknown address");
+    return;
+  }
+  if (
+    root === null ||
+    !selection.rootNavigationAllowed(root, target.href) ||
+    selection.isConsolePath(target.pathname)
+  ) {
+    ctx.log(`blocked a navigation to ${logs.redactUrl(target.href)}`);
+    return;
+  }
   await ctx.showSpace(key, null, true);
   const entry = ctx.spaces.get(key);
   if (!entry) return;
+  let current = null;
   try {
-    await entry.view.webContents.loadURL(url);
+    current = new URL(entry.view.webContents.getURL());
+  } catch {
+    current = null;
+  }
+  // The Space is already showing the page the Console links back to. Keeping
+  // the live page preserves what the User typed; loading it again would drop
+  // drafts and repeat the load.
+  if (
+    current !== null &&
+    current.origin === target.origin &&
+    current.pathname === target.pathname &&
+    current.search === target.search &&
+    current.hash === target.hash
+  ) {
+    return;
+  }
+  try {
+    await entry.view.webContents.loadURL(target.href);
   } catch (error) {
     ctx.logLoadError("could not show that Space page", key, error);
   }
@@ -629,7 +764,7 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
     }
     if (savedPath !== null && selection.isConsolePath(savedPath)) {
       if (sharedRoot !== null) {
-        await openRoot(sharedRoot, url, key);
+        await ctx.openRoot(sharedRoot, url, key, { rememberRoot: false });
         return;
       }
       const origin = selection.originKey(url);
@@ -688,7 +823,9 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       );
     } catch (error) {
       // The root redirect was prevented before the Space loaded it. The root
-      // view owns the rest of that navigation now.
+      // view owns the rest of that navigation now. A Console handoff may still
+      // be waiting on its topology probe before it can name the root view.
+      if (entry.consoleProbe) await entry.consoleProbe;
       if (!entry.rootRedirect) throw error;
     } finally {
       entry.loading = false;

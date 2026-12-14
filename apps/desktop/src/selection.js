@@ -549,6 +549,69 @@ function singleOriginRootFor(model, key) {
   return originKey(entry.url);
 }
 
+/** Whether `root` is the origin of a saved SingleOrigin Hosted Space. */
+function isSingleOriginRoot(model, root) {
+  if (!model || !Array.isArray(model.remotes)) return false;
+  const origin = normalizedRoot(root);
+  if (origin === null) return false;
+  return model.remotes.some(
+    (entry) => entry?.addressMode === "single_origin" && originKey(entry.url) === origin,
+  );
+}
+
+/**
+ * Removes saved state a SingleOrigin Hosted Space can never have.
+ *
+ * A SingleOrigin deployment serves its Console and its one Space from the same
+ * origin, so that origin is never a deployment root and has no subdomain
+ * Spaces. Earlier builds remembered it as one; this drops the stale root and
+ * any synthesized `default.<host>` row, returning the same model when clean.
+ */
+function healModel(model) {
+  if (!model || !Array.isArray(model.remotes) || model.remotes.length === 0) return model;
+  const origins = new Set();
+  for (const entry of model.remotes) {
+    if (entry?.addressMode !== "single_origin") continue;
+    const origin = originKey(entry.url);
+    if (origin !== null) origins.add(origin);
+  }
+  if (origins.size === 0) return model;
+  const remotes = model.remotes.filter((entry) => {
+    if (entry?.addressMode === "subdomain") {
+      const root = typeof entry.rootOrigin === "string" ? normalizedRoot(entry.rootOrigin) : null;
+      if (root !== null && origins.has(root)) return false;
+    }
+    if (entry?.catalog === true) {
+      for (const origin of origins) {
+        if (isDirectSubdomainOf(entry.url, origin)) return false;
+      }
+    }
+    return true;
+  });
+  const hadRoots = Array.isArray(model.roots);
+  const roots = hadRoots
+    ? model.roots.filter((value) => {
+        const root = normalizedRoot(value) ?? originKey(value);
+        return root === null || !origins.has(root);
+      })
+    : model.roots;
+  const remotesChanged = remotes.length !== model.remotes.length;
+  const rootsChanged = hadRoots && roots.length !== model.roots.length;
+  if (!remotesChanged && !rootsChanged) return model;
+  let last = model.last;
+  if (
+    last !== null &&
+    last !== LOCAL_KEY &&
+    !remotes.some((entry) => originKey(entry.url) === last)
+  ) {
+    const gone = model.remotes.find((entry) => originKey(entry.url) === last);
+    const root = gone && typeof gone.rootOrigin === "string" ? normalizedRoot(gone.rootOrigin) : null;
+    last =
+      root !== null && remotes.some((entry) => originKey(entry.url) === root) ? root : null;
+  }
+  return { ...model, remotes, roots, last };
+}
+
 /**
  * Whether `key` may be the Space a deployment root returns to.
  *
@@ -660,6 +723,38 @@ function canonicalRootLogin(knownRoot, nextUrl) {
     !next.href.includes("#") &&
     space.length === 1 &&
     space[0]?.trim().length > 0
+  );
+}
+
+/**
+ * Whether a Space navigation to `url` is an allowed handoff to its deployment
+ * root's own pages (Console, sign-in, invitation, device, or invitation links).
+ *
+ * Mirrors Android's `SpaceBootstrap.isSpaceToRootTarget`: the URL must stay on
+ * the verified root origin without credentials, and either be the canonical
+ * root login or one of the root-owned paths. Console-looking paths on any other
+ * origin, including the Space itself, are not root targets.
+ */
+function isSpaceToRootTarget(spaceRoot, url) {
+  const root = normalizedRoot(spaceRoot);
+  if (root === null) return false;
+  let next;
+  try {
+    next = new URL(String(url));
+  } catch {
+    return false;
+  }
+  if (next.username || next.password || next.origin !== root) return false;
+  if (canonicalRootLogin(root, next.href)) return true;
+  let pathname = next.pathname;
+  if (pathname.length > 1 && pathname.endsWith("/")) {
+    pathname = pathname.slice(0, -1);
+  }
+  return (
+    isConsolePath(pathname) ||
+    pathname === "/space-invite" ||
+    pathname === "/invite" ||
+    pathname === "/device"
   );
 }
 
@@ -1053,11 +1148,56 @@ function setRemoteLocalComputer(model, key, value) {
  * the User removed here stays removed, and a Space that left the catalog stops
  * being listed for that root, unless the shell still has to clean it up: a key
  * in `keep` stays listed until the next pass. Other roots are untouched.
+ *
+ * A SingleOrigin Hosted deployment answers its own catalog with its one
+ * default Space, whose address is not a subdomain. `singleOrigin` (or the
+ * response's own Space URL, or a saved SingleOrigin Space at `root`) keeps the
+ * shell from inventing `default.<host>` and cleans any stale root or row.
  */
-function mergeCatalog(model, root, spaces, { keep = [] } = {}) {
+function mergeCatalog(model, root, spaces, { keep = [], singleOrigin = false } = {}) {
   if (!Array.isArray(spaces)) return model;
   const canonicalRoot = normalizedRoot(root);
   if (canonicalRoot === null) return model;
+  const singleOriginDeployment =
+    singleOrigin ||
+    isSingleOriginRoot(model, canonicalRoot) ||
+    spaces.some(
+      (space) =>
+        typeof space?.address === "string" &&
+        space.address.trim().toLowerCase() === "default" &&
+        typeof space?.url === "string" &&
+        originKey(space.url) === canonicalRoot,
+    );
+  if (singleOriginDeployment) {
+    const remotes = model.remotes.filter((entry) => {
+      if (entry?.addressMode === "subdomain") {
+        const entryRoot =
+          typeof entry.rootOrigin === "string" ? normalizedRoot(entry.rootOrigin) : null;
+        if (entryRoot === canonicalRoot) return false;
+      }
+      return !(entry?.catalog === true && isDirectSubdomainOf(entry.url, canonicalRoot));
+    });
+    const hadRoots = Array.isArray(model.roots);
+    const roots = hadRoots
+      ? model.roots.filter((value) => normalizedRoot(value) !== canonicalRoot)
+      : model.roots;
+    let last = model.last;
+    if (
+      last !== null &&
+      last !== LOCAL_KEY &&
+      !remotes.some((entry) => originKey(entry.url) === last)
+    ) {
+      last = remotes.some((entry) => originKey(entry.url) === canonicalRoot) ? canonicalRoot : null;
+    }
+    const cleaned = { ...model, remotes, roots, last };
+    const healed = healModel(cleaned);
+    const changed =
+      healed !== cleaned ||
+      remotes.length !== model.remotes.length ||
+      (hadRoots && roots.length !== model.roots.length) ||
+      last !== model.last;
+    return changed ? healed : model;
+  }
   const wanted = new Map();
   for (const space of spaces) {
     if (typeof space?.address !== "string" || space.address.trim() === "") return model;
@@ -1296,8 +1436,11 @@ module.exports = {
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
+  healModel,
   isDirectSubdomainOf,
   isLoopbackHost,
+  isSingleOriginRoot,
+  isSpaceToRootTarget,
   normalizeExternalOrigin,
   nextAfterRemoval,
   normalizeRemoteUrl,

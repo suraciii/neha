@@ -3532,6 +3532,378 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
     ));
 }
 
+async fn direct_invitations_enforce_active_state_and_per_space_limits<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let host = &fixture.host;
+    let owner = host
+        .create_account("owner@example.com", "Owner", "hash", true, 5)
+        .await
+        .unwrap();
+    let invitee = host
+        .create_account("invitee@example.com", "Invitee", "hash", false, 1)
+        .await
+        .unwrap();
+    let disabled = host
+        .create_account("disabled@example.com", "Disabled", "hash", false, 1)
+        .await
+        .unwrap();
+    let space = host
+        .reserve_space(Id::new(), "direct-state", "Direct State", owner.id, 5, None)
+        .await
+        .unwrap();
+    host.activate_space(space.id).await.unwrap();
+
+    // An inactive Account cannot accept or decline.
+    let disabled_invitation = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            "disabled@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    host.set_account_status(disabled.id, "disabled")
+        .await
+        .unwrap();
+    assert!(matches!(
+        host.accept_received_space_invitation(
+            disabled_invitation.id,
+            disabled.id,
+            "disabled@example.com"
+        )
+        .await,
+        Err(HostError::Invitation("the Account is no longer available"))
+    ));
+    assert!(matches!(
+        host.decline_received_space_invitation(
+            disabled_invitation.id,
+            disabled.id,
+            "disabled@example.com"
+        )
+        .await,
+        Err(HostError::Invitation("the Account is no longer available"))
+    ));
+    let untouched = host
+        .space_invitation_by_id(disabled_invitation.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(untouched.used_at.is_none());
+    assert!(untouched.declined_at.is_none());
+    assert_eq!(
+        host.space_membership(space.id, disabled.id).await.unwrap(),
+        None
+    );
+
+    // A Member who left cannot replay the used direct invitation identifier.
+    let invitation = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            "invitee@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    let (accepted, inserted) = host
+        .accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+        .await
+        .unwrap();
+    assert!(inserted);
+    assert_eq!(accepted.used_by, Some(invitee.id));
+    host.leave_space(space.id, invitee.id).await.unwrap();
+    assert!(matches!(
+        host.accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+            .await,
+        Err(HostError::InvitationNotPending)
+    ));
+
+    // A disabled Space refuses new direct invitations and declines.
+    let pending = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            "pending@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(host.set_space_status(space.id, "disabled").await.unwrap());
+    assert!(matches!(
+        host.create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            "another@example.com",
+            None,
+        )
+        .await,
+        Err(HostError::Invitation("the Space is no longer available"))
+    ));
+    assert!(matches!(
+        host.decline_received_space_invitation(pending.id, invitee.id, "pending@example.com")
+            .await,
+        Err(HostError::Invitation("no such Space"))
+    ));
+
+    // The anti-enumeration Member check runs in the creating transaction.
+    let member = host
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .unwrap();
+    let local = host
+        .create_local_account("LocalUser", "Local User", "hash", false, 1)
+        .await
+        .unwrap();
+    let member_space = host
+        .reserve_space(Id::new(), "member-space", "Member Space", owner.id, 5, None)
+        .await
+        .unwrap();
+    host.activate_space(member_space.id).await.unwrap();
+    host.ensure_space_member(member_space.id, member.id, "member")
+        .await
+        .unwrap();
+    host.ensure_space_member(member_space.id, local.id, "member")
+        .await
+        .unwrap();
+    for recipient in ["member@example.com", "localuser", "owner@example.com"] {
+        assert!(
+            matches!(
+                host.create_direct_space_invitation(
+                    owner.id,
+                    member_space.id,
+                    Duration::from_secs(3600),
+                    None,
+                    recipient,
+                    None,
+                )
+                .await,
+                Err(HostError::RecipientAlreadyMember)
+            ),
+            "{recipient} already belongs to the Space"
+        );
+    }
+    let request_id = Id::new();
+    let replayable = host
+        .create_direct_space_invitation(
+            owner.id,
+            member_space.id,
+            Duration::from_secs(3600),
+            Some("future"),
+            "future@example.com",
+            Some(request_id),
+        )
+        .await
+        .unwrap();
+    let future = host
+        .create_account("future@example.com", "Future", "hash", false, 1)
+        .await
+        .unwrap();
+    host.ensure_space_member(member_space.id, future.id, "member")
+        .await
+        .unwrap();
+    let replayed = host
+        .create_direct_space_invitation(
+            owner.id,
+            member_space.id,
+            Duration::from_secs(3600),
+            Some("future"),
+            "future@example.com",
+            Some(request_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replayed.id, replayable.id);
+    assert!(matches!(
+        host.create_direct_space_invitation(
+            owner.id,
+            member_space.id,
+            Duration::from_secs(3600),
+            None,
+            "future@example.com",
+            None,
+        )
+        .await,
+        Err(HostError::RecipientAlreadyMember)
+    ));
+
+    // Pending direct invitations have a per-Space cap.
+    let limit_space = host
+        .reserve_space(Id::new(), "limit-space", "Limit Space", owner.id, 5, None)
+        .await
+        .unwrap();
+    host.activate_space(limit_space.id).await.unwrap();
+    for index in 0..crate::store::MAX_PENDING_DIRECT_INVITATIONS {
+        host.create_direct_space_invitation(
+            owner.id,
+            limit_space.id,
+            Duration::from_secs(3600),
+            None,
+            &format!("limit-{index}@example.com"),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    assert!(matches!(
+        host.create_direct_space_invitation(
+            owner.id,
+            limit_space.id,
+            Duration::from_secs(3600),
+            None,
+            "limit-over@example.com",
+            None,
+        )
+        .await,
+        Err(HostError::InvitationLimitReached)
+    ));
+    let other_space = host
+        .reserve_space(Id::new(), "other-limit", "Other", owner.id, 5, None)
+        .await
+        .unwrap();
+    host.activate_space(other_space.id).await.unwrap();
+    host.create_direct_space_invitation(
+        owner.id,
+        other_space.id,
+        Duration::from_secs(3600),
+        None,
+        "limit-over@example.com",
+        None,
+    )
+    .await
+    .expect("the cap is per Space");
+}
+
+async fn received_direct_invitations_filter_member_state_and_token_rows<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let host = &fixture.host;
+    let owner = host
+        .create_account("owner@example.com", "Owner", "hash", true, 5)
+        .await
+        .unwrap();
+    let member = host
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .unwrap();
+    let leaver = host
+        .create_account("leaver@example.com", "Leaver", "hash", false, 1)
+        .await
+        .unwrap();
+    let space = host
+        .reserve_space(Id::new(), "inbox-filter", "Inbox Filter", owner.id, 5, None)
+        .await
+        .unwrap();
+    host.activate_space(space.id).await.unwrap();
+    let now = Timestamp::now().as_microseconds();
+
+    // A recipient who is an active Member no longer sees the direct invitation.
+    let member_invitation = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            "member@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        host.count_received_space_invitations("member@example.com", now)
+            .await
+            .unwrap(),
+        1
+    );
+    host.ensure_space_member(space.id, member.id, "member")
+        .await
+        .unwrap();
+    assert!(
+        host.received_space_invitations("member@example.com", now)
+            .await
+            .unwrap()
+            .is_empty(),
+        "an active Member must not see a pending invitation: {}",
+        member_invitation.id
+    );
+    assert_eq!(
+        host.count_received_space_invitations("member@example.com", now)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // A recipient whose Membership ended after the invitation was made does
+    // not see it either.
+    let _leaver_invitation = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            "leaver@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    host.ensure_space_member(space.id, leaver.id, "member")
+        .await
+        .unwrap();
+    host.leave_space(space.id, leaver.id).await.unwrap();
+    assert!(
+        host.received_space_invitations("leaver@example.com", now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        host.count_received_space_invitations("leaver@example.com", now)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // A bearer-token invitation never appears in a recipient's inbox, even
+    // when its recipient identifier was written.
+    let direct = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(3600),
+            None,
+            "token@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    let (_token, link) = host
+        .create_space_invitation(owner.id, space.id, Duration::from_secs(3600), None, 1)
+        .await
+        .unwrap();
+    host.set_space_invitation_recipient_for_test(link.id, "token@example.com")
+        .await
+        .unwrap();
+    let received = host
+        .received_space_invitations("token@example.com", now)
+        .await
+        .unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].invitation.id, direct.id);
+    assert_eq!(
+        host.count_received_space_invitations("token@example.com", now)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
 macro_rules! host_storage_contract_tests {
     ($name:ident, $fixture:ty) => {
         mod $name {
@@ -3615,6 +3987,26 @@ macro_rules! host_storage_contract_tests {
                     return;
                 }
                 super::received_direct_invitations_are_recipient_scoped_and_one_use::<$fixture>()
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn direct_invitations_enforce_active_state_and_per_space_limits() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::direct_invitations_enforce_active_state_and_per_space_limits::<$fixture>()
+                    .await;
+            }
+
+            #[tokio::test]
+            async fn received_direct_invitations_filter_member_state_and_token_rows() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::received_direct_invitations_filter_member_state_and_token_rows::<$fixture>()
                     .await;
             }
         }

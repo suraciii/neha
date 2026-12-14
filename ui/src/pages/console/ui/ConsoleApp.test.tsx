@@ -66,7 +66,7 @@ afterEach(() => {
 });
 
 describe("the Deployment root", () => {
-  it("keeps Your Spaces limited to opening, renaming, deleting, and leaving", async () => {
+  it("keeps Your Spaces limited to opening, deleting, and leaving", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
       if (path === "/api/host/config") return answer(config);
@@ -417,10 +417,14 @@ describe("the Deployment root", () => {
 
   it("returns to device approval after signing in from the saved return_to", async () => {
     history.replaceState({}, "", "/device?code=ABCD-2345");
+    let signedIn: HostAccount | null = null;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
-      if (path === "/api/host/config") return answer({ ...config, account: null });
-      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/config") return answer({ ...config, account: signedIn });
+      if (path === "/api/host/login") {
+        signedIn = account;
+        return answer(account);
+      }
       if (path === "/api/host/devices/preview") {
         return answer({ client: "pluto", expires_in: 900 });
       }
@@ -465,10 +469,14 @@ describe("the Deployment root", () => {
 
   it("offers an invited reader a way to register from the device sign-in page", async () => {
     history.replaceState({}, "", "/device?code=ABCD-EFGH#space-secret");
+    let signedIn: HostAccount | null = null;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
-      if (path === "/api/host/config") return answer({ ...config, account: null });
-      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/config") return answer({ ...config, account: signedIn });
+      if (path === "/api/host/login") {
+        signedIn = account;
+        return answer(account);
+      }
       if (path === "/api/host/devices/preview") {
         return answer({ client: "pluto", expires_in: 900 });
       }
