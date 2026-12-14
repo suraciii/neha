@@ -749,6 +749,23 @@ export default function ConsoleApp() {
     }
   }
 
+  // The inbox owns the true pending count while it is open; keeping the
+  // Console's capability in step makes the nav badge follow every accept and
+  // decline without another config read.
+  function setInvitationsPendingCount(count: number): void {
+    setConfig((current) => {
+      if (!current?.console) return current;
+      if (current.console.invitations.pending_count === count) return current;
+      return {
+        ...current,
+        console: {
+          ...current.console,
+          invitations: { ...current.console.invitations, pending_count: count },
+        },
+      };
+    });
+  }
+
   const invitationControls = () => (
     <OperatorInvitationControls
       busy={busy()}
@@ -1133,6 +1150,7 @@ export default function ConsoleApp() {
                       capabilities={value()}
                       rootOrigin={known().root_origin}
                       onJoin={joinInvitation}
+                      onPendingCount={setInvitationsPendingCount}
                     />
                   )}
                 </Show>

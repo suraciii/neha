@@ -20,27 +20,45 @@ In a shared Space, open Settings → Space → **Members** to see each User's ro
 
 ## Invite someone
 
-An Admin opens **Members & invitations**, then chooses **Invite member**. Share the link or its QR code before choosing **Done**. The browser cannot show the link again after that. **Done** closes the result; **Revoke link** stops the link from admitting anyone else.
+An Admin opens **Members & invitations** and chooses **Invite member**. Choose **Shareable link** to make a link anyone who has it can use, or choose **By email** on a Hosted Deployment or **By username** on a Local Deployment to invite the one Account you name.
 
-Each Space invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
+**Shareable link** shows a one-time link and its QR code. Share the link or its QR code before choosing **Done**. The browser cannot show the link again after that. **Done** closes the result; **Revoke link** stops the link from admitting anyone else.
 
-An optional note helps Admins tell links apart. It does not send the invitation or restrict who can use the link. **Members & invitations** shows only active links, their use limits and expiry. On a Hosted Deployment, an Operator switches Registration between **Invite only** and **Open registration** in the Console's **Administration** → **Registration**. The CLI equivalent is `neha operator admission --mode open|invite-only`.
+Each link invitation defaults to one use, or an Admin can set a higher use limit (including unlimited until revoked or expired) to onboard a team with one link. Every invitation expires after seven days. Pending Space invitations stay until they reach their use limit, are revoked, or expire, so you can invite several people at once.
 
-You can also create the Space invitation from the CLI, with a label and optional `--max-uses` (`0` means unlimited):
+An optional note helps Admins tell invitations apart. It does not send the invitation or restrict who can use it. **Members & invitations** lists active links with their use limits and expiry, and direct invitations with their recipient and status. On a Hosted Deployment, an Operator switches Registration between **Invite only** and **Open registration** in the Console's **Administration** → **Registration**. The CLI equivalent is `neha operator admission --mode open|invite-only`.
+
+A direct invitation admits exactly one Account and has no link or QR code. It names the recipient by email on a Hosted Deployment or by username on a Local Deployment. The invited Account sees the Space name, the inviter, the Member role, and the expiry after signing in: on a Hosted Deployment in the Console's **Invitations** page (`/console/invitations`), and on a Local Deployment through the CLI. In the Console, **Accept** joins the Space and opens it, and **Decline** removes the invitation from the received list; the CLI does the same with the commands below. A declined direct invitation stays in **Members & invitations** as declined, and a pending one can be revoked there.
+
+On a Hosted Deployment, the Console's **Invitations** page lists received invitations above the link form on a multi-Space Deployment, and lists received invitations only on a single-Space Deployment. The Console navigation and the Account menu in a Space show how many invitations are waiting. When the Deployment sends email, an Account whose email is not verified is asked to verify it in **Account & security** before any invitation appears; nothing is shown or accepted until then.
+
+You can also create the Space invitation from the CLI, with an optional note and, for a link, an optional `--max-uses` (`0` means unlimited):
 
 ```bash
 target/debug/neha invitation create --for "Alice"
 target/debug/neha invitation create --for "Engineering" --max-uses 20
+target/debug/neha invitation create --to alice@example.com --for "Alice"
 ```
 
-The command prints the link once. List the invitations, including used, expired and revoked links, or revoke a pending one:
+`--to` takes an email address on a Hosted Deployment or a username on a Local Deployment. A direct invitation admits one Account, so `--to` cannot be combined with `--max-uses`. A link command prints the link once. List the invitations, including used, declined, expired and revoked ones, or revoke a pending one:
 
 ```bash
 target/debug/neha invitation list
 target/debug/neha invitation revoke <invitation-id>
 ```
 
-The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. On a multi-Space Hosted Deployment, a signed-in Account can also paste the link into the Console's **Invitations** page (`/console/invitations`). A used or revoked Space invitation admits no one.
+The invited Account lists and answers its received direct invitations from its own sign-in:
+
+```bash
+target/debug/neha invitation received
+target/debug/neha invitation received --json
+target/debug/neha invitation accept <invitation-id>
+target/debug/neha invitation decline <invitation-id>
+```
+
+`received` lists the invitations addressed to the signed-in Account, and `--json` prints the same answer for scripts. `accept` joins the Space and selects it; `decline` removes the invitation. On a Hosted Deployment with email delivery, `received` asks for `neha email verify` when the email is unverified and prints no invitation. On a Local Deployment, sign in first with `neha login --url <origin> --name <username>`.
+
+The invited person opens the link in an app or a browser, chooses a username and password in a Local Deployment (or email, display name, and password in a Hosted Deployment), and joins as a Member. An existing Account signs in and accepts the invitation. On a multi-Space Hosted Deployment, a signed-in Account can also paste the link into the Console's **Invitations** page (`/console/invitations`); a single-Space Hosted Deployment shows only received invitations there, and the link opens at the deployment root. A used or revoked Space invitation admits no one.
 
 A Local Space's link works only from a device that can reach the machine that runs the Space.
 

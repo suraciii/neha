@@ -510,6 +510,43 @@ struct RefusalAnswer {
     message: Option<String>,
 }
 
+/// One Space invitation as its recipient's inbox reports it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReceivedSpaceInvitation {
+    /// The invitation identifier.
+    pub id: String,
+    /// The Space it admits the Account to.
+    pub space_id: String,
+    /// The readable Space name.
+    pub space_name: String,
+    /// The Space's routing address.
+    pub space_address: String,
+    /// Who sent the invitation.
+    pub inviter: String,
+    /// The role the invitation grants.
+    pub role: String,
+    /// When the invitation was made, in Unix microseconds.
+    pub created_at: i64,
+    /// When it stops being valid, in Unix microseconds.
+    pub expires_at: i64,
+}
+
+/// The signed-in Account's received Space invitations.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReceivedSpaceInvitationsResponse {
+    /// Every pending invitation addressed to this Account.
+    pub invitations: Vec<ReceivedSpaceInvitation>,
+}
+
+/// The answer that accepts one received Space invitation.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AcceptedSpaceInvitation {
+    /// The Space the Account joined.
+    pub space: SpaceView,
+    /// The URL that opens the Space in a browser.
+    pub url: String,
+}
+
 /// The Account and Space URL a Space-invitation registration answers.
 #[derive(Deserialize)]
 struct SpaceRegistrationAnswer {
@@ -2182,11 +2219,18 @@ pub async fn create_space_invitation(
     credential: &Credential,
     label: Option<&str>,
     max_uses: u32,
+    recipient: Option<&str>,
 ) -> Result<(Option<String>, SpaceDirectoryInvitation)> {
+    let mut body = serde_json::json!({"label": label, "max_uses": max_uses});
+    if let Some(recipient) = recipient
+        && let Some(object) = body.as_object_mut()
+    {
+        object.insert("recipient".to_owned(), serde_json::json!(recipient));
+    }
     let response = client()
         .post(format!("{}/api/space/invitations", credential.url))
         .bearer_auth(&credential.token)
-        .json(&serde_json::json!({"label": label, "max_uses": max_uses}))
+        .json(&body)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -2454,6 +2498,104 @@ pub async fn accept_space_invitation(
     Ok(body.url)
 }
 
+/// Lists the Space invitations sent to the signed-in Account.
+pub async fn received_space_invitations(
+    credential: &HostCredential,
+) -> Result<ReceivedSpaceInvitationsResponse> {
+    let response = client()
+        .get(format!(
+            "{}/api/host/space-invitations/received",
+            credential.url
+        ))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Accepts one Space invitation sent to the signed-in Account.
+pub async fn accept_received_space_invitation(
+    credential: &HostCredential,
+    invitation_id: &str,
+) -> Result<AcceptedSpaceInvitation> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/space-invitations/received/{invitation_id}/accept",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Declines one Space invitation sent to the signed-in Account.
+pub async fn decline_received_space_invitation(
+    credential: &HostCredential,
+    invitation_id: &str,
+) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/space-invitations/received/{invitation_id}/decline",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Saves one accepted Space into the deployment credential and selects it.
+pub fn remember_accepted_space(
+    credential: &mut HostCredential,
+    accepted: &AcceptedSpaceInvitation,
+) -> Result<()> {
+    let space = &accepted.space;
+    let url = if space.url.is_empty() {
+        crate::computer::normalized_any_space_url(&origin(&accepted.url)?)?
+    } else {
+        space.url.clone()
+    };
+    let id = space.space.id.to_string();
+    let previous = credential
+        .spaces
+        .iter()
+        .find(|saved| saved.id == id)
+        .and_then(|saved| saved.local_user_id.clone());
+    credential.spaces.retain(|saved| saved.id != id);
+    credential.spaces.push(SavedSpace {
+        id: id.clone(),
+        address: space.space.address.clone(),
+        name: space.space.name.clone(),
+        url,
+        role: space.role.clone(),
+        local_user_id: previous,
+    });
+    credential.space_id = Some(id);
+    credential.save()
+}
+
 /// Opens one Space and returns the credential the Space accepts.
 pub async fn space_credential(
     credential: &HostCredential,
@@ -2617,6 +2759,11 @@ impl HostRefusal {
     pub(crate) fn is_username_taken(&self) -> bool {
         self.status == reqwest::StatusCode::FORBIDDEN
             && self.message.contains("username is already registered")
+    }
+
+    /// Whether the deployment requires a verified email address first.
+    pub(crate) fn is_email_unverified(&self) -> bool {
+        self.status == reqwest::StatusCode::FORBIDDEN && self.code == "email_unverified"
     }
 
     /// Whether removing this identity would leave the Account no way to sign in.

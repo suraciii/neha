@@ -140,6 +140,18 @@ pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
             post(accept_space_invitation),
         )
         .route(
+            "/api/host/space-invitations/received",
+            get(received_space_invitations),
+        )
+        .route(
+            "/api/host/space-invitations/received/{id}/accept",
+            post(accept_received_space_invitation),
+        )
+        .route(
+            "/api/host/space-invitations/received/{id}/decline",
+            post(decline_received_space_invitation),
+        )
+        .route(
             "/api/host/space-invitations/desktop-handoff",
             post(create_desktop_handoff),
         )
@@ -432,6 +444,21 @@ impl From<HostingError> for HostApiError {
                 status: StatusCode::CONFLICT,
                 code: "invitation_not_pending",
                 message: super::HostError::InvitationNotPending.to_string(),
+            },
+            HostingError::Host(super::HostError::InvitationAlreadyPending) => Self {
+                status: StatusCode::CONFLICT,
+                code: "invitation_already_pending",
+                message: super::HostError::InvitationAlreadyPending.to_string(),
+            },
+            HostingError::EmailUnverified => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "email_unverified",
+                message: "verify your email address before opening Space invitations".to_owned(),
+            },
+            HostingError::RecipientAlreadyMember => Self {
+                status: StatusCode::CONFLICT,
+                code: "already_member",
+                message: "that Account is already a Member of this Space".to_owned(),
             },
             HostingError::Host(super::HostError::SessionEnded) => {
                 Self::unauthorized("this session was removed")
@@ -992,7 +1019,8 @@ pub use neha_host_api::routes::{
     CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
     EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
     HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
-    LinkedIdentityView, MailTestResponse, SessionView, SpaceInvitationComplete,
+    LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
+    ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete,
     SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
 };
 
@@ -1126,6 +1154,12 @@ async fn config(
         .unwrap_or_else(|| hosting.domain().to_owned());
     let billing = hosting.store().deployment_config().await?;
     let single_origin = hosting.single_origin();
+    // The invitation badge counts only for a signed-in Account whose received
+    // endpoints are open; a gate refusal reads as zero.
+    let pending_invitations = match &account {
+        Some(account) => hosting.received_space_invitation_count(account).await,
+        None => 0,
+    };
     // A Local deployment runs the Console inside the Space client, so it
     // advertises no Console of its own. Every hosted deployment tells the
     // client which sections it may open; administration exists only for an
@@ -1143,9 +1177,9 @@ async fn config(
                     can_create: !single_origin,
                 },
                 invitations: ConsoleInvitationsCapability {
-                    received: false,
+                    received: true,
                     can_join_by_link: !single_origin,
-                    pending_count: 0,
+                    pending_count: pending_invitations,
                 },
                 account: ConsoleAccountCapability {
                     credentials: true,
@@ -3151,6 +3185,51 @@ async fn accept_space_invitation(
         )
         .await?;
     Ok(Json(UrlResponse { url }))
+}
+
+/// Lists the pending direct Space invitations addressed to the signed-in Account.
+async fn received_space_invitations(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<ReceivedSpaceInvitationsResponse>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let invitations = hosting.received_space_invitations(&authed.account).await?;
+    Ok(Json(ReceivedSpaceInvitationsResponse { invitations }))
+}
+
+/// Accepts one received direct invitation and answers the Space handoff URL.
+async fn accept_received_space_invitation(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<ReceivedSpaceInvitationAccepted>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("the invitation is not valid or has expired"))?;
+    let accepted = hosting
+        .accept_received_space_invitation(&authed.account, &authed.session, id)
+        .await?;
+    Ok(Json(accepted))
+}
+
+/// Declines one received direct invitation.
+async fn decline_received_space_invitation(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let id: Id = id
+        .parse()
+        .map_err(|_| HostApiError::not_found("the invitation is not valid or has expired"))?;
+    hosting
+        .decline_received_space_invitation(&authed.account, id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// Mints one one-time code that hands a Space invitation to a Desktop.

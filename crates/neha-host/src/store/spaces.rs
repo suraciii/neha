@@ -15,12 +15,15 @@ use neha::time::Timestamp;
 use neha_space::db::DbTx;
 use neha_space::db::{DbExec, LockKey, Sql, batch_chunks, is_unique_violation};
 
-use super::rows::{space_from_row, space_invitation_from_row, space_member_from_row};
+use super::rows::{
+    ReceivedSpaceInvitationRow, received_space_invitation_from_row, space_from_row,
+    space_invitation_from_row, space_member_from_row,
+};
 use super::{
     DELETED_SPACE_RETENTION, DepartLockedOutcome, HostAccount, HostError, HostMaintenanceLock,
     HostSession, HostSpace, HostSpaceDirectoryLock, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, HostSpaceTransferLock, HostStore,
-    SpaceInvitationLookup, SpaceLeave, StorePool, hash_token, normalize_email,
+    SpaceInvitationKind, SpaceInvitationLookup, SpaceLeave, StorePool, hash_token, normalize_email,
     normalize_invitation_label, normalize_username, random_token, space_invitation_code_purpose,
     space_invitation_token, validate_space_invitation_max_uses,
 };
@@ -31,7 +34,8 @@ const SPACE_COLUMNS: &str =
 
 /// The columns every `HostSpaceInvitation` read expects.
 const SPACE_INVITATION_COLUMNS: &str = "id, space_id, created_by, created_at, expires_at, \
-     used_at, used_by, revoked_at, label, max_uses, use_count";
+     used_at, used_by, revoked_at, label, max_uses, use_count, token_hash, \
+     recipient_identifier, declined_at";
 
 fn push_select_spaces(q: &mut Sql<'_>) {
     q.push("SELECT ")
@@ -1901,6 +1905,7 @@ impl HostStore {
                         || invitation.created_by != created_by
                         || invitation.label != label
                         || invitation.max_uses != max_uses
+                        || invitation.kind != SpaceInvitationKind::Link
                     {
                         return Err(HostError::Invitation(
                             "the request_id was used for a different invitation",
@@ -1959,6 +1964,9 @@ impl HostStore {
                     label,
                     max_uses,
                     use_count: 0,
+                    recipient: None,
+                    declined_at: None,
+                    kind: SpaceInvitationKind::Link,
                 },
             ))
         }
@@ -2006,6 +2014,9 @@ impl HostStore {
                     max_uses: invitation.max_uses,
                     use_count: invitation.use_count,
                     status,
+                    recipient: invitation.recipient,
+                    declined_at: invitation.declined_at,
+                    kind: invitation.kind,
                 })
             })
             .collect()
@@ -2058,6 +2069,220 @@ impl HostStore {
         }
     }
 
+    /// Creates one direct Space invitation addressed to a normalized recipient
+    /// (an email address or username).
+    ///
+    /// A direct invitation has no bearer token, admits exactly one Account, and
+    /// lives at most once per recipient in a Space. The Space row lock
+    /// serializes creation across Host replicas, so the live check between the
+    /// lock and the insert cannot race. A replayed `requested_id` returns the
+    /// stored row; the same id with different content is refused.
+    pub async fn create_direct_space_invitation(
+        &self,
+        created_by: Id,
+        space_id: Id,
+        ttl: Duration,
+        label: Option<&str>,
+        recipient: &str,
+        requested_id: Option<Id>,
+    ) -> Result<HostSpaceInvitation, HostError> {
+        let label = normalize_invitation_label(label)?;
+        if recipient.is_empty() {
+            return Err(HostError::Invalid(
+                "enter a valid recipient for the invitation".to_owned(),
+            ));
+        }
+        let now = Timestamp::now().as_microseconds();
+        let mut tx = self.begin_write().await?;
+        let result = async {
+            let mut exec = tx.exec();
+            let mut lock_space = exec.sql();
+            lock_space
+                .push("SELECT id FROM host_spaces WHERE id = ")
+                .bind(space_id)
+                .for_update();
+            if exec.fetch_optional(lock_space).await?.is_none() {
+                return Err(HostError::Invitation("the Space is no longer available"));
+            }
+            let mut allowed_q = exec.sql();
+            allowed_q
+                .push("SELECT 1 FROM host_spaces s WHERE s.id = ")
+                .bind(space_id)
+                .push(" AND (s.owner_account_id = ")
+                .bind(created_by)
+                .push(
+                    " OR EXISTS (SELECT 1 FROM space_members m WHERE m.space_id = s.id \
+                       AND m.account_id = ",
+                )
+                .bind(created_by)
+                .push(" AND m.left_at IS NULL AND m.role IN ('owner', 'admin')))");
+            if exec.fetch_optional(allowed_q).await?.is_none() {
+                return Err(HostError::Invitation("the Space is no longer available"));
+            }
+            if let Some(requested_id) = requested_id {
+                let mut existing_q = exec.sql();
+                push_select_space_invitations(&mut existing_q);
+                existing_q.push(" WHERE id = ").bind(requested_id);
+                if let Some(row) = exec.fetch_optional(existing_q).await? {
+                    let invitation = space_invitation_from_row(&row)?;
+                    if invitation.space_id != space_id
+                        || invitation.created_by != created_by
+                        || invitation.label != label
+                        || invitation.kind != SpaceInvitationKind::Direct
+                        || invitation.recipient.as_deref() != Some(recipient)
+                    {
+                        return Err(HostError::Invitation(
+                            "the request_id was used for a different invitation",
+                        ));
+                    }
+                    return Ok(invitation);
+                }
+            }
+            let mut pending_q = exec.sql();
+            pending_q
+                .push(
+                    "SELECT 1 FROM space_invitations \
+                     WHERE space_id = ",
+                )
+                .bind(space_id)
+                .push(" AND recipient_identifier = ")
+                .bind(recipient)
+                .push(
+                    " AND token_hash IS NULL AND used_at IS NULL AND revoked_at IS NULL \
+                      AND declined_at IS NULL AND expires_at > ",
+                )
+                .bind(now)
+                .push(" AND (max_uses = 0 OR use_count < max_uses)");
+            if exec.fetch_optional(pending_q).await?.is_some() {
+                return Err(HostError::InvitationAlreadyPending);
+            }
+            let id = requested_id.unwrap_or_default();
+            let expires_at = now
+                .checked_add(i64::try_from(ttl.as_micros()).unwrap_or(i64::MAX))
+                .ok_or(HostError::Invitation("the invitation lifetime is too long"))?;
+            let mut insert = exec.sql();
+            insert
+                .push(
+                    "INSERT INTO space_invitations \
+                     (id, token_hash, space_id, created_by, created_at, expires_at, revoked_at, \
+                      label, max_uses, use_count, recipient_identifier, declined_at) \
+                     VALUES (",
+                )
+                .bind(id)
+                .push(", NULL, ")
+                .bind(space_id)
+                .push(", ")
+                .bind(created_by)
+                .push(", ")
+                .bind(now)
+                .push(", ")
+                .bind(expires_at)
+                .push(", NULL, ")
+                .bind(label.as_deref())
+                .push(", 1, 0, ")
+                .bind(recipient)
+                .push(", NULL)");
+            exec.execute(insert).await.map_err(|error| {
+                if is_unique_violation(&error) {
+                    HostError::InvitationAlreadyPending
+                } else {
+                    error.into()
+                }
+            })?;
+            Ok(HostSpaceInvitation {
+                id,
+                space_id,
+                created_by,
+                created_at: now,
+                expires_at,
+                used_at: None,
+                used_by: None,
+                revoked_at: None,
+                label,
+                max_uses: 1,
+                use_count: 0,
+                recipient: Some(recipient.to_owned()),
+                declined_at: None,
+                kind: SpaceInvitationKind::Direct,
+            })
+        }
+        .await;
+        match result {
+            Ok(invitation) => {
+                tx.commit().await?;
+                Ok(invitation)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Lists the live direct invitations addressed to `recipient`, newest
+    /// first, with the Space name and inviter each reveals.
+    pub(crate) async fn received_space_invitations(
+        &self,
+        recipient: &str,
+        now: i64,
+    ) -> Result<Vec<ReceivedSpaceInvitationRow>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
+                    i.used_by, i.revoked_at, i.label, i.max_uses, i.use_count, i.token_hash, \
+                    i.recipient_identifier, i.declined_at, \
+                    s.name AS space_name, s.address AS space_address, \
+                    a.display_name AS inviter_display_name, a.username AS inviter_username, \
+                    a.email AS inviter_email \
+             FROM space_invitations i \
+             JOIN host_spaces s ON s.id = i.space_id AND s.status = 'active' \
+             JOIN host_accounts a ON a.id = i.created_by \
+             WHERE i.recipient_identifier = ",
+        )
+        .bind(recipient)
+        .push(
+            " AND i.declined_at IS NULL AND i.revoked_at IS NULL AND i.used_at IS NULL \
+              AND i.expires_at > ",
+        )
+        .bind(now)
+        .push(
+            " AND (i.max_uses = 0 OR i.use_count < i.max_uses) \
+              ORDER BY i.created_at DESC, i.id DESC",
+        );
+        let rows = exec.fetch_all(q).await?;
+        rows.iter()
+            .map(received_space_invitation_from_row)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Counts the live direct invitations addressed to `recipient`.
+    pub(crate) async fn count_received_space_invitations(
+        &self,
+        recipient: &str,
+        now: i64,
+    ) -> Result<u32, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT COUNT(*) FROM space_invitations i \
+             JOIN host_spaces s ON s.id = i.space_id AND s.status = 'active' \
+             WHERE i.recipient_identifier = ",
+        )
+        .bind(recipient)
+        .push(
+            " AND i.declined_at IS NULL AND i.revoked_at IS NULL AND i.used_at IS NULL \
+              AND i.expires_at > ",
+        )
+        .bind(now)
+        .push(" AND (i.max_uses = 0 OR i.use_count < i.max_uses)");
+        let count = exec.fetch_i64(q).await?;
+        Ok(u32::try_from(count).unwrap_or(0))
+    }
+
     /// Returns one Space invitation without its bearer token, whether it is
     /// unused, used, or expired.
     pub async fn space_invitation(
@@ -2108,7 +2333,8 @@ impl HostStore {
         let mut q = exec.sql();
         q.push(
             "SELECT i.id, i.space_id, i.created_by, i.created_at, i.expires_at, i.used_at, \
-                    i.used_by, i.revoked_at, i.label, i.max_uses, i.use_count \
+                    i.used_by, i.revoked_at, i.label, i.max_uses, i.use_count, i.token_hash, \
+                    i.recipient_identifier, i.declined_at \
              FROM space_invitations i \
              JOIN host_spaces s ON s.id = i.space_id AND s.status = 'active' \
              WHERE i.token_hash = ",
@@ -2213,7 +2439,10 @@ impl HostStore {
             let mut inv_q = exec.sql();
             push_select_space_invitations(&mut inv_q);
             push_space_invitation_where(&mut inv_q, &key);
-            inv_q.for_update();
+            // Only a bearer-link invitation is consumed through a token or the
+            // Desktop handoff; a direct invitation is accepted from its
+            // recipient's inbox, where the recipient is checked.
+            inv_q.push(" AND token_hash IS NOT NULL").for_update();
             let row = exec
                 .fetch_optional(inv_q)
                 .await?
@@ -2221,7 +2450,7 @@ impl HostStore {
                     "the invitation is not valid or has expired",
                 ))?;
             let mut invitation = space_invitation_from_row(&row)?;
-            if invitation.revoked_at.is_some() {
+            if invitation.revoked_at.is_some() || invitation.declined_at.is_some() {
                 return Err(HostError::Invitation(
                     "the invitation is not valid or has expired",
                 ));
@@ -2335,6 +2564,214 @@ impl HostStore {
             Ok(answer) => {
                 tx.commit().await?;
                 Ok(answer)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Accepts one direct Space invitation addressed to `recipient`.
+    ///
+    /// Runs in one transaction: the invitation row is locked, matched against
+    /// its recipient, and consumed; a missing Membership is inserted as
+    /// `member`. Its Space must be active. The Account that already consumed
+    /// the invitation may retry, which returns without another Membership
+    /// write. Concurrent accepts serialize on the invitation row and its
+    /// conditional update, so only one consumes it.
+    pub async fn accept_received_space_invitation(
+        &self,
+        invitation_id: Id,
+        account_id: Id,
+        recipient: &str,
+    ) -> Result<(HostSpaceInvitation, bool), HostError> {
+        let mut tx = self.begin_write().await?;
+        let now = Timestamp::now().as_microseconds();
+        let result = async {
+            let mut exec = tx.exec();
+            let mut inv_q = exec.sql();
+            push_select_space_invitations(&mut inv_q);
+            inv_q
+                .push(" WHERE id = ")
+                .bind(invitation_id)
+                .push(" AND recipient_identifier = ")
+                .bind(recipient)
+                .for_update();
+            let row = exec
+                .fetch_optional(inv_q)
+                .await?
+                .ok_or(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ))?;
+            let mut invitation = space_invitation_from_row(&row)?;
+            if invitation.kind != SpaceInvitationKind::Direct {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            if invitation.revoked_at.is_some() || invitation.declined_at.is_some() {
+                return Err(HostError::InvitationNotPending);
+            }
+            let mut space_q = exec.sql();
+            space_q
+                .push("SELECT status FROM host_spaces WHERE id = ")
+                .bind(invitation.space_id)
+                .push(" AND status = 'active'");
+            if exec.fetch_optional(space_q).await?.is_none() {
+                return Err(HostError::Invitation("no such Space"));
+            }
+            let member = space_membership_in(&mut exec, invitation.space_id, account_id).await?;
+            if invitation.used_at.is_some() {
+                if invitation.used_by == Some(account_id) {
+                    return Ok((invitation, false));
+                }
+                return Err(HostError::InvitationNotPending);
+            }
+            if invitation.expires_at <= now {
+                return Err(HostError::InvitationNotPending);
+            }
+            let inserted = if member.is_some() {
+                false
+            } else {
+                let mut prev_q = exec.sql();
+                prev_q
+                    .push(
+                        "SELECT left_at, cleanup_completed_at FROM space_members \
+                         WHERE space_id = ",
+                    )
+                    .bind(invitation.space_id)
+                    .push(" AND account_id = ")
+                    .bind(account_id);
+                if let Some(prev) = exec.fetch_optional(prev_q).await? {
+                    let left_at = prev.get_opt_i64("left_at")?;
+                    let cleaned = prev.get_opt_i64("cleanup_completed_at")?;
+                    if left_at.is_some() && cleaned.is_none() {
+                        return Err(HostError::MembershipCleanupPending);
+                    }
+                    if left_at.is_some_and(|left_at| invitation.created_at <= left_at) {
+                        return Err(HostError::Invitation(
+                            "the invitation is not valid or has expired",
+                        ));
+                    }
+                }
+                let subject = self.subject_for(invitation.space_id, account_id);
+                let mut upsert = exec.sql();
+                upsert
+                    .insert_unscoped("space_members")
+                    .col("space_id", invitation.space_id)
+                    .col("account_id", account_id)
+                    .col("role", "member")
+                    .col("created_at", now)
+                    .col("subject", subject.as_deref())
+                    .finish()
+                    .push(
+                        " ON CONFLICT(space_id, account_id) DO UPDATE SET \
+                          role = 'member', created_at = excluded.created_at, \
+                          left_at = NULL, cleanup_completed_at = NULL, \
+                          subject = COALESCE(excluded.subject, space_members.subject)",
+                    );
+                exec.execute(upsert).await?;
+                true
+            };
+            let mut consume = exec.sql();
+            consume
+                .push("UPDATE space_invitations SET used_at = ")
+                .bind(now)
+                .push(", used_by = ")
+                .bind(account_id)
+                .push(", use_count = 1 WHERE id = ")
+                .bind(invitation.id)
+                .push(
+                    " AND token_hash IS NULL AND used_at IS NULL \
+                        AND revoked_at IS NULL AND declined_at IS NULL",
+                );
+            if exec.execute(consume).await? == 0 {
+                return Err(HostError::InvitationNotPending);
+            }
+            invitation.used_at = Some(now);
+            invitation.used_by = Some(account_id);
+            invitation.use_count = 1;
+            Ok((invitation, inserted))
+        }
+        .await;
+        match result {
+            Ok(answer) => {
+                tx.commit().await?;
+                Ok(answer)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Declines one direct Space invitation addressed to `recipient`.
+    ///
+    /// Declining an already-declined invitation succeeds; a used, revoked, or
+    /// expired invitation is no longer pending and is refused with
+    /// [`HostError::InvitationNotPending`]. An unknown invitation, or one
+    /// addressed to someone else, is reported as invalid.
+    pub async fn decline_received_space_invitation(
+        &self,
+        invitation_id: Id,
+        _account_id: Id,
+        recipient: &str,
+    ) -> Result<(), HostError> {
+        let mut tx = self.begin_write().await?;
+        let now = Timestamp::now().as_microseconds();
+        let result = async {
+            let mut exec = tx.exec();
+            let mut inv_q = exec.sql();
+            push_select_space_invitations(&mut inv_q);
+            inv_q
+                .push(" WHERE id = ")
+                .bind(invitation_id)
+                .push(" AND recipient_identifier = ")
+                .bind(recipient)
+                .for_update();
+            let row = exec
+                .fetch_optional(inv_q)
+                .await?
+                .ok_or(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ))?;
+            let invitation = space_invitation_from_row(&row)?;
+            if invitation.kind != SpaceInvitationKind::Direct {
+                return Err(HostError::Invitation(
+                    "the invitation is not valid or has expired",
+                ));
+            }
+            if invitation.declined_at.is_some() {
+                return Ok(());
+            }
+            if invitation.used_at.is_some() || invitation.revoked_at.is_some() {
+                return Err(HostError::InvitationNotPending);
+            }
+            if invitation.expires_at <= now {
+                return Err(HostError::InvitationNotPending);
+            }
+            let mut update = exec.sql();
+            update
+                .push("UPDATE space_invitations SET declined_at = ")
+                .bind(now)
+                .push(" WHERE id = ")
+                .bind(invitation_id)
+                .push(
+                    " AND token_hash IS NULL AND used_at IS NULL \
+                      AND revoked_at IS NULL AND declined_at IS NULL",
+                );
+            if exec.execute(update).await? == 0 {
+                return Err(HostError::InvitationNotPending);
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                tx.commit().await?;
+                Ok(())
             }
             Err(error) => {
                 let _ = tx.rollback().await;

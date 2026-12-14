@@ -375,7 +375,7 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
                 "default_section": "spaces",
                 "spaces": {"visible": true, "can_create": true},
                 "invitations": {
-                    "received": false,
+                    "received": true,
                     "can_join_by_link": true,
                     "pending_count": 0,
                 },

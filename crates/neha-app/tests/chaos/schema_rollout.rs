@@ -77,7 +77,7 @@ impl Rollout {
         let admin_url = database_url(&base_url, &schema, "", "");
 
         // The fixture starts from the current full v39 baseline (which already
-        // contains V37/V38 Space tables and Host v12 tables). Re-create the 7
+        // contains V37/V38 Space tables and Host v14 tables). Re-create the 7
         // retired v38 Space identity tables with forced RLS and runtime grants
         // so the database matches a real pre-contract v38 baseline. For an N-2
         // (v37) fixture, also re-create transitional `space_snapshots`.
@@ -99,7 +99,7 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the schema N-1 (v38 / Host 12) build. A 38/38
+        // The old binary is the schema N-1 (Host 13) build. A 38/38
         // fixture is its fresh baseline; 37/37 with preserved v37/v38 objects
         // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")

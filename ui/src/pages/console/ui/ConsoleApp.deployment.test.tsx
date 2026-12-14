@@ -47,6 +47,17 @@ interface TestSpaceInvitation {
   status: "pending" | "used" | "expired" | "revoked";
 }
 
+interface TestReceivedInvitation {
+  id: string;
+  space_id: string;
+  space_name: string;
+  space_address: string;
+  inviter: string;
+  role: string;
+  created_at: number;
+  expires_at: number;
+}
+
 const emptyDepartureImpact = {
   owned_bots: 0,
   shared_bots: 0,
@@ -177,6 +188,13 @@ function mockHostApi(options: {
   hostedComputeRate?: number;
   hostedComputePaused?: boolean;
   consoleCapabilities?: Record<string, unknown>;
+  receivedInvitations?: TestReceivedInvitation[];
+  receivedInvitationsStatus?: number;
+  receivedInvitationsCode?: string;
+  receivedInvitationsGate?: Promise<void>;
+  receivedAcceptStatus?: number;
+  receivedAcceptUrl?: string;
+  receivedDeclineStatus?: number;
 }) {
   let account = options.account ?? null;
   let accounts = options.accounts ?? [];
@@ -264,6 +282,7 @@ function mockHostApi(options: {
   > = {};
   let members = options.spaceMembers ?? [];
   let spaceInvitations = options.spaceInvitations ?? [];
+  let receivedInvitations = options.receivedInvitations ?? [];
   let emailVerificationRequestFailures = options.emailVerificationRequestFailures ?? 0;
   let emailVerificationFailures = options.emailVerificationFailures ?? 0;
   const spaceInviteAcceptStatuses = [...(options.spaceInviteAcceptStatuses ?? [])];
@@ -577,6 +596,61 @@ function mockHostApi(options: {
       return answer({
         url: options.spaceInviteAcceptUrl ?? "https://work.example.test/__auth?code=handoff-code",
       });
+    }
+    if (path === "/api/host/space-invitations/received" && method === "GET") {
+      await options.receivedInvitationsGate;
+      if (options.receivedInvitationsStatus) {
+        return failure(
+          options.receivedInvitationsStatus,
+          options.receivedInvitationsStatus === 403
+            ? "verify your email before reading invitations"
+            : "the invitation list is not available",
+          options.receivedInvitationsCode ??
+            (options.receivedInvitationsStatus === 403 ? "email_unverified" : "refused"),
+        );
+      }
+      return answer({ invitations: receivedInvitations });
+    }
+    if (path.startsWith("/api/host/space-invitations/received/") && method === "POST") {
+      const [encodedId, action] = path
+        .slice("/api/host/space-invitations/received/".length)
+        .split("/");
+      const id = decodeURIComponent(encodedId ?? "");
+      if (action === "accept") {
+        if (options.receivedAcceptStatus) {
+          return failure(
+            options.receivedAcceptStatus,
+            "the invitation is no longer available",
+            "invitation_not_pending",
+          );
+        }
+        receivedInvitations = receivedInvitations.filter((entry) => entry.id !== id);
+        return answer({
+          space: {
+            id: "space-work",
+            owner_account_id: "owner-work",
+            address: "work",
+            name: "Work",
+            status: "active",
+            role: "member",
+            url: "https://work.example.test/",
+            created_at: 1_700_000_000_000_000,
+            deleted_at: null,
+          },
+          url: options.receivedAcceptUrl ?? "https://work.example.test/__auth?code=handoff-code",
+        });
+      }
+      if (action === "decline") {
+        if (options.receivedDeclineStatus) {
+          return failure(
+            options.receivedDeclineStatus,
+            "the invitation could not be declined",
+            "refused",
+          );
+        }
+        receivedInvitations = receivedInvitations.filter((entry) => entry.id !== id);
+        return new Response(null, { status: 204 });
+      }
     }
     if (path === "/api/host/invitations") return answer({ invitations: [] });
     if (path === "/api/host/admin/accounts") return answer({ accounts });
@@ -2936,6 +3010,189 @@ describe("Console navigation", () => {
     );
     expect(window.location.pathname).toBe("/console/admin");
     expect(view.baseElement.querySelector('nav a[href^="/console/admin"]')).toBeNull();
+  });
+
+  const received = (
+    overrides: Partial<{
+      id: string;
+      space_id: string;
+      space_name: string;
+      space_address: string;
+      inviter: string;
+      role: string;
+      created_at: number;
+      expires_at: number;
+    }> = {},
+  ) => ({
+    id: "inv-1",
+    space_id: "space-work",
+    space_name: "Work",
+    space_address: "work",
+    inviter: "Ada",
+    role: "member",
+    created_at: 1_700_000_000_000_000,
+    expires_at: 1_700_000_900_000_000,
+    ...overrides,
+  });
+
+  function invitationRow(view: ReturnType<typeof render>, name: string): HTMLElement {
+    const row = [...view.baseElement.querySelectorAll<HTMLElement>("li.host__invitation")].find(
+      (entry) => entry.textContent?.includes(name),
+    );
+    if (!row) throw new Error(`no received invitation from ${name}`);
+    return row;
+  }
+
+  it("lists received invitations and accepts one into its Space", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 0,
+      consoleCapabilities: declared({
+        invitations: { received: true, can_join_by_link: false, pending_count: 2 },
+      }),
+      receivedInvitations: [
+        received(),
+        received({
+          id: "inv-2",
+          space_id: "space-home",
+          space_name: "Home",
+          space_address: "home",
+          inviter: "Grace",
+        }),
+      ],
+      receivedAcceptUrl: "https://work.example.test/__auth?code=handoff-code",
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Received invitations" })).toBeTruthy(),
+    );
+    await waitFor(() => expect(view.getByText("Home")).toBeTruthy());
+    expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("2");
+    expect(view.baseElement.textContent).toContain("From Ada · Member · Expires");
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/received"),
+    ).toBe(true);
+
+    const accept = required(
+      buttonByText(invitationRow(view, "Work"), "Accept"),
+      "the Accept action is missing",
+    );
+    flush(() => fireEvent.click(accept));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://work.example.test/__auth?code=handoff-code"),
+    );
+    await waitFor(() => expect(view.queryByText("Work")).toBeNull());
+    expect(view.getByText("Home")).toBeTruthy();
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("1"),
+    );
+    expect(view.getByRole("link", { name: /^Invitations/ }).textContent).not.toContain("2");
+  });
+
+  it("declines a received invitation and updates the nav count", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account,
+      quota: 0,
+      consoleCapabilities: declared({
+        invitations: { received: true, can_join_by_link: false, pending_count: 1 },
+      }),
+      receivedInvitations: [received()],
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+    const decline = required(
+      buttonByText(invitationRow(view, "Work"), "Decline"),
+      "the Decline action is missing",
+    );
+    flush(() => fireEvent.click(decline));
+
+    await waitFor(() => expect(view.queryByText("Work")).toBeNull());
+    expect(view.getByText(/No invitations yet/)).toBeTruthy();
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toBe("Invitations"),
+    );
+    expect(assign).not.toHaveBeenCalled();
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/host/space-invitations/received/inv-1/decline" &&
+          init?.method === "POST",
+      ),
+    ).toBe(true);
+  });
+
+  it("asks an unverified Account to verify its email instead of showing an empty inbox", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    const fetchSpy = mockHostApi({
+      account: { ...account, email_verified: false },
+      quota: 0,
+      consoleCapabilities: declared({
+        invitations: { received: true, can_join_by_link: false, pending_count: 0 },
+      }),
+      receivedInvitationsStatus: 403,
+      receivedInvitationsCode: "email_unverified",
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Received invitations" })).toBeTruthy(),
+    );
+    const link = await waitFor(() => view.getByRole("link", { name: "Verify email in Account" }));
+    expect(link.getAttribute("href")).toBe("/console/account");
+    expect(view.baseElement.textContent).toContain(
+      "Verify your email address before accepting Space invitations.",
+    );
+    expect(view.queryByText(/No invitations yet/)).toBeNull();
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/received"),
+    ).toBe(true);
+  });
+
+  it("keeps Invitations visible for a SingleOrigin Space that receives invitations", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    mockHostApi({
+      account,
+      quota: 0,
+      uxMode: "single",
+      addressMode: "single_origin",
+      deploymentMode: "standalone",
+      consoleCapabilities: declared({
+        invitations: { received: true, can_join_by_link: false, pending_count: 0 },
+      }),
+      receivedInvitations: [],
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Received invitations" })).toBeTruthy(),
+    );
+    // The old condition needed a pending count; the received capability alone
+    // keeps the section reachable.
+    expect(view.getByRole("link", { name: /^Invitations/ })).toBeTruthy();
+    await waitFor(() => expect(view.getByText(/No invitations yet/)).toBeTruthy());
+    expect(view.queryByRole("heading", { name: "Join with an invitation link" })).toBeNull();
+  });
+
+  it("hides Invitations when the Deployment offers neither inbox nor link joining", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    mockHostApi({
+      account,
+      quota: 0,
+      consoleCapabilities: declared({
+        invitations: { received: false, can_join_by_link: false, pending_count: 0 },
+      }),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
   });
 
   it("joins by a pasted link from Invitations", async () => {

@@ -453,6 +453,34 @@
     grid-row: 1;
   }
 
+  /* The received-invitation inbox: one row per Space, with the Accept and
+     Decline actions on the right and the inviter, role, and expiry under the
+     Space's name. */
+  .host__invitation-list {
+    margin: 0;
+  }
+
+  .host__invitation-meta {
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* An email that still needs verifying keeps the inbox closed and names the
+     Account page, instead of reading as an empty inbox. */
+  .host__unverified {
+    display: grid;
+    justify-items: start;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+  }
+
+  .host__unverified p {
+    margin: 0;
+  }
+
   .host__quota {
     width: 100%;
   }

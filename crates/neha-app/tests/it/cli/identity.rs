@@ -547,6 +547,50 @@ fn local_setup_invites_a_account_and_switches_roles_without_email() {
 }
 
 #[test]
+fn local_setup_sends_a_direct_invitation_without_a_link() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("owner").join("credential.json");
+    let (_server, _url, setup) = serve(&home);
+    let setup = setup.expect("the one-time Setup link");
+    run(&home, &credential, &["join", &setup, "--name", "Owner"]);
+
+    let created = run(
+        &home,
+        &credential,
+        &["invitation", "create", "--to", "Ghost", "--json"],
+    );
+    let invitation: Value = serde_json::from_str(&created).expect("the invitation JSON");
+    assert_eq!(invitation["kind"], "direct", "{invitation}");
+    assert_eq!(
+        invitation["recipient"], "ghost",
+        "the Space normalizes the recipient; the CLI sends it verbatim: {invitation}"
+    );
+    assert_eq!(invitation["status"], "pending");
+    assert_eq!(invitation["max_uses"], 1);
+    assert!(
+        !created.contains("space-invite#"),
+        "a direct invitation has no link: {created}"
+    );
+
+    let listed = run(&home, &credential, &["invitation", "list"]);
+    let id = invitation["id"].as_str().expect("the invitation id");
+    let row = listed
+        .lines()
+        .find(|line| line.starts_with(id))
+        .expect("the direct invitation is listed");
+    assert!(row.contains("pending"), "{row}");
+
+    let received = run(&home, &credential, &["invitation", "received", "--json"]);
+    let inbox: Value = serde_json::from_str(&received).expect("the inbox JSON");
+    assert_eq!(
+        inbox,
+        json!({"invitations": []}),
+        "the Owner is not the recipient"
+    );
+}
+
+#[test]
 fn totp_prompt_completes_password_login_and_logout_needs_no_space() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");

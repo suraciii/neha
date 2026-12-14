@@ -599,12 +599,17 @@ pub trait SpaceDirectory: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<SpaceDirectoryInvitation>, SpaceDirectoryError>>;
 
     /// Creates one Space invitation and returns its link once.
+    ///
+    /// A direct invitation names one `recipient` (normalized email or
+    /// username) and admits only that Account; a link invitation has none.
+    #[allow(clippy::too_many_arguments)]
     fn create_invitation<'a>(
         &'a self,
         space_id: &'a str,
         caller_session: Id,
         label: Option<&'a str>,
         max_uses: u32,
+        recipient: Option<&'a str>,
         request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>>;
 
@@ -615,6 +620,18 @@ pub trait SpaceDirectory: Send + Sync {
         caller_session: Id,
         invitation_id: Id,
     ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>>;
+
+    /// Counts pending direct invitations addressed to the signed-in Account.
+    ///
+    /// The count is a badge hint: an Account that cannot open invitations yet
+    /// reads zero rather than an error.
+    fn received_invitation_count<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> BoxFuture<'a, Result<u32, SpaceDirectoryError>> {
+        Box::pin(async { Ok(0) })
+    }
 
     /// Reconciles the Control Plane after a role or ownership Event commits.
     fn sync_record_directory<'a>(
@@ -736,9 +753,18 @@ impl SpaceDirectory for UnavailableSpaceDirectory {
         _caller_session: Id,
         _label: Option<&'a str>,
         _max_uses: u32,
+        _recipient: Option<&'a str>,
         _request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
         Box::pin(async { Err(SpaceDirectoryError::not_found("no Settings directory")) })
+    }
+
+    fn received_invitation_count<'a>(
+        &'a self,
+        _space_id: &'a str,
+        _caller_session: Id,
+    ) -> BoxFuture<'a, Result<u32, SpaceDirectoryError>> {
+        Box::pin(async { Ok(0) })
     }
 
     fn revoke_invitation<'a>(

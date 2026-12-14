@@ -6,6 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use neha::id::Id;
+use neha_host_api::routes::{
+    ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationView, SpaceView,
+};
 
 use super::*;
 
@@ -381,6 +384,108 @@ impl ControlPlane {
         .await
     }
 
+    /// Normalizes a direct invitation recipient to the identifier this
+    /// deployment signs in with.
+    fn normalize_invitation_recipient(&self, raw: &str) -> Result<String, HostingError> {
+        let normalized = if self.policy.security.require_email {
+            store::normalize_email(raw)
+        } else {
+            store::normalize_username(raw)
+        };
+        normalized.map_err(|_| {
+            HostingError::Host(HostError::Invalid(
+                "enter a valid recipient for the invitation".to_owned(),
+            ))
+        })
+    }
+
+    /// Creates one direct Space invitation for an existing Settings request id.
+    ///
+    /// The recipient is normalized to the deployment's sign-in identifier.
+    /// Only an Account that already belongs to the Space is named in a
+    /// conflict; whether any other Account exists never shows in the answer or
+    /// its timing. A replayed request id returns the stored row without naming
+    /// the recipient again.
+    pub(crate) async fn create_direct_space_invitation_idempotent(
+        &self,
+        account: &HostAccount,
+        space_id: Id,
+        label: Option<&str>,
+        recipient: &str,
+        request_id: Option<&str>,
+    ) -> Result<HostSpaceInvitation, HostingError> {
+        let recipient = self.normalize_invitation_recipient(recipient)?;
+        let space = self
+            .store
+            .space(space_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.status != "active"
+            || !matches!(
+                self.store
+                    .space_role(space_id, account.id)
+                    .await?
+                    .as_deref(),
+                Some("owner" | "admin")
+            )
+        {
+            return Err(HostingError::NotFound("no such Space"));
+        }
+        let requested_id = request_id.map(|request_id| {
+            Id::from_deterministic(
+                0,
+                &[
+                    b"neha-space-invitation-request-v1".as_slice(),
+                    space_id.as_uuid().as_bytes(),
+                    request_id.as_bytes(),
+                ],
+            )
+        });
+        // A replay answers before the Membership check so an Account that
+        // joined after the invitation still receives the original row.
+        let replay = match requested_id {
+            Some(requested_id) => self.store.space_invitation_by_id(requested_id).await?,
+            None => None,
+        };
+        if replay.is_none() {
+            let target = if self.policy.security.require_email {
+                self.store
+                    .account_by_email(&recipient)
+                    .await?
+                    .map(|(account, _)| account)
+            } else {
+                self.store
+                    .account_by_username(&recipient)
+                    .await?
+                    .map(|(account, _)| account)
+            };
+            if let Some(target) = target
+                && self.store.space_role(space_id, target.id).await?.is_some()
+            {
+                return Err(HostingError::RecipientAlreadyMember);
+            }
+        }
+        let invitation = self
+            .store
+            .create_direct_space_invitation(
+                account.id,
+                space_id,
+                SPACE_INVITATION_TTL,
+                label,
+                &recipient,
+                requested_id,
+            )
+            .await?;
+        self.space_control()?
+            .record_invitation_changed(
+                space_id,
+                account.id,
+                &format!("space-invitation:{}", invitation.id),
+            )
+            .await;
+        Ok(invitation)
+    }
+
     async fn create_space_invitation_with(
         &self,
         account: &HostAccount,
@@ -461,6 +566,123 @@ impl ControlPlane {
             return Err(HostingError::NotFound("no such Space"));
         }
         Ok(self.store.list_space_invitations(space_id).await?)
+    }
+
+    /// Resolves the identifier direct invitations address for `account`,
+    /// applying the email-verification gate shared by every received endpoint.
+    fn received_invitation_recipient(&self, account: &HostAccount) -> Result<String, HostingError> {
+        if self.verification_required() && !account.email_verified {
+            return Err(HostingError::EmailUnverified);
+        }
+        let recipient = if self.policy.security.require_email {
+            store::normalize_email(
+                account
+                    .email
+                    .as_deref()
+                    .ok_or(HostingError::EmailUnverified)?,
+            )
+        } else {
+            store::normalize_username(
+                account
+                    .username
+                    .as_deref()
+                    .ok_or(HostingError::EmailUnverified)?,
+            )
+        };
+        recipient.map_err(|_| HostingError::EmailUnverified)
+    }
+
+    /// Counts pending direct invitations addressed to the signed-in Account.
+    ///
+    /// A gate refusal or store failure reads as zero: the badge is a hint.
+    pub(crate) async fn received_space_invitation_count(&self, account: &HostAccount) -> u32 {
+        let Ok(recipient) = self.received_invitation_recipient(account) else {
+            return 0;
+        };
+        let now = Timestamp::now().as_microseconds();
+        self.store
+            .count_received_space_invitations(&recipient, now)
+            .await
+            .unwrap_or(0)
+    }
+
+    /// Lists the pending direct Space invitations addressed to one Account.
+    pub async fn received_space_invitations(
+        &self,
+        account: &HostAccount,
+    ) -> Result<Vec<ReceivedSpaceInvitationView>, HostingError> {
+        let recipient = self.received_invitation_recipient(account)?;
+        let now = Timestamp::now().as_microseconds();
+        Ok(self
+            .store
+            .received_space_invitations(&recipient, now)
+            .await?
+            .into_iter()
+            .map(|row| ReceivedSpaceInvitationView {
+                id: row.invitation.id,
+                space_id: row.invitation.space_id,
+                space_name: row.space_name,
+                space_address: row.space_address,
+                inviter: row.inviter,
+                role: "member".to_owned(),
+                created_at: row.invitation.created_at,
+                expires_at: row.invitation.expires_at,
+            })
+            .collect())
+    }
+
+    /// Projects one Space and the signed-in Account's role into the listing
+    /// view shared by the Space listing and an accepted invitation.
+    pub(crate) fn space_view(&self, space: HostSpace, role: Option<String>) -> SpaceView {
+        SpaceView {
+            url: self.shared_space_origin(&space.address),
+            role,
+            space,
+        }
+    }
+
+    /// Accepts one received direct invitation and opens the Space for its
+    /// recipient.
+    ///
+    /// Membership and consumption commit before the Space opens, so a retry
+    /// after a handoff failure stays idempotent.
+    pub async fn accept_received_space_invitation(
+        &self,
+        account: &HostAccount,
+        session: &HostSession,
+        invitation_id: Id,
+    ) -> Result<ReceivedSpaceInvitationAccepted, HostingError> {
+        let recipient = self.received_invitation_recipient(account)?;
+        let (invitation, _inserted) = self
+            .store
+            .accept_received_space_invitation(invitation_id, account.id, &recipient)
+            .await
+            .map_err(received_invitation_error)?;
+        let space = self
+            .store
+            .space(invitation.space_id)
+            .await?
+            .filter(|space| space.status == "active")
+            .ok_or(HostingError::NotFound("no such Space"))?;
+        let url = self
+            .finish_space_invitation_acceptance(account, session, space.id, &space.address, None)
+            .await?;
+        let role = self.store.space_role(space.id, account.id).await?;
+        let view = self.space_view(space, role);
+        Ok(ReceivedSpaceInvitationAccepted { space: view, url })
+    }
+
+    /// Declines one received direct invitation.
+    pub async fn decline_received_space_invitation(
+        &self,
+        account: &HostAccount,
+        invitation_id: Id,
+    ) -> Result<(), HostingError> {
+        let recipient = self.received_invitation_recipient(account)?;
+        self.store
+            .decline_received_space_invitation(invitation_id, account.id, &recipient)
+            .await
+            .map_err(received_invitation_error)
     }
 
     /// Revokes one unused Space invitation for its Owner.
@@ -845,5 +1067,14 @@ impl ControlPlane {
             }),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Maps a store refusal on a received invitation: an unknown or misaddressed
+/// row is absent, while a stale state keeps its own conflict code.
+fn received_invitation_error(error: HostError) -> HostingError {
+    match error {
+        HostError::Invitation(message) => HostingError::NotFound(message),
+        other => HostingError::Host(other),
     }
 }

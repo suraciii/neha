@@ -329,7 +329,11 @@ export interface SettingsDialogActions {
   /** From createSettings().refreshCatalog. */
   onCatalog: () => Promise<boolean>;
   /** From createSettings().createInvitation. */
-  onInvite: (label: string, maxUses?: number) => Promise<CreatedSpaceInvitation | null>;
+  onInvite: (
+    label: string,
+    maxUses?: number,
+    recipient?: string,
+  ) => Promise<CreatedSpaceInvitation | null>;
   /** From createSettings().revokeInvitation. */
   onRevokeInvitation: (invitation: string) => Promise<boolean>;
   /** From createSettings().setUserRole. */
@@ -998,6 +1002,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onLeaveImpact={props.actions.onLeaveImpact}
               onLeave={props.actions.onLeave}
               onLeaveSpace={props.actions.onLeaveSpace}
+              deployment={props.state.deployment}
               onRefresh={props.actions.onRefreshPeople}
               onNote={noteFor("members")}
               invitationsState={sections.invitations}

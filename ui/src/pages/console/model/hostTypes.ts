@@ -23,8 +23,11 @@ import type {
   HostInvitation,
   HostSpaceCreditGrant,
   MailTestResponse,
+  ReceivedSpaceInvitationAccepted,
+  ReceivedSpaceInvitationView,
   SpaceView,
   CreatedInvitation as WireCreatedInvitation,
+  ReceivedSpaceInvitationsResponse as WireReceivedSpaceInvitationsResponse,
 } from "@/generated/host";
 import type { DeploymentConfig, HostAccount } from "@/shared/api";
 
@@ -89,6 +92,15 @@ export interface ConsoleCapabilities {
   account: ConsoleAccountCapability;
   administration?: ConsoleAdminCapabilities | null;
 }
+
+// The received-invitation inbox the Control Plane serves under
+// `/api/host/space-invitations/received`. The wire shapes and their aliases
+// come from `@/generated/host`; only the Console's names stay local.
+export type ReceivedSpaceInvitation = ReceivedSpaceInvitationView;
+
+export type ReceivedSpaceInvitationsResponse = WireReceivedSpaceInvitationsResponse;
+
+export type AcceptedSpaceInvitationResponse = ReceivedSpaceInvitationAccepted;
 
 export type {
   AcceptInvitationResponse,

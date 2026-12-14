@@ -28,8 +28,9 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS email_codes_purpose_email ON email_codes(purpose, email)",
     "CREATE TABLE IF NOT EXISTS space_members (space_id TEXT NOT NULL, account_id TEXT NOT NULL, role TEXT NOT NULL, created_at BIGINT, left_at BIGINT, cleanup_completed_at BIGINT, subject TEXT, PRIMARY KEY(space_id, account_id))",
     "CREATE INDEX IF NOT EXISTS space_members_account ON space_members(account_id, space_id)",
-    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT, max_uses BIGINT NOT NULL DEFAULT 1, use_count BIGINT NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS space_invitations (id TEXT PRIMARY KEY, token_hash BYTEA UNIQUE, space_id TEXT, created_by TEXT, created_at BIGINT, expires_at BIGINT, used_at BIGINT, used_by TEXT, revoked_at BIGINT, label TEXT, max_uses BIGINT NOT NULL DEFAULT 1, use_count BIGINT NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at BIGINT)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space ON space_invitations(space_id, used_at, expires_at)",
+    "CREATE INDEX IF NOT EXISTS space_invitations_recipient ON space_invitations(recipient_identifier, expires_at) WHERE recipient_identifier IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS auth_state (kind TEXT NOT NULL, key TEXT NOT NULL, value BYTEA NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY(kind, key))",
     "CREATE INDEX IF NOT EXISTS auth_state_expires ON auth_state(expires_at)",
     "CREATE TABLE IF NOT EXISTS rate_limit_attempts (id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, at BIGINT NOT NULL)",
@@ -138,12 +139,20 @@ const HOST_V13_SCHEMA: [&str; 2] = [
     "CREATE INDEX IF NOT EXISTS host_account_identities_account ON host_account_identities(account_id)",
 ];
 
+/// Additive Host schema 14 Space invitation recipient targeting applied to an expanded v13 baseline.
+const HOST_V14_SCHEMA: [&str; 3] = [
+    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS recipient_identifier TEXT",
+    "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS declined_at BIGINT",
+    "CREATE INDEX IF NOT EXISTS space_invitations_recipient ON space_invitations(recipient_identifier, expires_at) WHERE recipient_identifier IS NOT NULL",
+];
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
     for statement in HOST_V11_SCHEMA
         .iter()
         .chain(HOST_V12_SCHEMA.iter())
         .chain(HOST_V13_SCHEMA.iter())
+        .chain(HOST_V14_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -169,7 +178,7 @@ pub(super) async fn ensure_host_cluster_schema(
     Ok(())
 }
 
-/// Adds the Host schema 11/12 columns, constraints, tables, and indexes in place.
+/// Adds the Host schema 11/12/13/14 columns, constraints, tables, and indexes in place.
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let rate_marker_present = space_schema::column_exists(
         connection,
@@ -288,6 +297,31 @@ pub(crate) async fn host_v13_schema_present(
     .await?)
 }
 
+/// Returns whether a Host baseline already has every schema 14 object.
+pub(crate) async fn host_v14_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) \
+                 FROM pg_catalog.pg_attribute a \
+                 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relname = 'space_invitations' \
+                   AND c.relkind IN ('r', 'p', 'v', 'f') \
+                   AND a.attname IN ('recipient_identifier', 'declined_at') \
+                   AND a.attnum > 0 AND NOT a.attisdropped) = 2 \
+          AND (SELECT COUNT(*) \
+               FROM pg_catalog.pg_class c \
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+               WHERE n.nspname = current_schema() \
+                 AND c.relname = 'space_invitations_recipient' \
+                 AND c.relkind IN ('i', 'I')) = 1",
+    )
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
 /// Returns whether a Host baseline already has every schema 11 object.
 pub(crate) async fn host_v11_schema_present(
     connection: &mut PgConnection,
@@ -393,10 +427,13 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                 if host < HOST_SCHEMA_VERSION {
                     let previous_ready = host != HOST_SCHEMA_VERSION - 2
                         || host_v12_schema_present(&mut transaction).await?;
-                    if !previous_ready || !host_v13_schema_present(&mut transaction).await? {
+                    if !previous_ready
+                        || !host_v13_schema_present(&mut transaction).await?
+                        || !host_v14_schema_present(&mut transaction).await?
+                    {
                         return Err(SchemaError::Database(sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 12/13 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 12/13/14 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )));
@@ -446,8 +483,8 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
 #[cfg(test)]
 mod tests {
     use super::{
-        HOST_SCHEMA, ensure_host_schema, host_v12_schema_present, initialize,
-        initialize_convergence,
+        HOST_SCHEMA, ensure_host_schema, host_v12_schema_present, host_v14_schema_present,
+        initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
 
@@ -461,7 +498,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_host_v11_without_v12_objects_is_refused() {
+    async fn postgres_host_v12_without_expanded_objects_is_refused() {
         let Some(url) = test_database_url() else {
             return;
         };
@@ -480,7 +517,7 @@ mod tests {
             "DROP TABLE IF EXISTS host_passkeys",
             "DROP TABLE IF EXISTS host_deployment_compute_usage",
             "DROP TABLE IF EXISTS host_account_identities",
-            "UPDATE host_schema SET version = 11, min_reader_version = 11",
+            "UPDATE host_schema SET version = 12, min_reader_version = 12",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)
@@ -498,6 +535,34 @@ mod tests {
             "{error}"
         );
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_v14_probe_requires_the_recipient_columns_and_index() {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        initialize(&admin).await.unwrap();
+        sqlx::query("DROP INDEX space_invitations_recipient")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            !host_v14_schema_present(&mut connection).await.unwrap(),
+            "a Host without the recipient partial index must fail the v14 probe"
+        );
+        drop(connection);
+        let mut connection = admin.acquire().await.unwrap();
+        ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            host_v14_schema_present(&mut connection).await.unwrap(),
+            "the in-place upgrade restores the recipient index the probe requires"
+        );
+        drop(connection);
+        admin.close().await;
     }
 
     #[tokio::test]

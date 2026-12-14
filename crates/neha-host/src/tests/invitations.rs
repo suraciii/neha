@@ -719,7 +719,7 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
     assert_eq!(statuses, ["expired", "pending", "revoked", "used"]);
     for row in rows {
         let object = row.as_object().expect("an invitation object");
-        assert_eq!(object.len(), 10, "{row}");
+        assert_eq!(object.len(), 11, "{row}");
         for field in [
             "id",
             "created_by",
@@ -731,6 +731,7 @@ async fn space_invitation_list_is_owner_only_metadata_and_revoked_links_are_inva
             "label",
             "max_uses",
             "use_count",
+            "kind",
         ] {
             assert!(object.contains_key(field), "{row} lacks {field}");
         }
@@ -2601,4 +2602,107 @@ async fn desktop_handoff_refuses_an_invalid_invitation() {
             .expect("the handoff state")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn received_invitations_require_a_verified_email_when_mail_is_configured() {
+    let fixture = Fixture::start_with_mailer(Mailer::http(
+        "http://127.0.0.1:1/mail",
+        None,
+        "no-reply@neha.test",
+    ))
+    .await;
+    let owner_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&owner_cookie, "Inbox").await;
+    let space_id = space["id"].as_str().expect("a Space id").to_owned();
+    let address = space["address"].as_str().expect("a Space address");
+    let (host, space_cookie) = fixture.enter_space(&owner_cookie, &space_id, address).await;
+    let (recipient, recipient_cookie) = fixture.account_cookie("member@example.com", 1).await;
+
+    let created = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({"recipient": "member@example.com"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.expect("the direct invitation");
+    let invitation_id = created["invitation"]["id"]
+        .as_str()
+        .expect("an invitation id");
+    assert_eq!(
+        created["invitation"]["recipient"],
+        json!("member@example.com")
+    );
+
+    // An unverified Account cannot open its inbox, consume, or decline.
+    let refused = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&recipient_cookie),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.json::<Value>().await.expect("the gate refusal"),
+        json!({
+            "code": "email_unverified",
+            "message": "verify your email address before opening Space invitations",
+        })
+    );
+    for path in [
+        format!("/api/host/space-invitations/received/{invitation_id}/accept"),
+        format!("/api/host/space-invitations/received/{invitation_id}/decline"),
+    ] {
+        let refused = fixture
+            .post(&path, DOMAIN, Some(&recipient_cookie), json!({}))
+            .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(
+            refused.json::<Value>().await.expect("the gate refusal")["code"],
+            json!("email_unverified")
+        );
+    }
+    // The Console badge stays silent for a gated Account.
+    let config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&recipient_cookie))
+        .await
+        .json()
+        .await
+        .expect("the config");
+    assert_eq!(config["console"]["invitations"]["pending_count"], json!(0));
+
+    fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .mark_email_verified(recipient.id)
+        .await
+        .expect("verify the recipient");
+    let inbox: Value = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&recipient_cookie),
+        )
+        .await
+        .json()
+        .await
+        .expect("the verified inbox");
+    assert_eq!(
+        inbox["invitations"].as_array().expect("invitations").len(),
+        1
+    );
+    assert_eq!(inbox["invitations"][0]["id"], json!(invitation_id));
+    let config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&recipient_cookie))
+        .await
+        .json()
+        .await
+        .expect("the verified config");
+    assert_eq!(config["console"]["invitations"]["pending_count"], json!(1));
 }

@@ -23,7 +23,7 @@ import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
-import type { ConsoleLinks } from "@/app/shell/consoleLinks";
+import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
 import FaultBoundary from "@/app/shell/FaultBoundary";
 import GroupSettingsSheet from "@/app/shell/GroupSettingsSheet";
 import Offline from "@/app/shell/Offline";
@@ -189,6 +189,31 @@ export default function App() {
     setDeployment((current) => (current ? { ...current, space_name: name } : current));
   }
 
+  let hostedInvitationCountRead = 0;
+  // Only a signed-in Subdomain Hosted Space reads the Space-origin count; a
+  // Local Space, a SingleOrigin Space, and a signed-out page read nothing.
+  async function refreshHostedInvitationCount(): Promise<void> {
+    const read = ++hostedInvitationCountRead;
+    const config = untrack(deployment);
+    const accountId = untrack(() => shellState.account?.id ?? null);
+    if (
+      config === null ||
+      accountId === null ||
+      untrack(hostFallback) ||
+      isLocalDeployment(config) ||
+      config.address_mode !== "subdomain"
+    ) {
+      setHostedInvitationsPending(0);
+      return;
+    }
+    const count = await fetchSpaceInvitationCount();
+    if (read === hostedInvitationCountRead) setHostedInvitationsPending(count);
+  }
+
+  function refreshInvitationCountOnFocus(): void {
+    void refreshHostedInvitationCount();
+  }
+
   const isOperator = () =>
     !isLocalDeployment(deployment()) &&
     (shellState.account?.is_operator === true ||
@@ -203,14 +228,22 @@ export default function App() {
     const account = consoleUrl(config, "account");
     const spaces = consoleUrl(config, "spaces");
     if (account === null || spaces === null) return null;
+    // A Subdomain Space always has the received-invitation inbox; a
+    // SingleOrigin Space declares it in its Console capabilities. The link
+    // shows when the Account may open the inbox or has invitations waiting.
+    const received =
+      config.address_mode === "subdomain" || config.console?.invitations.received === true;
+    const invitationsPending =
+      config.address_mode === "subdomain"
+        ? hostedInvitationsPending()
+        : (config.console?.invitations.pending_count ?? 0);
     const invitations =
-      config.address_mode === "subdomain" || (config.console?.invitations.pending_count ?? 0) > 0
-        ? consoleUrl(config, "invitations")
-        : null;
+      received || invitationsPending > 0 ? consoleUrl(config, "invitations") : null;
     return {
       account,
       spaces,
       invitations,
+      invitationsPending,
       admin: isOperator() ? consoleUrl(config, "admin") : null,
     };
   };
@@ -251,6 +284,9 @@ export default function App() {
     name: string | null;
     yourSpacesUrl: string;
   } | null>(null);
+  // The Subdomain Space's pending invitations, read from the Space's own
+  // origin for the Account menu's count.
+  const [hostedInvitationsPending, setHostedInvitationsPending] = createSignal(0);
   // What the deployment says about itself: whether this origin is the root or
   // one Space's subdomain, and which entry the address bar asks for.
   const [deployment, setDeployment] = createSignal<DeploymentConfig | null>(null);
@@ -922,6 +958,27 @@ export default function App() {
     },
   );
 
+  // The Subdomain Space's pending count refreshes with the signed-in Account
+  // and each time the window regains focus, so an inbox answered on the root
+  // or in another tab reaches the Account menu.
+  createEffect(
+    () =>
+      [
+        shellState.workspace === "ready" && !hostFallback() ? deployment() : null,
+        shellState.workspace === "ready" && !hostFallback()
+          ? (shellState.account?.id ?? null)
+          : null,
+      ] as const,
+    ([config, accountId]) => {
+      if (config === null || accountId === null) {
+        hostedInvitationCountRead += 1;
+        setHostedInvitationsPending(0);
+        return;
+      }
+      void refreshHostedInvitationCount();
+    },
+  );
+
   // A phone that connected just now offers the home-screen hint on its first
   // workspace render. Taking the mark consumes it, so it is shown once per
   // connect; a dismissal is remembered on the device, and a page that is
@@ -1003,6 +1060,7 @@ export default function App() {
     syncEntryRoute();
     window.addEventListener("popstate", readDeviceRouteIntoState);
     window.addEventListener("popstate", syncEntryRoute);
+    window.addEventListener("focus", refreshInvitationCountOnFocus);
     void boot();
   });
 
@@ -1041,6 +1099,7 @@ export default function App() {
     void commands.close();
     window.removeEventListener("popstate", readDeviceRouteIntoState);
     window.removeEventListener("popstate", syncEntryRoute);
+    window.removeEventListener("focus", refreshInvitationCountOnFocus);
   });
 
   // Leaving the device page returns to the workspace; Sessions opens Settings

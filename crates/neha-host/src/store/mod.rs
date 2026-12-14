@@ -267,9 +267,12 @@ pub enum HostError {
     /// An Account invitation is not valid for this request.
     #[error("{0}")]
     Invitation(&'static str),
-    /// A Space invitation has already been used or revoked.
+    /// A Space invitation has already been used, revoked, declined, or expired.
     #[error("the invitation is no longer pending")]
     InvitationNotPending,
+    /// A live direct invitation already addresses this recipient in this Space.
+    #[error("an invitation for that recipient is already pending")]
+    InvitationAlreadyPending,
     /// A previous Membership still awaits Space-side cleanup.
     #[error("the previous Membership is still being cleaned up; try again")]
     MembershipCleanupPending,
@@ -334,7 +337,8 @@ pub enum HostError {
 
 pub use neha_host_api::store::{
     HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation, HostSpace,
-    HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationStatus,
+    HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationKind,
+    SpaceInvitationStatus,
 };
 
 pub(crate) trait HostDeploymentConfigExt: Sized {

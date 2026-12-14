@@ -11,6 +11,7 @@ import type {
   DeploymentConfig,
   EventKind,
   RecordEvent,
+  SpaceInvitation,
 } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -145,32 +146,39 @@ export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = 
     if (space.refuse.invitation_list) throw space.refuse.invitation_list;
     return space.invitations.map((row) => ({ ...row }));
   });
-  vi.spyOn(api, "createSpaceInvitation").mockImplementation(async (label) => {
-    const name = label === "" ? "invitation_create" : "invitation_create_labeled";
-    const gate = space.holds[name]?.shift();
-    if (gate) await gate;
-    if (space.refuse[name]) throw space.refuse[name];
-    if (!space.account.is_admin) {
-      throw new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User");
-    }
-    space.invitationSeq += 1;
-    const secret = `secret${space.invitationSeq}`;
-    const invitation = {
-      id: `inv${space.invitationSeq}`,
-      label,
-      created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
-      expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
-      status: "pending" as const,
-      max_uses: 0,
-      use_count: 0,
-    };
-    space.invitations = [invitation, ...space.invitations];
-    space.invitationCreates.push({ label, secret });
-    return {
-      url: space.redactInvitation ? null : `${location.origin}/space-invite#${secret}`,
-      invitation,
-    };
-  });
+  vi.spyOn(api, "createSpaceInvitation").mockImplementation(
+    async (label, _requestId, _maxUses, recipient) => {
+      const direct = recipient !== undefined && recipient.trim() !== "";
+      const name = label === "" ? "invitation_create" : "invitation_create_labeled";
+      const gate = space.holds[name]?.shift();
+      if (gate) await gate;
+      if (space.refuse[name]) throw space.refuse[name];
+      if (!space.account.is_admin) {
+        throw new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User");
+      }
+      space.invitationSeq += 1;
+      const secret = `secret${space.invitationSeq}`;
+      const invitation: SpaceInvitation = {
+        id: `inv${space.invitationSeq}`,
+        label,
+        created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
+        expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
+        status: "pending",
+        max_uses: direct ? 1 : 0,
+        use_count: 0,
+        kind: direct ? "direct" : "link",
+        ...(direct ? { recipient: recipient.trim() } : {}),
+      };
+      space.invitations = [invitation, ...space.invitations];
+      space.invitationCreates.push(
+        direct ? { label, secret, recipient: recipient.trim() } : { label, secret },
+      );
+      return {
+        url: direct || space.redactInvitation ? null : `${location.origin}/space-invite#${secret}`,
+        invitation,
+      };
+    },
+  );
   vi.spyOn(api, "revokeSpaceInvitation").mockImplementation(async (id) => {
     if (space.refuse.invitation_revoke) throw space.refuse.invitation_revoke;
     if (!space.account.is_admin) {
