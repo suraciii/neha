@@ -2364,21 +2364,25 @@ fn legacy_data<T: serde::de::DeserializeOwned>(event: &neha::record::Event) -> T
 }
 
 /// Reads the live subscription until it delivers the named event.
+///
+/// The deadline is a hang guard, not a latency budget: a loaded nextest run can
+/// schedule a delivery well past five seconds. It wraps the whole read loop, so
+/// heartbeats cannot keep resetting it.
 async fn next_live_event(
     socket: &mut Socket,
     kind: neha::record::EventKind,
 ) -> neha::record::Event {
-    loop {
-        let frame =
-            tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(socket, None))
-                .await
-                .expect("the subscription keeps sending");
-        match frame {
-            ServerFrame::Event { event } if event.kind == kind => return event,
-            ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
-            other => panic!("unexpected frame waiting for {kind:?}: {other:?}"),
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            match next_frame(socket, None).await {
+                ServerFrame::Event { event } if event.kind == kind => return event,
+                ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
+                other => panic!("unexpected frame waiting for {kind:?}: {other:?}"),
+            }
         }
-    }
+    })
+    .await
+    .expect("the subscription delivers a live event")
 }
 
 /// Reads the live subscription until it delivers one Bot's create.
