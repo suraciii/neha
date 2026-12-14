@@ -68,11 +68,6 @@ import {
 } from "@/shared/lib/approvals";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import {
-  nativeNotificationsAvailable,
-  showNativeNotification,
-  windowIsWatched,
-} from "@/shared/lib/push";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import {
   type CustomProviderInput,
@@ -86,6 +81,7 @@ import { createBackgroundProjection } from "./backgroundProjection";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
+import { createDesktopNotifications } from "./desktopNotifications";
 import type { GroupEventHost } from "./groupEvents";
 import { applyGroupBoardEvent } from "./groupEvents";
 import { preserveMessages, previewOf, readAutomation, readHandoff } from "./messages";
@@ -329,7 +325,7 @@ export interface ChatRuntimeDeps {
 
 // An older record may carry a key on a kind whose current payload no longer
 // names it. The caller names the type it reads, so the value stays checked.
-function retiredField<T>(
+function _retiredField<T>(
   data: object,
   key: string,
   guard: (value: unknown) => value is T,
@@ -338,7 +334,7 @@ function retiredField<T>(
   return guard(value) ? value : null;
 }
 
-const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
+const _isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
 
 export function createChatRuntime(deps: ChatRuntimeDeps) {
   const {
@@ -658,6 +654,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateGroupActivity,
     holdChatRun,
   } = background;
+
+  const desktop = createDesktopNotifications({
+    accountId: () => account()?.id ?? null,
+    bots: () => chatState.bots,
+    chatOf: registry.chatOf,
+    botOf: registry.botOf,
+    muted: (scope) => notifications.muted(scope),
+  });
+  const { notify: notifyDesktop } = desktop;
 
   const takeover = createTakeoverRuntime({
     commands,
@@ -1934,106 +1939,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // would notify for, once the User has muted no scope and is not watching the
   // window; the shell draws the native notification. The payload names the Bot
   // and what happened, never work content.
-  const notified = new Set<string>();
-  const NOTIFIED_LIMIT = 128;
-  function rememberNotice(key: string): void {
-    notified.add(key);
-    if (notified.size <= NOTIFIED_LIMIT) return;
-    const oldest = notified.values().next().value;
-    if (oldest !== undefined) notified.delete(oldest);
-  }
-  function notifyDesktop(event: RecordEvent): void {
-    if (!nativeNotificationsAvailable() || windowIsWatched()) return;
-    const accountId = account()?.id ?? null;
-    if (accountId === null) return;
-    const muted = (chat: string | null, bot: string | null): boolean => {
-      if (notifications.muted({ kind: "space" })) return true;
-      // Chat, Group, and Board ids are globally unique, so a mute saved for
-      // this conversation can be consulted without every list loaded.
-      if (
-        chat !== null &&
-        (notifications.muted({ kind: "group", group: chat }) ||
-          notifications.muted({ kind: "board", board: chat }))
-      ) {
-        return true;
-      }
-      return bot !== null && notifications.muted({ kind: "bot", bot });
-    };
-    const botName = (bot: string): string =>
-      chatState.bots.find((known) => known.id === bot)?.name ?? t("group.member");
-    if (event.kind === "neha.run.finished") {
-      const data = event.data;
-      if (retiredField(data, "quiet", isBoolean) === true || event.acting !== accountId) return;
-      const owner = registry.chatOf(data.run);
-      if (owner === undefined) return;
-      // The Run names the Bot that worked, wherever its Chat is: the reply of
-      // a background Chat is not in this page's Messages.
-      const bot = registry.botOf(data.run) ?? null;
-      // The finished event names no Chat; the page remembered it from the
-      // queue event, so every mute scope the User saved still applies.
-      if (muted(owner, bot)) return;
-      const name = bot === null ? t("group.member") : botName(bot);
-      const failed = data.status === "failed";
-      const key = `run:${data.run}`;
-      if (notified.has(key)) return;
-      // A failed Run may have no reply Message, so its finish event alone names
-      // the failure; an answer only opens a Message a successful Run wrote.
-      let message: string | null = null;
-      if (!failed) {
-        const reply = data.reply;
-        if (reply === null) return;
-        message = reply;
-      }
-      rememberNotice(key);
-      showNativeNotification({
-        title: name,
-        body: t(failed ? "notify.native.failed" : "notify.native.finished", { name }),
-        chat: owner,
-        message,
-      });
-      return;
-    }
-    let waiting: string | null;
-    let chat: string | null;
-    let acting: string | null;
-    let bot: string | null;
-    if (event.kind === "neha.approval.requested") {
-      // Only the full ask names the Chat and the Acting User; the Group
-      // projection leaves the notification to the Acting User's own page.
-      if (!("chat" in event.data)) return;
-      waiting = event.data.approval;
-      chat = event.data.chat;
-      acting = event.data.acting;
-      bot = event.data.bot;
-    } else if (event.kind === "neha.question.requested") {
-      const data = event.data;
-      waiting = data.question;
-      chat = data.chat;
-      acting = data.acting;
-      bot = data.bot;
-    } else if (event.kind === "neha.vault.requested") {
-      const data = event.data;
-      waiting = data.request;
-      chat = data.chat;
-      acting = data.acting;
-      bot = data.bot;
-    } else {
-      return;
-    }
-    if (chat === null || acting !== accountId) return;
-    if (muted(chat, bot)) return;
-    const key = `wait:${waiting}`;
-    if (notified.has(key)) return;
-    rememberNotice(key);
-    const name = bot === null ? t("group.member") : botName(bot);
-    showNativeNotification({
-      title: name,
-      body: t("notify.native.waiting", { name }),
-      chat,
-      message: null,
-    });
-  }
-
   function handleRecordEvent(event: RecordEvent) {
     if (notifications.applyEvent(event)) return;
     notifyDesktop(event);
