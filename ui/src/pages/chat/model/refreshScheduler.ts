@@ -68,14 +68,6 @@ export function createRefreshScheduler(deps: RefreshSchedulerDeps): RefreshSched
     }, 50);
   }
 
-  function clearRefresh(): void {
-    if (refreshTimer !== null) {
-      window.clearTimeout(refreshTimer);
-      refreshTimer = null;
-    }
-    refreshAgain = false;
-  }
-
   return {
     queueAttentionRefresh,
     clearAttentionRefresh,
