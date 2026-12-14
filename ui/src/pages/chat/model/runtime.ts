@@ -109,6 +109,7 @@ import {
   toolOf,
 } from "./runs";
 import { createRuntimeEpochs } from "./runtimeEpochs";
+import { createRunUsage } from "./runUsage";
 import {
   createChatSelectors,
   historyRun,
@@ -143,7 +144,7 @@ import {
 } from "./store";
 import { createTakeoverRuntime } from "./takeoverRuntime";
 import { uploadFailure } from "./uploads";
-import { type UsageAdoption, UsageLedger } from "./usage";
+import type { UsageAdoption } from "./usage";
 import { createVaultRuntime } from "./vaultRuntime";
 
 // The answer a full-access switch carries: the version of the risk the owner
@@ -743,17 +744,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // The Space owns counting; this ledger only decides which authoritative
   // whole-Run total is newest and preserves it for duplicate cancelled reads.
-  const usageLedger = new UsageLedger();
-  // Usage refreshes are serialized per Run. Same-tick events share one read;
-  // an event during a read requests exactly one follow-up after it settles.
-  const usageRefreshes = new Map<string, { generation: number; again: boolean }>();
-  const usageRefreshScheduled = new Map<string, number>();
   const retention = createLiveRetention();
   const runActivity = createRunActivity({
     activeId,
     runChatOf: (run) => registry.chatOf(run),
     botOf: (run) => registry.botOf(run),
-    usageOf: acceptedUsage,
+    usageOf: (run) => acceptedUsage(run),
   });
   const {
     activity,
@@ -778,6 +774,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     clearGroupActivities,
     reset,
   } = runActivity;
+
+  const runUsage = createRunUsage({
+    commands,
+    epochs,
+    adoptUsage,
+  });
+  const { queueRunUsage, acceptedUsage } = runUsage;
 
   const groups = createGroupRuntime({
     commands,
@@ -967,47 +970,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // counters: RunView.usage is the whole-Run ledger total, and a null total on
   // an old record means Usage is unknown rather than zero. A snapshot adopts
   // that total only when its usage_seq is newer than the last one seen.
-  function queueRunUsage(run: string) {
-    const refreshing = usageRefreshes.get(run);
-    if (refreshing) {
-      refreshing.again = true;
-      return;
-    }
-    if (usageRefreshScheduled.has(run)) return;
-    const generation = epochs.run();
-    usageRefreshScheduled.set(run, generation);
-    queueMicrotask(() => {
-      if (usageRefreshScheduled.get(run) !== generation) return;
-      usageRefreshScheduled.delete(run);
-      if (generation === epochs.run()) void refreshRunUsage(run);
-    });
-  }
-
-  async function refreshRunUsage(run: string) {
-    const generation = epochs.run();
-    const refresh = { generation, again: false };
-    usageRefreshes.set(run, refresh);
-    try {
-      const view = await commands.command("run_show", { run }, 10_000);
-      if (generation !== epochs.run()) return;
-      const adopted = usageLedger.adopt(run, view.usage_seq, view.usage);
-      if (!adopted.accepted) return;
-      adoptUsage(run, adopted.usage);
-    } catch {
-      // A failed read leaves the last authoritative total on screen.
-    } finally {
-      if (usageRefreshes.get(run) === refresh) {
-        usageRefreshes.delete(run);
-        if (refresh.again && refresh.generation === epochs.run()) void refreshRunUsage(run);
-      }
-    }
-  }
-
   // Reads the newest accepted total without adopting another sequence.
-  function acceptedUsage(run: string): Usage | null {
-    return usageLedger.adopt(run, undefined, null).usage;
-  }
-
   // The Bot that owns the Chat a Run belongs to, when the page knows the Chat.
   function botOfChat(chat: string): string | null {
     if (chatState.activeChat?.id === chat && chatState.activeBot) return chatState.activeBot.id;
@@ -1289,7 +1252,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       forgetPlan(view.id);
       return;
     }
-    const adopted = usageLedger.adopt(view.id, view.usage_seq, view.usage);
+    const adopted = runUsage.adopt(view.id, view.usage_seq, view.usage);
     if (view.status === "queued") advanceRun(view.id, "queued", view.position);
     else if (view.status === "running") advanceRun(view.id, "running");
     else if (view.status === "waiting") advanceRun(view.id, "waiting");
@@ -1306,7 +1269,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     view: RunView,
     error: string | null = null,
     sent?: PlanRead,
-    adopted: UsageAdoption = usageLedger.adopt(view.id, view.usage_seq, view.usage),
+    adopted: UsageAdoption = runUsage.adopt(view.id, view.usage_seq, view.usage),
   ) {
     if (isBackgroundRun(view.id) || view.subagent) return;
     const steps = view.steps ?? [];
@@ -1361,7 +1324,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         plan: plan.map((entry) => ({ ...entry })),
         files: mine ? mine.files : [],
         error: error ?? mine?.error ?? null,
-        usage: usageLedger.restore(adopted, mine?.usage ?? null),
+        usage: runUsage.restore(adopted, mine?.usage ?? null),
         stopped,
       };
     };
@@ -2419,7 +2382,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // Newer records carry the Usage sequence on the finished event. Older
       // records do not, and the finish event itself is the authoritative write.
       const usageSeq = retiredField("usage_seq", isString) ?? event.seq;
-      const adopted = usageLedger.adopt(run, usageSeq, usageFrom(event.data.usage));
+      const adopted = runUsage.adopt(run, usageSeq, usageFrom(event.data.usage));
       const usage = adopted.usage;
       if (isFollowing(run)) {
         finishFollowing(run, outcome, usage);
@@ -3108,9 +3071,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const computerGeneration = computerChangeGeneration;
     followed = null;
     reset();
-    usageLedger.clear();
-    usageRefreshes.clear();
-    usageRefreshScheduled.clear();
+    runUsage.clear();
     // The reader left the Chat that was open: no read of it is on its way, so
     // what the page kept live for it retires before the new Chat's read lands.
     if (chatState.activeChat) retention.forgetChat(chatState.activeChat.id);
