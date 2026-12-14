@@ -276,6 +276,13 @@
     font-size: var(--text-md);
   }
 
+  /* A refused refresh keeps the Threads it already read: the refusal sits
+     above them rather than replacing them. */
+  .group-threads__error {
+    width: min(100%, var(--chat-read));
+    margin: 0 auto var(--sp-2);
+  }
+
   .group-threads__latest {
     display: flex;
     gap: 6px;

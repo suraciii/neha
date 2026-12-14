@@ -17,6 +17,7 @@ import { formatBytes } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import Banner from "@/shared/ui/Banner";
 import Icon from "@/shared/ui/Icon";
 import PageViewer from "@/shared/ui/PageViewer";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -271,8 +272,10 @@ export default function BotLibrary(props: BotLibraryProps) {
           onChange={setFilter}
         />
 
+        {/* `answer` is the read that succeeded. Until one lands, a refusal has
+            nothing to sit beside, so it takes the whole surface. */}
         <Show
-          when={answer()}
+          when={answer() !== null}
           fallback={
             <Show
               when={status() === "failed"}
@@ -282,23 +285,17 @@ export default function BotLibrary(props: BotLibraryProps) {
                 </p>
               }
             >
-              <div class="bot-library__state" role="alert">
-                <p>{error() ?? t("bot.library.failed")}</p>
-                <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-                  {t("bot.library.retry")}
-                </button>
-              </div>
+              <Banner tone="error" retryLabel={t("bot.library.retry")} onRetry={() => void load()}>
+                {error() ?? t("bot.library.failed")}
+              </Banner>
             </Show>
           }
         >
           <Show when={error()}>
             {(reason) => (
-              <div class="banner banner--error bot-library__error" role="alert">
-                <span>{reason()}</span>
-                <button class="bot-library__retry" type="button" onClick={() => void load()}>
-                  {t("bot.library.retry")}
-                </button>
-              </div>
+              <Banner tone="error" retryLabel={t("bot.library.retry")} onRetry={() => void load()}>
+                {reason()}
+              </Banner>
             )}
           </Show>
           <Show

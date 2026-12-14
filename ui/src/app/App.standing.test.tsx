@@ -41,6 +41,15 @@ function action(view: View, text: string, work = "sw1"): HTMLButtonElement {
   return found;
 }
 
+// One action on an Automation row of the top-level Automations page.
+function automationControl(page: HTMLElement, text: string): HTMLButtonElement {
+  const found = Array.from(
+    page.querySelectorAll<HTMLButtonElement>(".automations-page__row button"),
+  ).find((known) => known.textContent?.trim() === text);
+  if (!found) throw new Error(`no ${text} control in Automations`);
+  return found;
+}
+
 function requiredMenuTrigger(view: View, work = "sw1"): HTMLButtonElement {
   const trigger = row(view, work).querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
   if (!trigger) throw new Error(`no actions menu for ${work}`);
@@ -663,6 +672,64 @@ describe("Standing work", () => {
     );
     expect(row(view).textContent).toContain("Active");
     expect(maybeButton(view, "Pause")).toBeTruthy();
+  });
+
+  it("retries a refused Automations read with a read, not with a change", async () => {
+    space.standingWork = [standingWorkOf()];
+    space.refuse.standing_work_list = new Error("the Space failed");
+    const view = await openChat();
+    await chooseWorkspace(view, "Automations");
+    const page = element<HTMLElement>(view, ".automations-page");
+
+    await waitFor(() => expect(page.querySelector(".banner--error")).toBeTruthy());
+    expect(page.textContent).toContain("Could not read Automations.");
+    expect(page.querySelector(".banner__retry")).toBeTruthy();
+    expect(page.textContent).not.toContain("No Automations yet.");
+
+    delete space.refuse.standing_work_list;
+    const retry = page.querySelector<HTMLButtonElement>(".banner__retry");
+    if (!retry) throw new Error("no read retry for Automations");
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(page.textContent).toContain("Weekly report"));
+  });
+
+  it("explains a refused Automation change without offering a read retry", async () => {
+    space.standingWork = [standingWorkOf({ can_manage: true })];
+    const view = await openChat();
+    await chooseWorkspace(view, "Automations");
+    const page = element<HTMLElement>(view, ".automations-page");
+    await waitFor(() => expect(page.textContent).toContain("Weekly report"));
+
+    // A change the Space accepts re-reads the list, and this read is refused.
+    space.refuse.standing_work_list = new Error("the Space failed");
+    flush(() => fireEvent.click(automationControl(page, "Pause")));
+    await waitFor(() => expect(page.textContent).toContain("Could not read Automations."));
+
+    // A change the Space refuses, while the read failure still stands. The two
+    // refusals name different things, so neither may speak for the other.
+    space.refuse.standing_work_update = new ProtocolError(
+      "forbidden",
+      "only the creator or owner may change this Standing Work",
+    );
+    flush(() => fireEvent.click(automationControl(page, "Pause")));
+    const changeRefusal = () =>
+      [...page.querySelectorAll<HTMLElement>(".banner--error")].find((banner) =>
+        banner.textContent?.includes("This Space does not allow that change."),
+      );
+    await waitFor(() => expect(changeRefusal()).toBeTruthy());
+    // Reading the list again would not retry the change the User asked for.
+    expect(changeRefusal()?.querySelector(".banner__retry")).toBeNull();
+    expect(page.textContent).toContain("Weekly report");
+
+    // Retrying the read answers the read alone. The refused change stays named
+    // until the reader makes another change.
+    delete space.refuse.standing_work_list;
+    const retry = page.querySelector<HTMLButtonElement>(".banner__retry");
+    if (!retry) throw new Error("no read retry for Automations");
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(page.textContent).not.toContain("Could not read Automations."));
+    expect(changeRefusal()).toBeTruthy();
+    expect(changeRefusal()?.querySelector(".banner__retry")).toBeNull();
   });
 
   it("replaces the open Chat and clears its roster highlight when Automations opens", async () => {

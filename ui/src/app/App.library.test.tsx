@@ -298,14 +298,30 @@ describe("the Bot's Library tab", () => {
     space.refuse.page_library = new Error("the Space failed");
     const view = await openLibrary();
     await waitFor(() =>
-      expect(element(view, ".bot-library__state").textContent).toContain(
+      expect(element(view, ".bot-library .banner--error").textContent).toContain(
         "The Space cannot complete this request.",
       ),
     );
+    // A refusal is not an answer: the Library does not claim to be empty.
+    expect(view.container.querySelector(".bot-library__empty")).toBeNull();
 
     delete space.refuse.page_library;
     flush(() => fireEvent.click(button(view, "Try again")));
     await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+  });
+
+  it("keeps the rows it already read when a refresh is refused", async () => {
+    space.pages = [page({ id: "pg1", title: "Q3 report" })];
+    const view = await openLibrary();
+    await waitFor(() => expect(element(view, '[data-library-page="pg1"]')).toBeTruthy());
+
+    // Another client renames the Page while the Space starts refusing reads:
+    // the refusal is news beside the rows, not a reason to drop them.
+    space.pages = [page({ id: "pg1", title: "Q4 report" })];
+    space.refuse.page_library = new Error("the Space failed");
+    record("neha.page.renamed", { page: "pg1", title: "Q4 report" });
+    await waitFor(() => expect(element(view, ".bot-library .banner--error")).toBeTruthy());
+    expect(element(view, '[data-library-page="pg1"]').textContent).toContain("Q3 report");
   });
 
   it("says it is loading until the first answer lands", async () => {
