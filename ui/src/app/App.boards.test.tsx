@@ -1214,6 +1214,61 @@ describe("a standalone Board", () => {
     );
   });
 
+  it("saves a Board description in create and settings and clears it", async () => {
+    const view = renderApp();
+    await chooseWorkspace(view, "Boards");
+    await waitFor(() => expect(button(view, "New Board")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "New Board")));
+    const form = view.baseElement.querySelector<HTMLFormElement>(".board-form form")!;
+    flush(() =>
+      fireEvent.input(form.querySelector<HTMLInputElement>('input[name="board_name"]')!, {
+        target: { value: "Delivery" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(form.querySelector<HTMLInputElement>('input[name="board_description"]')!, {
+        target: { value: "Ships launch work." },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+    await waitFor(() =>
+      expect(space.boardCreates.at(-1)).toMatchObject({
+        name: "Delivery",
+        description: "Ships launch work.",
+      }),
+    );
+
+    // The open Board names what it is for under its name.
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".board-view .page__sub")?.textContent).toBe(
+        "Ships launch work.",
+      ),
+    );
+    // The Boards list keeps the same line under the name, and a Board without
+    // one draws no line at all.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".board-view .page__back")));
+    await waitFor(() =>
+      expect(element(view, ".boards-page__row-description").textContent).toBe("Ships launch work."),
+    );
+    await drain();
+    flush(() => fireEvent.click(element(view, ".boards-page__row")));
+    await waitFor(() => expect(element(view, ".board-view h1").textContent).toBe("Delivery"));
+
+    // Emptying the field clears the description through the Space's own flag.
+    flush(() => fireEvent.click(button(view, "Share")));
+    await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
+    const description = document.querySelector<HTMLInputElement>('[name="settings_description"]')!;
+    expect(description.value).toBe("Ships launch work.");
+    flush(() => fireEvent.input(description, { target: { value: "" } }));
+    fireEvent.submit(document.querySelector<HTMLFormElement>(".board-settings__form")!);
+    await waitFor(() =>
+      expect(space.boardUpdates.at(-1)).toMatchObject({ clear_description: true }),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".board-view .page__sub")).toBeNull(),
+    );
+  });
+
   it("keeps a failed Board list with a Retry that recovers", async () => {
     space.boards = [boardFixture()];
     space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");

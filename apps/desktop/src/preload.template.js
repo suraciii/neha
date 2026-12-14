@@ -61,14 +61,27 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on(CHANNELS.remoteAccessChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.remoteAccessChanged, listener);
     },
-    // Syncs the user's chosen interface language with the desktop shell's
-    // native menus and tray.
+    // The saved interface language and time zone. `null` means "follow this
+    // computer", so it must reach the main process as null, not undefined.
+    getPreferences: () => ipcRenderer.invoke(CHANNELS.getPreferences),
     setLocale: (locale, options) =>
       ipcRenderer.invoke(
         CHANNELS.setLocale,
-        typeof locale === "string" ? locale : undefined,
+        locale === null ? null : typeof locale === "string" ? locale : undefined,
         options?.initial === true ? { initial: true } : undefined,
       ),
+    setTimeZone: (timeZone) =>
+      ipcRenderer.invoke(
+        CHANNELS.setTimeZone,
+        timeZone === null ? null : typeof timeZone === "string" ? timeZone : undefined,
+      ),
+    // A change from another view or the native menu re-renders this page
+    // without another request.
+    onPreferencesChanged: (callback) => {
+      const listener = (_event, preferences) => callback(preferences);
+      ipcRenderer.on(CHANNELS.preferencesChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.preferencesChanged, listener);
+    },
     // Exposes the shell's operating system without guessing from the user agent.
     platform: process.platform,
   });
@@ -176,13 +189,24 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on(CHANNELS.spaceAttention, listener);
       return () => ipcRenderer.removeListener(CHANNELS.spaceAttention, listener);
     },
-    // Syncs the user's chosen interface language with the desktop shell's
-    // native menus and tray.
+    // The saved interface language and time zone, shared with this page so a
+    // Local Space on a new random port still opens in the User's language.
+    getPreferences: () => ipcRenderer.invoke(CHANNELS.getPreferences),
     setLocale: (locale, options) =>
       ipcRenderer.invoke(
         CHANNELS.setLocale,
-        typeof locale === "string" ? locale : undefined,
+        locale === null ? null : typeof locale === "string" ? locale : undefined,
         options?.initial === true ? { initial: true } : undefined,
       ),
+    setTimeZone: (timeZone) =>
+      ipcRenderer.invoke(
+        CHANNELS.setTimeZone,
+        timeZone === null ? null : typeof timeZone === "string" ? timeZone : undefined,
+      ),
+    onPreferencesChanged: (callback) => {
+      const listener = (_event, preferences) => callback(preferences);
+      ipcRenderer.on(CHANNELS.preferencesChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.preferencesChanged, listener);
+    },
   });
 }

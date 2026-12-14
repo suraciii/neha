@@ -6,7 +6,7 @@
 // owns the file's shape and its rules.
 
 const { isIP } = require("node:net");
-const { validLocale } = require("./i18n");
+const { validLocale, validTimeZone } = require("./i18n");
 
 /** The key the one Local Space's entry uses. */
 const LOCAL_KEY = "local";
@@ -361,6 +361,7 @@ function emptyModel() {
     last: null,
     quitOnClose: false,
     locale: null,
+    timeZone: null,
     remoteAccess: emptyRemoteAccess(),
   };
 }
@@ -690,6 +691,7 @@ function readV3(body) {
   if (!model) return null;
   model.quitOnClose = body.quitOnClose === true;
   model.locale = validLocale(body.locale);
+  model.timeZone = validTimeZone(body.timeZone);
   const dismissed = new Set(model.dismissed);
   if (Array.isArray(body.dismissed)) {
     for (const value of body.dismissed) {
@@ -789,6 +791,7 @@ function serialize(model) {
   const body = { version: 3 };
   if (model.quitOnClose === true) body.quitOnClose = true;
   if (validLocale(model.locale) !== null) body.locale = model.locale;
+  if (validTimeZone(model.timeZone) !== null) body.timeZone = model.timeZone;
   body.remoteAccess = readRemoteAccess(model.remoteAccess);
   if (model.local) {
     body.local = {
@@ -814,11 +817,30 @@ function setQuitOnClose(model, value) {
   return { ...model, quitOnClose: value === true };
 }
 
-/** Records the user's explicit UI locale preference when allowlisted. */
+/**
+ * Records the user's explicit UI locale preference when allowlisted.
+ *
+ * A null value clears the preference, so the shell follows the operating
+ * system again; any other unsupported value leaves the saved choice untouched.
+ */
 function setLocale(model, value) {
+  if (value === null) return { ...model, locale: null };
   const safe = validLocale(value);
   if (safe === null) return model;
   return { ...model, locale: safe };
+}
+
+/**
+ * Records the user's explicit IANA time zone when valid.
+ *
+ * A null value clears it, so the shell reads this computer's time zone again;
+ * an invalid name leaves the saved choice untouched.
+ */
+function setTimeZone(model, value) {
+  if (value === null) return { ...model, timeZone: null };
+  const safe = validTimeZone(value);
+  if (safe === null) return model;
+  return { ...model, timeZone: safe };
 }
 
 /**
@@ -1205,6 +1227,7 @@ module.exports = {
   rootNavigationAllowed,
   serialize,
   setLocale,
+  setTimeZone,
   setQuitOnClose,
   setRemoteBootstrap,
   sameRemoteAccess,

@@ -120,6 +120,74 @@ async fn a_handoff_after_the_provider_is_removed_is_recorded_and_the_run_fails()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_refuses_a_third_visit_to_the_same_bot() {
+    let (mut fixture, mut outsider) =
+        group_fixture(&["Ping", "Pong"], vec![GroupReply::Hold(String::new())]).await;
+    let ping = fixture.bots[0];
+    let pong = fixture.bots[1];
+    let mut request = group_message(fixture.group, "start the work");
+    request.mentions.push(ping);
+    let sent = group_send(&mut fixture.owner, request).await;
+    let first_ping: Id = serde_json::from_value(sent["runs"][0]["run"].clone()).unwrap();
+    group_run(&mut fixture.owner, first_ping, "running").await;
+
+    // Ping -> Pong -> Ping -> Pong is the longest bounded relay; returning
+    // once more to Ping is the second revisit the tool refuses.
+    let (status, first) = group_handoff(
+        &fixture,
+        &group_bot_token(&fixture, ping, first_ping),
+        pong,
+        "first hop",
+        Id::new(),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{first}");
+    let first_pong: Id = serde_json::from_value(first["run"].clone()).unwrap();
+    let (status, second) = group_handoff(
+        &fixture,
+        &group_bot_token(&fixture, pong, first_pong),
+        ping,
+        "second hop",
+        Id::new(),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{second}");
+    let second_ping: Id = serde_json::from_value(second["run"].clone()).unwrap();
+    let (status, third) = group_handoff(
+        &fixture,
+        &group_bot_token(&fixture, ping, second_ping),
+        pong,
+        "third hop",
+        Id::new(),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{third}");
+    let second_pong: Id = serde_json::from_value(third["run"].clone()).unwrap();
+    let (status, refused) = group_handoff(
+        &fixture,
+        &group_bot_token(&fixture, pong, second_pong),
+        ping,
+        "loop again",
+        Id::new(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST,
+        "the second revisit is refused: {refused}"
+    );
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("already left the chain twice")),
+        "the refusal tells the Model to converge: {refused}"
+    );
+
+    outsider.close(None).await.unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     let (mut fixture, mut outsider) = group_fixture(
         &["Good", "Bad"],
@@ -149,6 +217,8 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     command(
         &mut fixture.owner,
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot: good,
             name: None,
@@ -180,6 +250,8 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     command(
         &mut fixture.owner,
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot: bad,
             name: None,

@@ -3,6 +3,7 @@
 // who may answer a Group's request; the page only mirrors the Board it reads.
 import type { StoreSetter } from "solid-js";
 import type {
+  CommandArgs,
   Commands,
   Group,
   GroupApproval,
@@ -12,6 +13,7 @@ import type {
   RunActivity,
   Usage,
 } from "@/shared/api";
+import { t } from "@/shared/i18n";
 import {
   approvalConversation,
   byGroupApproval,
@@ -58,7 +60,9 @@ export interface GroupRuntime {
     users: string[],
     bots: string[],
     isPublic: boolean,
+    description?: string,
   ): Promise<string | null>;
+  updateGroupDetails(groupId: string, name: string, description: string): Promise<string | null>;
   changeGroupGrant(
     group: Group,
     principal: GroupPrincipal,
@@ -199,6 +203,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     users: string[],
     bots: string[],
     isPublic: boolean,
+    description?: string,
   ): Promise<string | null> {
     deps.updateShell({ error: null });
     try {
@@ -207,6 +212,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
         users,
         bots,
         public: isPublic,
+        ...(description === undefined || description.trim() === "" ? {} : { description }),
       });
       const group = await deps.commands.command("group_show", { group: created.group });
       deps.seedGroups([group]);
@@ -216,6 +222,46 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
         ),
       });
       await deps.selectGroup(group);
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+
+  // Changes a Group's name or description for its managers, then shows the
+  // record's answer so the roster and an open Group carry it at once. A value
+  // the Group already holds is not written again.
+  async function updateGroupDetails(
+    groupId: string,
+    name: string,
+    description: string,
+  ): Promise<string | null> {
+    const known =
+      deps.chat.groups.find((group) => group.id === groupId) ??
+      (deps.chat.activeGroup?.id === groupId ? deps.chat.activeGroup : null);
+    if (known === null) return t("error.record");
+    const nextName = name.trim();
+    const nextDescription = description.trim();
+    const heldDescription = known.description ?? "";
+    const patch: CommandArgs<"group_update"> = { group: groupId };
+    if (nextName !== known.name) patch.name = nextName;
+    if (nextDescription === "") {
+      if (heldDescription !== "") patch.clear_description = true;
+    } else if (nextDescription !== heldDescription) {
+      patch.description = nextDescription;
+    }
+    if (patch.name === undefined && patch.description === undefined && !patch.clear_description) {
+      return null;
+    }
+    deps.updateShell({ error: null });
+    try {
+      await deps.commands.command("group_update", patch);
+      const shown = await deps.commands.command("group_show", { group: groupId });
+      deps.seedGroups([shown]);
+      deps.updateChat({
+        groups: deps.chat.groups.map((group) => (group.id === shown.id ? shown : group)),
+        ...(deps.chat.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
+      });
       return null;
     } catch (reason) {
       return messageFor(reason);
@@ -362,6 +408,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     answerGroupApproval,
     expireGroupApproval,
     createGroup,
+    updateGroupDetails,
     changeGroupGrant,
     changeGroupSubscription,
     changeGroupMember,

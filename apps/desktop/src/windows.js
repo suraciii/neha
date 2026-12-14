@@ -6,7 +6,7 @@
 // It reaches the local-Space and Computer domains through the shared ctx.
 
 const { CHANNELS } = require("./ipc-channels");
-const { validLocale } = require("./i18n");
+const { messages: desktopMessages, validLocale } = require("./i18n");
 
 /**
  * The shared shell every domain module reads and writes: configuration, live
@@ -45,6 +45,10 @@ function createWindow() {
   });
   ctx.installMenu();
 
+  // The operating-system language may have changed while the app was in the
+  // background. A window is recreated when it was closed, so its focus handler
+  // is registered here rather than once for the process.
+  ctx.mainWindow.on("focus", () => ctx.refreshSystemLocale?.());
   ctx.mainWindow.on("resize", () => ctx.layout());
   ctx.mainWindow.on("close", (event) => {
     if (hidesOnClose({
@@ -635,7 +639,7 @@ function watchTitle(entry) {
 function applyWindowTitle() {
   if (!ctx.mainWindow) return;
   if (ctx.rootActive) {
-    ctx.mainWindow.setTitle("Your Spaces — Neha");
+    ctx.mainWindow.setTitle(desktopMessages(ctx.effectiveLocale()).windowRootTitle);
     return;
   }
   if (ctx.activeKey === ctx.LAUNCHER_KEY) {
@@ -728,7 +732,7 @@ function spaceEntries() {
       activeKey: ctx.activeKey,
       waiting,
       online,
-      localLabel: "This computer",
+      localLabel: desktopMessages(ctx.effectiveLocale()).menuThisComputer,
       localHost: ctx.localOrigin ? new URL(ctx.localOrigin).host : "",
     }),
     last: ctx.model.last,

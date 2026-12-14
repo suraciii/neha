@@ -11,6 +11,7 @@ async fn every_command_gets_accepted_committed_and_confirmed() {
             serde_json::to_string(&ClientFrame::Command {
                 id: Id::new(),
                 command: CommandCall::BotCreate(BotCreate {
+                    description: None,
                     name: "Scout".to_owned(),
                     computer: None,
                     thinking: None,
@@ -56,6 +57,7 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -71,6 +73,8 @@ async fn a_repeated_picture_has_no_committed_frame_on_first_call_or_replay() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
+        description: None,
+        clear_description: false,
         bot,
         picture: Some(neha::surface::BotPicture::Dice {
             colour: neha::surface::BotPictureColour::Cyan,
@@ -153,6 +157,7 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -165,6 +170,8 @@ async fn a_bot_update_replays_after_its_bot_is_deleted_only_for_its_owner() {
     .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let call = CommandCall::BotUpdate(BotUpdate {
+        description: None,
+        clear_description: false,
         bot,
         picture: Some(neha::surface::BotPicture::Dice {
             colour: neha::surface::BotPictureColour::Cyan,
@@ -239,6 +246,7 @@ async fn the_same_command_with_new_parameters_conflicts() {
         &mut socket,
         command_id,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -254,6 +262,7 @@ async fn the_same_command_with_new_parameters_conflicts() {
         &mut socket,
         command_id,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Other".to_owned(),
             computer: None,
             thinking: None,
@@ -281,6 +290,7 @@ async fn the_next_message_sees_the_previous_one() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -331,6 +341,7 @@ async fn replaying_create_commands_has_no_side_effects() {
 
     let create = Id::new();
     let bot_command = CommandCall::BotCreate(BotCreate {
+        description: None,
         name: "Scout".to_owned(),
         computer: None,
         thinking: None,

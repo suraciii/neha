@@ -253,6 +253,7 @@ async fn a_paused_upload_neither_blocks_group_messages_nor_outlives_membership()
         &mut socket,
         Id::new(),
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Uploads".to_owned(),
             users: vec![member],
             bots: Vec::new(),
@@ -625,6 +626,7 @@ async fn a_file_stays_with_the_account_of_its_chat() {
         &mut grace_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Helper".to_owned(),
             computer: None,
             thinking: None,

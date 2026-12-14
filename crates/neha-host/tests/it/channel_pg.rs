@@ -293,6 +293,7 @@ async fn create_primary_bot(server: &Arc<SpaceServer>) -> Id {
         server,
         &account,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "WeChat Bot".to_owned(),
             computer: Some(BotComputer::Id(computer)),
             thinking: None,

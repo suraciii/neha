@@ -42,7 +42,6 @@ export interface BotActionsDeps {
   searchOpen(): boolean;
   pageBotId(): string | null;
   updateBot(patch: Record<string, unknown>, options?: { surfaceError?: boolean }): Promise<boolean>;
-  closeBotPage(): void;
   reloadPageBot(bot: string): Promise<void>;
   refreshGroups(): Promise<void>;
   setPageEvents(update: (count: number) => number): void;
@@ -65,6 +64,7 @@ export function createBotActions(deps: BotActionsDeps) {
     computer?: string,
     picture?: BotPicture,
     instructions?: string,
+    description?: string,
   ): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
@@ -77,6 +77,7 @@ export function createBotActions(deps: BotActionsDeps) {
         ...(computer === undefined ? {} : { computer }),
         ...(picture === undefined ? {} : { picture }),
         ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),
+        ...(description === undefined || description.trim() === "" ? {} : { description }),
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
@@ -326,6 +327,13 @@ export function createBotActions(deps: BotActionsDeps) {
     );
   }
 
+  // A description is one line; the empty field clears it the way it clears the
+  // instructions, and a non-empty one is trimmed before it names the Bot.
+  async function saveBotDescription(text: string): Promise<boolean> {
+    const trimmed = text.trim();
+    return deps.updateBot(trimmed === "" ? { clear_description: true } : { description: trimmed });
+  }
+
   async function saveBotModel(model: string | null, thinking: ThinkingLevel | null) {
     const patch: Record<string, unknown> = {};
     if (model !== (deps.chat.pageBot?.model ?? null)) {
@@ -346,6 +354,7 @@ export function createBotActions(deps: BotActionsDeps) {
     landBotDeleted,
     applyBotDeleted,
     deleteBot,
+    saveBotDescription,
     saveBotInstructions,
     saveBotModel,
   };

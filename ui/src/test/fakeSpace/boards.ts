@@ -22,6 +22,7 @@ export interface BoardTaskState {
   tasks: TaskView[];
   boardCreates: {
     name: string;
+    description?: string;
     users: string[];
     bots: string[];
     claimants: string[];
@@ -31,6 +32,8 @@ export interface BoardTaskState {
   boardUpdates: {
     board: string;
     name?: string | null;
+    description?: string | null;
+    clear_description?: boolean;
     claimants?: string[] | null;
     tags?: string[] | null;
   }[];
@@ -180,6 +183,7 @@ export function boardTaskCommand(
     case "board_create": {
       const asked = args as {
         name: string;
+        description?: string;
         users: string[];
         bots: string[];
         claimants: string[];
@@ -192,6 +196,7 @@ export function boardTaskCommand(
         board: nextBoardId(),
         owner: account.id,
         name: asked.name.trim(),
+        description: asked.description ?? null,
         claimants: [...asked.claimants],
         tags: [...asked.tags],
         created: "2026-01-01T00:00:00.000Z",
@@ -217,6 +222,7 @@ export function boardTaskCommand(
         board: board.board,
         owner: board.owner,
         name: board.name,
+        ...(asked.description === undefined ? {} : { description: asked.description }),
         claimants: board.claimants,
         tags: board.tags,
         standalone: true,
@@ -227,6 +233,8 @@ export function boardTaskCommand(
       const asked = args as {
         board: string;
         name?: string | null;
+        description?: string | null;
+        clear_description?: boolean;
         claimants?: string[] | null;
         tags?: string[] | null;
       };
@@ -239,6 +247,11 @@ export function boardTaskCommand(
       const next: BoardView = {
         ...known,
         ...(asked.name !== undefined && asked.name !== null ? { name: asked.name } : {}),
+        ...(asked.clear_description === true
+          ? { description: null }
+          : asked.description !== undefined && asked.description !== null
+            ? { description: asked.description }
+            : {}),
         ...(asked.claimants !== undefined && asked.claimants !== null
           ? { claimants: [...asked.claimants] }
           : {}),
@@ -248,6 +261,11 @@ export function boardTaskCommand(
       emit("neha.board.updated", {
         board: next.board,
         ...(asked.name !== undefined && asked.name !== null ? { name: next.name } : {}),
+        ...(asked.clear_description === true
+          ? { clear_description: true }
+          : asked.description !== undefined && asked.description !== null
+            ? { description: next.description }
+            : {}),
         ...(asked.claimants !== undefined && asked.claimants !== null
           ? { claimants: next.claimants }
           : {}),

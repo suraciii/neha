@@ -232,6 +232,24 @@
     outline: none;
   }
 
+  /* The optional one-line description sits between the identity and the
+   instructions. A Bot without one leaves only the label and field, so the
+   page never grows a blank card for it. */
+
+  .bot-settings__about {
+    display: grid;
+    gap: 6px;
+    margin: 0 0 22px;
+  }
+
+  .bot-settings__about-read {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
   /* The instructions label and its save state share one quiet line; the field
    itself is a paper card that darkens its border while it has focus. */
 
@@ -734,44 +752,6 @@
   .bot-library__pin.is-pinned {
     background: var(--accent-soft);
     color: var(--ink);
-  }
-
-  .bot-library__state {
-    display: grid;
-    gap: var(--sp-3);
-    justify-items: start;
-    padding: var(--sp-3) 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .bot-library__error {
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .bot-library__retry {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    min-height: var(--h-ctl-sm);
-    padding: 0 var(--sp-2);
-    border-radius: var(--r-sm);
-    color: inherit;
-    font-size: var(--text-sm);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    transition:
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
-  }
-
-  .bot-library__retry:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-  }
-
-  .bot-library__retry:active:not(:disabled) {
-    transform: translateY(1px);
   }
 
   .bot-library__empty {
@@ -1352,7 +1332,6 @@
   }
 
   @media (max-width: 900px) {
-    .bot-library__retry,
     .bot-model__trigger,
     .bot-model__row {
       min-height: 40px;

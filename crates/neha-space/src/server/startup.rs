@@ -1353,6 +1353,10 @@ impl SpaceServer {
             )
             .route("/api/bot/messages", post(bot_message))
             .route("/api/bot/library", get(bot_library))
+            .route("/api/bot/board", get(bot_board_read))
+            .route("/api/bot/tasks", get(bot_task_list))
+            .route("/api/bot/tasks/{task}", get(bot_task_get))
+            .route("/api/bot/threads/{thread}", get(bot_thread_read))
             .route(
                 "/api/bot/files",
                 post(bot_file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),

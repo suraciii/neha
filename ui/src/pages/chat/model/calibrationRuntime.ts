@@ -26,14 +26,7 @@ import { isRequestAnswered } from "./credentials";
 import { mergeQuestions } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { AttentionIdentities, ChatState } from "./store";
-import {
-  markUnread,
-  mergeFiles,
-  releaseRuns,
-  rememberApprovalSeqs,
-  seedRun,
-  setWait,
-} from "./store";
+import { markUnread, releaseRuns, rememberApprovalSeqs, seedRun, setWait } from "./store";
 
 export interface CalibrationDeps {
   commands: Commands;

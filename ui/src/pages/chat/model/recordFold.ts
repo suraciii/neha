@@ -128,7 +128,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const owner = chat ?? (run ? host.registry.chatOf(run) : null);
     // An end names no Subagent, and the caller is about to take its background
     // line away: a Run the page knows only from that line is recognized here,
-    // before the line goes, so its end cannot host.run.settle the Chat's own state.
+    // before the line goes, so its end cannot settle the Chat's own state.
     if (event.kind === "neha.run.finished" && run && host.background.isBackgroundRun(run)) {
       host.registry.markSubagent(run);
     }
@@ -501,8 +501,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.run.advanceRun(run, "running");
     } else if (host.run.followed()) {
       // Another Run of this Bot left the queue; read the place we hold now.
-      if (host.run.followed()?.step === "queued")
-        void host.run.refreshRunPlace(host.run.followed()!.run);
+      const followed = host.run.followed();
+      if (followed?.step === "queued") void host.run.refreshRunPlace(followed.run);
     } else {
       // Another client started this Run; follow it from the record.
       host.run.followRun(run, "running");
@@ -588,7 +588,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.run.finished") {
     // RunFinished carries no Chat, so the page looks up the Chat it remembered
-    // for the Run. Only the followed Run may host.run.settle the Chat on screen.
+    // for the Run. Only the followed Run may settle the Chat on screen.
     if (!run) return;
     // A Subagent's end retires its background line and nothing else. The
     // caller already removed the line; the title and ownership it kept must
@@ -633,7 +633,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.scheduler.queueRefresh();
       return;
     }
-    // A stop's answer may host.run.settle a predecessor before the record's end event
+    // A stop's answer may settle a predecessor before the record's end event
     // arrives; that event must not rebuild the stopped row from the followed
     // sibling's card. A Run the page already settled keeps its row.
     if (!host.run.isSettled(run)) {
@@ -643,8 +643,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.activity.forgetPlan(run);
     }
     // A Run of this Bot ahead of ours may have ended and left a better place.
-    if (host.run.followed()?.step === "queued")
-      void host.run.refreshRunPlace(host.run.followed()!.run);
+    const followed = host.run.followed();
+    if (followed?.step === "queued") void host.run.refreshRunPlace(followed.run);
     else if (
       run ===
       newestRequestRun(
@@ -834,8 +834,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (!host.run.isQuiet(approval.run) && !host.registry.isSubagent(approval.run)) {
       if (host.run.isFollowing(approval.run)) host.run.advanceRun(approval.run, "waiting");
       else if (!host.run.followed()) host.run.followRun(approval.run, "waiting");
-      else if (host.run.followed()?.step === "queued")
-        void host.run.refreshRunPlace(host.run.followed()!.run);
+      else {
+        const followed = host.run.followed();
+        if (followed?.step === "queued") void host.run.refreshRunPlace(followed.run);
+      }
     }
   }
   if (event.kind === "neha.approval.decided") {
@@ -1010,8 +1012,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // The Run stops here until the User answers, and no longer holds a place.
     if (host.run.isFollowing(request.run)) host.run.advanceRun(request.run, "waiting");
     else if (!host.run.followed()) host.run.followRun(request.run, "waiting");
-    else if (host.run.followed()?.step === "queued")
-      void host.run.refreshRunPlace(host.run.followed()!.run);
+    else {
+      const followed = host.run.followed();
+      if (followed?.step === "queued") void host.run.refreshRunPlace(followed.run);
+    }
     return;
   }
   if (event.kind === "neha.vault.saved") {

@@ -3,6 +3,7 @@ import "@/shared/styles/base.css";
 import { render } from "@solidjs/web";
 
 import SpacesMenu from "@/pages/spaces";
+import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { applyRequestedLocale, useCatalogs } from "@/shared/i18n";
 
 const root = document.getElementById("root");
@@ -18,8 +19,13 @@ if (requestedLocale === "en-US" || requestedLocale === "zh-CN") {
 
 // The Spaces menu renders only the shared shell surfaces, so it never downloads
 // the main client's copy or the other language.
-// A language chunk that cannot load still renders the shell with key fallbacks.
-void useCatalogs("core").then(
-  () => render(() => <SpacesMenu />, root),
-  () => render(() => <SpacesMenu />, root),
-);
+// The URL carries the shell's idea of the language for the first frame; the
+// authoritative preference is read next, before any catalog loads. A language
+// chunk that cannot load, or a shell that does not answer, still renders the
+// shell with key fallbacks.
+void hydrateDesktopPreferences()
+  .then(() => useCatalogs("core"))
+  .then(
+    () => render(() => <SpacesMenu />, root),
+    () => render(() => <SpacesMenu />, root),
+  );

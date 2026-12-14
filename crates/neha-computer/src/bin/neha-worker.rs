@@ -4,14 +4,17 @@
 //! links `/usr/local/bin/neha` to it, so a Bot's scoped shell provides
 //! `neha library list [--json]`, `neha file get <id>`,
 //! `neha chat send --file <path>`, `neha page get <id>`, and
-//! `neha page save --file <path> --title <title>` (see `specs/client/cli.md`
+//! `neha page save --file <path> --title <title>`, plus the read-only pull
+//! commands `neha board read [--json] [--no-canvas]`,
+//! `neha task list [--json]`, `neha task get <id> [--tail <n>] [--json]`, and
+//! `neha thread read <id> [--tail <n>] [--json]` (see `specs/client/cli.md`
 //! for the scoped Bot shell boundary). The same binary with no
 //! command, or with `worker` / `computer worker`, runs the Computer channel
 //! daemon the Supervisor starts.
 //!
 //! It links only `neha`, `reqwest`, and this crate's daemon; the argument
-//! surface is deliberately the five Bot command contracts, not a second copy of
-//! the full CLI.
+//! surface is deliberately the Bot command contracts, not a second copy of the
+//! full CLI.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -89,6 +92,14 @@ enum Command {
         title: Option<String>,
         page: Option<Id>,
     },
+    /// `neha board read [--json] [--no-canvas]`.
+    BoardRead { json: bool, no_canvas: bool },
+    /// `neha task list [--json]`.
+    TaskList { json: bool },
+    /// `neha task get <id> [--tail <n>] [--json]`.
+    TaskGet { task: Id, tail: usize, json: bool },
+    /// `neha thread read <id> [--tail <n>] [--json]`.
+    ThreadRead { thread: Id, tail: usize, json: bool },
 }
 
 fn run(command: Command) -> Result<()> {
@@ -132,6 +143,26 @@ fn run(command: Command) -> Result<()> {
                     println!("  card {message}");
                 }
                 Ok(())
+            })
+        }
+        Command::BoardRead { json, no_canvas } => {
+            diag::init(Mode::Cli)?;
+            block_on(async { BotSession::from_env()?.board_read(!no_canvas, json).await })
+        }
+        Command::TaskList { json } => {
+            diag::init(Mode::Cli)?;
+            block_on(async { BotSession::from_env()?.task_list(json).await })
+        }
+        Command::TaskGet { task, tail, json } => {
+            diag::init(Mode::Cli)?;
+            block_on(async { BotSession::from_env()?.task_get(task, tail, json).await })
+        }
+        Command::ThreadRead { thread, tail, json } => {
+            diag::init(Mode::Cli)?;
+            block_on(async {
+                BotSession::from_env()?
+                    .thread_read(thread, tail, json)
+                    .await
             })
         }
     }
@@ -257,6 +288,42 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
                 "`page` needs a command; a Bot's shell runs `page get <id>` or `page save --file <path> --title <title>`"
             ),
         },
+        "board" => match args.get(1).map(String::as_str) {
+            Some("read") => board_read(&args[2..]),
+            Some(word) if is_help_word(word) => {
+                print_board_help();
+                Ok(Command::Help)
+            }
+            Some(other) => {
+                bail!("unknown board command {other:?}; a Bot's shell runs `board read`")
+            }
+            None => bail!("`board` needs a command; a Bot's shell runs `board read`"),
+        },
+        "task" => match args.get(1).map(String::as_str) {
+            Some("list") => task_list(&args[2..]),
+            Some("get") => task_get(&args[2..]),
+            Some(word) if is_help_word(word) => {
+                print_task_help();
+                Ok(Command::Help)
+            }
+            Some(other) => bail!(
+                "unknown task command {other:?}; a Bot's shell runs `task list` or `task get <id>`"
+            ),
+            None => {
+                bail!("`task` needs a command; a Bot's shell runs `task list` or `task get <id>`")
+            }
+        },
+        "thread" => match args.get(1).map(String::as_str) {
+            Some("read") => thread_read(&args[2..]),
+            Some(word) if is_help_word(word) => {
+                print_thread_help();
+                Ok(Command::Help)
+            }
+            Some(other) => {
+                bail!("unknown thread command {other:?}; a Bot's shell runs `thread read <id>`")
+            }
+            None => bail!("`thread` needs a command; a Bot's shell runs `thread read <id>`"),
+        },
         "help" | "--help" | "-h" => {
             print_help();
             Ok(Command::Help)
@@ -266,7 +333,7 @@ fn parse(program: &str, args: &[String]) -> Result<Command> {
             Ok(Command::Help)
         }
         other => bail!(
-            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `library list`, `file get`, `chat send --file`, `page get`, and `page save`"
+            "unknown command {other:?}; neha-worker runs the Worker daemon or a Bot's `library list`, `file get`, `chat send --file`, `page get`, `page save`, `board read`, `task list`, `task get`, and `thread read`"
         ),
     }
 }
@@ -457,6 +524,103 @@ fn page_save(args: &[String]) -> Result<Command> {
     Ok(Command::PageSave { file, title, page })
 }
 
+/// Parses `board read [--json] [--no-canvas]`.
+fn board_read(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_board_help();
+        return Ok(Command::Help);
+    }
+    let mut json = false;
+    let mut no_canvas = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--no-canvas" => no_canvas = true,
+            other => bail!("unexpected argument {other:?} for `board read`"),
+        }
+    }
+    Ok(Command::BoardRead { json, no_canvas })
+}
+
+/// Parses `task list [--json]`.
+fn task_list(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_task_help();
+        return Ok(Command::Help);
+    }
+    let mut json = false;
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else {
+            bail!("unexpected argument {arg:?} for `task list`");
+        }
+    }
+    Ok(Command::TaskList { json })
+}
+
+/// Parses `task get <id> [--tail <n>] [--json]`.
+fn task_get(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_task_help();
+        return Ok(Command::Help);
+    }
+    let (task, tail, json) = read_by_id(args, "task get", "Task")?;
+    Ok(Command::TaskGet { task, tail, json })
+}
+
+/// Parses `thread read <id> [--tail <n>] [--json]`.
+fn thread_read(args: &[String]) -> Result<Command> {
+    if wants_help(args) {
+        print_thread_help();
+        return Ok(Command::Help);
+    }
+    let (thread, tail, json) = read_by_id(args, "thread read", "Thread")?;
+    Ok(Command::ThreadRead { thread, tail, json })
+}
+
+/// Parses the `<id> [--tail <n>] [--json]` shape `task get` and `thread read`
+/// share.
+fn read_by_id(args: &[String], command: &str, kind: &str) -> Result<(Id, usize, bool)> {
+    let mut id = None;
+    let mut tail = 20;
+    let mut json = false;
+    let mut options = true;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if options && arg == "--" {
+            options = false;
+        } else if options && arg.starts_with("--") {
+            let Some((name, inline)) = long_flag(arg) else {
+                bail!("unknown option {arg:?} for `{command}`");
+            };
+            match name {
+                "tail" => {
+                    let value = take_value(args, &mut index, inline, "tail")?;
+                    tail = value
+                        .parse::<usize>()
+                        .with_context(|| format!("--tail needs a number, not {value:?}"))?
+                        .clamp(1, 100);
+                }
+                "json" if inline.is_none() => json = true,
+                _ => bail!("unknown option `--{name}` for `{command}`"),
+            }
+        } else if options && arg.starts_with('-') {
+            bail!("unknown option {arg} for `{command}`");
+        } else if id.is_none() {
+            id = Some(parse_id(arg, kind)?);
+        } else {
+            bail!("unexpected argument {arg:?} for `{command}`");
+        }
+        index += 1;
+    }
+    Ok((
+        id.with_context(|| format!("`{command}` needs a {kind} id"))?,
+        tail,
+        json,
+    ))
+}
+
 /// Splits a `--name` or `--name=value` argument into its name and inline value.
 fn long_flag(arg: &str) -> Option<(&str, Option<&str>)> {
     let rest = arg.strip_prefix("--")?;
@@ -565,6 +729,33 @@ fn print_page_help() {
     println!("  --page ID     append a version to this Page instead");
 }
 
+/// Prints the `board` command's syntax.
+fn print_board_help() {
+    println!("neha board read [--json] [--no-canvas]");
+    println!();
+    println!("  --json       print the answer as JSON");
+    println!("  --no-canvas  leave the Canvas body out");
+}
+
+/// Prints the `task` command's syntax.
+fn print_task_help() {
+    println!("neha task list [--json]");
+    println!("neha task get <id> [--tail <n>] [--json]");
+    println!();
+    println!("  <id>       the Task to read with its Thread tail");
+    println!("  --tail N   how many Thread Messages to read (default 20, at most 100)");
+    println!("  --json     print the answer as JSON");
+}
+
+/// Prints the `thread` command's syntax.
+fn print_thread_help() {
+    println!("neha thread read <id> [--tail <n>] [--json]");
+    println!();
+    println!("  <id>       the Thread to read");
+    println!("  --tail N   how many Messages to read (default 20, at most 100)");
+    println!("  --json     print the answer as JSON");
+}
+
 /// Prints the commands the Worker image exposes.
 fn print_help() {
     println!("neha-worker — a Hosted Computer's daemon and its Bot CLI");
@@ -577,6 +768,10 @@ fn print_help() {
     println!("  neha chat send --file <path> [--chat <id>] [text]");
     println!("  neha page get <id> [--out <path>]");
     println!("  neha page save --file <path> --title <title> [--page <id>]");
+    println!("  neha board read [--json] [--no-canvas]");
+    println!("  neha task list [--json]");
+    println!("  neha task get <id> [--tail <n>] [--json]");
+    println!("  neha thread read <id> [--tail <n>] [--json]");
     println!();
     println!("  Every command accepts `--help` for its own syntax.");
 }
@@ -736,6 +931,81 @@ mod tests {
         assert!(page_save(&args("--page 01890a5d-ac96-774b-bcce-b302099a8057")).is_err());
         assert!(parse("neha-worker", &args("chat send hello")).is_err());
         assert!(parse("neha-worker", &args("file get")).is_err());
+    }
+
+    #[test]
+    fn the_read_only_pull_commands_parse_their_documented_flags() {
+        assert!(matches!(
+            parse("neha-worker", &args("board read")).unwrap(),
+            Command::BoardRead {
+                json: false,
+                no_canvas: false
+            }
+        ));
+        assert!(matches!(
+            parse("neha-worker", &args("board read --json --no-canvas")).unwrap(),
+            Command::BoardRead {
+                json: true,
+                no_canvas: true
+            }
+        ));
+        assert!(matches!(
+            parse("neha-worker", &args("task list --json")).unwrap(),
+            Command::TaskList { json: true }
+        ));
+
+        let task = neha::id::Id::new();
+        let Command::TaskGet {
+            task: shown,
+            tail,
+            json,
+        } = parse(
+            "neha-worker",
+            &args(&format!("task get {task} --tail 3 --json")),
+        )
+        .unwrap()
+        else {
+            panic!("a task get");
+        };
+        assert_eq!(shown, task);
+        assert_eq!(tail, 3);
+        assert!(json);
+
+        let thread = neha::id::Id::new();
+        let Command::ThreadRead {
+            thread: shown,
+            tail,
+            json,
+        } = parse(
+            "neha-worker",
+            &args(&format!("thread read {thread} --tail=1000")),
+        )
+        .unwrap()
+        else {
+            panic!("a thread read");
+        };
+        assert_eq!(shown, thread);
+        assert_eq!(tail, 100, "a pull caps its tail at 100");
+        assert!(!json);
+
+        for line in [
+            "board --help",
+            "board read --help",
+            "task --help",
+            "task list --help",
+            "task get -h",
+            "thread --help",
+            "thread read --help",
+        ] {
+            assert!(
+                matches!(parse("neha-worker", &args(line)).unwrap(), Command::Help),
+                "{line}"
+            );
+        }
+        assert!(parse("neha-worker", &args("task get")).is_err());
+        assert!(parse("neha-worker", &args("thread read not-an-id")).is_err());
+        assert!(parse("neha-worker", &args("task list --unknown")).is_err());
+        assert!(parse("neha-worker", &args("board read --unknown")).is_err());
     }
 
     #[test]

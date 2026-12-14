@@ -2,12 +2,16 @@ import { For, Show } from "solid-js";
 import type { Author, Bot, Group, ThreadSummary, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { plainPreview } from "@/shared/lib/format";
+import Banner from "@/shared/ui/Banner";
 
 interface GroupThreadsProps {
   group: Group;
   users: User[];
   bots: Bot[];
   threads: ThreadSummary[];
+  // Whether these Threads came from a successful read. Only a read answer can
+  // make an empty list mean "no Threads"; a failure keeps its own state.
+  loaded: boolean;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -42,23 +46,25 @@ export default function GroupThreads(props: GroupThreadsProps) {
       <div class="group-threads__body">
         <Show when={props.error}>
           {(said) => (
-            <div class="group-threads__empty">
-              <p role="alert">{said()}</p>
-              <button class="btn btn--quiet" type="button" onClick={props.onRetry}>
-                {t("group.threads.retry")}
-              </button>
-            </div>
+            <Banner
+              tone="error"
+              retryLabel={t("group.threads.retry")}
+              onRetry={props.onRetry}
+              class="group-threads__error"
+            >
+              {said()}
+            </Banner>
           )}
         </Show>
-        <Show when={!props.error && props.loading}>
+        <Show when={!props.loaded && !props.error && props.loading}>
           <p class="group-threads__empty" role="status">
             {t("common.loading")}
           </p>
         </Show>
-        <Show when={!props.error && !props.loading && props.threads.length === 0}>
+        <Show when={props.loaded && !props.error && props.threads.length === 0}>
           <p class="group-threads__empty">{t("group.threads.empty")}</p>
         </Show>
-        <Show when={!props.loading && props.threads.length > 0}>
+        <Show when={props.threads.length > 0}>
           <ul class="group-threads__list">
             <For each={props.threads}>
               {(summary) => (

@@ -44,7 +44,7 @@ async fn a_drain_while_the_bot_gate_is_held_refuses_the_action_start() {
             acting,
             skills: String::new(),
             unavailable_mcps: Vec::new(),
-            prerequisite_previews: std::collections::HashMap::new(),
+            prerequisite_evidence: std::collections::HashMap::new(),
             runtime: space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),

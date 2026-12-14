@@ -7,6 +7,7 @@ import type { Bot, Commands, StandingWorkView } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { compareSeq } from "@/shared/lib/seq";
+import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import PageHeader from "@/shared/ui/PageHeader";
 import { standingNext, standingWhen } from "../model/standing";
@@ -40,14 +41,17 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   const [spacePaused, setSpacePaused] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [loaded, setLoaded] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
+  // A refused read and a refused action are different failures: only the read
+  // can be answered by reading again, so only the read owns a retry.
+  const [readError, setReadError] = createSignal<string | null>(null);
+  const [actionError, setActionError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal<string | null>(null);
   let reads = 0;
 
   async function load(): Promise<void> {
     const read = ++reads;
     setLoading(true);
-    setError(null);
+    setReadError(null);
     try {
       const [works, space] = await Promise.all([
         props.commands.command("standing_work_list", {}),
@@ -59,7 +63,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       setLoaded(true);
     } catch (reason) {
       if (read !== reads) return;
-      setError(t("automations.loadFailed"));
+      setReadError(t("automations.loadFailed"));
       if (!loaded()) setRows([]);
     } finally {
       if (read === reads) setLoading(false);
@@ -69,7 +73,11 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   createEffect(
     () => props.open,
     (open) => {
-      if (open) void load();
+      if (!open) return;
+      // Opening the page starts from a clean slate; a refusal the reader
+      // already dismissed with Back does not follow them in.
+      setActionError(null);
+      void load();
     },
   );
 
@@ -89,12 +97,12 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   async function setPaused(work: StandingWorkView, paused: boolean): Promise<void> {
     if (busy() !== null) return;
     setBusy(work.work);
-    setError(null);
+    setActionError(null);
     try {
       await props.commands.command("standing_work_update", { work: work.work, paused });
       await load();
     } catch (reason) {
-      setError(messageFor(reason));
+      setActionError(messageFor(reason));
     } finally {
       setBusy(null);
     }
@@ -103,12 +111,12 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   async function runNow(work: string): Promise<void> {
     if (busy() !== null) return;
     setBusy(work);
-    setError(null);
+    setActionError(null);
     try {
       await props.commands.command("standing_work_run", { work });
       await load();
     } catch (reason) {
-      setError(messageFor(reason));
+      setActionError(messageFor(reason));
     } finally {
       setBusy(null);
     }
@@ -132,22 +140,26 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                 {t("automations.spacePaused")}
               </p>
             </Show>
-            <Show when={error()}>
+            <Show when={readError()}>
               {(said) => (
-                <div class="automations-page__empty" role="alert">
-                  <p>{said()}</p>
-                  <button class="btn btn--quiet" type="button" onClick={() => void load()}>
-                    {t("automations.retry")}
-                  </button>
-                </div>
+                <Banner
+                  tone="error"
+                  retryLabel={t("automations.retry")}
+                  onRetry={() => void load()}
+                >
+                  {said()}
+                </Banner>
               )}
             </Show>
-            <Show when={!error() && loading() && !loaded()}>
+            {/* An action the Space refused is its own message: reading the
+                list again cannot retry the change the User asked for. */}
+            <Show when={actionError()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
+            <Show when={!readError() && loading() && !loaded()}>
               <p class="automations-page__empty" role="status">
                 {t("common.loading")}
               </p>
             </Show>
-            <Show when={!error() && loaded() && rows().length === 0}>
+            <Show when={!readError() && loaded() && rows().length === 0}>
               <div class="automations-page__empty">
                 <p>{t("automations.empty")}</p>
                 <p class="automations-page__hint">{t("automations.empty.hint")}</p>

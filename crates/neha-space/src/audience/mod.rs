@@ -28,9 +28,10 @@ use neha::record::{
 };
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
-    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MODEL_METADATA_CAPABILITY,
-    MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY, THINKING_CAPABILITY,
-    VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
+    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
+    THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -288,7 +289,8 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         }
         EventKind::GroupBotSubscriptionSet
         | EventKind::GroupBoardSet
-        | EventKind::GroupCanvasSaved => Kind::GroupReaders,
+        | EventKind::GroupCanvasSaved
+        | EventKind::GroupUpdated => Kind::GroupReaders,
         EventKind::GroupDeleted => Kind::GroupDeletion,
         EventKind::GroupGrantSet | EventKind::GroupGrantRevoked => Kind::GroupGrant,
         EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {
@@ -1908,6 +1910,23 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
     {
         data.remove("instructions");
         data.remove("clear_instructions");
+    }
+    // A discovery description is an index an older reader can read past. The
+    // same capability also carries `GroupUpdated`, whose kind that reader's
+    // closed vocabulary cannot decode.
+    if !capabilities.contains(ENTITY_DESCRIPTION_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::BotCreated
+                | EventKind::BotUpdated
+                | EventKind::BoardCreated
+                | EventKind::BoardUpdated
+                | EventKind::GroupCreated
+                | EventKind::GroupUpdated
+        )
+    {
+        data.remove("description");
+        data.remove("clear_description");
     }
     // The catalog-first metadata was added to Provider events after the base
     // vocabulary. A reader that did not name the capability still decodes the

@@ -34,7 +34,7 @@ use crate::store::read::{
 };
 
 /// The longest answer one history call records, in UTF-8 bytes.
-const MAX_ANSWER_BYTES: usize = 28 * 1024;
+pub(crate) const MAX_ANSWER_BYTES: usize = 28 * 1024;
 
 /// The longest snippet one search match carries, in characters.
 const SNIPPET_CHARS: usize = 200;
@@ -1403,7 +1403,7 @@ fn group_history_message(
 }
 
 /// Reads one Message's Page Card reference, when the Card names a Page.
-fn page_reference(message: &MessageView) -> Option<PageCardReference> {
+pub(crate) fn page_reference(message: &MessageView) -> Option<PageCardReference> {
     let card = message.card.as_ref()?;
     if card.kind != neha::record::PAGE_CARD_KIND {
         return None;

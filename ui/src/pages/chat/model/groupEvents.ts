@@ -15,6 +15,7 @@ export interface GroupEventHost {
 function isGroupFoldEvent(kind: string): boolean {
   return (
     kind === "neha.group.created" ||
+    kind === "neha.group.updated" ||
     kind === "neha.group.member_added" ||
     kind === "neha.group.member_removed" ||
     kind === "neha.group.grant_set" ||
@@ -98,6 +99,31 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
       };
       host.write([...host.read().groups.filter((known) => known.id !== id), group]);
       host.refreshGroups();
+      return true;
+    }
+    case "neha.group.updated": {
+      // A rename or a new description reaches the roster row and an open
+      // Group without another read: the event carries the fields it changed.
+      const data = event.data;
+      const id = data.group;
+      const current = host.read().groups.find((group) => group.id === id);
+      if (!current) {
+        host.refreshGroups();
+        return true;
+      }
+      const group = {
+        ...current,
+        ...(data.name === undefined ? {} : { name: data.name }),
+        ...(data.clear_description === true
+          ? { description: null }
+          : data.description === undefined
+            ? {}
+            : { description: data.description }),
+      };
+      host.write(
+        host.read().groups.map((known) => (known.id === id ? group : known)),
+        host.read().activeGroup?.id === id ? group : undefined,
+      );
       return true;
     }
     case "neha.group.member_added": {

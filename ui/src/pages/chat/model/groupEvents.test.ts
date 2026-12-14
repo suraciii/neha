@@ -46,6 +46,17 @@ function canvasEvent(data: Record<string, unknown>): RecordEvent {
   } as unknown as RecordEvent;
 }
 
+function updatedEvent(data: Record<string, unknown>): RecordEvent {
+  return {
+    seq: "8",
+    kind: "neha.group.updated",
+    version: 1,
+    at: "2026-01-02T10:00:00.000Z",
+    author: { kind: "user", id: "u1" },
+    data,
+  } as unknown as RecordEvent;
+}
+
 describe("Group Canvas events", () => {
   it("updates the matching Group and the active Group from a save", () => {
     const initial = group();
@@ -102,5 +113,34 @@ describe("Group Canvas events", () => {
     expect(taken).toBe(true);
     expect(world.refreshGroups).toHaveBeenCalled();
     expect(world.write).not.toHaveBeenCalled();
+  });
+});
+
+describe("Group update events", () => {
+  it("renames the roster row and the open Group in place", () => {
+    const world = host([group()]);
+    const taken = applyGroupBoardEvent(
+      world.host,
+      updatedEvent({ group: "g1", name: "Launch crew" }),
+    );
+    expect(taken).toBe(true);
+    const [groups, active] = world.write.mock.calls[0]!;
+    expect(groups[0]?.name).toBe("Launch crew");
+    expect(active?.name).toBe("Launch crew");
+    // A rename does not change who may read the Group, so no read follows.
+    expect(world.refreshGroups).not.toHaveBeenCalled();
+  });
+
+  it("sets and clears the description in place", () => {
+    const world = host([group()]);
+    applyGroupBoardEvent(
+      world.host,
+      updatedEvent({ group: "g1", description: "Ships the launch." }),
+    );
+    expect(world.write.mock.calls[0]![0][0]?.description).toBe("Ships the launch.");
+
+    applyGroupBoardEvent(world.host, updatedEvent({ group: "g1", clear_description: true }));
+    expect(world.write.mock.calls[1]![0][0]?.description).toBeNull();
+    expect(world.write.mock.calls[1]![1]?.description).toBeNull();
   });
 });

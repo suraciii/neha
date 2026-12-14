@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::memory::MemoryKind;
@@ -128,21 +128,24 @@ pub(crate) struct PromptParts {
     pub(crate) skills: String,
     /// Enabled servers this Run's discovery could not read.
     pub(crate) unavailable_mcps: Vec<crate::bot::run::UnavailableMcp>,
-    /// Preloaded thread preview texts for completed prerequisite Board Tasks.
-    pub(crate) prerequisite_previews: HashMap<Id, String>,
+    /// Preloaded evidence for completed prerequisite Board Tasks.
+    pub(crate) prerequisite_evidence: HashMap<Id, super::prompt::PrerequisiteEvidence>,
     /// Process-local prompt consumption and credential state.
     pub(crate) runtime: SharedRuntime,
 }
 
 /// The guidance a successful Handoff returns so the Model ends its turn.
-const HANDOFF_NOTE: &str =
+pub(in crate::bot) const HANDOFF_NOTE: &str =
     "Handoff recorded and target Bot queued. End your turn now without sending another message.";
 
 /// Returns the Bot members a Run in `chat` may hand work to.
 ///
 /// A member whose Bot the state does not hold cannot be named, so it is
 /// absent: every refusal then lists only Bots the Group can resolve.
-fn group_bot_members(state: &State, chat: Id) -> Result<Vec<(Id, String)>, LoopError> {
+pub(in crate::bot) fn group_bot_members(
+    state: &State,
+    chat: Id,
+) -> Result<Vec<(Id, String)>, LoopError> {
     // Handoff targets belong to this Thread's container, including a Board.
     let (members, _) = state
         .threaded_members(chat)
@@ -165,7 +168,11 @@ fn group_bot_members(state: &State, chat: Id) -> Result<Vec<(Id, String)>, LoopE
 /// are refused with the Group's Bot names and ids, so the Model can correct
 /// the call on its next step. The source Bot is not offered as a target: a
 /// Handoff to itself is refused by the Handoff write.
-fn resolve_handoff_target(members: &[(Id, String)], source: Id, to: &str) -> Result<Id, String> {
+pub(in crate::bot) fn resolve_handoff_target(
+    members: &[(Id, String)],
+    source: Id,
+    to: &str,
+) -> Result<Id, String> {
     let wanted = to.trim();
     if let Ok(id) = wanted.parse::<Id>() {
         return if members.iter().any(|(member, _)| *member == id) {
@@ -731,82 +738,6 @@ impl<'a> RunLog<'a> {
             AppendRequest::new(command, format!("run.record:{command}"), drafts).with_at(at),
         )
         .await
-    }
-
-    /// Records a Handoff from this Run to another Bot in the same Thread.
-    ///
-    /// The target resolves from the Group's Bot members, so the Model names
-    /// either a Bot id or its exact Group Bot name. A target that does not
-    /// resolve refuses the call as a tool result and records no Message.
-    ///
-    /// Returns the resolved target with the tool result the Model reads.
-    pub(crate) async fn handoff_to_bot(
-        &self,
-        groups: &crate::commands::GroupLocks,
-        to: &str,
-        text: String,
-    ) -> Result<(Id, Value), LoopError> {
-        let target = {
-            let state = self
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let members = group_bot_members(&state, self.chat)?;
-            resolve_handoff_target(&members, self.bot, to).map_err(LoopError::Record)?
-        };
-        // A Handoff writes a Message, so it admits like every other write.
-        // The dispatched action already checked the acting Member.
-        let context = self.plane.context(Id::new());
-        crate::commands::admit_write_gate(&context, self.acting, true, false)
-            .await
-            .map_err(|error| LoopError::Record(error.to_string()))?;
-        let runtime = self.plane.runtime.clone();
-        let token = {
-            let state = self
-                .state()
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-            let mut runtime = runtime
-                .lock()
-                .map_err(|_| LoopError::Record("the runtime state is locked".to_owned()))?;
-            let token = crate::state::BotToken {
-                bot: self.bot,
-                chat: self.chat,
-                run: self.run,
-                acting: self.acting,
-                subagent: None,
-                expires: Instant::now() + Duration::from_secs(60),
-            };
-            runtime
-                .issue_run_token(&state, token.clone())
-                .ok_or_else(|| LoopError::Record("the run is no longer active".to_owned()))?;
-            token
-        };
-        crate::commands::bot_handoff_message(
-            crate::commands::HandoffDeps {
-                store: self.store(),
-                state: self.state(),
-                runtime: &runtime,
-                groups,
-                runs: self.runs(),
-            },
-            crate::commands::HandoffRequest {
-                token: &token,
-                chat: self.chat,
-                to: target,
-                text,
-                file: None,
-            },
-            Id::new(),
-            self.standing().limits.max_thread_handoffs,
-        )
-        .await
-        .map(|outcome| {
-            let mut result = outcome.result;
-            result["note"] = json!(HANDOFF_NOTE);
-            (target, result)
-        })
-        .map_err(|error| LoopError::Record(error.to_string()))
     }
 
     /// Appends events and Vault value changes in the same transaction.

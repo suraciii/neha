@@ -124,6 +124,7 @@ mod tests {
             board: Id::new(),
             owner,
             name: "Launch".to_owned(),
+            description: None,
             claimants: Vec::new(),
             tags: Vec::new(),
             created: Timestamp::UNIX_EPOCH,
@@ -172,6 +173,7 @@ mod tests {
         state.groups.insert(
             group,
             GroupView {
+                description: None,
                 id: group,
                 owner,
                 name: "Team".to_owned(),

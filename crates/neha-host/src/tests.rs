@@ -1806,6 +1806,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server,
             &member_local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                description: None,
                 name: "Worker".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(local_id)),
                 thinking: None,
@@ -2014,6 +2015,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server,
             &member_local,
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Transferred".to_owned(),
                 users: Vec::new(),
                 bots: Vec::new(),
@@ -2055,6 +2057,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server,
             &member_local,
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Empty".to_owned(),
                 users: Vec::new(),
                 bots: Vec::new(),
@@ -2071,6 +2074,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server,
             &other_local,
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Other Owner".to_owned(),
                 users: vec![member_local.id],
                 bots: Vec::new(),

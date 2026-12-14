@@ -807,6 +807,7 @@ async fn the_owner_sets_and_clears_the_bots_instructions() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -836,6 +837,8 @@ async fn the_owner_sets_and_clears_the_bots_instructions() {
 
     let update = |instructions: Option<&str>, clear: bool| {
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,

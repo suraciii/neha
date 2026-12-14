@@ -57,6 +57,9 @@ test("the trusted bridges map each method to its own channel", async () => {
     trustedProxies: "127.0.0.1,::1",
   });
   await page.exposed.nehaDesktop.testRemoteAccess("https://my-pc.tailnet.ts.net");
+  await page.exposed.nehaDesktop.getPreferences();
+  await page.exposed.nehaDesktop.setLocale(null);
+  await page.exposed.nehaDesktop.setTimeZone("Asia/Shanghai");
   await page.exposed.nehaSpaces.list();
   await page.exposed.nehaSpaces.open("https://acme.example.com");
   await page.exposed.nehaSpaces.add("https://studio.example.com");
@@ -83,6 +86,9 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.remoteAccess,
       CHANNELS.remoteAccessSet,
       CHANNELS.remoteAccessTest,
+      CHANNELS.getPreferences,
+      CHANNELS.setLocale,
+      CHANNELS.setTimeZone,
       CHANNELS.spacesList,
       CHANNELS.spacesOpen,
       CHANNELS.spacesAdd,
@@ -114,16 +120,17 @@ test("the trusted bridges map each method to its own channel", async () => {
     },
   ]);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[19])),
+    JSON.parse(JSON.stringify(page.calls[22])),
     [CHANNELS.updaterSetReceiveBeta, true],
   );
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[20])),
+    JSON.parse(JSON.stringify(page.calls[23])),
     [CHANNELS.updaterInstall, { confirmed: true }],
   );
   page.exposed.nehaSpaces.onChanged(() => {});
   page.exposed.nehaSpaces.onLayout(() => {});
   page.exposed.nehaUpdater.onChanged(() => {});
+  page.exposed.nehaDesktop.onPreferencesChanged(() => {});
   let changedView = null;
   page.exposed.nehaDesktop.onRemoteAccessChanged((view) => {
     changedView = view;
@@ -134,6 +141,7 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.spacesChanged,
       CHANNELS.spacesLayout,
       CHANNELS.updaterChanged,
+      CHANNELS.preferencesChanged,
       CHANNELS.remoteAccessChanged,
     ],
   );
@@ -151,6 +159,9 @@ test("the Space bridge maps each method to its own channel", async () => {
   await page.exposed.nehaDesktop.localComputerStatus();
   await page.exposed.nehaDesktop.hostedRoot();
   await page.exposed.nehaDesktop.openYourSpaces();
+  await page.exposed.nehaDesktop.getPreferences();
+  await page.exposed.nehaDesktop.setLocale("zh-CN");
+  await page.exposed.nehaDesktop.setTimeZone(null);
   assert.deepEqual(
     page.calls.map(([channel]) => channel),
     [
@@ -162,12 +173,16 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.localComputerStatus,
       CHANNELS.hostedRoot,
       CHANNELS.openYourSpaces,
+      CHANNELS.getPreferences,
+      CHANNELS.setLocale,
+      CHANNELS.setTimeZone,
     ],
   );
   page.exposed.nehaDesktop.onLocalComputerCode(() => {});
   page.exposed.nehaDesktop.onLocalComputerState(() => {});
   page.exposed.nehaDesktop.onOpenPhoneConnect(() => {});
   page.exposed.nehaDesktop.onSpaceAttention(() => {});
+  page.exposed.nehaDesktop.onPreferencesChanged(() => {});
   assert.deepEqual(
     [...page.listeners.keys()],
     [
@@ -175,6 +190,7 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.localComputerState,
       CHANNELS.spaceOpenPhoneConnect,
       CHANNELS.spaceAttention,
+      CHANNELS.preferencesChanged,
     ],
   );
 });

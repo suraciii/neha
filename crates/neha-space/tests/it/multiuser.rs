@@ -267,6 +267,7 @@ async fn bot_of(socket: &mut Socket, name: &str) -> (Id, Id) {
     let created = command(
         socket,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: name.to_owned(),
             computer: None,
             thinking: None,
@@ -692,6 +693,7 @@ async fn group_fixture_with_presence(
     let created = command(
         &mut owner,
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Launch".to_owned(),
             users: vec![member_id],
             bots: bots.clone(),

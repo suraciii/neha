@@ -12,14 +12,17 @@ const source = path.join(__dirname, "../src");
 
 test("every IPC channel is named once and the preload names exactly those", () => {
   const declared = Object.values(CHANNELS);
-  assert.equal(declared.length, 42);
+  assert.equal(declared.length, 45);
   assert.equal(new Set(declared).size, declared.length, "channel names are unique");
   for (const name of [
+    "getPreferences",
     "remoteAccess",
     "remoteAccessSet",
     "remoteAccessTest",
     "remoteAccessChanged",
     "setLocale",
+    "setTimeZone",
+    "preferencesChanged",
     "spaceOpenPhoneConnect",
   ]) {
     assert.equal(typeof CHANNELS[name], "string", name);

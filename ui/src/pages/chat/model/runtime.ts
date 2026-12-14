@@ -656,7 +656,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     retireActiveChat: () => retireActiveChat(),
     setScreenOpen: (open) => takeover.setScreenOpen(open),
   });
-  const { createBot, refreshBots, deleteBot, saveBotInstructions, saveBotModel } = bots;
+  const {
+    createBot,
+    refreshBots,
+    deleteBot,
+    saveBotDescription,
+    saveBotInstructions,
+    saveBotModel,
+  } = bots;
 
   const conversation = createConversationRuntime({
     commands,
@@ -770,6 +777,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshGroups,
     answerGroupApproval,
     createGroup,
+    updateGroupDetails,
     changeGroupGrant,
     changeGroupSubscription,
     changeGroupMember,
@@ -921,11 +929,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // The Space is the only Usage authority. The client never adds step or reply
-  // counters: RunView.usage is the whole-Run ledger total, and a null total on
-  // an old record means Usage is unknown rather than zero. A snapshot adopts
-  // that total only when its usage_seq is newer than the last one seen.
-  // Reads the newest accepted total without adopting another sequence.
   // The Bot that owns the Chat a Run belongs to, when the page knows the Chat.
   function botOfChat(chat: string): string | null {
     if (chatState.activeChat?.id === chat && chatState.activeBot) return chatState.activeBot.id;
@@ -948,60 +951,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     holdChatRun(owner, run, "running");
   }
-
-  // A Run the record shows working has no wait. A control release can land
-  // between the Bot's yield check and the record of its wait, and the Space
-  // resumes the Run without writing another wait event; the next word about
-  // the Run settles what the page kept.
-
-  // A Run the page heard about ended. The Chat keeps whatever else holds it:
-  // a Run still waiting or working outranks one that ended.
-
-  // Whether the Chat on screen still belongs to this piece of work.
-
-  // The Run the Chat on screen still works or waits in while the page follows a
-  // newer queued Run. A working Run outranks one that only waits: the waiting
-  // Run already holds no place in the Bot's queue. Its activity stays on screen
-  // and Stop ends it. The Chat's own projection names it, so a queue rollover —
-  // the Run ahead ends and the next one starts — moves the target without a
-  // pointer to maintain. A Group projection holds other members' Runs, which
-  // this page must not stop, so only a Chat's queue names a predecessor.
-
-  // Whether the page keeps this Run's work on screen: the followed Run, a Run
-  // in the Group it reads, or the Run a queued follow waits behind.
-
-  // What the page shows for a Run it knows nothing else about yet.
-
-  // Follows one Run and shows the furthest state the page knows for it.
-
-  // Moves the followed Run forward: queued, then running, then waiting. An
-  // answer older than the record cannot move it back, and a better place for
-  // the same wait still shows.
-
-  // Lets a waiting Run work again once its approval was granted. Only a
-  // decision does this; a late answer about the record cannot.
-
-  // The Run the page expects to follow changed. Every change counts, so a read
-  // that is still on its way can tell from its answer that the page moved on.
-
-  // The Space names a Run other than the one the page follows: the page follows
-  // the one it names. The old follow goes, and with it the card that showed its
-  // work and the place the page held in the queue. The Run itself keeps its
-  // place in the Chat's projection: it still works, and the Chat stays busy
-  // until it ends or the Space says the Chat is idle. A Chat the Space names no
-  // Run for keeps whatever it holds: the page reads its history, and its status
-  // is the Space's word.
-
-  // A Group's bounded Cards name no Run, so a Run's end cannot match them by
-  // id. Only the Space's attention answer can say whether one closed; both the
-  // ordinary and the Subagent end paths ask for that read.
-  // The record says this Run ended. Only the Run still followed may settle the
-  // Chat: a late answer about an earlier Run must not drop a newer one.
-
-  // Applies one record answer about the followed Run. The caller always asks
-  // about that Run, so a finished answer settles the Chat.
-
-  // Puts the recorded steps, actions, and plan of one Run into its activity card.
 
   // The Chat list owns roster order and the availability mark. Publishing it
   // also updates the open Chat, whose Bot may have left the usable Bot list.
@@ -1622,6 +1571,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     createBot,
     deleteBot,
     createGroup,
+    updateGroupDetails,
     changeGroupGrant,
     changeGroupSubscription,
     changeGroupMember,
@@ -1680,6 +1630,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,
     renameBot,
+    saveBotDescription,
     saveBotInstructions,
     saveBotPicture,
     resetSession,

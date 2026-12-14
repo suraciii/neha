@@ -23,7 +23,7 @@ import {
 import { appContextFor, appContextKey } from "./appContext";
 import { previewOf } from "./messages";
 import type { ChatState } from "./store";
-import { seedRun } from "./store";
+import { seedRun, setPreview } from "./store";
 import { uploadFailure } from "./uploads";
 
 export interface ComposerDeps {
@@ -121,9 +121,7 @@ export function createComposer(deps: ComposerDeps): Composer {
     deps.setChatState((draft) => {
       draft.messages.push(optimistic);
     });
-    deps.setChatState((draft) => {
-      draft.previews[chat.id] = previewOf(optimistic);
-    });
+    setPreview(deps.setChatState, chat.id, previewOf(optimistic));
     try {
       const result = await deps.commands.command("message_send", {
         chat: chat.id,

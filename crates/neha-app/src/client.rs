@@ -1017,6 +1017,90 @@ impl BotSession {
             .context("the Space's answer does not describe a Library")
     }
 
+    /// Reads the Board or Group this Bot's shell is bound to.
+    pub async fn board_read(
+        &self,
+        include_canvas: bool,
+    ) -> Result<neha_space::commands::responses::BotBoardReadResult> {
+        let response = accepted(
+            self.request(reqwest::Method::GET, format!("{}/api/bot/board", self.url))
+                .query(&[("include_canvas", include_canvas)])
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe a Board")
+    }
+
+    /// Lists the Tasks in the Container this Bot's shell is bound to.
+    pub async fn task_list(&self) -> Result<neha_space::commands::responses::BotTaskListResult> {
+        let response = accepted(
+            self.request(reqwest::Method::GET, format!("{}/api/bot/tasks", self.url))
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe Tasks")
+    }
+
+    /// Reads one Task and the tail of its Thread.
+    pub async fn task_get(
+        &self,
+        task: Id,
+        tail: usize,
+    ) -> Result<neha_space::commands::responses::BotTaskReadResult> {
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/tasks/{task}", self.url),
+            )
+            .query(&[("tail", tail)])
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe a Task")
+    }
+
+    /// Reads the tail of one Thread in the Container this Bot's shell is bound to.
+    pub async fn thread_read(
+        &self,
+        thread: Id,
+        tail: usize,
+    ) -> Result<neha_space::commands::responses::BotThreadReadResult> {
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/threads/{thread}", self.url),
+            )
+            .query(&[("tail", tail)])
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe a Thread")
+    }
+
     /// Downloads one Page of the token's Conversation or Board Library.
     pub async fn download_page(&self, page: Id) -> Result<(Option<String>, Vec<u8>)> {
         let response = accepted(

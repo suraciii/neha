@@ -276,6 +276,13 @@
     font-size: var(--text-md);
   }
 
+  /* A refused refresh keeps the Threads it already read: the refusal sits
+     above them rather than replacing them. */
+  .group-threads__error {
+    width: min(100%, var(--chat-read));
+    margin: 0 auto var(--sp-2);
+  }
+
   .group-threads__latest {
     display: flex;
     gap: 6px;
@@ -676,6 +683,19 @@
     line-height: 1.25;
     font-weight: 500;
     letter-spacing: -0.005em;
+  }
+
+  /* A Group's one-line description sits under its name; a Group without one
+   keeps the header's ordinary single line. */
+  .chat__group-description {
+    margin: 1px 0 0;
+    padding-inline: 2px;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .chat__name--static {

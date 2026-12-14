@@ -13,7 +13,7 @@ import BotAvatar, {
   savePreferredEngine,
 } from "@/shared/ui/BotAvatar";
 import DialogShell from "@/shared/ui/DialogShell";
-import { Field, Select, Textarea } from "@/shared/ui/Field";
+import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 
 // Naming a Bot and choosing its picture in the standard dialog.
 // The form opens on a fresh random picture from the user's preferred avatar
@@ -32,6 +32,7 @@ export default function NewBotForm(props: {
     computer?: string,
     picture?: BotPicture,
     instructions?: string,
+    description?: string,
   ) => Promise<string | null>;
   onCancel: () => void;
   onCreated: () => void;
@@ -46,11 +47,13 @@ export default function NewBotForm(props: {
   // they already hold: a paired Local Computer or their own SSH Computer.
   const [computer, setComputer] = createSignal("");
   const [instructions, setInstructions] = createSignal("");
+  const [description, setDescription] = createSignal("");
   const [sending, setSending] = createSignal(false);
   const [refused, setRefused] = createSignal<string | null>(null);
   const [nameError, setNameError] = createSignal<string | null>(null);
   const nameErrorId = createUniqueId();
   const computerId = createUniqueId();
+  const descriptionId = createUniqueId();
 
   // The dialog opens on the name field; DialogShell keeps the keyboard in the
   // surface and refuses Escape while a create is on its way.
@@ -103,6 +106,7 @@ export default function NewBotForm(props: {
       chosen === "" ? undefined : chosen,
       submittedPicture,
       instructions().trim() === "" ? undefined : instructions().trim(),
+      description().trim() === "" ? undefined : description().trim(),
     );
     // A create the Space answered is done: the Bot is there, so the form closes
     // over a clean slate whatever the lists went on to say.
@@ -112,6 +116,7 @@ export default function NewBotForm(props: {
       setName("");
       setComputer("");
       setInstructions("");
+      setDescription("");
       setColourTouched(false);
       setPreviewState("idle");
       setDraftPicture(freshPicture());
@@ -166,6 +171,18 @@ export default function NewBotForm(props: {
           </Show>
         </label>
       </div>
+      <Field forId={descriptionId} label={t("bot.settings.description")}>
+        <Input
+          id={descriptionId}
+          name="bot_description"
+          type="text"
+          maxlength={280}
+          value={description()}
+          placeholder={t("bot.settings.description.placeholder")}
+          disabled={sending()}
+          onInput={(event) => setDescription(event.currentTarget.value)}
+        />
+      </Field>
       <div class="field">
         <span class="field__label">{t("bots.new.instructions")}</span>
         <Textarea

@@ -145,6 +145,9 @@ export default function ChatView(props: ChatViewProps) {
   const [mainGroupView, setMainGroupView] = createSignal<GroupMainView>("stream");
   const [threadId, setThreadId] = createSignal<string | null>(null);
   const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
+  // Whether the Threads the view holds came from a successful read. A refresh
+  // keeps the rows it shows; only this fact decides what an empty answer means.
+  const [summariesLoaded, setSummariesLoaded] = createSignal(false);
   const [summariesLoading, setSummariesLoading] = createSignal(false);
   const [summariesError, setSummariesError] = createSignal<string | null>(null);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
@@ -159,6 +162,8 @@ export default function ChatView(props: ChatViewProps) {
   const canvasWide = createMediaQuery(COMPUTER_PANEL_MEDIA);
   let quotaGeneration = 0;
   let summaryGeneration = 0;
+  // The Group the held Threads belong to, so another Group never inherits them.
+  const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
   let taskGeneration = 0;
   const groupNotifications = createNotificationMuteToggle({
     muted: () =>
@@ -297,7 +302,15 @@ export default function ChatView(props: ChatViewProps) {
 
   async function loadThreads(group: string) {
     const current = ++summaryGeneration;
-    setSummariesLoading(true);
+    if (group !== untrack(summariesGroup)) {
+      setSummariesGroup(group);
+      setSummaries([]);
+      setSummariesLoaded(false);
+      setSummariesError(null);
+    }
+    // Only a first read has nothing to draw while it waits; a refresh keeps
+    // the Threads the reader already sees.
+    if (!untrack(summariesLoaded)) setSummariesLoading(true);
     setSummariesError(null);
     try {
       const answer = await props.commands.command("group_threads_list", {
@@ -305,12 +318,33 @@ export default function ChatView(props: ChatViewProps) {
       });
       if (current !== summaryGeneration) return;
       setSummaries(Array.isArray(answer) ? answer : []);
+      setSummariesLoaded(true);
       setSummariesLoading(false);
     } catch (reason) {
       if (current !== summaryGeneration) return;
       setSummariesError(messageFor(reason));
       setSummariesLoading(false);
     }
+  }
+
+  // The Threads the open Group owns. A Group never shows another one's rows,
+  // even in the frame before its own read starts.
+  function threadView(): {
+    threads: ThreadSummary[];
+    loaded: boolean;
+    loading: boolean;
+    error: string | null;
+  } {
+    const group = props.group?.id ?? null;
+    if (group === null || summariesGroup() !== group) {
+      return { threads: [], loaded: false, loading: true, error: null };
+    }
+    return {
+      threads: summaries(),
+      loaded: summariesLoaded(),
+      loading: summariesLoading(),
+      error: summariesError(),
+    };
   }
 
   async function loadTasks(group: string) {
@@ -356,7 +390,15 @@ export default function ChatView(props: ChatViewProps) {
           setGroupView(stored);
         }
         setPinnedMessage(null);
+        // The Threads belong to the Group that left: a later answer about it
+        // cannot make this Group's list empty, and a return to the same Group
+        // starts from its own first read again.
+        summaryGeneration += 1;
+        setSummariesGroup(null);
         setSummaries([]);
+        setSummariesLoaded(false);
+        setSummariesLoading(false);
+        setSummariesError(null);
         setTasks([]);
         setTaskForm(null);
       }
@@ -1127,9 +1169,10 @@ export default function ChatView(props: ChatViewProps) {
                 group={group()}
                 users={props.users}
                 bots={props.bots ?? []}
-                threads={summaries()}
-                loading={summariesLoading()}
-                error={summariesError()}
+                threads={threadView().threads}
+                loaded={threadView().loaded}
+                loading={threadView().loading}
+                error={threadView().error}
                 onRetry={() => void loadThreads(group().id)}
                 onOpen={openThread}
               />

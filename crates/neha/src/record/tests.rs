@@ -3,17 +3,17 @@ use super::{
     BotAccess, BotAccessChanged, BotMoved, BotRenamed, BotUpdated, CardData, Compacted,
     ComputerKind, ComputerSharing, ComputerUpdated, EventData, EventDataError, EventDraft,
     EventKind, FileAdded, FileError, GroupCanvasSaved, Handoff, MAX_APP_CONTEXT_ENTRY_BYTES,
-    MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_GROUP_CANVAS_BYTES,
-    MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-    MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES, MAX_PLUGIN_SOURCE_IDENTITY_BYTES,
-    MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES, MemoryAdded, MemoryAnswered,
-    MemoryRemoved, MessageAdded, PAGE_CARD_KIND, PlanEntry, PlanState, PluginInstalled,
-    PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision, QuestionInput,
-    QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason, RunResumed, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded, SkillFile,
-    SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND, TakeoverAnswer,
-    TaskState, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
-    VaultSaved, VaultUpdated, VaultUsed,
+    MAX_CARD_CSP_BYTES, MAX_CARD_PERMISSIONS, MAX_CARD_VALUE_BYTES, MAX_DESCRIPTION_CHARS,
+    MAX_GROUP_CANVAS_BYTES, MAX_HANDOFF_HOPS, MAX_INSTRUCTIONS_BYTES, MAX_PLAN_ENTRIES,
+    MAX_PLAN_TITLE_BYTES, MAX_PLUGIN_SKIPPED_LINE_BYTES, MAX_PLUGIN_SKIPPED_LINES,
+    MAX_PLUGIN_SOURCE_IDENTITY_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PAGE_CARD_KIND, PlanEntry, PlanState,
+    PluginInstalled, PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision,
+    QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason,
+    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded,
+    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND,
+    TakeoverAnswer, TaskState, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
+    VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -258,6 +258,7 @@ fn wire_names_keep_their_bytes() {
         (EventKind::NotificationMuted, "neha.notification.muted"),
         (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
         (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
+        (EventKind::GroupUpdated, "neha.group.updated"),
     ] {
         assert_eq!(kind.as_str(), name);
         assert_eq!(name.parse::<EventKind>().unwrap(), kind);
@@ -1145,6 +1146,117 @@ fn bot_instructions_are_additive() {
         "instructions": " ",
     });
     assert!(EventKind::BotCreated.decode(&created_empty).is_err());
+}
+
+#[test]
+fn a_discovery_description_is_additive_and_one_line() {
+    let bot = Id::new();
+    // A record written before the field replays with none.
+    let old = serde_json::json!({"bot": bot, "grants": []});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&old).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.description, None);
+    assert!(!update.clear_description);
+
+    let set = serde_json::json!({"bot": bot, "description": "Owns the parser."});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&set).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.description.as_deref(), Some("Owns the parser."));
+    assert_eq!(serde_json::to_value(&update).unwrap(), set);
+
+    let clear = serde_json::json!({"bot": bot, "clear_description": true});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&clear).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.description, None);
+    assert!(update.clear_description);
+
+    for refused in [
+        serde_json::json!({
+            "bot": bot,
+            "description": "Owns the parser.",
+            "clear_description": true,
+        }),
+        serde_json::json!({"bot": bot, "description": "  "}),
+        serde_json::json!({"bot": bot, "description": "two\nlines"}),
+        serde_json::json!({"bot": bot, "description": "two\u{2028}lines"}),
+        serde_json::json!({"bot": bot, "description": "x".repeat(MAX_DESCRIPTION_CHARS + 1)}),
+    ] {
+        assert!(
+            EventKind::BotUpdated.decode(&refused).is_err(),
+            "a description is one bounded non-empty line: {refused}"
+        );
+    }
+
+    let created = serde_json::json!({
+        "bot": Id::new(),
+        "owner": Id::new(),
+        "name": "Scout",
+        "computer": Id::new(),
+        "chat": Id::new(),
+    });
+    let EventData::BotCreated(created) = EventKind::BotCreated.decode(&created).unwrap() else {
+        panic!("bot_created decodes to its data");
+    };
+    assert_eq!(created.description, None);
+}
+
+#[test]
+fn a_group_update_is_authority_and_replays_additively() {
+    assert_eq!(EventKind::GroupUpdated.class(), EventClass::Authority);
+    assert_eq!(EventKind::GroupUpdated.as_str(), "neha.group.updated");
+
+    let group = Id::new();
+    let old = serde_json::json!({
+        "group": group,
+        "owner": Id::new(),
+        "name": "Research",
+    });
+    let EventData::GroupCreated(created) = EventKind::GroupCreated.decode(&old).unwrap() else {
+        panic!("group_created decodes to its data");
+    };
+    assert_eq!(created.description, None);
+
+    let set = serde_json::json!({
+        "group": group,
+        "name": "Deep research",
+        "description": "Long-running source gathering.",
+    });
+    let EventData::GroupUpdated(updated) = EventKind::GroupUpdated.decode(&set).unwrap() else {
+        panic!("group_updated decodes to its data");
+    };
+    assert_eq!(updated.name.as_deref(), Some("Deep research"));
+    assert_eq!(
+        updated.description.as_deref(),
+        Some("Long-running source gathering.")
+    );
+    assert_eq!(serde_json::to_value(&updated).unwrap(), set);
+
+    // A Group name keeps the one authority that already bounded it.
+    let empty_name = serde_json::json!({"group": group, "name": ""});
+    assert!(EventKind::GroupUpdated.decode(&empty_name).is_err());
+    let long_name = serde_json::json!({"group": group, "name": "x".repeat(81)});
+    assert!(EventKind::GroupUpdated.decode(&long_name).is_err());
+    let both = serde_json::json!({
+        "group": group,
+        "description": "Long-running source gathering.",
+        "clear_description": true,
+    });
+    assert!(EventKind::GroupUpdated.decode(&both).is_err());
+
+    // Only a User writes it, as every authority event does.
+    assert!(
+        EventKind::GroupUpdated
+            .validate_author(Author::User(Id::new()), None)
+            .is_ok()
+    );
+    assert!(
+        EventKind::GroupUpdated
+            .validate_author(Author::Bot(Id::new()), Some(Id::new()))
+            .is_err()
+    );
 }
 
 #[test]

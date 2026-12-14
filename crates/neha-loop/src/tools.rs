@@ -32,15 +32,16 @@ mod space_management;
 
 pub use space_management::{
     BoardCanvasMode, BoardCanvasWriteArguments, BoardTaskArguments, CreateBoardArguments,
-    ReadBoardArguments, RouteToBoardArguments, SPACE_ADD_GROUP_MEMBER, SPACE_CREATE_BOARD,
-    SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_LIST_BOARDS,
-    SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS, SPACE_LIST_GROUPS,
-    SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT,
-    SPACE_ROUTE_TO_BOARD, SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOARD,
-    SPACE_UPDATE_BOT, SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments,
-    is_space_management, is_space_management_read, space_management_always_asks,
-    space_management_call, space_management_lasting_scope, space_management_risk,
-    space_management_rule_may_cover, space_management_specs,
+    ReadBoardArguments, ReadContextArguments, RouteToBoardArguments, SPACE_ADD_GROUP_MEMBER,
+    SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
+    SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
+    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_READ_CONTEXT,
+    SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
+    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT,
+    SPACE_UPDATE_GROUP, SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments,
+    UpdateGroupArguments, is_space_management, is_space_management_read,
+    space_management_always_asks, space_management_call, space_management_lasting_scope,
+    space_management_risk, space_management_rule_may_cover, space_management_specs,
 };
 
 /// The largest path a file tool accepts.
@@ -221,7 +222,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 67] = [
+pub const NAMES: [&str; 69] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -277,6 +278,8 @@ pub const NAMES: [&str; 67] = [
     SPACE_ROUTE_TO_BOARD,
     SPACE_LIST_BOARDS,
     SPACE_READ_BOARD,
+    SPACE_UPDATE_GROUP,
+    SPACE_READ_CONTEXT,
     SCREENSHOT,
     SCREEN_ACT,
     APP_NAMES[0],
@@ -4771,7 +4774,7 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            67,
+            69,
             "a rename keeps every built-in slot; the loader, screen_act, and app_type_secret differ from the plan's count"
         );
         let declared = specs();
