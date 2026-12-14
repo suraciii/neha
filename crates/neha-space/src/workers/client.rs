@@ -12,10 +12,12 @@ use neha::cluster::{CreateWorkerRequest, ResetAcceptedResponse, ResetState, Rese
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
 
+use super::reset::{
+    ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
+};
 use super::{
     ConnectRetryPolicy, CreateOutcome, DEFAULT_IMAGE_PULL_RETRY, IMAGE_PULL_RETRY_MAX,
-    RESET_POLL_BASE, RESET_POLL_MAX, RESET_TIMEOUT, ResetError, ResetPoll, ResetPostOutcome,
-    ResetStatus, ResetStatusError, ResetTracking, SUPERVISOR_ATTEMPTS, SUPERVISOR_RETRY_BASE,
+    RESET_POLL_BASE, RESET_POLL_MAX, RESET_TIMEOUT, SUPERVISOR_ATTEMPTS, SUPERVISOR_RETRY_BASE,
     SUPERVISOR_RETRY_MAX, StartError, WorkerConfig,
 };
 

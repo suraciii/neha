@@ -16,11 +16,11 @@ use axum::routing::{delete, get, post};
 use neha::id::Id;
 use serde_json::{Value, json};
 
+use super::reset::{ResetError, ResetPoll, ResetPostOutcome, ResetStatusError};
 use super::{
-    CreateOutcome, ManagerSpawn, ManagerState, ManagerTask, ResetError, ResetPoll,
-    ResetPostOutcome, ResetStatusError, ResetTracking, START_RETRY_BACKOFF, SupervisorClient,
-    WorkerConfig, WorkerPhase, WorkerRuntime, build_http_client, computer_active, snapshot,
-    stop_space_workers, workspace_path,
+    CreateOutcome, ManagerSpawn, ManagerState, ManagerTask, ResetTracking, START_RETRY_BACKOFF,
+    SupervisorClient, WorkerConfig, WorkerPhase, WorkerRuntime, build_http_client, computer_active,
+    snapshot, stop_space_workers, workspace_path,
 };
 use crate::computer_link::ComputerLinks;
 use crate::screens::Screens;
