@@ -1123,6 +1123,11 @@ impl Session {
     /// what keeps the exit out of the offline queue.
     fn discard(&self) {
         self.discarded.store(true, Ordering::SeqCst);
+        // A cancelled start can already have output and an armed watch. With
+        // the discarded flag now driving `next_timer_deadline` to None, the
+        // watch must be spent too so its deadline cannot spin before the tree
+        // is reaped.
+        self.spend_watch();
     }
 
     /// Records one pump's bytes, unless the session already ended.
@@ -1364,6 +1369,11 @@ impl Session {
     /// The marker one watch compares to see whether the session did anything.
     fn watch_marker(&self) -> WatchMarker {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        Self::watch_marker_locked(&state)
+    }
+
+    /// The marker for a state snapshot the caller already locked.
+    fn watch_marker_locked(state: &SessionState) -> WatchMarker {
         match state.terminal.as_ref() {
             Some(terminal) => WatchMarker::Screen(render_screen(terminal.screen()).hash),
             None => WatchMarker::Streams(state.stdout.total, state.stderr.total),
@@ -1454,7 +1464,9 @@ impl Session {
     /// whose answer is not queued yet holds its watch for the same reason: the
     /// Space would receive a wake for a session id it has not been told.
     fn next_timer_deadline(&self) -> Option<tokio::time::Instant> {
-        if self.stop_reason.lock().is_ok_and(|reason| reason.is_some()) {
+        if self.discarded.load(Ordering::SeqCst)
+            || self.stop_reason.lock().is_ok_and(|reason| reason.is_some())
+        {
             return None;
         }
         let start_pending = self.start_pending.load(Ordering::SeqCst);
@@ -1567,7 +1579,11 @@ impl Session {
             return None;
         }
         if now >= watch.next_check_at {
-            let marker = self.watch_marker();
+            // Keep the state lock from the marker through the clear: a byte
+            // that lands after an unlocked compare would otherwise have its
+            // watch_dirty flag cleared by this older check.
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let marker = Self::watch_marker_locked(&state);
             if marker != watch.marker {
                 watch.marker = marker;
                 watch.seen_activity = true;
@@ -1576,10 +1592,8 @@ impl Session {
             // The marker was compared, so nothing is stale until the next byte
             // arrives: without clearing this the supervisor would keep
             // rendering on its 100 ms debounce forever.
-            self.state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .watch_dirty = false;
+            state.watch_dirty = false;
+            drop(state);
             watch.next_check_at = now + WATCH_MARKER_INTERVAL;
         }
         let idle = watch.seen_activity
@@ -3410,6 +3424,7 @@ impl ProcessManager {
             started
         };
         for session in started {
+            session.discard();
             session.kill();
             session.settle_start();
         }
@@ -3719,9 +3734,12 @@ impl ProcessManager {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
                 let owner_key = session.owner_key.clone().unwrap_or_default();
-                let has_pending_exit_event =
-                    self.hub.has_pending_exit_event(&owner_key, &session.id)
-                        || session.exit_pending.load(Ordering::SeqCst);
+                // Read the in-flight flag first: finish sets it before
+                // `state.exited` and clears it after the hub has the event,
+                // so this order never exposes exited=true with no pending
+                // source between the two.
+                let has_pending_exit_event = session.exit_pending.load(Ordering::SeqCst)
+                    || self.hub.has_pending_exit_event(&owner_key, &session.id);
                 SyncedProcessSession {
                     bot: session.bot.clone(),
                     owner_key,
@@ -3788,7 +3806,12 @@ impl ProcessManager {
             }
             (removed, started)
         };
-        for session in removed.into_iter().chain(started) {
+        for session in removed {
+            session.kill();
+            session.settle_start();
+        }
+        for session in started {
+            session.discard();
             session.kill();
             session.settle_start();
         }
@@ -3856,7 +3879,12 @@ impl ProcessManager {
             }
             (removed, started)
         };
-        for session in removed.into_iter().chain(started) {
+        for session in removed {
+            session.kill();
+            session.settle_start();
+        }
+        for session in started {
+            session.discard();
             session.kill();
             session.settle_start();
         }
@@ -3952,7 +3980,12 @@ impl ProcessManager {
             );
             (removed, started, supervisors)
         };
-        for session in removed.into_iter().chain(started) {
+        for session in removed {
+            session.kill();
+            session.settle_start();
+        }
+        for session in started {
+            session.discard();
             session.kill();
             session.settle_start();
         }
@@ -5037,6 +5070,7 @@ mod tests {
     async fn a_cancel_before_the_commit_rolls_the_start_back() {
         let (directory, runtime) = workspace();
         let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
         let owner = Owner {
             bot: "bot-1",
             run: "run-1",
@@ -5088,6 +5122,66 @@ mod tests {
             "no session is registered"
         );
         wait_for_exit(pid).await;
+        // Join every supervisor before judging the event channel: waiting on
+        // the PID alone leaves the finish task's publish racing this check.
+        let _ = manager.shutdown_and_wait().await;
+        assert!(
+            events.try_recv().is_err(),
+            "a cancelled start the Space never learned must emit no ghost exit"
+        );
+    }
+
+    /// A Run end that cancels a start before its answer also discards the
+    /// uncommitted session: no ghost exit may reach the next connection.
+    #[tokio::test]
+    async fn a_run_end_cancels_an_uncommitted_start_without_a_ghost_exit() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let pid_file = directory.path().join("pid");
+        let mut ticket = manager
+            .reserve_start(owner.bot, owner.run, Some(9))
+            .expect("the slot is reserved");
+        let command = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let starting = manager.start(
+            &mut ticket,
+            &runtime,
+            StartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: &command,
+                cwd: None,
+                pty: false,
+                wait: Duration::from_secs(2),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        );
+        tokio::pin!(starting);
+        let cancel = async {
+            let pid = wait_for_pid(&pid_file).await;
+            manager.cancel_run(owner);
+            pid
+        };
+        let (started, pid) = tokio::join!(starting, cancel);
+        assert!(started.is_err(), "a Run-cancelled start never commits");
+        wait_for_exit(pid).await;
+        let _ = manager.shutdown_and_wait().await;
+        assert!(
+            events.try_recv().is_err(),
+            "a Run-cancelled uncommitted start emits no ghost exit"
+        );
     }
 
     /// A Cancel served after the commit and before the answer is queued
@@ -8131,6 +8225,50 @@ mod background_tests {
                 .is_none(),
             "a just-fired watch must not be read as a forgotten session"
         );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A discarded start is already dead to the timer loop: even a watch it
+    /// armed must not keep `next_timer_deadline` returning a deadline while
+    /// the tree is reaped.
+    #[tokio::test]
+    async fn a_discarded_start_drives_no_timer() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    watch: Some(WatchRequest {
+                        idle: Duration::from_secs(30),
+                        max_wait: Duration::from_secs(60),
+                    }),
+                    ..background("bot-1", "run-1", "owner-1", "echo ready; sleep 30")
+                },
+            )
+            .await
+            .expect("the session starts");
+        let session = internals(
+            &manager,
+            SessionOwner::Background {
+                bot: "bot-1",
+                owner_key: "owner-1",
+            },
+            &started.session,
+        );
+        assert!(
+            session.next_timer_deadline().is_some(),
+            "the armed watch is a real deadline before the discard"
+        );
+        session.discard();
+        assert_eq!(
+            session.next_timer_deadline(),
+            None,
+            "a discarded start must not keep the supervisor awake"
+        );
+        manager.cancel_request(1);
+        session.kill();
+        session.settle_start();
         assert_eq!(manager.shutdown_and_wait().await, 0);
     }
 

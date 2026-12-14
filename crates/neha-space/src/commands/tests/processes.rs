@@ -10,7 +10,7 @@ use crate::bot::process_events::{delete_launch_secrets, store_launch_secrets};
 use crate::bot::process_sessions::LaunchSecrets;
 use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
-use neha::record::{GroupMemberRef, GroupPrincipal};
+use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
 use neha::surface::{
     CommandCall, MessageSend, ProcessSessionInspect, ProcessSessionList, ProcessSessionListResult,
     ProcessSessionSnapshot, ProcessSessionStop, ProcessSessionView,
@@ -1100,6 +1100,211 @@ async fn revoking_an_explicit_board_grant_keeps_a_process_under_everyone_post() 
             .unwrap()
             .is_some(),
         "Everyone Post keeps the revoked explicit member's process reachable"
+    );
+    // Lowering Everyone to Read removes the last Post path for the User; the
+    // process and its sealed rules go with it.
+    execute(
+        &space.context(),
+        &owner_account,
+        &session(),
+        Id::new(),
+        CommandCall::BoardGrantSet {
+            board,
+            principal: GroupPrincipal::Everyone,
+            role: GroupRole::Read,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .store
+            .background_process(computer, "b-bg".to_owned())
+            .await
+            .unwrap()
+            .is_none(),
+        "everyone downgraded to Read ends the process with no explicit Post path"
+    );
+}
+
+/// Lowering a Group member to Read ends the background processes their Post
+/// Grant had allowed; the Owner and another Post holder keep theirs.
+#[tokio::test]
+async fn lowering_a_group_member_to_read_ends_their_background_process() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    let member_process = group_process(&fixture, fixture.member, "m-bg-read").await;
+    let owner_process = group_process(&fixture, fixture.owner, "o-bg-read").await;
+    execute(
+        &context,
+        &fixture.account(fixture.owner, false),
+        &session(),
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group: fixture.group,
+            principal: GroupPrincipal::User { id: fixture.member },
+            role: GroupRole::Read,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, member_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_none(),
+        "the downgraded member's process is gone"
+    );
+    assert!(
+        crate::bot::process_events::load_launch_secrets(
+            &fixture.space.plane.secrets,
+            fixture.computer,
+            &member_process.session_id,
+        )
+        .await
+        .is_none(),
+        "and its sealed launch rules are gone"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, owner_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_some(),
+        "the Owner's process stays"
+    );
+}
+
+/// Lowering the Everyone Grant to Read ends every process that no longer has
+/// an explicit Post path, while an explicit Post holder survives.
+#[tokio::test]
+async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    let member_process = group_process(&fixture, fixture.member, "m-bg-everyone-read").await;
+    let owner_process = group_process(&fixture, fixture.owner, "o-bg-everyone-read").await;
+    let other = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "group-everyone-other",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(other),
+                json!({"display_name": "Cy", "is_admin": false}),
+            )],
+            json!({}),
+        )
+        .await;
+    let other_process = {
+        let mut process = row(
+            fixture.computer,
+            fixture.bot,
+            fixture.group,
+            other,
+            "x-bg-everyone-read",
+            "other build",
+        );
+        process.owner_key = crate::bot::process_events::owner_key(fixture.group, None, other);
+        fixture
+            .space
+            .plane
+            .store
+            .insert_background_process(process.clone())
+            .await
+            .unwrap();
+        store_launch_secrets(
+            &fixture.space.plane.secrets,
+            fixture.computer,
+            "x-bg-everyone-read",
+            &LaunchSecrets::default(),
+        )
+        .await
+        .unwrap();
+        process
+    };
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "group-everyone-downgrade",
+            vec![EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(fixture.owner),
+                json!({
+                    "group": fixture.group,
+                    "principal": {"kind": "everyone"},
+                    "role": "post",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    // The member's explicit Post Grant is still there, so keep its process.
+    execute(
+        &context,
+        &fixture.account(fixture.owner, false),
+        &session(),
+        Id::new(),
+        CommandCall::GroupGrantSet {
+            group: fixture.group,
+            principal: GroupPrincipal::Everyone,
+            role: GroupRole::Read,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, member_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_some(),
+        "an explicit Post holder keeps their process when Everyone drops to Read"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, owner_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_some(),
+        "the Owner keeps theirs"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, other_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_none(),
+        "a User who only had Post through Everyone loses their process"
+    );
+    assert!(
+        crate::bot::process_events::load_launch_secrets(
+            &fixture.space.plane.secrets,
+            fixture.computer,
+            &other_process.session_id,
+        )
+        .await
+        .is_none(),
+        "and their sealed launch rules"
     );
 }
 
