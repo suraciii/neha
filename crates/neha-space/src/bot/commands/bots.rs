@@ -418,10 +418,14 @@ pub(crate) async fn bot_create(
         drafts.push(draft);
     }
     let picture = bot_picture_for_create(arguments.picture);
+    let mut bot_created = json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions});
+    if let Some(description) = &description {
+        bot_created["description"] = json!(description);
+    }
     drafts.push(EventDraft::new(
         EventKind::BotCreated,
         Author::User(account.id),
-        json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions, "description": description}),
+        bot_created,
     ));
     drafts.push(EventDraft::new(
         EventKind::ChatCreated,
@@ -435,7 +439,6 @@ pub(crate) async fn bot_create(
             "manage_bots": false,
             "name": name,
             "instructions": instructions,
-            "description": description,
             "computer": computer,
             "chat": chat,
             "viewer_chat": chat,
@@ -447,6 +450,9 @@ pub(crate) async fn bot_create(
             "response_mode": "mentions",
             "usage": crate::state::BotUsage::default(),
     });
+    if let Some(description) = &description {
+        created["description"] = json!(description);
+    }
     if let Some(name) = &created_model_name {
         created["model_name"] = json!(name);
     }

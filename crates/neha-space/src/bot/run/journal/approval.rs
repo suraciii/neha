@@ -1401,7 +1401,7 @@ mod tests {
                     acting: self.bot.owner,
                     skills: String::new(),
                     unavailable_mcps: Vec::new(),
-                    prerequisite_previews: HashMap::new(),
+                    prerequisite_evidence: HashMap::new(),
                     runtime: self.space.plane.runtime.clone(),
                 },
                 history_cursors: Vec::new(),

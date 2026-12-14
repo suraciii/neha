@@ -6,8 +6,9 @@ use neha::id::Id;
 use neha::record::{GroupMemberRef, GroupRole};
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
-    BoardFileDeleteResult, BoardLibraryResult, BoardResult, GroupCanvasSaveResult,
-    TaskCreateResult, TaskPromoteResult, TaskStateResult, TaskUpdateResult,
+    BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotContainerKind,
+    BotTaskReadResult, BotTaskView, GroupCanvasSaveResult, TaskCreateResult, TaskPromoteResult,
+    TaskStateResult, TaskUpdateResult,
 };
 use neha_space::state::{BoardView, TaskView};
 use std::io::IsTerminal as _;
@@ -47,6 +48,19 @@ pub(super) enum TaskCommand {
         group: Option<Id>,
         #[arg(long, conflicts_with = "group")]
         board: Option<Id>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Get one Task; a Bot's shell pulls its Thread tail with it.
+    Get {
+        task: Id,
+        /// How many Thread Messages a Bot's shell prints.
+        #[arg(long)]
+        tail: Option<usize>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Show one Task.
     Show { task: Id },
@@ -85,6 +99,9 @@ pub(super) enum BoardCommand {
         /// The Board's name instead of the positional name.
         #[arg(long = "name", value_name = "NAME")]
         named: Option<String>,
+        /// A one-line description of what the Board is for.
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
         /// Allow this User to post. Repeat for more.
         #[arg(long = "user")]
         users: Vec<String>,
@@ -105,6 +122,15 @@ pub(super) enum BoardCommand {
         /// Select archived Boards instead of active Boards.
         #[arg(long)]
         archived: bool,
+    },
+    /// Read the Board or Group a Bot's shell is bound to.
+    Read {
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Leave the Canvas body out.
+        #[arg(long)]
+        no_canvas: bool,
     },
     /// Show Grants, claimants, Canvas status, and Task counts.
     Show {
@@ -139,6 +165,12 @@ pub(super) enum BoardCommand {
         board: Id,
         #[arg(long)]
         name: Option<String>,
+        /// Its new one-line description.
+        #[arg(long, value_name = "TEXT", conflicts_with = "clear_description")]
+        description: Option<String>,
+        /// Remove the Board's description.
+        #[arg(long)]
+        clear_description: bool,
         #[arg(long = "claimant", visible_alias = "bot")]
         bots: Vec<String>,
         #[arg(long = "tag")]
@@ -222,6 +254,43 @@ pub(super) enum BoardLibraryCommand {
 }
 
 pub(super) async fn task(command: TaskCommand) -> Result<()> {
+    // A Bot's shell has no User credential; its read commands use the run
+    // token and the Container it is bound to.
+    if let Some(bot) = client::BotSession::from_env()? {
+        match command {
+            TaskCommand::List { group, board, json } => {
+                if group.is_some() || board.is_some() {
+                    bail!(
+                        "a Bot's shell lists the Tasks of its own Container; omit --group and --board"
+                    );
+                }
+                let result = bot.task_list().await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    for task in &result.tasks {
+                        print_bot_task_row(task);
+                    }
+                    if result.total > result.tasks.len() as u64 {
+                        println!("showing {} of {} Tasks", result.tasks.len(), result.total);
+                    }
+                }
+                return Ok(());
+            }
+            TaskCommand::Get { task, tail, json } => {
+                let result = bot.task_get(task, bot_tail(tail)).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    print_bot_task(&result);
+                }
+                return Ok(());
+            }
+            _ => bail!(
+                "a Bot's shell runs `neha task list [--json]` or `neha task get <task> [--tail N] [--json]`"
+            ),
+        }
+    }
     let credential = Credential::load()?;
     match command {
         TaskCommand::Create {
@@ -263,11 +332,29 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             };
             show_task(&credential, task).await?;
         }
-        TaskCommand::List { group, board } => {
+        TaskCommand::List { group, board, json } => {
             let result: Vec<TaskView> =
                 client::command_typed(&credential, CommandCall::TaskList { group, board }).await?;
-            for task in &result {
-                print_row(task)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                for task in &result {
+                    print_row(task)?;
+                }
+            }
+        }
+        TaskCommand::Get { task, tail, json } => {
+            if tail.is_some() {
+                bail!(
+                    "`--tail` reads a Thread tail in a Bot's shell; `neha task show` prints the Task alone"
+                );
+            }
+            let result: TaskView =
+                client::command_typed(&credential, CommandCall::TaskShow { task }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                print_task(&result)?;
             }
         }
         TaskCommand::Show { task } => {
@@ -364,6 +451,9 @@ struct BoardDetails {
 fn print_board_details(details: &BoardDetails) {
     let board = &details.view;
     println!("Board {}  {}", board.board, escape_text(&board.name));
+    if let Some(description) = &board.description {
+        println!("  description: {}", escape_text(description));
+    }
     println!("  owner: {}", board.owner);
     println!("  standalone: {}", board.standalone);
     println!("  archived: {}", board.archived);
@@ -399,12 +489,72 @@ fn print_board_details(details: &BoardDetails) {
     }
 }
 
+/// Prints the Board or Group a Bot's shell pulled with `neha board read`.
+fn print_bot_board(result: &BotBoardReadResult) {
+    let kind = match result.container {
+        BotContainerKind::Group => "Group",
+        BotContainerKind::Board => "Board",
+    };
+    println!("{kind} {}  {}", result.id, escape_text(&result.name));
+    if let Some(description) = &result.description {
+        println!("  description: {}", escape_text(description));
+    }
+    println!("  owner: {}", result.owner);
+    println!("  archived: {}", result.archived);
+    if let Some(canvas) = &result.canvas {
+        println!("  Canvas: revision {}", canvas.revision);
+    }
+    for page in &result.library.pages {
+        println!(
+            "  page {}  v{}  {}",
+            page.id,
+            page.current_version,
+            escape_text(&page.title)
+        );
+    }
+    for file in &result.library.files {
+        println!(
+            "  file {}  {}B  {}  {}",
+            file.id,
+            file.size,
+            file.media_type,
+            escape_text(&file.name)
+        );
+    }
+    if let Some(canvas) = &result.canvas
+        && !canvas.content.trim().is_empty()
+    {
+        println!();
+        println!(
+            "{}",
+            super::chats::canvas_read_text(&canvas.content, std::io::stdout().is_terminal())
+        );
+    }
+}
+
 pub(super) async fn board(command: BoardCommand) -> Result<()> {
+    // A Bot's shell has no User credential; `board read` pulls its own
+    // Container through the run token instead.
+    if let BoardCommand::Read { json, no_canvas } = command {
+        let Some(bot) = client::BotSession::from_env()? else {
+            bail!(
+                "`neha board read` reads the Board or Group a Bot's shell is bound to; use `neha board show <id>`"
+            );
+        };
+        let result = bot.board_read(!no_canvas).await?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        } else {
+            print_bot_board(&result);
+        }
+        return Ok(());
+    }
     let credential = Credential::load()?;
     match command {
         BoardCommand::Create {
             name,
             named,
+            description,
             users,
             bots,
             claimants,
@@ -418,7 +568,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             let result: BoardResult = client::command_typed(
                 &credential,
                 CommandCall::BoardCreate {
-                    description: None,
+                    description,
                     name,
                     users,
                     bots,
@@ -435,13 +585,21 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::BoardList { archived }).await?;
             for board in &result {
                 println!(
-                    "{}  {}  {} claimant(s)",
+                    "{}  {}  {} claimant(s){}",
                     board.board,
                     escape_text(&board.name),
-                    board.claimants.len()
+                    board.claimants.len(),
+                    board
+                        .description
+                        .as_deref()
+                        .map_or_else(String::new, |description| format!(
+                            "  {}",
+                            escape_text(description)
+                        ))
                 );
             }
         }
+        BoardCommand::Read { .. } => bail!("`neha board read` returns above"),
         BoardCommand::Show { board, json } => {
             let result: BoardView =
                 client::command_typed(&credential, CommandCall::BoardShow { board }).await?;
@@ -470,6 +628,8 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
         BoardCommand::Update {
             board,
             name,
+            description,
+            clear_description,
             bots,
             tags,
             clear_bots,
@@ -480,6 +640,9 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             }
             if clear_tags && !tags.is_empty() {
                 bail!("--clear-tags and --tag cannot be combined");
+            }
+            if description.is_some() && clear_description {
+                bail!("--description and --clear-description cannot be combined");
             }
             let claimants = if clear_bots {
                 Some(Vec::new())
@@ -498,8 +661,8 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             let _: BoardResult = client::command_typed(
                 &credential,
                 CommandCall::BoardUpdate {
-                    description: None,
-                    clear_description: false,
+                    description,
+                    clear_description,
                     board,
                     name,
                     claimants,
@@ -695,6 +858,56 @@ fn print_row(task: &TaskView) -> Result<()> {
         task.owner
     );
     Ok(())
+}
+
+/// The Task Thread tail a Bot's pull asks for.
+fn bot_tail(tail: Option<usize>) -> usize {
+    tail.unwrap_or(20).min(100)
+}
+
+fn print_bot_task_row(task: &BotTaskView) {
+    println!(
+        "{}  {}  owner {}",
+        task.task,
+        task.state.as_str(),
+        task.owner
+    );
+}
+
+/// Prints one Task and the Thread tail a Bot's shell pulled with it.
+fn print_bot_task(result: &BotTaskReadResult) {
+    let task = &result.task;
+    println!("{}  {}", task.task, task.state.as_str());
+    println!("  owner: {}", task.owner);
+    println!("  thread: {}", task.thread);
+    if let Some(assignee) = task.assignee {
+        println!("  assignee: {assignee}");
+    }
+    if let Some(claimed_by) = task.claimed_by {
+        println!("  claimed by: {claimed_by}");
+    }
+    if !task.tags.is_empty() {
+        let tags = task
+            .tags
+            .iter()
+            .map(|tag| escape_text(tag))
+            .collect::<Vec<_>>();
+        println!("  tags: {}", tags.join(", "));
+    }
+    if !task.needs.is_empty() {
+        let needs = task
+            .needs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        println!("  needs: {}", needs.join(", "));
+    }
+    for row in super::chats::group_read_rows(&result.messages) {
+        println!("{row}");
+    }
+    if result.truncated {
+        println!("(older Messages omitted; raise --tail to read more)");
+    }
 }
 
 #[cfg(test)]

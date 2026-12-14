@@ -10,12 +10,14 @@ use neha::id::Id;
 use neha::record::InFlightMode;
 use neha::record::{Author, GroupMemberRef, GroupPrincipal, GroupRole};
 use neha::seq::Seq;
-use neha::surface::{CommandCall, DispatchTarget, GroupCreate, MessageSend, MessageSendResult};
+use neha::surface::{
+    CommandCall, DispatchTarget, GroupCreate, GroupUpdate, MessageSend, MessageSendResult,
+};
 use neha_space::commands::responses::BotListEntry;
 use neha_space::commands::responses::{
     ChatOpenResult, GroupBotSubscribeResult, GroupCanvasSaveResult, GroupCreateResult,
     GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult,
-    GroupMemberResult, RunShowResult,
+    GroupMemberResult, GroupUpdateResult, RunShowResult,
 };
 use neha_space::state::{ChatListEntry, GroupView, MessageView, ThreadSummary, UserView};
 
@@ -144,6 +146,12 @@ pub(super) enum ThreadCommand {
         group: Option<Id>,
         #[arg(long)]
         board: Option<Id>,
+        /// How many Messages to print; a Bot's shell defaults to the newest 20.
+        #[arg(long)]
+        tail: Option<usize>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -165,6 +173,38 @@ async fn thread_container(credential: &Credential, explicit: Option<Id>, thread:
 }
 
 pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
+    // A Bot's shell has no User credential; `thread read` pulls its own
+    // Container through the run token instead.
+    if let Some(bot) = client::BotSession::from_env()? {
+        match command {
+            ThreadCommand::Read {
+                thread,
+                group,
+                board,
+                tail,
+                json,
+            } => {
+                if group.is_some() || board.is_some() {
+                    bail!(
+                        "a Bot's shell reads the Thread of its own Container; omit --group and --board"
+                    );
+                }
+                let result = bot.thread_read(thread, tail.unwrap_or(20).min(100)).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    for row in group_read_rows(&result.messages) {
+                        println!("{row}");
+                    }
+                    if result.truncated {
+                        println!("(older Messages omitted; raise --tail to read more)");
+                    }
+                }
+                return Ok(());
+            }
+            _ => bail!("a Bot's shell runs `neha thread read <thread> [--tail N] [--json]`"),
+        }
+    }
     let credential = Credential::load()?;
     let (chat, reply_to, text, bots) = match command {
         ThreadCommand::List { group, board } => {
@@ -180,9 +220,11 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             group,
             board,
             thread,
+            tail,
+            json,
         } => {
             let conversation = thread_container(&credential, group.or(board), thread).await?;
-            let messages: Vec<MessageView> = client::command_typed(
+            let mut messages: Vec<MessageView> = client::command_typed(
                 &credential,
                 CommandCall::ConversationRead {
                     conversation,
@@ -191,8 +233,16 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 },
             )
             .await?;
-            for row in group_read_rows(&messages) {
-                println!("{row}");
+            if let Some(tail) = tail {
+                let skip = messages.len().saturating_sub(tail);
+                messages.drain(..skip);
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&messages)?);
+            } else {
+                for row in group_read_rows(&messages) {
+                    println!("{row}");
+                }
             }
             return Ok(());
         }
@@ -246,6 +296,9 @@ pub(super) enum GroupCommand {
     Create {
         /// The Group's name.
         name: String,
+        /// A one-line description of what the Group is for.
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
         /// A User member's identifier or display name; repeat for more.
         #[arg(long = "user", value_name = "USER")]
         users: Vec<String>,
@@ -255,6 +308,20 @@ pub(super) enum GroupCommand {
         /// Let every User in the Space read it.
         #[arg(long)]
         public: bool,
+    },
+    /// Change a Group's name or description.
+    Edit {
+        /// The Group identifier.
+        group: Id,
+        /// Its new name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Its new one-line description.
+        #[arg(long, value_name = "TEXT", conflicts_with = "clear_description")]
+        description: Option<String>,
+        /// Remove the Group's description.
+        #[arg(long)]
+        clear_description: bool,
     },
     /// List your Groups.
     List,
@@ -945,6 +1012,7 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
     match command {
         GroupCommand::Create {
             name,
+            description,
             users,
             bots,
             public,
@@ -953,7 +1021,7 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             let result: GroupCreateResult = client::command_typed(
                 &credential,
                 CommandCall::GroupCreate(GroupCreate {
-                    description: None,
+                    description,
                     name: name.clone(),
                     users,
                     bots,
@@ -963,15 +1031,43 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             .await?;
             println!("Created Group {} ({}).", result.group, escape_text(&name));
         }
+        GroupCommand::Edit {
+            group,
+            name,
+            description,
+            clear_description,
+        } => {
+            if name.is_none() && description.is_none() && !clear_description {
+                bail!("a Group update names --name, --description, or --clear-description");
+            }
+            let result: GroupUpdateResult = client::command_typed(
+                &credential,
+                CommandCall::GroupUpdate(GroupUpdate {
+                    group,
+                    name,
+                    description,
+                    clear_description,
+                }),
+            )
+            .await?;
+            println!("Updated Group {}.", result.group);
+        }
         GroupCommand::List => {
             let result: Vec<GroupView> =
                 client::command_typed(&credential, CommandCall::GroupList).await?;
             for group in &result {
                 println!(
-                    "{}  {}  owner {}",
+                    "{}  {}  owner {}{}",
                     group.id,
                     escape_text(&group.name),
-                    group.owner
+                    group.owner,
+                    group
+                        .description
+                        .as_deref()
+                        .map_or_else(String::new, |description| format!(
+                            "  {}",
+                            escape_text(description)
+                        ))
                 );
             }
         }
@@ -980,6 +1076,9 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::GroupShow { group }).await?;
             println!("Group {}: {}", result.id, escape_text(&result.name));
             println!("  owner {}", result.owner);
+            if let Some(description) = &result.description {
+                println!("  description: {}", escape_text(description));
+            }
             let users: Vec<UserView> =
                 client::command_typed(&credential, CommandCall::UserList).await?;
             let bots: Vec<BotListEntry> =

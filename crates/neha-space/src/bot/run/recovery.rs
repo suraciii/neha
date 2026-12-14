@@ -1801,8 +1801,8 @@ pub(crate) async fn prepare_recovery_snapshot(
     mcp: &dyn RecordedToolNames,
     pictures: &HashMap<String, Picture>,
 ) -> Result<RecoveryPlan, String> {
-    let prerequisite_previews =
-        super::prompt::load_prerequisite_previews(store, state, run.id).await;
+    let prerequisite_evidence =
+        super::prompt::load_prerequisite_evidence(store, state, run.id).await;
     let (snapshot, state) = super::prompt::load_history_snapshot(store, state, run.id)
         .await
         .map_err(|error| error.to_string())?;
@@ -1822,7 +1822,7 @@ pub(crate) async fn prepare_recovery_snapshot(
                 &snapshot,
                 &state,
                 Some(run.message),
-                &prerequisite_previews,
+                &prerequisite_evidence,
             ),
             super::prompt::history_cursors_from_snapshot(&snapshot, Some(run.message)),
         )

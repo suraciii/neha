@@ -3,7 +3,7 @@
 use neha::id::Id;
 use neha::record::{
     ApprovalScope, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole,
-    MAX_BOARD_CANVAS_BYTES,
+    MAX_BOARD_CANVAS_BYTES, MAX_DESCRIPTION_CHARS,
 };
 use neha::surface::{BotComputer, ThinkingLevel};
 use serde::Deserialize;
@@ -21,6 +21,8 @@ pub const SPACE_LIST_GROUPS: &str = "space_list_groups";
 pub const SPACE_LIST_BOARDS: &str = "space_list_boards";
 /// Reads one readable Board's Canvas, Tasks, and recent Library items.
 pub const SPACE_READ_BOARD: &str = "space_read_board";
+/// Reads one Task Thread tail or one Library Page body from a readable Board.
+pub const SPACE_READ_CONTEXT: &str = "space_read_context";
 /// Lists the Models, Skills, and MCP servers available to this Run.
 pub const SPACE_LIST_CAPABILITIES: &str = "space_list_capabilities";
 /// Creates a Bot on the owner's Space Computer.
@@ -31,6 +33,8 @@ pub const SPACE_UPDATE_BOT: &str = "space_update_bot";
 pub const SPACE_DELETE_BOT: &str = "space_delete_bot";
 /// Creates a Group.
 pub const SPACE_CREATE_GROUP: &str = "space_create_group";
+/// Changes a Group's name or discovery description.
+pub const SPACE_UPDATE_GROUP: &str = "space_update_group";
 /// Adds a User or Bot to a Group.
 pub const SPACE_ADD_GROUP_MEMBER: &str = "space_add_group_member";
 /// Removes a User or Bot from a Group.
@@ -52,9 +56,9 @@ pub const SPACE_ROUTE_TO_BOARD: &str = "space_route_to_board";
 
 /// Every Space management tool, in offer order.
 ///
-/// The Board tools follow the original family: a Run's declared tool list is
-/// append-only, so adding them never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 19] = [
+/// A Run's declared tool list is append-only: a new tool joins the end of the
+/// family, so adding one never reorders a schema the Model already read.
+pub const SPACE_MANAGEMENT_NAMES: [&str; 21] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -74,6 +78,8 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 19] = [
     SPACE_ROUTE_TO_BOARD,
     SPACE_LIST_BOARDS,
     SPACE_READ_BOARD,
+    SPACE_UPDATE_GROUP,
+    SPACE_READ_CONTEXT,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -92,6 +98,7 @@ pub fn is_space_management_read(name: &str) -> bool {
             | SPACE_LIST_GROUPS
             | SPACE_LIST_BOARDS
             | SPACE_READ_BOARD
+            | SPACE_READ_CONTEXT
             | SPACE_LIST_CAPABILITIES
     )
 }
@@ -116,11 +123,13 @@ impl SpaceManagementCall {
             Self::ListGroups => SPACE_LIST_GROUPS,
             Self::ListBoards => SPACE_LIST_BOARDS,
             Self::ReadBoard(_) => SPACE_READ_BOARD,
+            Self::ReadContext(_) => SPACE_READ_CONTEXT,
             Self::ListCapabilities => SPACE_LIST_CAPABILITIES,
             Self::CreateBot(_) => SPACE_CREATE_BOT,
             Self::UpdateBot(_) => SPACE_UPDATE_BOT,
             Self::DeleteBot { .. } => SPACE_DELETE_BOT,
             Self::CreateGroup(_) => SPACE_CREATE_GROUP,
+            Self::UpdateGroup(_) => SPACE_UPDATE_GROUP,
             Self::AddGroupMember(_) => SPACE_ADD_GROUP_MEMBER,
             Self::RemoveGroupMember(_) => SPACE_REMOVE_GROUP_MEMBER,
             Self::SetGroupGrant(_) => SPACE_SET_GROUP_GRANT,
@@ -143,6 +152,7 @@ impl SpaceManagementCall {
                 | Self::ListGroups
                 | Self::ListBoards
                 | Self::ReadBoard(_)
+                | Self::ReadContext(_)
                 | Self::ListCapabilities
         )
     }
@@ -209,8 +219,10 @@ impl SpaceManagementCall {
             | Self::ListGroups
             | Self::ListBoards
             | Self::ReadBoard(_)
+            | Self::ReadContext(_)
             | Self::ListCapabilities
             | Self::CreateBot(_)
+            | Self::UpdateGroup(_)
             | Self::DeleteBoard { .. } => Vec::new(),
         }
     }
@@ -220,11 +232,12 @@ impl SpaceManagementCall {
 ///
 /// A read runs. A write an attending User asked for runs when it is reversible
 /// everyday organization: creating a Bot, Group, or solo Board, subscribing a
-/// Group Bot, renaming or re-leveling a Bot, moving a Bot of the acting User in
-/// or out of a Group, archiving or renaming a Board, or routing a note or Task
-/// to a Board. An unattended Run asks before every write, and the boundaries a
-/// lasting answer must never cover — deletion, instructions, a Group or Board
-/// Grant, a human member — ask whatever the Run and the rules say.
+/// Group Bot, renaming or re-leveling a Bot, renaming a Group, moving a Bot of
+/// the acting User in or out of a Group, archiving or renaming a Board, or
+/// routing a note or Task to a Board. An unattended Run asks before every
+/// write, and the boundaries a lasting answer must never cover — deletion,
+/// instructions, a Group or Board Grant, a human member — ask whatever the Run
+/// and the rules say.
 ///
 /// The call is the decoded one the write will run, so a representation the
 /// parser refuses can never be classified as a different action here.
@@ -244,6 +257,7 @@ pub fn space_management_risk(
         SpaceManagementCall::CreateBot(_)
         | SpaceManagementCall::UpdateBot(_)
         | SpaceManagementCall::CreateGroup(_)
+        | SpaceManagementCall::UpdateGroup(_)
         | SpaceManagementCall::CreateBoard(_)
         | SpaceManagementCall::UpdateBoard(_)
         | SpaceManagementCall::RouteToBoard(_)
@@ -354,6 +368,8 @@ pub enum SpaceManagementCall {
     ListBoards,
     /// Reads one readable Board's Canvas, Tasks, and recent Library items.
     ReadBoard(ReadBoardArguments),
+    /// Reads one Task Thread tail or one Library Page body.
+    ReadContext(ReadContextArguments),
     /// Lists the Models, Skills, and MCP servers available to this Run.
     ListCapabilities,
     /// Creates a Bot with management off on the owner's Space Computer.
@@ -367,6 +383,8 @@ pub enum SpaceManagementCall {
     },
     /// Creates a Group with its initial membership.
     CreateGroup(CreateGroupArguments),
+    /// Changes a Group's name or discovery description.
+    UpdateGroup(UpdateGroupArguments),
     /// Adds a User or Bot to a Group.
     AddGroupMember(GroupMemberArguments),
     /// Removes a User or Bot from a Group.
@@ -428,6 +446,23 @@ pub struct CreateGroupArguments {
     /// Whether every User may read it.
     #[serde(default)]
     pub public: bool,
+}
+
+/// The arguments of `space_update_group`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateGroupArguments {
+    /// The Group to change.
+    pub group: Id,
+    /// Its new name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Its new one-line description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Whether the description goes back to none.
+    #[serde(default)]
+    pub clear_description: bool,
 }
 
 /// The arguments of `space_update_bot`.
@@ -509,6 +544,27 @@ pub struct GroupSubscriptionArguments {
 pub struct ReadBoardArguments {
     /// The Board to read.
     pub board: Id,
+    /// Whether the answer includes the Canvas body; absent includes it, and
+    /// false keeps only the Board, Task, and Library metadata.
+    #[serde(default)]
+    pub include_canvas: Option<bool>,
+}
+
+/// The arguments of `space_read_context`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadContextArguments {
+    /// The readable Board that owns the Thread or Page.
+    pub board: Id,
+    /// The Task Thread to read; exactly one of `thread` and `page` is named.
+    #[serde(default)]
+    pub thread: Option<Id>,
+    /// The Library Page to read; exactly one of `thread` and `page` is named.
+    #[serde(default)]
+    pub page: Option<Id>,
+    /// How many recent Thread Messages to read; defaults to 20, at most 50.
+    #[serde(default)]
+    pub tail: Option<u32>,
 }
 
 /// The arguments of `space_create_board`.
@@ -670,6 +726,20 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
             ]
         })
     };
+    let description = || {
+        json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_DESCRIPTION_CHARS,
+            "description": "One sentence on what this is for, so peers can pick it from a list without reading inside."
+        })
+    };
+    let clear_description = || {
+        json!({
+            "type": "boolean",
+            "description": "Set true to remove the description; do not send description with it."
+        })
+    };
     vec![
         ToolSpec {
             name: SPACE_LIST_BOTS.to_owned(),
@@ -698,12 +768,13 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_BOT.to_owned(),
-            description: "Create a Bot you own on your Space Computer, or on a Computer you name. The new Bot cannot manage Bots or Groups until its owner enables that capability."
+            description: "Create a Bot you own on your Space Computer, or on a Computer you name. Give it a one-line description of what it is for, so other Bots know when to hand work to it. The new Bot cannot manage Bots or Groups until its owner enables that capability."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "description": description(),
                     "model": model(),
                     "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]},
                     "computer": {
@@ -721,13 +792,15 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_UPDATE_BOT.to_owned(),
-            description: "Change a Bot you own: its name, Model, thinking level, or instructions. This cannot change sharing, file access, Computer, Skills, MCP servers, or management capability."
+            description: "Change a Bot you own: its name, one-line description, Model, thinking level, or instructions. This cannot change sharing, file access, Computer, Skills, MCP servers, or management capability."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "bot": bot(),
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "description": description(),
+                    "clear_description": clear_description(),
                     "model": model(),
                     "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]},
                     "instructions": {"type": "string", "maxLength": 4096},
@@ -745,12 +818,13 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_GROUP.to_owned(),
-            description: "Create a Group with initial User and Bot members. Every User may read it when public is true."
+            description: "Create a Group with initial User and Bot members, and give it a one-line description of what it is for. Every User may read it when public is true."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "description": description(),
                     "users": {"type": "array", "items": {"type": "string", "format": "uuid"}},
                     "bots": {"type": "array", "items": bot()},
                     "public": {"type": "boolean"}
@@ -788,12 +862,13 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_CREATE_BOARD.to_owned(),
-            description: "Create a Board with an optional initial Canvas and Tasks. A solo Board runs unasked in an attended Chat; naming Users, Bots, claimants, or public asks once."
+            description: "Create a Board with a one-line description of what it is for and an optional initial Canvas and Tasks. A solo Board runs unasked in an attended Chat; naming Users, Bots, claimants, or public asks once."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "description": description(),
                     "users": {"type": "array", "items": {"type": "string", "format": "uuid"}},
                     "bots": {"type": "array", "items": bot()},
                     "claimants": {"type": "array", "items": bot()},
@@ -820,13 +895,15 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_UPDATE_BOARD.to_owned(),
-            description: "Change a Board you manage: name, claimants, labels, Grants, or archive state. Grant changes always ask once; a name or archive change runs unasked in an attended Chat."
+            description: "Change a Board you manage: name, one-line description, claimants, labels, Grants, or archive state. Grant changes always ask once; a name, description, or archive change runs unasked in an attended Chat."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "board": board(),
                     "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "description": description(),
+                    "clear_description": clear_description(),
                     "claimants": {"type": "array", "items": bot()},
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "grants": {
@@ -884,18 +961,69 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 "required": ["board"],
                 "additionalProperties": false
             }),
-        },        ToolSpec {
+        },
+        ToolSpec {
             name: SPACE_LIST_BOARDS.to_owned(),
-            description: "List the active and archived Boards you can read: id, name, archive state, Task counts by state with blocked, claimants, and whether each Board has a Canvas. This never reads private Chats or Memory."
+            description: "List the active and archived Boards you can read: id, name, one-line description, archive state, Task counts by state with blocked, claimants, and whether each Board has a Canvas. This never reads private Chats or Memory."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
-        },        ToolSpec {
+        },
+        ToolSpec {
             name: SPACE_READ_BOARD.to_owned(),
-            description: "Read one Board you can read: its Canvas, its Tasks, and its recent Library Pages and Files. This never reads private Chats or Memory."
+            description: "Read one Board you can read: its description, its Canvas unless include_canvas is false, its Tasks, and its recent Library Pages and Files. This never reads private Chats or Memory."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
-                "properties": {"board": board()},
+                "properties": {
+                    "board": board(),
+                    "include_canvas": {
+                        "type": "boolean",
+                        "description": "Set false to omit the Canvas body and keep the Board, Task, and Library metadata."
+                    }
+                },
+                "required": ["board"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SPACE_UPDATE_GROUP.to_owned(),
+            description: "Change a Group you manage: its name or one-line description. These routine metadata changes run unasked in an attended Chat."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "group": group(),
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                    "description": description(),
+                    "clear_description": clear_description()
+                },
+                "required": ["group"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SPACE_READ_CONTEXT.to_owned(),
+            description: "Read one Task Thread's recent Messages or one Library Page's body from a Board you can read. Name exactly one of thread or page. This never reads private Chats, Memory, or a Page you cannot read."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "board": board(),
+                    "thread": {
+                        "type": "string",
+                        "description": "The Task Thread to read, when reading a Thread."
+                    },
+                    "page": {
+                        "type": "string",
+                        "description": "The Library Page to read, when reading a Page body."
+                    },
+                    "tail": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "How many recent Thread Messages to read; defaults to 20."
+                    }
+                },
                 "required": ["board"],
                 "additionalProperties": false
             }),
@@ -939,6 +1067,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
             });
         }
         SPACE_READ_BOARD => SpaceManagementCall::ReadBoard(parse_value(arguments)?),
+        SPACE_READ_CONTEXT => SpaceManagementCall::ReadContext(parse_value(arguments)?),
         SPACE_CREATE_BOT => SpaceManagementCall::CreateBot(parse_value(arguments)?),
         SPACE_UPDATE_BOT => SpaceManagementCall::UpdateBot(parse_value(arguments)?),
         SPACE_DELETE_BOT => {
@@ -952,6 +1081,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
             }
         }
         SPACE_CREATE_GROUP => SpaceManagementCall::CreateGroup(parse_value(arguments)?),
+        SPACE_UPDATE_GROUP => SpaceManagementCall::UpdateGroup(parse_value(arguments)?),
         SPACE_ADD_GROUP_MEMBER => SpaceManagementCall::AddGroupMember(parse_value(arguments)?),
         SPACE_REMOVE_GROUP_MEMBER => {
             SpaceManagementCall::RemoveGroupMember(parse_value(arguments)?)
@@ -1041,6 +1171,8 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
         }
         SpaceManagementCall::UpdateBot(arguments)
             if arguments.name.is_none()
+                && arguments.description.is_none()
+                && !arguments.clear_description
                 && arguments.model.is_none()
                 && arguments.thinking.is_none()
                 && arguments.instructions.is_none()
@@ -1052,6 +1184,11 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
             if arguments.instructions.is_some() && arguments.clear_instructions =>
         {
             return Err("a Bot update sets or clears its instructions, not both".to_owned());
+        }
+        SpaceManagementCall::UpdateBot(arguments)
+            if arguments.description.is_some() && arguments.clear_description =>
+        {
+            return Err("a Bot update sets or clears its description, not both".to_owned());
         }
         SpaceManagementCall::CreateBoard(arguments) if arguments.name.trim().is_empty() => {
             return Err("a Board needs a name".to_owned());
@@ -1088,6 +1225,8 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
         }
         SpaceManagementCall::UpdateBoard(arguments)
             if arguments.name.is_none()
+                && arguments.description.is_none()
+                && !arguments.clear_description
                 && arguments.claimants.is_none()
                 && arguments.tags.is_none()
                 && arguments.grants.is_empty()
@@ -1095,6 +1234,30 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 && arguments.archived.is_none() =>
         {
             return Err("a Board update needs a change".to_owned());
+        }
+        SpaceManagementCall::UpdateBoard(arguments)
+            if arguments.description.is_some() && arguments.clear_description =>
+        {
+            return Err("a Board update sets or clears its description, not both".to_owned());
+        }
+        SpaceManagementCall::UpdateGroup(arguments)
+            if arguments.name.is_none()
+                && arguments.description.is_none()
+                && !arguments.clear_description =>
+        {
+            return Err("a Group update needs a change".to_owned());
+        }
+        SpaceManagementCall::UpdateGroup(arguments)
+            if arguments.name.as_ref().is_some_and(|name| {
+                name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control)
+            }) =>
+        {
+            return Err("a Group name is 1 to 80 bytes without control characters".to_owned());
+        }
+        SpaceManagementCall::UpdateGroup(arguments)
+            if arguments.description.is_some() && arguments.clear_description =>
+        {
+            return Err("a Group update sets or clears its description, not both".to_owned());
         }
         SpaceManagementCall::RouteToBoard(arguments)
             if arguments.canvas.is_some() == arguments.task.is_some() =>
@@ -1113,6 +1276,24 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 "a Board Canvas needs bounded Markdown without NUL, and a Task needs text"
                     .to_owned(),
             );
+        }
+        SpaceManagementCall::ReadContext(arguments) => {
+            match (arguments.thread, arguments.page) {
+                (Some(_), Some(_)) | (None, None) => {
+                    return Err(
+                        "space_read_context reads exactly one Thread or one Page".to_owned()
+                    );
+                }
+                (None, Some(_)) if arguments.tail.is_some() => {
+                    return Err("a Thread tail applies only to a Thread read".to_owned());
+                }
+                _ => {}
+            }
+            if let Some(tail) = arguments.tail
+                && !(1..=50).contains(&tail)
+            {
+                return Err("a Thread tail holds 1 to 50 Messages".to_owned());
+            }
         }
         _ => {}
     }
@@ -1169,6 +1350,106 @@ mod tests {
     }
 
     #[test]
+    fn description_fields_are_offered_and_count_as_a_change() {
+        let bot = Id::new();
+        let board = Id::new();
+        let group = Id::new();
+        let specs = space_management_specs();
+        let spec = |name: &str| {
+            specs
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("{name} has a schema"))
+        };
+        for name in [
+            SPACE_CREATE_BOT,
+            SPACE_UPDATE_BOT,
+            SPACE_CREATE_BOARD,
+            SPACE_UPDATE_BOARD,
+            SPACE_CREATE_GROUP,
+            SPACE_UPDATE_GROUP,
+        ] {
+            let field = &spec(name).parameters["properties"]["description"];
+            assert_eq!(field["type"], "string", "{name} takes a description");
+            assert_eq!(field["maxLength"], MAX_DESCRIPTION_CHARS, "{name}");
+            assert!(
+                field["description"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("One sentence")),
+                "{name} steers the Model to write one: {}",
+                spec(name).parameters
+            );
+            assert_eq!(
+                spec(name).parameters["additionalProperties"],
+                false,
+                "{name} stays strict"
+            );
+            assert!(
+                spec(name).description.contains("description"),
+                "{name} names the field in its own guidance"
+            );
+        }
+        for name in [SPACE_UPDATE_BOT, SPACE_UPDATE_BOARD, SPACE_UPDATE_GROUP] {
+            assert_eq!(
+                spec(name).parameters["properties"]["clear_description"]["type"],
+                "boolean",
+                "{name} can clear the description"
+            );
+        }
+        assert_eq!(
+            spec(SPACE_READ_BOARD).parameters["properties"]["include_canvas"]["type"],
+            "boolean"
+        );
+
+        // A description alone is a change; setting and clearing it together
+        // is refused before any approval can read the call.
+        for (name, arguments) in [
+            (
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "description": "Scout"}),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "description": "Launch"}),
+            ),
+            (
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "description": "Team"}),
+            ),
+            (
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "clear_description": true}),
+            ),
+        ] {
+            assert!(
+                space_management_call(name, &arguments).is_ok(),
+                "{name} refused {arguments}"
+            );
+        }
+        for (name, arguments) in [
+            (SPACE_UPDATE_GROUP, json!({"group": group})),
+            (SPACE_UPDATE_GROUP, json!({"group": group, "name": "  "})),
+            (
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "description": "x", "clear_description": true}),
+            ),
+            (
+                SPACE_UPDATE_BOT,
+                json!({"bot": bot, "description": "x", "clear_description": true}),
+            ),
+            (
+                SPACE_UPDATE_BOARD,
+                json!({"board": board, "description": "x", "clear_description": true}),
+            ),
+        ] {
+            assert!(
+                space_management_call(name, &arguments).is_err(),
+                "{name} accepted {arguments}"
+            );
+        }
+    }
+
+    #[test]
     fn only_destructive_or_sensitive_writes_ask_once() {
         let bot = Id::new();
         let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
@@ -1183,6 +1464,14 @@ mod tests {
             space_management_lasting_scope(&call(SPACE_DELETE_BOT, json!({"bot": bot}))).is_none()
         );
         assert!(space_management_lasting_scope(&call(SPACE_LIST_BOTS, json!({}))).is_none());
+        assert!(
+            space_management_lasting_scope(&call(
+                SPACE_UPDATE_GROUP,
+                json!({"group": Id::new(), "name": "Team"})
+            ))
+            .is_some(),
+            "renaming a managed Group may last"
+        );
         assert!(
             space_management_lasting_scope(&call(
                 SPACE_UPDATE_BOT,
@@ -1354,6 +1643,10 @@ mod tests {
             (SPACE_DELETE_BOT, json!({"bot": bot})),
             (SPACE_CREATE_GROUP, json!({"name": "Team"})),
             (
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "name": "Team 2"}),
+            ),
+            (
                 SPACE_ADD_GROUP_MEMBER,
                 json!({"group": group, "member": {"kind": "user", "id": user}}),
             ),
@@ -1383,8 +1676,9 @@ mod tests {
 
     #[test]
     fn the_new_tools_keep_the_offered_prefix() {
-        // A Run's declared tool list is append-only: the six Board tools follow
-        // the original thirteen, so a schema a Model already read never moves.
+        // A Run's declared tool list is append-only: the Board tools and the
+        // Group update follow the original family, so a schema a Model already
+        // read never moves.
         assert_eq!(
             SPACE_MANAGEMENT_NAMES,
             [
@@ -1407,6 +1701,8 @@ mod tests {
                 SPACE_ROUTE_TO_BOARD,
                 SPACE_LIST_BOARDS,
                 SPACE_READ_BOARD,
+                SPACE_UPDATE_GROUP,
+                SPACE_READ_CONTEXT,
             ]
         );
     }
@@ -1439,6 +1735,10 @@ mod tests {
                 json!({"group": group, "member": {"kind": "bot", "id": bot}}),
             ),
             (SPACE_CREATE_BOARD, json!({"name": "Launch"})),
+            (
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "description": "Runs releases"}),
+            ),
             (
                 SPACE_UPDATE_BOARD,
                 json!({"board": board, "name": "Launch"}),
@@ -1556,6 +1856,10 @@ mod tests {
             (SPACE_UPDATE_BOT, json!({"bot": bot, "name": "Pathfinder"})),
             (SPACE_CREATE_BOARD, json!({"name": "Launch"})),
             (
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "name": "Team 2"}),
+            ),
+            (
                 SPACE_UPDATE_BOARD,
                 json!({"board": board, "name": "Launch"}),
             ),
@@ -1602,6 +1906,10 @@ mod tests {
                 json!({"group": group, "member": {"kind": "bot", "id": bot}}),
             ),
             (SPACE_CREATE_BOARD, json!({"name": "Launch"})),
+            (
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "name": "Team 2"}),
+            ),
             (
                 SPACE_UPDATE_BOARD,
                 json!({"board": board, "name": "Launch"}),
@@ -1660,6 +1968,49 @@ mod tests {
             assert!(
                 !space_management_rule_may_cover(&call(name, arguments.clone())),
                 "{name} {arguments}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_context_names_exactly_one_thread_or_page() {
+        let board = Id::new();
+        let thread = Id::new();
+        let page = Id::new();
+        let parse_call = |arguments: Value| parse(SPACE_READ_CONTEXT, &arguments.to_string());
+        assert!(parse_call(json!({"board": board, "thread": thread})).is_ok());
+        assert!(parse_call(json!({"board": board, "page": page})).is_ok());
+        assert!(
+            parse_call(json!({"board": board, "thread": thread, "tail": 5})).is_ok(),
+            "a Thread read carries a tail"
+        );
+        for refused in [
+            json!({"board": board}),
+            json!({"board": board, "thread": thread, "page": page}),
+            json!({"board": board, "page": page, "tail": 5}),
+            json!({"board": board, "thread": thread, "tail": 0}),
+            json!({"board": board, "thread": thread, "tail": 51}),
+        ] {
+            assert!(parse_call(refused.clone()).is_err(), "{refused}");
+        }
+        let call = space_management_call(
+            SPACE_READ_CONTEXT,
+            &json!({"board": board, "thread": thread}),
+        )
+        .unwrap();
+        assert!(call.is_read());
+        assert_eq!(call.name(), SPACE_READ_CONTEXT);
+        assert!(call.named_bots().is_empty());
+        assert!(is_space_management_read(SPACE_READ_CONTEXT));
+        let spec = space_management_specs()
+            .into_iter()
+            .find(|spec| spec.name == SPACE_READ_CONTEXT)
+            .expect("the read context tool has a schema");
+        assert_eq!(spec.parameters["required"], json!(["board"]));
+        for field in ["thread", "page", "tail"] {
+            assert!(
+                spec.parameters["properties"].get(field).is_some(),
+                "{field} is offered"
             );
         }
     }

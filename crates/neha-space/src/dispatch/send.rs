@@ -1413,6 +1413,16 @@ pub(crate) async fn bot_handoff_message(
             .ok_or_else(|| {
                 ApiError::invalid_argument("a request has at most thirty-two handoffs")
             })?;
+        // One bounded revisit lets a chain return to its original Bot, e.g.
+        // A -> B -> A. A second return is ping-pong: the tool refuses it and
+        // tells the Model to finish the work itself instead of relaying it.
+        if path.iter().filter(|visited| **visited == to).count() >= 2 {
+            return Err(ApiError::invalid_argument(
+                "this handoff returns to a Bot that already left the chain twice; stop \
+                 delegating, pull the context you need (Canvas, Library, or Thread history), and \
+                 deliver the result yourself",
+            ));
+        }
         path.push(to);
         let message = Id::new();
         let target_run = Id::new();

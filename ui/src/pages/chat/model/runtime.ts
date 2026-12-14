@@ -4668,6 +4668,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computer?: string,
     picture?: BotPicture,
     instructions?: string,
+    description?: string,
   ): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
@@ -4680,6 +4681,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(computer === undefined ? {} : { computer }),
         ...(picture === undefined ? {} : { picture }),
         ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),
+        ...(description === undefined || description.trim() === "" ? {} : { description }),
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
@@ -4749,6 +4751,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     users: string[],
     bots: string[],
     isPublic: boolean,
+    description?: string,
   ): Promise<string | null> {
     updateShell({ error: null });
     try {
@@ -4757,6 +4760,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         users,
         bots,
         public: isPublic,
+        ...(description === undefined || description.trim() === "" ? {} : { description }),
       });
       const group = await commands.command("group_show", { group: created.group });
       seedGroups([group]);
@@ -4766,6 +4770,46 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ),
       });
       await selectGroup(group);
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+
+  // Changes a Group's name or description for its managers, then shows the
+  // record's answer so the roster and an open Group carry it at once. A value
+  // the Group already holds is not written again.
+  async function updateGroupDetails(
+    groupId: string,
+    name: string,
+    description: string,
+  ): Promise<string | null> {
+    const known =
+      chatState.groups.find((group) => group.id === groupId) ??
+      (chatState.activeGroup?.id === groupId ? chatState.activeGroup : null);
+    if (known === null) return t("error.record");
+    const nextName = name.trim();
+    const nextDescription = description.trim();
+    const heldDescription = known.description ?? "";
+    const patch: CommandArgs<"group_update"> = { group: groupId };
+    if (nextName !== known.name) patch.name = nextName;
+    if (nextDescription === "") {
+      if (heldDescription !== "") patch.clear_description = true;
+    } else if (nextDescription !== heldDescription) {
+      patch.description = nextDescription;
+    }
+    if (patch.name === undefined && patch.description === undefined && !patch.clear_description) {
+      return null;
+    }
+    updateShell({ error: null });
+    try {
+      await commands.command("group_update", patch);
+      const shown = await commands.command("group_show", { group: groupId });
+      seedGroups([shown]);
+      updateChat({
+        groups: chatState.groups.map((group) => (group.id === shown.id ? shown : group)),
+        ...(chatState.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
+      });
       return null;
     } catch (reason) {
       return messageFor(reason);
@@ -5137,6 +5181,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const trimmed = text.trim();
     return botPage.updateBot(
       trimmed === "" ? { clear_instructions: true } : { instructions: trimmed },
+    );
+  }
+
+  // A description is one line; the empty field clears it the way it clears the
+  // instructions, and a non-empty one is trimmed before it names the Bot.
+  async function saveBotDescription(text: string): Promise<boolean> {
+    const trimmed = text.trim();
+    return botPage.updateBot(
+      trimmed === "" ? { clear_description: true } : { description: trimmed },
     );
   }
 
@@ -5520,6 +5573,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     deleteBot,
     createGroup,
     changeGroupGrant,
+    updateGroupDetails,
     changeGroupSubscription,
     changeGroupMember,
     deleteGroup,
@@ -5577,6 +5631,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,
     renameBot,
+    saveBotDescription,
     saveBotInstructions,
     saveBotPicture,
     resetSession,

@@ -9,6 +9,7 @@
 //! recovery planner, and Computer runtime through narrow traits.
 
 mod action;
+pub(crate) use action::{MAX_ANSWER_BYTES, page_reference};
 pub(crate) mod admission;
 pub(crate) mod auto_review;
 pub(crate) mod canvas;
@@ -68,9 +69,10 @@ pub(crate) use lifecycle::{
     fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
     resume_pending_with_billing, run_is_active,
 };
+pub(crate) use prompt::PrerequisiteEvidence;
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
-pub(crate) use prompt::load_prerequisite_previews;
+pub(crate) use prompt::load_prerequisite_evidence;
 pub(crate) use prompt::snapshot_message_text;
 pub(crate) use prompt::{
     HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,

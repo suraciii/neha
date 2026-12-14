@@ -13,6 +13,7 @@ mod auto_review;
 mod auxiliary;
 mod billing;
 mod board;
+mod bot_pull;
 mod bots;
 mod command_replay;
 mod compaction;

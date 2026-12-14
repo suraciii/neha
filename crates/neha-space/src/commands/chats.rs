@@ -81,10 +81,14 @@ pub(crate) async fn group_create(
     }
     let description = super::check_description(arguments.description, false)?;
     let group = Id::new();
+    let mut group_created = json!({"group": group, "owner": account.id, "name": arguments.name});
+    if let Some(description) = &description {
+        group_created["description"] = json!(description);
+    }
     let mut drafts = vec![EventDraft::new(
         EventKind::GroupCreated,
         Author::User(account.id),
-        json!({"group": group, "owner": account.id, "name": arguments.name, "description": description}),
+        group_created,
     )];
     for user in users {
         drafts.push(EventDraft::new(
@@ -192,9 +196,10 @@ pub(crate) async fn group_update(
         description,
         clear_description: update.clear_description,
     };
-    event
-        .validate()
-        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    event.validate().map_err(|error| match error {
+        neha::record::EventDataError::Data(message) => ApiError::invalid_argument(message),
+        other => ApiError::invalid_argument(other.to_string()),
+    })?;
     let mut result = json!({"group": update.group});
     result["user"] = json!(account.id);
     let appended = append(

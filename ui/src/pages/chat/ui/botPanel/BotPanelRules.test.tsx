@@ -51,6 +51,7 @@ function renderPanel(options: PanelOptions = {}) {
       error={null}
       onClose={() => {}}
       onRename={async () => true}
+      onDescription={async () => true}
       onInstructions={async () => true}
       onPicture={async () => true}
       onPrimaryBot={async () => true}

@@ -128,8 +128,8 @@ pub(crate) struct PromptParts {
     pub(crate) skills: String,
     /// Enabled servers this Run's discovery could not read.
     pub(crate) unavailable_mcps: Vec<crate::bot::run::UnavailableMcp>,
-    /// Preloaded thread preview texts for completed prerequisite Board Tasks.
-    pub(crate) prerequisite_previews: HashMap<Id, String>,
+    /// Preloaded evidence for completed prerequisite Board Tasks.
+    pub(crate) prerequisite_evidence: HashMap<Id, super::prompt::PrerequisiteEvidence>,
     /// Process-local prompt consumption and credential state.
     pub(crate) runtime: SharedRuntime,
 }

@@ -261,3 +261,73 @@ fn a_group_canvas_saves_in_order_and_old_groups_read_it_as_absent() {
     let canvas = state.groups[&group].canvas.as_ref().unwrap();
     assert_eq!((canvas.revision, canvas.content.as_str()), (3, ""));
 }
+
+#[test]
+fn a_group_update_replays_its_name_and_description() {
+    let mut state = State::default();
+    let owner = Id::new();
+    a_user(&mut state, owner, 1);
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "owner": owner,
+                "name": "Research",
+                "description": "Sources and notes.",
+            }),
+            2,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.groups[&group].description.as_deref(),
+        Some("Sources and notes.")
+    );
+
+    state
+        .apply(&event(
+            EventKind::GroupUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "name": "Deep research",
+                "description": "Long-running source gathering.",
+            }),
+            3,
+        ))
+        .unwrap();
+    let view = &state.groups[&group];
+    assert_eq!(view.name, "Deep research");
+    assert_eq!(
+        view.description.as_deref(),
+        Some("Long-running source gathering.")
+    );
+
+    state
+        .apply(&event(
+            EventKind::GroupUpdated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "clear_description": true}),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(state.groups[&group].description, None);
+    assert_eq!(state.groups[&group].name, "Deep research");
+
+    // A Group written before the field replays with no description, and the
+    // view omits it so an old reader's bytes stay the same.
+    let legacy = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": legacy, "owner": owner, "name": "Legacy"}),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(state.groups[&legacy].description, None);
+    let stored = serde_json::to_value(&state.groups[&legacy]).unwrap();
+    assert!(stored.get("description").is_none(), "{stored}");
+}

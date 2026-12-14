@@ -51,6 +51,9 @@ pub(super) enum BotCommand {
         /// Lasting instructions the Bot carries in every conversation.
         #[arg(long, value_name = "TEXT")]
         instructions: Option<String>,
+        /// A one-line description of what the Bot does.
+        #[arg(long, value_name = "TEXT")]
+        description: Option<String>,
     },
     /// Change your Bot's Model, thinking level, or management capability.
     Set {
@@ -77,6 +80,12 @@ pub(super) enum BotCommand {
         /// Remove the Bot's instructions.
         #[arg(long)]
         clear_instructions: bool,
+        /// A one-line description of what the Bot does.
+        #[arg(long, value_name = "TEXT", conflicts_with = "clear_description")]
+        description: Option<String>,
+        /// Remove the Bot's description.
+        #[arg(long)]
+        clear_description: bool,
     },
     /// Show or set the Bot you open first.
     Primary {
@@ -370,7 +379,19 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             thinking,
             model,
             instructions,
-        } => create(&credential, name, computer, thinking, model, instructions).await?,
+            description,
+        } => {
+            create(
+                &credential,
+                name,
+                computer,
+                thinking,
+                model,
+                instructions,
+                description,
+            )
+            .await?
+        }
         BotCommand::Set {
             bot,
             model,
@@ -380,6 +401,8 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             manage_bots,
             instructions,
             clear_instructions,
+            description,
+            clear_description,
         } => {
             set(
                 &credential,
@@ -392,6 +415,8 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                     manage_bots,
                     instructions,
                     clear_instructions,
+                    description,
+                    clear_description,
                 },
             )
             .await?
@@ -443,12 +468,13 @@ async fn create(
     thinking: Option<ThinkingLevel>,
     model: Option<Id>,
     instructions: Option<String>,
+    description: Option<String>,
 ) -> Result<()> {
     let computer = computer.as_deref().map(parse_bot_computer).transpose()?;
     let result: BotCreateResult = client::command_typed(
         credential,
         CommandCall::BotCreate(BotCreate {
-            description: None,
+            description,
             name: name.clone(),
             computer,
             thinking,
@@ -479,6 +505,8 @@ struct SetBot {
     manage_bots: Option<bool>,
     instructions: Option<String>,
     clear_instructions: bool,
+    description: Option<String>,
+    clear_description: bool,
 }
 
 /// Updates a Bot and prints what changed.
@@ -492,6 +520,8 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         manage_bots,
         instructions,
         clear_instructions,
+        description,
+        clear_description,
     } = arguments;
     if model.is_none()
         && thinking.is_none()
@@ -500,19 +530,24 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         && manage_bots.is_none()
         && instructions.is_none()
         && !clear_instructions
+        && description.is_none()
+        && !clear_description
     {
         bail!(
-            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --manage-bots, --instructions, or --clear-instructions"
+            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --manage-bots, --instructions, --clear-instructions, --description, or --clear-description"
         );
     }
     if instructions.is_some() && clear_instructions {
         bail!("a Bot update sets or clears its instructions, not both");
     }
+    if description.is_some() && clear_description {
+        bail!("a Bot update sets or clears its description, not both");
+    }
     let result: BotUpdateResult = client::command_typed(
         credential,
         CommandCall::BotUpdate(BotUpdate {
-            description: None,
-            clear_description: false,
+            description,
+            clear_description,
             model,
             thinking,
             reset_model,
@@ -545,6 +580,11 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         println!("  instructions: {instructions}");
     } else if clear_instructions {
         println!("  instructions: cleared");
+    }
+    if let Some(description) = result.bot.description.as_deref() {
+        println!("  description: {description}");
+    } else if clear_description {
+        println!("  description: cleared");
     }
 
     Ok(())
@@ -828,6 +868,9 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
     if let Some(thinking) = view.thinking {
         println!("  thinking: {}", thinking.as_str());
     }
+    if let Some(description) = view.description.as_deref() {
+        println!("  description: {}", visible_text(description));
+    }
     if let Some(instructions) = view.instructions.as_deref() {
         println!("  instructions: {instructions}");
     }
@@ -975,7 +1018,7 @@ async fn list(credential: &Credential) -> Result<()> {
     };
     for bot in &bots {
         println!(
-            "{}  {}  {}  chat {}{}{}",
+            "{}  {}  {}  chat {}{}{}{}",
             bot.bot.id,
             bot.bot.name,
             sharing_label(&bot.bot.access, &users),
@@ -988,6 +1031,13 @@ async fn list(credential: &Credential) -> Result<()> {
                 ""
             },
             if bot.bot.manage_bots { "  manage" } else { "" },
+            bot.bot
+                .description
+                .as_deref()
+                .map_or_else(String::new, |description| format!(
+                    "  {}",
+                    visible_text(description)
+                )),
         );
     }
 

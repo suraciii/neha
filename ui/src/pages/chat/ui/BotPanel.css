@@ -232,6 +232,24 @@
     outline: none;
   }
 
+  /* The optional one-line description sits between the identity and the
+   instructions. A Bot without one leaves only the label and field, so the
+   page never grows a blank card for it. */
+
+  .bot-settings__about {
+    display: grid;
+    gap: 6px;
+    margin: 0 0 22px;
+  }
+
+  .bot-settings__about-read {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
   /* The instructions label and its save state share one quiet line; the field
    itself is a paper card that darkens its border while it has focus. */
 

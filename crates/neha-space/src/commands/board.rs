@@ -1198,6 +1198,7 @@ async fn append_board_change(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn board_create(
     command: CommandEnvelope<'_>,
     name: String,

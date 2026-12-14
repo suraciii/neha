@@ -2617,3 +2617,167 @@ fn cli_exposes_no_raw_secret_value_flags() {
         );
     }
 }
+
+#[test]
+fn a_bot_shell_pulls_its_board_tasks_and_thread() {
+    let Top::Board {
+        command: super::board::BoardCommand::Read { json, no_canvas },
+    } = parse(&["board", "read", "--json", "--no-canvas"])
+    else {
+        panic!("expected board read");
+    };
+    assert!(json);
+    assert!(no_canvas);
+
+    let Top::Task {
+        command: super::board::TaskCommand::List { json, .. },
+    } = parse(&["task", "list", "--json"])
+    else {
+        panic!("expected task list");
+    };
+    assert!(json);
+
+    let task = Id::new();
+    let Top::Task {
+        command:
+            super::board::TaskCommand::Get {
+                task: shown,
+                tail,
+                json,
+            },
+    } = parse(&["task", "get", &task.to_string(), "--tail", "5", "--json"])
+    else {
+        panic!("expected task get");
+    };
+    assert_eq!(shown, task);
+    assert_eq!(tail, Some(5));
+    assert!(json);
+
+    let thread = Id::new();
+    let Top::Thread {
+        command:
+            super::chats::ThreadCommand::Read {
+                thread: shown,
+                tail,
+                json,
+                ..
+            },
+    } = parse(&[
+        "thread",
+        "read",
+        &thread.to_string(),
+        "--tail",
+        "5",
+        "--json",
+    ])
+    else {
+        panic!("expected thread read");
+    };
+    assert_eq!(shown, thread);
+    assert_eq!(tail, Some(5));
+    assert!(json);
+}
+
+#[test]
+fn a_description_is_set_or_cleared_but_never_both() {
+    let Top::Bot {
+        command: super::bot::BotCommand::Create { description, .. },
+    } = parse(&["bot", "create", "Scout", "--description", "Keeps the queue"])
+    else {
+        panic!("expected bot create");
+    };
+    assert_eq!(description.as_deref(), Some("Keeps the queue"));
+
+    let bot = Id::new();
+    let bot_text = bot.to_string();
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Set {
+                description,
+                clear_description,
+                ..
+            },
+    } = parse(&["bot", "set", &bot_text, "--description", "New"])
+    else {
+        panic!("expected bot set");
+    };
+    assert_eq!(description.as_deref(), Some("New"));
+    assert!(!clear_description);
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "bot",
+            "set",
+            &bot_text,
+            "--description",
+            "New",
+            "--clear-description",
+        ])
+        .is_err()
+    );
+
+    let Top::Board {
+        command: super::board::BoardCommand::Create { description, .. },
+    } = parse(&[
+        "board",
+        "create",
+        "--name",
+        "Launch",
+        "--description",
+        "Release coordination",
+    ])
+    else {
+        panic!("expected board create");
+    };
+    assert_eq!(description.as_deref(), Some("Release coordination"));
+
+    let board = Id::new();
+    let board_text = board.to_string();
+    let Top::Board {
+        command:
+            super::board::BoardCommand::Update {
+                description,
+                clear_description,
+                ..
+            },
+    } = parse(&["board", "update", &board_text, "--clear-description"])
+    else {
+        panic!("expected board update");
+    };
+    assert!(description.is_none());
+    assert!(clear_description);
+
+    let Top::Group {
+        command: super::chats::GroupCommand::Create { description, .. },
+    } = parse(&["group", "create", "Project", "--description", "Planning"])
+    else {
+        panic!("expected group create");
+    };
+    assert_eq!(description.as_deref(), Some("Planning"));
+
+    let group = Id::new();
+    let group_text = group.to_string();
+    let Top::Group {
+        command:
+            super::chats::GroupCommand::Edit {
+                name,
+                description,
+                clear_description,
+                ..
+            },
+    } = parse(&[
+        "group",
+        "edit",
+        &group_text,
+        "--name",
+        "Launch room",
+        "--description",
+        "Planning and rollout",
+    ])
+    else {
+        panic!("expected group edit");
+    };
+    assert_eq!(name.as_deref(), Some("Launch room"));
+    assert_eq!(description.as_deref(), Some("Planning and rollout"));
+    assert!(!clear_description);
+}

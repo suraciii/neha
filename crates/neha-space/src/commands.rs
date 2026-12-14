@@ -1662,8 +1662,10 @@ pub(crate) fn check_description(
         return Ok(None);
     };
     let text = text.trim().to_owned();
-    neha::record::validate_description(Some(&text), false)
-        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    neha::record::validate_description(Some(&text), false).map_err(|error| match error {
+        neha::record::EventDataError::Data(message) => ApiError::invalid_argument(message),
+        other => ApiError::invalid_argument(other.to_string()),
+    })?;
     Ok(Some(text))
 }
 

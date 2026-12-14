@@ -576,6 +576,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   <Icon name="users" size="sm" class="chat__name-chev" />
                 </button>
               </h1>
+              <Show when={group().description}>
+                {(description) => (
+                  <p class="chat__group-description" data-group-description>
+                    {description()}
+                  </p>
+                )}
+              </Show>
             </div>
           )}
         </Show>

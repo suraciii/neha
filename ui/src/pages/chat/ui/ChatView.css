@@ -678,6 +678,19 @@
     letter-spacing: -0.005em;
   }
 
+  /* A Group's one-line description sits under its name; a Group without one
+   keeps the header's ordinary single line. */
+  .chat__group-description {
+    margin: 1px 0 0;
+    padding-inline: 2px;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .chat__name--static {
     display: inline-flex;
     align-items: center;

@@ -442,7 +442,7 @@ fn recovery_input_from_snapshot<'a>(
     state: &State,
     run: &crate::state::RunView,
     mcp: &'a dyn RecordedToolNames,
-    prerequisite_previews: &HashMap<Id, String>,
+    prerequisite_evidence: &HashMap<Id, crate::bot::run::PrerequisiteEvidence>,
 ) -> RecoveryInput<'a> {
     let (history, history_cursors) = if run.subagent.is_some() {
         (subagent_history_from_snapshot(&snapshot, run), Vec::new())
@@ -452,7 +452,7 @@ fn recovery_input_from_snapshot<'a>(
                 &snapshot,
                 state,
                 Some(run.message),
-                prerequisite_previews,
+                prerequisite_evidence,
             ),
             crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(run.message)),
         )
@@ -481,15 +481,15 @@ pub(crate) async fn prepare_resume(
     ),
     ApiError,
 > {
-    let prerequisite_previews =
-        crate::bot::run::load_prerequisite_previews(store, state, run.id).await;
+    let prerequisite_evidence =
+        crate::bot::run::load_prerequisite_evidence(store, state, run.id).await;
     let (snapshot, state) = load_history_snapshot(store, state, run.id).await?;
     let run = state
         .runs
         .get(&run.id)
         .cloned()
         .ok_or_else(|| ApiError::internal("the Run is gone"))?;
-    let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp, &prerequisite_previews);
+    let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp, &prerequisite_evidence);
     plan_resume(&state, &run, input, pictures)
 }
 
