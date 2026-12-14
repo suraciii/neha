@@ -531,7 +531,7 @@ fn handoff_correction(state: &State, handoff: &Handoff, current_bot: Id) -> Opti
             state
                 .bots
                 .get(bot)
-                .map_or_else(|| bot.to_string(), |view| view.name.clone())
+                .map_or_else(|| bot.to_string(), |view| prompt_line(&view.name))
         })
         .collect::<Vec<_>>()
         .join(" -> ");
@@ -597,6 +597,67 @@ fn multi_computer_prompt(state: crate::state::StateRef<'_>, run: Id, bot: Id) ->
          Computers.",
     );
     Some(text)
+}
+
+/// The stable paragraph a Local Computer's Run reads about its own machine.
+///
+/// It follows every static instruction so it never invalidates the cached
+/// prefix above it, and it is derived only from recorded values (`kind`, the
+/// Workspace, the Run's working directory, the Bot id), so replaying a Run
+/// produces the same text. The shell family comes from the Workspace path
+/// language: a drive path is Windows, an empty or POSIX path is not.
+fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
+    let run_view = state.runs.get(&run)?;
+    let bot_view = state.bots.get(&bot)?;
+    let home = crate::bot::computer_access::home_computer(run_view, bot_view);
+    let computer = state.computers.get(&home)?;
+    if computer.kind != "local" {
+        return None;
+    }
+    let separator = if is_windows_path(&computer.workspace) {
+        '\\'
+    } else {
+        '/'
+    };
+    let shell = if separator == '\\' {
+        "PowerShell on Windows"
+    } else {
+        "a POSIX shell (sh) on macOS or Linux"
+    };
+    let mut text =
+        format!("\n\nLocal Computer: you run natively on the owner's machine in {shell}.");
+    if !computer.workspace.trim().is_empty() {
+        text.push_str(&format!(
+            " Your default directory on this machine is `{}`.",
+            prompt_line(&format!(
+                "{}{separator}{}",
+                computer.workspace.trim_end_matches(['/', '\\']).to_owned(),
+                bot_view.id
+            ))
+        ));
+    }
+    if let Some(cwd) = run_view
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+    {
+        text.push_str(&format!(
+            " This Run starts in the working directory `{}` the User named.",
+            prompt_line(cwd)
+        ));
+    }
+    text.push_str(
+        " Your commands and file tools run with the machine owner's account permissions, \
+         subject to this Computer's execution policy. Prefer the directory the User names; do \
+         not scan the whole home directory or an entire drive unless the User asks.",
+    );
+    Some(text)
+}
+
+/// Returns whether a recorded path uses Windows path syntax.
+fn is_windows_path(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\")
 }
 
 /// Whether the Run works on a Hosted Computer more than one Bot may use.
@@ -688,7 +749,7 @@ pub(crate) fn prompt_for_with_previews(
     mcp_catalog: &str,
     unavailable_mcps: &[UnavailableMcp],
 ) -> String {
-    let (kind, owner, instructions, subagent, ssh_home) = state
+    let (kind, owner, instructions, subagent, ssh_home, local_computer) = state
         .read()
         .map(|state| {
             let run_view = state.runs.get(&run);
@@ -708,9 +769,10 @@ pub(crate) fn prompt_for_with_previews(
                 home.and_then(|home| state.computers.get(&home))
                     .filter(|computer| computer.kind == "ssh")
                     .and_then(|computer| computer.ssh.clone()),
+                local_computer_prompt(&state, run, bot),
             )
         })
-        .unwrap_or((None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, None));
     // Boards use Thread tools without being described as Groups to the Model.
     let (group, container) = match kind {
         Some(crate::state::ContainerKind::Chat) => (false, "Chat"),
@@ -785,6 +847,9 @@ pub(crate) fn prompt_for_with_previews(
     prompt.push_str(skills);
     if let Some(computers) = multi_computer_prompt(state, run, bot) {
         prompt.push_str(&computers);
+    }
+    if let Some(local) = &local_computer {
+        prompt.push_str(local);
     }
     if let Some(config) = &ssh_home {
         // An SSH host holds no Neha CLI, so the File and Page guidance cannot
@@ -862,10 +927,13 @@ fn handoff_prompt(state: crate::state::StateRef<'_>, chat: Id, source: Id) -> St
                     match bot.description.as_deref() {
                         // Only the discovery pair crosses a Bot boundary: never
                         // its Computer, Skills, MCP servers, or instructions.
-                        Some(description) if !description.trim().is_empty() => format!(
-                            "- {name} ({id}): {}",
-                            truncated(&prompt_line(description.trim()), NEEDS_EVIDENCE_BYTES)
-                        ),
+                        // A description is already bounded at 280 characters
+                        // when recorded, so it is carried whole; cutting it by
+                        // the 120-byte evidence budget would halve a valid
+                        // Chinese description.
+                        Some(description) if !description.trim().is_empty() => {
+                            format!("- {name} ({id}): {}", prompt_line(description.trim()))
+                        }
                         _ => format!("- {name} ({id})"),
                     }
                 })
@@ -1677,10 +1745,10 @@ mod tests {
 
     #[test]
     fn the_static_prompt_constants_shrink_by_at_least_forty_percent() {
-        // The four direct-injected blocks this PR replaced, in bytes:
-        // SPACE_MANAGEMENT_PROMPT 852, HANDOFF_PROMPT 906,
-        // FILE_SKILL_PROMPT 421, PAGE_SKILL_PROMPT 496.
-        const BEFORE: usize = 852 + 906 + 421 + 496;
+        // The four direct-injected blocks this PR replaced, measured at
+        // `ac02989cb~1`: SPACE_MANAGEMENT_PROMPT 956, HANDOFF_PROMPT 898,
+        // FILE_SKILL_PROMPT 419, PAGE_SKILL_PROMPT 494.
+        const BEFORE: usize = 956 + 898 + 419 + 494;
         let after = SPACE_MANAGEMENT_PROMPT.len() + HANDOFF_PROMPT.len() + FILE_SKILL_PROMPT.len();
         assert!(
             after * 100 <= BEFORE * 60,
@@ -2241,6 +2309,52 @@ mod tests {
     }
 
     #[test]
+    fn a_local_computer_states_its_native_shell_and_directories() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        local.state.runs.get_mut(&local.run).unwrap().cwd = Some("/home/ada/project".to_owned());
+        let text = prompt(&local);
+        assert!(
+            text.contains("run natively on the owner's machine"),
+            "{text}"
+        );
+        assert!(
+            text.contains("POSIX shell (sh) on macOS or Linux"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("/home/ada/Neha/{}", local.bot)),
+            "the default Bot directory is named: {text}"
+        );
+        assert!(
+            text.contains("`/home/ada/project`"),
+            "the working directory the User named is stated: {text}"
+        );
+        assert!(
+            text.contains("do not scan the whole home"),
+            "the prompt warns against scanning the home directory: {text}"
+        );
+
+        // A Hosted Computer is an isolated sandbox and gets no such paragraph.
+        assert!(!prompt(&fixture(false, false)).contains("run natively"));
+
+        // A Windows workspace names PowerShell and its own separator.
+        let mut windows = fixture(false, false);
+        {
+            let computer = windows.state.computers.get_mut(&windows.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = "C:\\Users\\Ada\\Neha".to_owned();
+        }
+        let text = prompt(&windows);
+        assert!(text.contains("PowerShell on Windows"), "{text}");
+        assert!(text.contains("C:\\Users\\Ada\\Neha\\"), "{text}");
+    }
+
+    #[test]
     fn a_prerequisite_lists_only_the_pages_and_files_its_thread_recorded() {
         let mut fixture = fixture(true, false);
         let root = thread(&mut fixture, "Build the parser", 8);
@@ -2470,6 +2584,48 @@ mod tests {
         assert!(
             prompt(&fixture).contains("reply with exactly `NO_REPLY`"),
             "the rule does not follow the Run's live state"
+        );
+    }
+
+    #[test]
+    fn a_handoff_prompt_carries_a_full_description() {
+        // A second Bot needs the Shared Computer fixture.
+        let mut fixture = fixture(true, true);
+        let helper = Id::new();
+        // 80 Chinese characters are 240 UTF-8 bytes, under the recorded
+        // 280-character bound but well past the 120-byte evidence budget.
+        let description = "协".repeat(80);
+        apply(
+            &mut fixture.state,
+            EventKind::BotCreated,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "bot": helper,
+                "owner": fixture.owner,
+                "name": "Helper",
+                "computer": fixture.computer,
+                "chat": Id::new(),
+                "description": description,
+            }),
+            8,
+        );
+        apply(
+            &mut fixture.state,
+            EventKind::GroupMemberAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "group": fixture.chat,
+                "member": {"kind": "bot", "id": helper},
+                "added_by": fixture.owner,
+            }),
+            9,
+        );
+        let prompt = prompt(&fixture);
+        assert!(
+            prompt.contains(&description),
+            "a valid 240-byte description crosses the handoff prompt whole: {prompt}"
         );
     }
 

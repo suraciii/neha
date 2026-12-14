@@ -429,3 +429,238 @@ fn a_handoff_name_shared_with_the_source_resolves_the_other_bot() {
         "the source is never offered: {unknown}"
     );
 }
+
+/// A successful `space_read_context` Page read taints the live Run, while a
+/// Thread read and a refused Page read leave it clean.
+///
+/// The tool names either a Task Thread or a Library Page. Only the Page body
+/// is text the Run did not write, so only a successful Page read can taint.
+#[tokio::test]
+async fn a_successful_library_page_read_taints_the_live_run() {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use neha_loop::Recorder as _;
+
+    use super::{Compactor, PromptParts, RunLog, RunRecorder};
+    use crate::commands::fixtures::TestSpace;
+    use crate::state::AccessView;
+
+    let space = TestSpace::open().await;
+    let run = crate::commands::fixtures::run_view(None);
+    let (bot, chat, acting, run_id) = (run.bot, run.chat, run.acting, run.id);
+    space
+        .state
+        .write()
+        .expect("the Space state")
+        .runs
+        .insert(run_id, run);
+    let log = RunLog {
+        plane: space.plane.as_ref(),
+        deps: space.deps(),
+        bot,
+        acting,
+        run: run_id,
+        chat,
+        cwd: None,
+        access: AccessView {
+            full_access: false,
+            grants: Vec::new(),
+            read_grants: Vec::new(),
+            cwd_writable: false,
+            computers: Vec::new(),
+        },
+        cards: Arc::new(Mutex::new(HashMap::new())),
+        attempted: Arc::new(AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: "Test Bot".to_owned(),
+            bot,
+            chat,
+            run: run_id,
+            acting,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            runtime: space.plane.runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    };
+    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let mut recorder = RunRecorder {
+        log,
+        model_name: "test-model".to_owned(),
+        thinking_level: None,
+        reasoning_redactor: None,
+        call_index: crate::bot::run::CallIndex::default(),
+        mcp: super::McpCatalog::default(),
+        identities: HashMap::new(),
+        pending_takeover: None,
+        recorded_takeover_wait: false,
+        meter: None,
+        compactor: Compactor {
+            client: &model,
+            base_url: "http://127.0.0.1:1/v1".to_owned(),
+            api_key: String::new(),
+            model: "test-model".to_owned(),
+            provider: "test-provider".to_owned(),
+            provider_scope: neha::usage::ProviderScope::Space,
+            protocol: neha::surface::ProviderProtocol::ChatCompletions,
+            thinking: None,
+            reads_images: true,
+            context_window: 0,
+            model_max_output: 100,
+            budget: None,
+            meter: None,
+            cache_key: None,
+        },
+        trusted_mcp: crate::bot::run::TrustedMcp::default(),
+        tainted: false,
+        instruction: crate::bot::run::InstructionState::default(),
+    };
+
+    let board = neha::id::Id::new();
+    let tool = neha_loop::tools::SPACE_READ_CONTEXT.to_owned();
+    let dispatched = neha_loop::Dispatched::default();
+
+    let thread = neha::id::Id::new();
+    recorder
+        .action_started(
+            1,
+            thread,
+            tool.clone(),
+            serde_json::json!({"board": board, "thread": neha::id::Id::new()}),
+            &dispatched,
+            &[],
+        )
+        .await
+        .unwrap();
+    recorder
+        .action_finished(
+            1,
+            thread,
+            tool.clone(),
+            neha_computer::ActionStatus::Succeeded,
+            neha_computer::ToolOutput::full("{\"messages\":[]}"),
+            None,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !recorder.tainted,
+        "a Task Thread read stays inside the Space's trusted circle"
+    );
+
+    let missing = neha::id::Id::new();
+    recorder
+        .action_started(
+            1,
+            missing,
+            tool.clone(),
+            serde_json::json!({"board": board, "page": neha::id::Id::new()}),
+            &dispatched,
+            &[],
+        )
+        .await
+        .unwrap();
+    recorder
+        .action_finished(
+            1,
+            missing,
+            tool.clone(),
+            neha_computer::ActionStatus::Failed,
+            neha_computer::ToolOutput::full("no such Page"),
+            Some("no such Page".to_owned()),
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !recorder.tainted,
+        "a refused or missing Page carries no external body"
+    );
+
+    let page = neha::id::Id::new();
+    recorder
+        .action_started(
+            1,
+            page,
+            tool.clone(),
+            serde_json::json!({"board": board, "page": neha::id::Id::new()}),
+            &dispatched,
+            &[],
+        )
+        .await
+        .unwrap();
+    recorder
+        .action_finished(
+            1,
+            page,
+            tool,
+            neha_computer::ActionStatus::Succeeded,
+            neha_computer::ToolOutput::full("{\"content\":\"external HTML\"}"),
+            None,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(
+        recorder.tainted,
+        "a Library Page body the Run did not write marks the live Run tainted"
+    );
+}
+
+#[test]
+fn a_shell_ask_rule_covers_a_managed_start() {
+    use neha::id::Id;
+    use neha::record::RuleEffect;
+    use neha::seq::Seq;
+
+    let (bot, user) = (Id::new(), Id::new());
+    let rule = |tool: &str| crate::state::RuleView {
+        rule: Id::new(),
+        bot,
+        user,
+        effect: RuleEffect::Ask,
+        tool: tool.to_owned(),
+        command_prefix: None,
+        path_prefix: None,
+        server: None,
+        skill: None,
+        script: None,
+        screen: false,
+        app_computer: None,
+        computer: None,
+        seq: Seq::ZERO,
+    };
+    let shell = [rule("shell")];
+    let shell: Vec<&crate::state::RuleView> = shell.iter().collect();
+    assert!(super::explicit_ask_rule(
+        &shell,
+        user,
+        neha_loop::tools::PROCESS_START
+    ));
+    assert!(super::explicit_ask_rule(
+        &shell,
+        user,
+        neha_loop::tools::SHELL
+    ));
+    assert!(!super::explicit_ask_rule(
+        &shell,
+        Id::new(),
+        neha_loop::tools::SHELL
+    ));
+    // A rule stored under the managed tool's own name is not what the
+    // planner looks up, so it never covers the call.
+    let process = [rule("process_start")];
+    let process: Vec<&crate::state::RuleView> = process.iter().collect();
+    assert!(!super::explicit_ask_rule(
+        &process,
+        user,
+        neha_loop::tools::PROCESS_START
+    ));
+}

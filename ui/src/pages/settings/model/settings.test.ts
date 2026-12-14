@@ -5,6 +5,7 @@ import {
   ApiError,
   api,
   type Commands,
+  type Computer,
   type ComputerSshCreate,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
@@ -282,6 +283,61 @@ describe("Space Settings requests", () => {
     expect(state.invitations).toEqual([invitation]);
   });
 
+  it("creates a direct invitation without a use limit and rereads the list", async () => {
+    const direct: SpaceInvitation = {
+      ...invitation,
+      id: "i2",
+      label: "",
+      kind: "direct",
+      recipient: "grace@example.com",
+      max_uses: 1,
+    };
+    const created: CreatedSpaceInvitation = { url: null, invitation: direct };
+    const create = vi.spyOn(api, "createSpaceInvitation").mockResolvedValue(created);
+    const list = vi.spyOn(api, "spaceInvitations").mockResolvedValue([direct]);
+    const { settings, state } = harness();
+
+    const answer = await settings.createInvitation("", undefined, " grace@example.com ");
+
+    expect(answer).toEqual(created);
+    expect(create).toHaveBeenCalledWith(
+      "",
+      expect.stringMatching(/^[0-9a-f-]{36}$/),
+      undefined,
+      "grace@example.com",
+    );
+    expect(list).toHaveBeenCalledOnce();
+    expect(state.invitations).toEqual([direct]);
+  });
+
+  it("reuses a direct invitation's request id only for the same recipient", async () => {
+    const direct: SpaceInvitation = {
+      ...invitation,
+      id: "i2",
+      kind: "direct",
+      recipient: "grace@example.com",
+      max_uses: 1,
+    };
+    const create = vi
+      .spyOn(api, "createSpaceInvitation")
+      .mockRejectedValueOnce(new TypeError("connection lost"))
+      .mockResolvedValueOnce({ url: null, invitation: direct })
+      .mockResolvedValueOnce({
+        url: null,
+        invitation: { ...direct, recipient: "linus@example.com" },
+      });
+    vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const { settings } = harness();
+
+    expect(await settings.createInvitation("", undefined, "grace@example.com")).toBeNull();
+    expect(await settings.createInvitation("", undefined, "grace@example.com")).not.toBeNull();
+    await settings.createInvitation("", undefined, "linus@example.com");
+
+    expect(create).toHaveBeenCalledTimes(3);
+    expect(create.mock.calls[0]?.[1]).toBe(create.mock.calls[1]?.[1]);
+    expect(create.mock.calls[2]?.[1]).not.toBe(create.mock.calls[0]?.[1]);
+  });
+
   it("revokes through the Space endpoint and rereads the list", async () => {
     const revoke = vi.spyOn(api, "revokeSpaceInvitation").mockResolvedValue(undefined);
     const list = vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
@@ -293,6 +349,28 @@ describe("Space Settings requests", () => {
     expect(await settings.revokeInvitation("i1")).toBe(true);
 
     expect(revoke).toHaveBeenCalledWith("i1");
+    expect(list).toHaveBeenCalledOnce();
+    expect(state.invitations).toEqual([]);
+  });
+
+  it("revokes a direct invitation and drops it from the list", async () => {
+    const direct: SpaceInvitation = {
+      ...invitation,
+      id: "d1",
+      kind: "direct",
+      recipient: "grace@example.com",
+      max_uses: 1,
+    };
+    const revoke = vi.spyOn(api, "revokeSpaceInvitation").mockResolvedValue(undefined);
+    const list = vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const { settings, state, setState } = harness();
+    setState((draft) => {
+      draft.invitations = [direct];
+    });
+
+    expect(await settings.revokeInvitation("d1")).toBe(true);
+
+    expect(revoke).toHaveBeenCalledWith("d1");
     expect(list).toHaveBeenCalledOnce();
     expect(state.invitations).toEqual([]);
   });
@@ -456,6 +534,49 @@ describe("Computer Grants", () => {
     });
 
     expect(await settings.grantBot("c1", "b1")).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+});
+
+describe("Local Computer execution policy", () => {
+  it("writes the policy and rereads the Computers the rows show", async () => {
+    const seen: Array<{ name: string; args: unknown }> = [];
+    const { settings, state, command, setComputers } = harness(account, config, (name, args) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_execution_policy_set") {
+        seen.push({ name, args });
+        return { id: "c1" };
+      }
+      return undefined;
+    });
+
+    expect(await settings.setComputerExecutionPolicy({ id: "c1" } as Computer, "ask_every")).toBe(
+      true,
+    );
+
+    expect(seen).toEqual([
+      {
+        name: "computer_execution_policy_set",
+        args: { computer: "c1", policy: "ask_every" },
+      },
+    ]);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
+    expect(setComputers).toHaveBeenCalledTimes(1);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("reports a refused policy and leaves the write retryable", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_execution_policy_set") throw new Error("refused");
+      return undefined;
+    });
+
+    expect(await settings.setComputerExecutionPolicy({ id: "c1" } as Computer, "disabled")).toBe(
+      false,
+    );
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeInstanceOf(Error);
   });

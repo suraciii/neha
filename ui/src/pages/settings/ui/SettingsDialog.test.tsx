@@ -200,6 +200,7 @@ function defaults(): Props {
       onDelete: async () => true,
       onShare: async () => true,
       onReset: async () => true,
+      onSetExecutionPolicy: async () => true,
       onRunningProcesses: async () => 0,
       onWatchProcessChanges: () => () => {},
       onAdd: async () => true,
@@ -658,6 +659,29 @@ describe("SettingsDialog section boundaries", () => {
           "A Local Space's link works only from a device that can reach this machine.",
       ),
     ).toHaveLength(1);
+  });
+
+  it("labels the direct invitation form from the deployment's email requirement", () => {
+    const hosted = renderDialog("members", {
+      state: { deployment: { ...deployment, require_email: true } },
+    });
+    flush(() => fireEvent.click(button(hosted.baseElement, "Invite member")));
+    flush(() => fireEvent.click(button(hosted.baseElement, "By email")));
+    expect(
+      hosted.baseElement.querySelector('input[name="invite_recipient"]')?.getAttribute("type"),
+    ).toBe("email");
+    expect(screen.getByRole("textbox", { name: "Email address" })).toBeTruthy();
+    hosted.unmount();
+
+    const local = renderDialog("members", {
+      state: { deployment: { ...deployment, require_email: false } },
+    });
+    flush(() => fireEvent.click(button(local.baseElement, "Invite member")));
+    flush(() => fireEvent.click(button(local.baseElement, "By username")));
+    expect(
+      local.baseElement.querySelector('input[name="invite_recipient"]')?.getAttribute("type"),
+    ).toBe("text");
+    expect(screen.getByRole("textbox", { name: "Username" })).toBeTruthy();
   });
 
   it("disarms destructive actions when the section changes", () => {

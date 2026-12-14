@@ -2487,6 +2487,71 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_board_description_commits_no_grant() {
+    let mut fixture = Fixture::new(vec![]).await;
+    fixture.set_manage(true).await;
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Launch".to_owned(),
+            description: None,
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOARD,
+                json!({
+                    "board": board,
+                    "grants": [{"principal": {"kind": "bot", "id": fixture.bot}, "role": "post"}],
+                    "description": "two\nlines",
+                }),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "grant the bot and set a description",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let error = action_error(&fixture.events().await, run, SPACE_UPDATE_BOARD);
+    assert!(
+        error.contains("description") || error.contains("one line"),
+        "the invalid description is refused before the Grant: {error}"
+    );
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardShow { board },
+    )
+    .await;
+    assert!(
+        shown["members"].as_array().is_none_or(|members| members
+            .iter()
+            .all(|member| member["member"]["id"] != json!(fixture.bot))),
+        "no Bot Grant landed: {shown}"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_page_is_missing_from_space_context_and_the_pull_library() {
     let mut fixture = Fixture::new(vec![]).await;
     fixture.set_manage(true).await;

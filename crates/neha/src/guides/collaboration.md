@@ -49,4 +49,6 @@ finish the work yourself, and report a concrete result.
 
 Name the exact next Bot and say what changed, what is done, where the output
 lives, and what the target should decide. Do not forward an unread thread or a
-half sentence. A handoff carries one Message and, at most, one File.
+half sentence. A handoff carries one concise text Message and no File: put a
+deliverable in the Conversation or Library first with `neha chat send --file` or
+`neha page save`, then name its id in the handoff text.

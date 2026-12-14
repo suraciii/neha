@@ -466,6 +466,55 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
 }
 
 #[test]
+fn a_local_execution_policy_survives_hydration() {
+    let (owner, id) = (Id::new(), Id::new());
+    let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
+        kind: kind.as_str().to_owned(),
+        entity_id,
+        dto_version: 1,
+        data_json: payload.to_string(),
+        updated_seq: 1,
+    };
+    let state = super::hydrate_hot_state(
+        &[
+            row(
+                EntityKindName::SpaceSettings,
+                "singleton".to_owned(),
+                &json!({}),
+            ),
+            row(
+                EntityKindName::Computer,
+                id.to_string(),
+                &json!({
+                    "entity": "computer",
+                    "id": id,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": "/home/ada/Neha",
+                    "name": "Laptop",
+                    "execution_policy": "ask_every",
+                }),
+            ),
+        ],
+        &HotProjectionRows::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        state.computers[&id].execution_policy,
+        Some(neha::record::LocalExecutionPolicy::AskEvery)
+    );
+    // A computer written before the policy existed keeps no explicit choice.
+    let old = serde_json::from_value::<ComputerDto>(json!({
+        "entity": "computer",
+        "id": Id::new(),
+        "owner": owner,
+        "kind": "local",
+    }))
+    .unwrap();
+    assert_eq!(old.execution_policy, None);
+}
+
+#[test]
 fn board_grants_and_archive_survive_hydration_while_legacy_boards_stay_attached() {
     let (owner, board, legacy) = (Id::new(), Id::new(), Id::new());
     let data = json!({
@@ -622,6 +671,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,
+        execution_policy: None,
         path_style: neha::folder::PathStyle::Posix,
         sandboxed: Some(false),
         granted_bots: Vec::new(),

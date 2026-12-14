@@ -3,10 +3,12 @@
 //! A Bot's shell has no sign-in: it carries a short-lived run token and the
 //! Space address in `NEHA_BOT_TOKEN` and `NEHA_SPACE_URL`, and acts only
 //! through the `/api/bot/*` endpoints. The multicall `neha-worker` binary
-//! exposes exactly the commands the system prompt names — `library list`,
-//! `file get`, `chat send --file`, `page get`, `page save`, `board read`,
-//! `task list`, `task get`, and `thread read` — so a Worker image can leave
-//! the whole Space, database, and HTTP server stack out.
+//! exposes exactly the commands the system prompt names — `guide [<name>]` for
+//! the read-only built-in guides, `library list`, `file get`,
+//! `chat send --file`, `page get`, `page save --file`, and the read-only pulls
+//! `board read`, `task list`, `task get`, and `thread read` (with `--before-seq`
+//! paging) — so a Worker image can leave the whole Space, database, and HTTP
+//! server stack out.
 //!
 //! The contracts are the same as `neha-app`'s Bot session: the same endpoints,
 //! the same bounds, and the same refusal messages. `specs/client/cli.md` owns
@@ -17,6 +19,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use neha::id::Id;
+use neha::seq::Seq;
 use neha::surface::FileSummary;
 use serde_json::Value;
 
@@ -170,18 +173,27 @@ impl BotSession {
                 &[("tail", tail.to_string())],
             )
             .await?;
-        print_answer(&value, json_output, format_task_lines)
+        print_answer(&value, json_output, |value| format_task_lines(value, tail))
     }
 
     /// Reads the tail of one Thread in the Container this Bot's shell is bound to.
-    pub async fn thread_read(&self, thread: Id, tail: usize, json_output: bool) -> Result<()> {
+    pub async fn thread_read(
+        &self,
+        thread: Id,
+        tail: usize,
+        before_seq: Option<Seq>,
+        json_output: bool,
+    ) -> Result<()> {
+        let mut query = vec![("tail", tail.to_string())];
+        if let Some(seq) = before_seq {
+            query.push(("before_seq", seq.to_string()));
+        }
         let value = self
-            .get_json(
-                &format!("/api/bot/threads/{thread}"),
-                &[("tail", tail.to_string())],
-            )
+            .get_json(&format!("/api/bot/threads/{thread}"), &query)
             .await?;
-        print_answer(&value, json_output, format_thread_lines)
+        print_answer(&value, json_output, |value| {
+            format_thread_lines(value, tail)
+        })
     }
 
     /// Reads one JSON answer from the Bot's Space.
@@ -408,7 +420,11 @@ fn format_library_lines(value: &Value) -> Vec<String> {
 }
 
 /// Prints one pull answer, as JSON or as readable lines.
-fn print_answer(value: &Value, json_output: bool, lines: fn(&Value) -> Vec<String>) -> Result<()> {
+fn print_answer(
+    value: &Value,
+    json_output: bool,
+    lines: impl FnOnce(&Value) -> Vec<String>,
+) -> Result<()> {
     if json_output {
         println!("{}", serde_json::to_string_pretty(value)?);
         return Ok(());
@@ -526,7 +542,7 @@ fn format_task_list_lines(value: &Value) -> Vec<String> {
 }
 
 /// Formats the text lines for `task get`.
-fn format_task_lines(value: &Value) -> Vec<String> {
+fn format_task_lines(value: &Value, tail: usize) -> Vec<String> {
     let task = &value["task"];
     let mut lines = vec![format!(
         "{}  {}",
@@ -573,12 +589,42 @@ fn format_task_lines(value: &Value) -> Vec<String> {
         lines.push(format!("  needs: {}", needs.join(", ")));
     }
     lines.extend(format_message_lines(&value["messages"]));
+    if let Some(notice) = truncation_notice(value, tail) {
+        lines.push(notice.to_owned());
+    }
     lines
 }
 
 /// Formats the text lines for `thread read`.
-fn format_thread_lines(value: &Value) -> Vec<String> {
-    format_message_lines(&value["messages"])
+fn format_thread_lines(value: &Value, tail: usize) -> Vec<String> {
+    let mut lines = format_message_lines(&value["messages"]);
+    if let Some(notice) = truncation_notice(value, tail) {
+        lines.push(notice.to_owned());
+    }
+    lines
+}
+
+/// The notice a text answer prints when a pull dropped part of a Thread.
+///
+/// The Space keeps the newest `tail` Messages before it applies the answer's
+/// byte bound, so `truncated` with exactly `tail` Messages means older
+/// Messages were left out by count, while fewer Messages mean the byte bound
+/// cut the answer. The byte bound cannot be escaped by raising `--tail`, so
+/// its notice offers `--before-seq` instead; a single oversized newest Message
+/// is reported as an omitted-history case because the answer cannot tell the
+/// two apart.
+fn truncation_notice(value: &Value, tail: usize) -> Option<&'static str> {
+    if value["truncated"].as_bool() != Some(true) {
+        return None;
+    }
+    let kept = value["messages"].as_array().map_or(0, Vec::len);
+    Some(if kept < tail {
+        "(the answer hit its byte bound: some Messages were shortened or dropped; read an earlier stretch with `neha thread read --before-seq <seq>`)"
+    } else if tail >= 100 {
+        "(older Messages omitted; read them with `neha thread read --before-seq <seq>`)"
+    } else {
+        "(older Messages omitted; raise --tail, or read them with `neha thread read --before-seq <seq>`)"
+    })
 }
 
 /// Formats Thread Messages as one line each, oldest first.
@@ -797,9 +843,83 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        default_download_dir_from, disposition_name, format_library_lines, is_one_component,
-        space_file_name,
+        default_download_dir_from, disposition_name, format_library_lines, format_task_lines,
+        format_thread_lines, is_one_component, space_file_name, truncation_notice,
     };
+
+    /// One Message in the shape a pull endpoint returns.
+    fn message(index: usize) -> serde_json::Value {
+        json!({
+            "id": "0190a5d0-0000-7000-8000-000000000001",
+            "chat": "0190a5d0-0000-7000-8000-000000000002",
+            "author": {"kind": "user", "id": "0190a5d0-0000-7000-8000-000000000003"},
+            "acting": null,
+            "text": format!("m{index}"),
+            "file": null,
+            "at": "2026-01-01T00:00:00Z",
+            "seq": (index + 1).to_string(),
+            "run": null,
+            "runs": [],
+            "mentions": [],
+            "all_bots": false,
+        })
+    }
+
+    #[test]
+    fn a_pull_notice_names_whether_old_history_or_the_byte_bound_was_cut() {
+        // A count-truncated answer still holds exactly the requested tail, and
+        // raising --tail is the ordinary way to ask for the older Messages.
+        let count = json!({
+            "truncated": true,
+            "messages": (0..3).map(message).collect::<Vec<_>>(),
+        });
+        let notice = truncation_notice(&count, 3).expect("a count notice");
+        assert!(notice.contains("older Messages omitted"), "{notice}");
+        assert!(notice.contains("raise --tail"), "{notice}");
+        assert!(notice.contains("--before-seq"), "{notice}");
+
+        // A byte-capped answer holds fewer Messages; raising --tail cannot get
+        // past the bound, so the notice must not suggest it.
+        let byte = json!({
+            "truncated": true,
+            "messages": (0..2).map(message).collect::<Vec<_>>(),
+        });
+        let notice = truncation_notice(&byte, 5).expect("a byte notice");
+        assert!(notice.contains("byte bound"), "{notice}");
+        assert!(!notice.contains("raise --tail"), "{notice}");
+        assert!(notice.contains("--before-seq"), "{notice}");
+
+        // At the maximum tail, do not suggest raising a value already at max.
+        let capped = json!({
+            "truncated": true,
+            "messages": (0..100).map(message).collect::<Vec<_>>(),
+        });
+        let notice = truncation_notice(&capped, 100).expect("a capped count notice");
+        assert!(notice.contains("--before-seq"), "{notice}");
+        assert!(!notice.contains("raise --tail"), "{notice}");
+
+        assert_eq!(
+            truncation_notice(&json!({"truncated": false, "messages": []}), 20),
+            None
+        );
+    }
+
+    #[test]
+    fn a_thread_read_prints_the_notice_after_its_messages() {
+        let answer = json!({
+            "thread": "0190a5d0-0000-7000-8000-000000000005",
+            "truncated": true,
+            "messages": (0..3).map(message).collect::<Vec<_>>(),
+        });
+        let lines = format_thread_lines(&answer, 3);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[0], "[1] User: m0");
+        assert!(lines[3].contains("older Messages omitted"), "{lines:?}");
+
+        let task = json!({"task": {}, "truncated": true, "messages": []});
+        let lines = format_task_lines(&task, 20);
+        assert!(lines.last().unwrap().contains("byte bound"), "{lines:?}");
+    }
 
     #[test]
     fn default_download_dir_prefers_neha_workspace_over_home() {

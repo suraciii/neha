@@ -84,7 +84,7 @@ The release publishes `neha-v<version>-linux-x86_64.tar.gz` and `neha-v<version>
 3. Put the process under a service manager and keep its listener on loopback. [Serve a Space on a domain](deploying.md) gives a systemd unit, a Caddy or nginx proxy, and the notification setup.
 4. Stop the deployment before a backup. [Upgrade a Space](upgrading.md) covers `neha deployment backup`, `verify`, and `restore`.
 
-A Local Computer on the same Linux machine pairs through the local ticket; `bubblewrap` must be installed for the granted-mode shell. [Computers](computer.md#pair-the-machine) covers pairing and [Building and verification](building.md#a-computer-sandbox) lists the package names.
+A Local Computer on the same Linux machine pairs through the local ticket and then runs commands natively as your own user. `bubblewrap` is needed only for a process-local Hosted Computer. [Computers](computer.md#pair-the-machine) covers pairing and [Building and verification](building.md#a-computer-sandbox) lists the package names.
 
 ## Android APK
 
@@ -108,9 +108,9 @@ The Windows build packages the desktop shell, a Space sidecar, and the Local Com
 1. Download `Neha-Setup-<version>.exe` from the release. The release also publishes its `.blockmap` and `latest.yml` for the desktop updater; you need only the `.exe` to install by hand.
 2. Run it. The installer is not code-signed, so Windows SmartScreen warns: choose **More info**, then **Run anyway**.
 3. On **Welcome to Neha**, choose how to start.
-   - Choose **Start on this computer** to open a Local Space. Opening it always starts its fenced Local Computer.
+   - Choose **Start on this computer** to open a Local Space. Opening it always starts this machine's Local Computer and asks for your consent before its Bots run commands natively.
    - To join an existing Space, choose **Connect to Neha remotely**. Paste the invitation link or Space address and choose **Connect**.
-4. This Local Computer runs with Neha and has no Stop action; quit Neha to stop it. Other paired Local Computers keep their Start and Stop controls in the native **Local Computer** menu or tray. Windows uses a Low-integrity read-and-write restricted token, not an AppContainer, and the shell needs PowerShell 7. The Local Computer stays Experimental until real-machine checks pass; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the fence and its known Windows deviations, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
+4. This Local Computer runs with Neha and has no Stop action; quit Neha to stop it. Other paired Local Computers keep their Start and Stop controls in the native **Local Computer** menu or tray. It runs as your Windows user after that consent, and **Paused** in its [execution policy](computer.md#the-execution-policy) stops new actions without unpairing it. [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
 
 The macOS desktop build is packaged from source with [Building and verification](building.md#package-the-desktop-app-for-macos). It is Experimental too, and the release publishes no macOS asset.
 
@@ -134,7 +134,7 @@ git pull && just install
 just uninstall
 ```
 
-[Building and verification](building.md) lists the toolchain, the sandbox package, the PostgreSQL and Android requirements, and the verification gates. [Quick start: chat with a Bot](quickstart.md) takes this path from setup through the first reply.
+[Building and verification](building.md) lists the toolchain, the Hosted Computer sandbox package, the PostgreSQL and Android requirements, and the verification gates. [Quick start: chat with a Bot](quickstart.md) takes this path from setup through the first reply.
 
 ## Upgrade
 

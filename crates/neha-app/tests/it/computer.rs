@@ -26,9 +26,9 @@ use neha_app::computer::test_support::{
     hidden_roots_for, is_loopback_space_url, legacy_relative_credential_path, load_config,
     local_session_origin, machine_name, migrate_legacy_credential_for, normalized_any_space_url,
     normalized_space_url, parse_ticket, refuse_older_pairing_from, refuse_workspace,
-    refused_by_proxy, refused_credential, runtimes_all_full_access, runtimes_is_empty,
-    runtimes_len, runtimes_with, same_origin, saved_session_origin, serve_channel, socket_url,
-    space_workspace_from, standard_config_directory, write_receipt,
+    refused_by_proxy, refused_credential, runtimes_is_empty, runtimes_with, same_origin,
+    saved_session_origin, serve_channel, socket_url, space_workspace_from,
+    standard_config_directory, write_receipt,
 };
 
 /// One saved pairing that names a fixed Computer.
@@ -872,11 +872,7 @@ fn the_relative_xdg_credential_sits_inside_the_hidden_configuration() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_bot_cannot_read_the_credential_the_cli_saved() {
-    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
-        return;
-    }
+async fn a_bot_file_tool_cannot_read_the_credential_the_cli_saved() {
     let directory = outside_tempdir();
     let cwd = directory.path().join("cwd");
     std::fs::create_dir(&cwd).unwrap();
@@ -898,22 +894,12 @@ async fn a_bot_cannot_read_the_credential_the_cli_saved() {
     let workspace = directory.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
     let runtime = LocalRuntime::machine_with_hidden(workspace, hidden)
-        .expect("NEHA_TEST_BWRAP is set but bubblewrap cannot start a sandbox")
+        .expect("a native runtime opens without a sandbox")
         .with_denied(denied);
 
-    // The Bot's shell cannot read the credential the CLI actually uses.
-    let shell = runtime
-        .execute(Action::Shell {
-            command: format!("cat '{}'", credential.display()),
-        })
-        .await;
-    assert!(
-        !shell.output.text.contains("session-secret-must-not-leak"),
-        "the shell must not read the CLI credential: {}",
-        shell.output.text
-    );
-
-    // Neither can the file tools.
+    // The file tools refuse the credential the CLI actually uses. A native
+    // Local shell runs as the machine user and can read it; the guard is the
+    // built-in file tool's, not an operating-system sandbox.
     let read = runtime
         .execute(Action::ReadFile {
             path: credential.to_string_lossy().into_owned(),
@@ -1424,7 +1410,7 @@ async fn a_lost_channel_cancels_the_running_action() {
     let bot = Id::new();
     let folder = workspace.path().join(bot.to_string());
     std::fs::create_dir_all(&folder).unwrap();
-    let runtimes = runtimes_with(&bot.to_string(), false, LocalRuntime::new(&folder).unwrap());
+    let runtimes = runtimes_with(&bot.to_string(), LocalRuntime::new(&folder).unwrap());
     let config = config_at(workspace.path().to_path_buf());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -1439,20 +1425,18 @@ async fn a_lost_channel_cancels_the_running_action() {
         version: CHANNEL_VERSION,
         computer: config.computer().to_owned(),
         workspace: config.workspace().to_string_lossy().into_owned(),
-        // Windows runs a managed folder without an OS fence. The Space
-        // accepts a truthful false only when its operator opted in.
-        sandbox: !cfg!(windows),
-        // A Windows managed runtime has no OS fence, so it serves neither
-        // granted folders nor a run directory nor full access.
+        // A Local Computer runs natively as the machine's own user, so it
+        // declares no OS fence, no folder grants, and full access.
+        sandbox: false,
         supports_screen: None,
         supports_local_viewing: false,
         supports_local_control: false,
         supports_app_control: false,
         permissions: vec![],
         read_isolation: None,
-        supports_grants: Some(!cfg!(windows)),
-        supports_full_access: Some(!cfg!(windows)),
-        supports_cwd: Some(!cfg!(windows)),
+        supports_grants: Some(false),
+        supports_full_access: Some(true),
+        supports_cwd: Some(true),
         path_style: Some(if cfg!(windows) {
             neha::folder::PathStyle::Windows
         } else {
@@ -1642,7 +1626,7 @@ async fn send_space_frame(socket: &mut SpaceSocket, frame: HostFrame) {
 fn managed_bot(workspace: &Path, bot: Id) -> (PathBuf, TestRuntimes) {
     let folder = workspace.join(bot.to_string());
     std::fs::create_dir_all(&folder).unwrap();
-    let runtimes = runtimes_with(&bot.to_string(), false, LocalRuntime::new(&folder).unwrap());
+    let runtimes = runtimes_with(&bot.to_string(), LocalRuntime::new(&folder).unwrap());
 
     (folder, runtimes)
 }
@@ -1953,15 +1937,11 @@ async fn a_file_read_uses_the_runs_directory() {
     assert_eq!(decode_bytes(&bytes).unwrap(), b"from the run");
 }
 
-/// The run's directory reaches the runtime as its write root: a relative
-/// write from a channel action lands there.
+/// The run's directory is the base a relative channel action resolves
+/// against, on every machine: a Local Computer needs no sandbox to serve it.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_run_directory_is_a_write_root_through_the_channel() {
-    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
-        return;
-    }
+async fn a_run_directory_sets_the_channels_relative_base() {
     let workspace = tempfile::tempdir().unwrap();
     let bot = Id::new();
     std::fs::create_dir(workspace.path().join(bot.to_string())).unwrap();
@@ -1983,13 +1963,7 @@ async fn a_run_directory_is_a_write_root_through_the_channel() {
                 content: "from the run".to_owned(),
             },
             working_dir: Some(run_directory.path().to_string_lossy().into_owned()),
-            access: AccessFrame {
-                current_grants: None,
-                current_read_grants: None,
-                full_access: false,
-                write_roots: vec![run_directory.path().to_string_lossy().into_owned()],
-                read_roots: Vec::new(),
-            },
+            access: AccessFrame::default(),
             env: Vec::new(),
             traceparent: None,
             screen_generation: None,
@@ -2007,148 +1981,11 @@ async fn a_run_directory_is_a_write_root_through_the_channel() {
     );
 }
 
-/// A full-access Bot's run opens its folder without the fence's scan or
-/// probe: what the Bot made itself, like a symlink, does not refuse it.
+/// A Local Computer's own configuration stays refused even under the frame's
+/// retired full-access flag.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_full_access_action_opens_without_the_fence() {
-    let workspace = tempfile::tempdir().unwrap();
-    let bot = Id::new();
-    let folder = workspace.path().join(bot.to_string());
-    std::fs::create_dir(&folder).unwrap();
-    std::os::unix::fs::symlink("/etc/hostname", folder.join("link")).unwrap();
-    let outside = outside_tempdir();
-    let target = outside.path().join("written.txt");
-    let config = channel_config(workspace.path());
-    let runtimes = empty_runtimes();
-
-    let answer = execute_frame(
-        &config,
-        &[],
-        &[],
-        &runtimes,
-        &Mutex::new(None),
-        HostFrame::Action {
-            id: 1,
-            bot: bot.to_string(),
-            action: WireAction::Shell {
-                command: format!("printf full > {}", target.display()),
-            },
-            working_dir: None,
-            access: AccessFrame {
-                current_grants: None,
-                current_read_grants: None,
-                full_access: true,
-                write_roots: Vec::new(),
-                read_roots: Vec::new(),
-            },
-            env: Vec::new(),
-            traceparent: None,
-            screen_generation: None,
-            secret_files: Vec::new(),
-        },
-    )
-    .await;
-    let DeviceFrame::Result { status, output, .. } = answer else {
-        panic!("expected a result, got {answer:?}");
-    };
-    assert_eq!(status, ActionStatus::Succeeded, "{output:?}");
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "full");
-    // The cache holds a full-access base for this Bot; no granted one.
-    assert_eq!(runtimes_len(&runtimes), 1);
-    assert!(runtimes_all_full_access(&runtimes));
-}
-
-/// Switching a Bot from full access to granted access builds a granted base
-/// instead of reusing the cached full-access one: the folder the Bot made
-/// links in is scanned and refused.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_granted_run_does_not_reuse_a_full_access_base() {
-    let workspace = tempfile::tempdir().unwrap();
-    let bot = Id::new();
-    let folder = workspace.path().join(bot.to_string());
-    std::fs::create_dir(&folder).unwrap();
-    let config = channel_config(workspace.path());
-    let runtimes = empty_runtimes();
-    let current = Mutex::new(None);
-
-    let full = execute_frame(
-        &config,
-        &[],
-        &[],
-        &runtimes,
-        &current,
-        HostFrame::Action {
-            id: 1,
-            bot: bot.to_string(),
-            action: WireAction::Shell {
-                command: format!("ln -s /etc/hostname {}/link", folder.display()),
-            },
-            working_dir: None,
-            access: AccessFrame {
-                current_grants: None,
-                current_read_grants: None,
-                full_access: true,
-                write_roots: Vec::new(),
-                read_roots: Vec::new(),
-            },
-            env: Vec::new(),
-            traceparent: None,
-            screen_generation: None,
-            secret_files: Vec::new(),
-        },
-    )
-    .await;
-    assert!(
-        matches!(
-            full,
-            DeviceFrame::Result {
-                status: ActionStatus::Succeeded,
-                ..
-            }
-        ),
-        "{full:?}"
-    );
-
-    let granted = execute_frame(
-        &config,
-        &[],
-        &[],
-        &runtimes,
-        &current,
-        HostFrame::Action {
-            id: 2,
-            bot: bot.to_string(),
-            action: WireAction::Shell {
-                command: "true".to_owned(),
-            },
-            working_dir: None,
-            access: AccessFrame::default(),
-            env: Vec::new(),
-            traceparent: None,
-            screen_generation: None,
-            secret_files: Vec::new(),
-        },
-    )
-    .await;
-    match granted {
-        DeviceFrame::Failed { message, .. } => {
-            assert!(message.contains("symlink"), "{message}");
-        }
-        other => panic!("a granted run must scan the folder: {other:?}"),
-    }
-    // The failed granted open is not cached; the cached base stays the
-    // full-access one, never silently serving a granted run.
-    assert_eq!(runtimes_len(&runtimes), 1);
-    assert!(runtimes_all_full_access(&runtimes));
-}
-
-/// A read that verifies an interrupted full-access run's write uses the
-/// run's own access, so it reaches a path only full access can read.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_full_access_read_reaches_a_hidden_path() {
+async fn a_hidden_read_is_refused_even_under_full_access() {
     let workspace = tempfile::tempdir().unwrap();
     let bot = Id::new();
     std::fs::create_dir(workspace.path().join(bot.to_string())).unwrap();
@@ -2179,17 +2016,17 @@ async fn a_full_access_read_reaches_a_hidden_path() {
         },
     )
     .await;
-    let DeviceFrame::Bytes { bytes, .. } = answer else {
-        panic!("expected bytes, got {answer:?}");
+    let DeviceFrame::Failed { message, .. } = answer else {
+        panic!("expected a refusal, got {answer:?}");
     };
-    assert_eq!(decode_bytes(&bytes).unwrap(), b"dummy-credential");
+    assert!(message.contains("hidden"), "{message}");
+    assert!(!message.contains("dummy-credential"));
 }
 
-/// A File delivery is chosen by the Space, so full access never widens it
-/// beyond the Bot's folder.
+/// A Local File delivery is a native write like every other Local file tool.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
+async fn a_file_delivery_reaches_an_absolute_path() {
     let workspace = tempfile::tempdir().unwrap();
     let bot = Id::new();
     let folder = workspace.path().join(bot.to_string());
@@ -2200,7 +2037,7 @@ async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
     let runtimes = empty_runtimes();
     let bytes = encode_bytes(b"hello");
 
-    let refused = execute_frame(
+    let delivered = execute_frame(
         &config,
         &[],
         &[],
@@ -2210,41 +2047,8 @@ async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
             id: 1,
             bot: bot.to_string(),
             path: target.to_string_lossy().into_owned(),
-            bytes: bytes.clone(),
-            access: AccessFrame {
-                current_grants: None,
-                current_read_grants: None,
-                full_access: true,
-                write_roots: Vec::new(),
-                read_roots: Vec::new(),
-            },
-        },
-    )
-    .await;
-    assert!(
-        matches!(refused, DeviceFrame::Failed { .. }),
-        "a delivery outside the folder is refused: {refused:?}"
-    );
-    assert!(!target.exists());
-
-    let delivered = execute_frame(
-        &config,
-        &[],
-        &[],
-        &runtimes,
-        &Mutex::new(None),
-        HostFrame::Write {
-            id: 2,
-            bot: bot.to_string(),
-            path: folder.join("delivered.bin").to_string_lossy().into_owned(),
             bytes,
-            access: AccessFrame {
-                current_grants: None,
-                current_read_grants: None,
-                full_access: true,
-                write_roots: Vec::new(),
-                read_roots: Vec::new(),
-            },
+            access: AccessFrame::default(),
         },
     )
     .await;
@@ -2258,9 +2062,36 @@ async fn a_full_access_file_delivery_stays_inside_the_bot_folder() {
         ),
         "{delivered:?}"
     );
+    assert_eq!(std::fs::read(&target).unwrap(), b"hello");
+
+    let inside = execute_frame(
+        &config,
+        &[],
+        &[],
+        &runtimes,
+        &Mutex::new(None),
+        HostFrame::Write {
+            id: 2,
+            bot: bot.to_string(),
+            path: folder.join("delivered.bin").to_string_lossy().into_owned(),
+            bytes: encode_bytes(b"inside"),
+            access: AccessFrame::default(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            inside,
+            DeviceFrame::Result {
+                status: ActionStatus::Succeeded,
+                ..
+            }
+        ),
+        "{inside:?}"
+    );
     assert_eq!(
         std::fs::read(folder.join("delivered.bin")).unwrap(),
-        b"hello"
+        b"inside"
     );
 }
 
@@ -3217,91 +3048,5 @@ async fn two_daemon_connections_never_share_a_session_id() {
             id.starts_with("01890a5d-ac96-774b-bcce-b302099a8057-"),
             "the id names the Computer: {id}"
         );
-    }
-}
-
-/// A folder a Run pinned but the owner revoked since is a one-off root, not a
-/// standing grant: a managed session on a fenced machine cannot write there.
-/// The same folder with a current standing grant is writable, so the check
-/// below is about the grant list and not about a path the fence never reaches.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_revoked_grant_is_not_writable_from_a_process_session() {
-    if std::env::var_os("NEHA_TEST_BWRAP").is_none() {
-        eprintln!("skipping the real-Computer test: NEHA_TEST_BWRAP is not set");
-        return;
-    }
-    let workspace = tempfile::tempdir().unwrap();
-    let shared = tempfile::tempdir().unwrap();
-    let bot = Id::new();
-    std::fs::create_dir(workspace.path().join(bot.to_string())).unwrap();
-    let written = shared.path().join("written");
-
-    for (current_grants, expect_written) in [
-        (
-            Some(vec![shared.path().to_string_lossy().into_owned()]),
-            true,
-        ),
-        (Some(Vec::new()), false),
-    ] {
-        let _ = std::fs::remove_file(&written);
-        let (listener, address) = space_listener().await;
-        let grants = current_grants.clone();
-        let space = tokio::spawn({
-            let bot = bot.to_string();
-            let command = format!("printf hi > '{}'", written.display());
-            let write_roots = vec![shared.path().to_string_lossy().into_owned()];
-            async move {
-                let mut socket = accept_space(listener).await;
-                send_space_frame(
-                    &mut socket,
-                    HostFrame::ProcessStart {
-                        background: false,
-                        owner_key: None,
-                        label: None,
-                        notify_on_exit: false,
-                        watch_idle_secs: None,
-                        watch_max_secs: None,
-                        max_ttl_secs: None,
-                        unwatched_idle_ttl_secs: None,
-                        id: 1,
-                        bot: bot.clone(),
-                        run: "run-1".to_owned(),
-                        command,
-                        pty: false,
-                        working_dir: None,
-                        cwd: None,
-                        access: AccessFrame {
-                            full_access: false,
-                            write_roots,
-                            read_roots: Vec::new(),
-                            current_grants: grants,
-                            current_read_grants: Some(Vec::new()),
-                        },
-                        env: Vec::new(),
-                        secret_files: Vec::new(),
-                        wait_ms: 2_000,
-                    },
-                )
-                .await;
-                let reply = expect_process_reply(&mut socket, 1).await;
-                let _ = read_until_exit(&mut socket, &bot, "run-1", reply).await;
-                let _ = socket.close(None).await;
-            }
-        });
-        // An empty cache lets the daemon build the fenced machine runtime the
-        // access names; the managed runtime a worker test caches would run
-        // the command unfenced.
-        let daemon = serve_daemon(address, workspace.path().to_path_buf(), empty_runtimes());
-        space.await.unwrap();
-        daemon.await.unwrap();
-        assert_eq!(
-            written.exists(),
-            expect_written,
-            "a standing grant is writable and a revoked one is not: {current_grants:?}"
-        );
-        if expect_written {
-            assert_eq!(std::fs::read_to_string(&written).unwrap(), "hi");
-        }
     }
 }

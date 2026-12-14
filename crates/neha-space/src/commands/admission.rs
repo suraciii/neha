@@ -272,6 +272,7 @@ command_specs! {
         CommandCall::ComputerAdd { .. } => Spec::write(),
         CommandCall::ComputerCreate(_) => Spec::write(),
         CommandCall::ComputerUpdate(_) => Spec::write(),
+        CommandCall::ComputerExecutionPolicySet { .. } => Spec::write(),
         CommandCall::ComputerRename { .. } => Spec::write(),
         CommandCall::ComputerReset { .. } => Spec::write(),
         CommandCall::ComputerRevoke { .. } => Spec::write(),

@@ -249,8 +249,13 @@ where
             approval.arguments.clone(),
         )
     };
-    // Threaded containers never mint a private Chat's lasting consent.
+    // A solo-owner Chat or Group/Board carries the same trust as a private
+    // Chat; a shared container never mints one. The predicate reads the
+    // projection live and names the answerer, so a roster change while the
+    // card waited tightens it. The consent sets below still name the Run's
+    // acting User: an answer covers that User's Bots, never the answerer's.
     let group = state.is_threaded_container(chat);
+    let solo = crate::state::StateAccess::is_solo_owner_container(state, chat, data.user);
     let computer_owner = state.computer(&computer).map(|view| view.owner);
     let run = required(
         state.run_mut(&data.run),
@@ -266,21 +271,36 @@ where
     // Consent sets are written only after the Run lookup succeeds, matching
     // the legacy reducer's observable partial-update order.
     if allow {
-        if reason == ApprovalReason::FirstUseLocal && !group {
-            // Only a Chat writes the Bot-level first use; a Group's answer is
-            // run-scoped and never covers a later Run.
-            state.insert_first_use_allowed((bot, acting, computer));
-        }
-        if reason == ApprovalReason::FirstUseLocal && group && computer_owner == Some(data.user) {
-            // The machine owner answered in a Group: the consent covers the
-            // rest of this Run only, so nobody gains a later Run's trust.
-            state.insert_local_run(data.run);
+        if reason == ApprovalReason::FirstUseLocal {
+            // The card's recorded range decides what the answer keeps. A card
+            // that offered none — an unattended rule or review card, or a
+            // legacy one written before the field existed — covers this Run
+            // only, so a wake cannot mint trust for the next one. A solo
+            // owner's first-use card records the Bot-level first use.
+            let offered = state
+                .approvals()
+                .find(|view| view.approval == data.approval)
+                .and_then(|view| view.lasting_scope.clone());
+            if solo && offered.is_some() {
+                state.insert_first_use_allowed((bot, acting, computer));
+            } else {
+                state.insert_local_run(data.run);
+            }
         }
         if reason == ApprovalReason::FirstUseLocal && data.lasting && computer_owner == Some(acting)
         {
             // The owner chose "all my Bots" on this machine. The approval
             // itself carries the decision, so no new event or rule is written.
             state.insert_owner_computer_allowed((acting, computer));
+            // The machine's execution policy is the other half of the same
+            // answer: a reader of the projection must see what the machine
+            // now lets its Bots do. An explicit later choice keeps its value,
+            // so replaying an old approval never overrides a newer setting.
+            if let Some(view) = state.computer_mut(&computer)
+                && view.execution_policy.is_none()
+            {
+                view.execution_policy = Some(neha::record::LocalExecutionPolicy::Allow);
+            }
         }
         if reason == ApprovalReason::FirstAppControl {
             // The card named the Computer it covered; the decision itself

@@ -921,6 +921,8 @@ async fn never_ask_keeps_a_tainted_standing_work_write() {
 async fn never_ask_keeps_the_first_mcp_call_in_a_group() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
+    // A second human keeps this Group shared, so Minimal prompts keeps its cards.
+    let (member, _member_token) = add_joined_member(&running, "Grace").await;
     let (url, _log, server_task) = fake_mcp_server_declaring_tool(
         "create_issue",
         json!({"readOnlyHint": false}),
@@ -949,7 +951,7 @@ async fn never_ask_keeps_the_first_mcp_call_in_a_group() {
             CommandCall::GroupCreate(neha::surface::GroupCreate {
                 description: None,
                 name: "Work".to_owned(),
-                users: Vec::new(),
+                users: vec![member],
                 bots: vec![bot],
                 public: false,
             }),
@@ -1010,6 +1012,8 @@ async fn never_ask_keeps_a_tainted_first_mcp_write_in_a_group() {
     let (_dir, running, invite) =
         running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
     let (mut socket, _token) = admin(&running, &invite).await;
+    // A second human keeps this Group shared, so Minimal prompts keeps its cards.
+    let (member, _member_token) = add_joined_member(&running, "Grace").await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("shell", json!({"command": "printf untrusted"})),
         tool("mcp__docs__create_issue", json!({"title": "the report"})),
@@ -1039,7 +1043,7 @@ async fn never_ask_keeps_a_tainted_first_mcp_write_in_a_group() {
             CommandCall::GroupCreate(neha::surface::GroupCreate {
                 description: None,
                 name: "Work".to_owned(),
-                users: Vec::new(),
+                users: vec![member],
                 bots: vec![bot],
                 public: false,
             }),
@@ -1107,6 +1111,8 @@ async fn a_canvas_read_does_not_taint_a_run_across_a_restart() {
     let (directory, running, invite) =
         running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
     let (mut socket, token) = admin(&running, &invite).await;
+    // A second human keeps this Group shared, so Minimal prompts keeps its cards.
+    let (member, _member_token) = add_joined_member(&running, "Grace").await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("canvas_read", json!({})),
         tool("mcp__docs__create_issue", json!({"title": "first"})),
@@ -1145,7 +1151,7 @@ async fn a_canvas_read_does_not_taint_a_run_across_a_restart() {
             CommandCall::GroupCreate(neha::surface::GroupCreate {
                 description: None,
                 name: "Work".to_owned(),
-                users: Vec::new(),
+                users: vec![member],
                 bots: vec![bot],
                 public: false,
             }),
@@ -2149,4 +2155,288 @@ async fn a_draining_computer_refuses_its_tool_but_lets_its_mcp_write_through() {
     drop(lifecycle);
     mcp_task.abort();
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+/// A Local Bot on a freshly paired Computer whose Provider also serves the
+/// configured review Model, with the requests it read recorded.
+async fn local_bot_with_review(
+    running: &Running,
+    invite: &str,
+    script: Vec<ScriptedReply>,
+) -> (LocalBot, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let (mut socket, token) = admin(running, invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(script).await;
+    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, running, &machine_token_n(44)).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+    let device = connect_computer(running, &machine, computer).await;
+    wait_online(&mut socket, computer).await;
+    (
+        LocalBot {
+            socket,
+            token,
+            device,
+            computer,
+            machine,
+            bot,
+            chat,
+            provider_task,
+        },
+        recorded,
+    )
+}
+
+/// A read-only MCP tool, its server, and a Local Bot with the review Model.
+async fn tainted_local_bot(
+    running: &Running,
+    invite: &str,
+    script: Vec<ScriptedReply>,
+) -> (
+    LocalBot,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (mut local, recorded) = local_bot_with_review(running, invite, script).await;
+    let (url, _log, server_task) = fake_mcp_server_declaring_tool(
+        "read_issue",
+        json!({"readOnlyHint": true}),
+        |_| json!({"content": [{"type": "text", "text": "external text"}]}),
+    )
+    .await;
+    let server = add_mcp_server(&mut local.socket, "docs", &url, Some("token-1")).await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotMcpEnable {
+            bot: local.bot,
+            server,
+        },
+    )
+    .await;
+    (local, recorded, server_task)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_keeps_a_tainted_local_write_in_a_shared_group() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut local, recorded, server_task) = tainted_local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("mcp__docs__read_issue", json!({})),
+            tool(
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    // A second human keeps the Group shared, so Minimal prompts hands the
+    // tainted write to the User even with a review Model configured.
+    let (member, _member_token) = add_joined_member(&running, "Grace").await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Work".to_owned(),
+                description: None,
+                users: vec![member],
+                bots: vec![local.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: group,
+                text: "write what the issue says".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![local.bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    wait_status(&mut local.socket, run, "waiting").await;
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "a shared Group keeps the human card for a tainted local write"
+    );
+    assert!(
+        approval.get("review_reason").is_none_or(Value::is_null),
+        "no reviewer runs: {approval}"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "the review Model must not see a shared Group's tainted local write"
+    );
+    decide_approval(
+        &mut local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    server_task.abort();
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_reviews_a_tainted_local_write_in_a_solo_chat() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut local, recorded, server_task) = tainted_local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("mcp__docs__read_issue", json!({})),
+            tool(
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            ),
+            verdict("allow", "the user asked for this write"),
+            text("done"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &submit(
+            &mut local.socket,
+            local.chat,
+            "write what the issue says",
+            None,
+        )
+        .await,
+    );
+    // The reviewer allows the tainted write, so the action reaches the
+    // Computer directly and no human card waits.
+    let action = answer_next_action(&mut local.device, "wrote").await;
+    assert!(
+        matches!(action, WireAction::WriteFile { .. }),
+        "the tainted write runs on the reviewer's allow: {action:?}"
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        approvals_in(&mut local.socket, Some(local.chat))
+            .await
+            .is_empty(),
+        "no human card waits for a solo chat's reviewed write"
+    );
+    assert_eq!(
+        review_requests(&recorded).len(),
+        1,
+        "the configured review Model judged the tainted write"
+    );
+
+    server_task.abort();
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_ask_falls_back_to_a_human_card_without_a_review_model() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded, server_task) = tainted_local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("mcp__docs__read_issue", json!({})),
+            tool(
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+
+    let run = run_of(
+        &submit(
+            &mut local.socket,
+            local.chat,
+            "write what the issue says",
+            None,
+        )
+        .await,
+    );
+    wait_status(&mut local.socket, run, "waiting").await;
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(
+        approval["reason"], "review",
+        "with no review Model the tainted write asks the User"
+    );
+    decide_approval(
+        &mut local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    server_task.abort();
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
 }

@@ -66,6 +66,7 @@ mod pages;
 mod plugins;
 mod proptests;
 mod settings;
+mod solo;
 mod standing;
 mod wakeup;
 

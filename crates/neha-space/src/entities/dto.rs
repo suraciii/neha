@@ -271,6 +271,9 @@ pub(crate) struct ComputerDto {
     /// An SSH Computer's recorded connection settings; absent for other kinds.
     #[serde(default)]
     pub(crate) ssh: Option<neha::record::SshComputerConfig>,
+    /// A Local Computer's owner-chosen execution policy; absent until chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution_policy: Option<neha::record::LocalExecutionPolicy>,
 }
 
 impl From<&ComputerView> for ComputerDto {
@@ -288,6 +291,7 @@ impl From<&ComputerView> for ComputerDto {
             sharing: source.sharing,
             space: source.space,
             ssh: source.ssh.clone(),
+            execution_policy: source.execution_policy,
         }
     }
 }

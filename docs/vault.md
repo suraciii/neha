@@ -161,7 +161,7 @@ A single-value `secret` entry's name becomes an environment variable: the name i
 
 A structured entry joins the name and each secret field: an entry named `prod-bastion` with a secret field `passphrase` reaches the action as `PROD_BASTION_PASSPHRASE`.
 
-A multiline secret value, such as a private key, is written to a private file in the action's sandbox. On Linux and macOS the file is readable only by its owner, with mode 0600. Its variable ends in `_FILE` and holds the file path: `prod-bastion` with a `private_key` field reaches the action as `PROD_BASTION_PRIVATE_KEY_FILE`. The file is removed when the action ends.
+A multiline secret value, such as a private key, is written to a private temporary file for the action: a Hosted Computer writes it inside its sandbox, and a Local Computer writes it with its owner's rights. On Linux and macOS the file is readable only by its owner, with mode 0600. Its variable ends in `_FILE` and holds the file path: `prod-bastion` with a `private_key` field reaches the action as `PROD_BASTION_PRIVATE_KEY_FILE`. The file is removed when the action ends.
 
 A contact entry has no secret value, so it reaches no action environment and records no use. A Bot reads its details from the entry listing.
 

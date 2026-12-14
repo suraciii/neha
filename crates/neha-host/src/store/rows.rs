@@ -15,7 +15,7 @@ use crate::store::{
     HostAccount, HostAuthenticator, HostComputeUsageRow, HostDeploymentConfig,
     HostDeploymentUsageRow, HostError, HostIdentity, HostInvitation, HostModelRecord, HostPasskey,
     HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord,
-    HostSpaceInvitation, HostSpaceMember,
+    HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind,
 };
 
 pub(crate) fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> {
@@ -72,6 +72,13 @@ pub(crate) fn space_member_from_row(row: &DbRow) -> Result<HostSpaceMember, sqlx
 }
 
 pub(crate) fn space_invitation_from_row(row: &DbRow) -> Result<HostSpaceInvitation, sqlx::Error> {
+    // A direct invitation carries no bearer token, so its absent digest is the
+    // one column that tells the two kinds apart after a read.
+    let kind = if row.get_opt_bytes("token_hash")?.is_some() {
+        SpaceInvitationKind::Link
+    } else {
+        SpaceInvitationKind::Direct
+    };
     Ok(HostSpaceInvitation {
         id: row.get_id("id")?,
         space_id: row.get_id("space_id")?,
@@ -84,6 +91,45 @@ pub(crate) fn space_invitation_from_row(row: &DbRow) -> Result<HostSpaceInvitati
         label: row.get_opt_str("label")?,
         max_uses: u32::try_from(row.get_i64("max_uses")?).unwrap_or(1),
         use_count: u32::try_from(row.get_i64("use_count")?).unwrap_or(0),
+        recipient: row.get_opt_str("recipient_identifier")?,
+        declined_at: row.get_opt_i64("declined_at")?,
+        kind,
+    })
+}
+
+/// One received direct invitation with its Space and inviter facts.
+pub(crate) struct ReceivedSpaceInvitationRow {
+    /// The invitation itself.
+    pub invitation: HostSpaceInvitation,
+    /// The Space's readable name.
+    pub space_name: String,
+    /// The Space's routing address.
+    pub space_address: String,
+    /// The inviter's display name, falling back to its identifier.
+    pub inviter: String,
+}
+
+/// Decodes one joined received-invitation row.
+pub(crate) fn received_space_invitation_from_row(
+    row: &DbRow,
+) -> Result<ReceivedSpaceInvitationRow, sqlx::Error> {
+    let invitation = space_invitation_from_row(row)?;
+    let display_name = row.get_str("inviter_display_name")?;
+    let inviter = if display_name.trim().is_empty() {
+        row.get_opt_str("inviter_username")?
+            .filter(|value| !value.trim().is_empty())
+            .or(row
+                .get_opt_str("inviter_email")?
+                .filter(|value| !value.trim().is_empty()))
+            .unwrap_or_default()
+    } else {
+        display_name
+    };
+    Ok(ReceivedSpaceInvitationRow {
+        invitation,
+        space_name: row.get_str("space_name")?,
+        space_address: row.get_str("space_address")?,
+        inviter,
     })
 }
 

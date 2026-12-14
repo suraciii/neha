@@ -121,8 +121,8 @@ own choice for them.
 
 ## Local Computer
 
-Starting the bundled Local Space enables this computer's fenced Local Computer
-by default.
+Starting the bundled Local Space starts this computer's Local Computer, which
+asks for the owner's consent before its Bots run commands natively.
 
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.
@@ -152,12 +152,14 @@ available.
 Removing a Space stops that Space's Local Computer and forgets only its own
 pairing.
 
-On Windows a restricted token at Low integrity fences granted shell commands.
-The Bot folder, private temporary directory, and accepted grants and run directory
-are writable. See [the platform write fences](../../docs/computer.md#the-local-computers-workspace-and-the-write-fence).
+On Windows and macOS the Local Computer runs commands and file tools natively
+as the signed-in user after the owner's explicit consent. Its execution policy
+in Settings decides what asks, and the built-in file tools still refuse Neha's
+own configuration directories. See [what still protects the
+machine](../../docs/computer.md#what-still-protects-the-machine).
 
-On macOS and Windows the Local Space starts no Hosted Computer; the fenced
-Local Computer enabled by default in Local mode is what lets its Bots run
+On macOS and Windows the Local Space starts no Hosted Computer; the native
+Local Computer enabled in Local mode is what lets its Bots run
 commands and use files on this machine. Users who want isolated Docker-backed
 Hosted Computers run a server deployment (such as Docker Compose) and connect
 to it from the desktop app.
@@ -353,7 +355,7 @@ filtering, forward-only SemVer, check deduplication, dismissal, shutdown,
 database backup, and installer ordering. The nightly installer jobs install the
 app, capture the chooser, open the local invitation page, and open a remote
 invitation page. The macOS job also mounts the DMG and checks the sidecar
-architecture. Windows runtime tests cover the Local Computer fence. A GUI session
+architecture. Windows runtime tests cover native Local Computer execution and its configuration-directory guard. A GUI session
 on a developer machine is still the place to inspect the window chrome and
 exercise a real release-to-release update.
 

@@ -278,11 +278,12 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 return Ok(());
             }
             TaskCommand::Get { task, tail, json } => {
-                let result = bot.task_get(task, bot_tail(tail)).await?;
+                let tail = bot_tail(tail);
+                let result = bot.task_get(task, tail).await?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 } else {
-                    print_bot_task(&result);
+                    print_bot_task(&result, tail);
                 }
                 return Ok(());
             }
@@ -635,6 +636,18 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
             clear_bots,
             clear_tags,
         } => {
+            if name.is_none()
+                && bots.is_empty()
+                && !clear_bots
+                && tags.is_empty()
+                && !clear_tags
+                && description.is_none()
+                && !clear_description
+            {
+                bail!(
+                    "a Board update names --name, --description, --clear-description, --claimant, --clear-bots, --tag, or --clear-tags"
+                );
+            }
             if clear_bots && !bots.is_empty() {
                 bail!("--clear-bots and --bot cannot be combined");
             }
@@ -895,7 +908,7 @@ fn print_bot_task_row(task: &BotTaskView) {
 }
 
 /// Prints one Task and the Thread tail a Bot's shell pulled with it.
-fn print_bot_task(result: &BotTaskReadResult) {
+fn print_bot_task(result: &BotTaskReadResult, tail: usize) {
     let task = &result.task;
     println!("{}  {}", task.task, task.state.as_str());
     println!("  owner: {}", task.owner);
@@ -925,8 +938,10 @@ fn print_bot_task(result: &BotTaskReadResult) {
     for row in super::chats::group_read_rows(&result.messages) {
         println!("{row}");
     }
-    if result.truncated {
-        println!("(older Messages omitted; raise --tail to read more)");
+    if let Some(notice) =
+        super::chats::truncation_notice(result.truncated, result.messages.len(), tail)
+    {
+        println!("{notice}");
     }
 }
 

@@ -85,6 +85,7 @@ macro_rules! with_command_results {
             "computer_list" => ::std::vec::Vec<$crate::state::ComputerView>,
             "computer_create" => $crate::state::ComputerView,
             "computer_update" => $crate::state::ComputerView,
+            "computer_execution_policy_set" => $crate::state::ComputerView,
             "computer_rename" => $crate::state::ComputerView,
             "computer_reset" => $crate::responses::ComputerResetResult,
             "computer_revoke" => $crate::state::ComputerView,
@@ -3566,6 +3567,11 @@ mod tests {
                 CommandCall::ComputerUpdate(..) => {
                     result_type("computer_update").expect("the map answers computer_update");
                     "computer_update"
+                }
+                CommandCall::ComputerExecutionPolicySet { .. } => {
+                    result_type("computer_execution_policy_set")
+                        .expect("the map answers computer_execution_policy_set");
+                    "computer_execution_policy_set"
                 }
                 CommandCall::ComputerRename { .. } => {
                     result_type("computer_rename").expect("the map answers computer_rename");

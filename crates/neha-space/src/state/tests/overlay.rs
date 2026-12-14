@@ -1743,6 +1743,12 @@ fn approval_decided_preserves_legacy_partial_mutation_order() {
     let mut requested =
         approval_requested(chat, bot, base.bots[&bot].computer, owner, run, approval);
     requested["reason"] = serde_json::json!("first_use_local");
+    // An attended card offers the machine's whole range, so its allow keeps
+    // the cross-Run first use this test's legacy order records.
+    requested["lasting_scope"] =
+        serde_json::json!({"local_computer": {"computer": base.bots[&bot].computer}});
+    requested["lasting_scope_display"] =
+        serde_json::json!({"local_computer": {"computer": base.bots[&bot].computer}});
     base.apply(&acted_event(
         EventKind::ApprovalRequested,
         Author::Bot(bot),
@@ -2086,6 +2092,45 @@ fn an_oauth_client_change_replays_identically_through_the_overlay() {
     assert_eq!(overlay.materialize(), direct);
     assert_eq!(direct.mcp(server).unwrap().oauth_client, None);
     assert!(direct.mcp(server).unwrap().auth_required);
+}
+
+#[test]
+fn a_local_execution_policy_projects_the_same_way_in_state_and_overlay() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let computer = Id::new();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+                "name": "Laptop",
+            }),
+            4,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": computer, "policy": "ask_every"}),
+            5,
+        ),
+    );
+    assert_eq!(
+        direct.computers.get(&computer).unwrap().execution_policy,
+        Some(neha::record::LocalExecutionPolicy::AskEvery)
+    );
+    assert_eq!(overlay.materialize(), direct);
 }
 
 #[test]

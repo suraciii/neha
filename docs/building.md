@@ -15,7 +15,7 @@ The Command surface protocol is version 31. Standalone Board commands and views 
 - JDK 21 and Android SDK Platform 36 with Build-Tools 36.0.0, for the Android shell under `apps/android`.
 - Docker, for the local S3 test store and the PostgreSQL suite.
 - `cargo nextest`, for the tests the gate runs; `just test` also runs the doc tests.
-- `bubblewrap` on Linux, for the sandbox that runs a Computer's shell commands, Local or Hosted.
+- `bubblewrap` on Linux, for the sandbox that runs a process-local Hosted Computer's shell commands.
 - Xcode with the macOS 14 SDK or later for the ScreenCaptureKit Swift bridge. The CLI deployment target is macOS 12.3 on Intel and Apple Silicon. Local Watch requires macOS 14.
 
 SQLite and aws-lc-sys compile C code that ships inside the crates, so a build needs a C compiler. aws-lc-sys also uses cmake for some targets and build configurations. The browser client's dependencies are installed from its committed lockfile.
@@ -127,7 +127,7 @@ The `neha-space` and `neha-host` tests include S3 tests that need a local Seawee
 
 ## A Computer sandbox
 
-In granted mode a Local Computer runs shell commands in a `bubblewrap` sandbox on Linux; a Hosted Computer runs them in a minimal one on the Space's machine. A Bot with full access starts no sandbox. The file tools check write paths themselves and never start a command. Reads are allowlisted in the same sandbox: the Bot's own directory, the folders its owner granted, the selected toolchain, and the system runtime; the machine user's home and the Computer's configuration stay unreadable. Install the package with the system's package manager:
+A Hosted Computer runs shell commands in a `bubblewrap` sandbox on Linux; a Local Computer runs them natively as the machine's own user after its owner consents and needs no package. The file tools check their own paths and never start a command; on a Local Computer they reach any path the user can, except Neha's own configuration directories. Install the package with the system's package manager:
 
 ```bash
 sudo apt install bubblewrap      # Debian, Ubuntu

@@ -64,6 +64,8 @@ export interface ConversationDeps {
   refreshActive(chat: Conversation, generation: number): Promise<void>;
   settleCurrentRun(generation: number): Promise<void>;
   computerChangeGeneration(): number;
+  refreshComputers(): Promise<void>;
+  isBoardConversation(conversation: string): boolean;
 }
 
 export function createConversationRuntime(deps: ConversationDeps) {
@@ -157,6 +159,13 @@ export function createConversationRuntime(deps: ConversationDeps) {
       answering: null,
     });
     deps.updateShell({ error: null });
+    // A Group or Board Card names the machine it runs on and may ask that
+    // machine's owner to allow every Bot there, so opening one loads the
+    // owner's Computer list. A Chat's Bot page already loads it, and a shared
+    // Bot's page never sends the Bot owner's commands.
+    if (isGroup(conversation) || deps.isBoardConversation(conversation.id)) {
+      void deps.refreshComputers();
+    }
     deps.setFocus(focus ?? null);
     deps.setFocusMessage(message ?? null);
     // Opening a Chat answers its new activity, and a deferred Group unread

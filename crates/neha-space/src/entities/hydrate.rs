@@ -45,6 +45,7 @@ pub(crate) fn recorded_computer(
     sharing: ComputerSharing,
     space: bool,
     ssh: Option<SshComputerConfig>,
+    execution_policy: Option<neha::record::LocalExecutionPolicy>,
 ) -> Result<ComputerView, &'static str> {
     let ssh = match (kind.as_str(), ssh) {
         ("ssh", Some(config)) => Some(config),
@@ -92,6 +93,7 @@ pub(crate) fn recorded_computer(
         // An SSH Computer names a default remote directory, so a Run may pick
         // one there; a Hosted Computer works only in its Workspace.
         supports_cwd: local || ssh_kind,
+        execution_policy,
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox. An SSH
         // Computer runs actions as the remote user, with no fence at all.
@@ -223,6 +225,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     dto.sharing,
                     dto.space,
                     dto.ssh,
+                    dto.execution_policy,
                 )
                 .map_err(|reason| invalid("computers", &id.to_string(), reason.to_owned()))?;
                 state.computers.insert(view.id, view);

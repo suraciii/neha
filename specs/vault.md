@@ -16,7 +16,7 @@ Bots need API tokens, logins, SSH keys, and database credentials for real work, 
 - **Secrets never enter Bot context or the Record**: Secret values are never read back—not even to their owner—and never enter Events. Tool results are scrubbed before the Bot reads them.
 - **MCP secrets stay on the Space**: MCP server credentials live in Vault and never reach a Bot, Record, or Computer.
 - **Owner controls mutations**: Only an entry's owner creates, edits, replaces, or grants it; a Bot MAY remove an entry only for the Acting User.
-- **Secrets are convenience, not host isolation**: Non-secret fields MUST NOT hold secrets, and shell execution still relies on Computer isolation and Approvals.
+- **Secrets are convenience, not machine isolation**: Non-secret fields MUST NOT hold secrets, and shell execution runs under the Computer's policy and Approvals. A Hosted Computer is isolated, and a Local Computer runs natively as the machine's OS user.
 
 ## Gaps
 

@@ -286,6 +286,23 @@
     border-top: 1px solid var(--line);
   }
 
+  /* The Local Computer's execution policy: one choice per row, with the
+     consequence beside it. It opens the page's boundary controls. */
+  .computer-policy {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .computer-policy__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
   .computer-device__permission {
     display: flex;
     align-items: center;

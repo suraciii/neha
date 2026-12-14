@@ -3051,7 +3051,6 @@ mod tests {
             config: &config,
             hidden: &[],
             denied: &[],
-            isolation: &crate::local::ReadIsolation::none(),
             runtimes: &runtimes,
             current: &current,
             desktops: &desktops,

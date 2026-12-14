@@ -1,24 +1,49 @@
 //! The Console's Invitations section.
 //!
 //! A Hosted Deployment receives Space invitations from other Spaces in the
-//! same Deployment. Until the Control Plane keeps a received-invitation
-//! inbox, this section offers the one path every Deployment supports: paste a
-//! link a Space Owner or Admin sent, checked against this Deployment's root
-//! origin before the browser leaves.
-import { createSignal, Show } from "solid-js";
+//! same Deployment. The Control Plane keeps them in an inbox here, where the
+//! Account accepts one into its Space or declines it; a Deployment that also
+//! lets an Account join by link keeps that one path beside the inbox.
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
-import type { ConsoleCapabilities } from "../model/hostTypes";
+import { browserLocation } from "@/shared/lib/navigation";
+import { call, HostError } from "../model/hostApi";
+import { invitationTime } from "../model/hostFormat";
+import type {
+  AcceptedSpaceInvitationResponse,
+  ConsoleCapabilities,
+  ReceivedSpaceInvitation,
+  ReceivedSpaceInvitationsResponse,
+} from "../model/hostTypes";
 
 export interface InvitationsViewProps {
   capabilities: ConsoleCapabilities;
   rootOrigin: string;
   onJoin: (url: string) => void;
+  /** Reports how many received invitations still wait, after every change. */
+  onPendingCount?: (count: number) => void;
+}
+
+type RowAction = { id: string; kind: "accept" | "decline" };
+
+function roleLabel(role: string): string {
+  const known = role.toLowerCase();
+  if (known === "admin") return t("console.space_invite.role.admin");
+  if (known === "member") return t("console.space_invite.role.member");
+  return role;
 }
 
 export default function InvitationsView(props: InvitationsViewProps) {
+  const received = () => props.capabilities.invitations;
   const [draft, setDraft] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
+  const [loading, setLoading] = createSignal(true);
+  const [invitations, setInvitations] = createSignal<ReceivedSpaceInvitation[]>([]);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [unverified, setUnverified] = createSignal(false);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [acting, setActing] = createSignal<RowAction | null>(null);
   let field: HTMLInputElement | undefined;
 
   const domain = () => {
@@ -28,6 +53,84 @@ export default function InvitationsView(props: InvitationsViewProps) {
       return props.rootOrigin;
     }
   };
+
+  function reportPending(next: ReceivedSpaceInvitation[]): void {
+    props.onPendingCount?.(next.length);
+  }
+
+  function messageOf(reason: unknown): string {
+    return reason instanceof Error ? reason.message : t("console.error.generic");
+  }
+
+  async function loadReceived(): Promise<void> {
+    setLoading(true);
+    setLoadError(null);
+    setUnverified(false);
+    try {
+      const answer = await call<ReceivedSpaceInvitationsResponse>(
+        "GET",
+        "/api/host/space-invitations/received",
+      );
+      const list = answer?.invitations ?? [];
+      setInvitations(list);
+      reportPending(list);
+    } catch (reason) {
+      // An unverified email hides the inbox rather than pretending it is
+      // empty: the Account has to verify before any invitation can be read.
+      if (reason instanceof HostError && reason.code === "email_unverified") {
+        setInvitations([]);
+        setUnverified(true);
+      } else {
+        setLoadError(messageOf(reason));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // The inbox is read once when the section mounts; the pending count the
+  // Console nav shows begins from the capability the Control Plane sent. The
+  // effect tracks only the capability's availability, not the count beside it,
+  // so an accept or decline never re-reads the inbox.
+  let inboxRequested = false;
+  createEffect(
+    () => received().received,
+    (available) => {
+      if (!available || inboxRequested) return;
+      inboxRequested = true;
+      void loadReceived();
+    },
+  );
+
+  async function act(invitation: ReceivedSpaceInvitation, kind: RowAction["kind"]): Promise<void> {
+    if (acting() !== null) return;
+    setActing({ id: invitation.id, kind });
+    setActionError(null);
+    const base = `/api/host/space-invitations/received/${encodeURIComponent(invitation.id)}`;
+    try {
+      if (kind === "accept") {
+        const answer = await call<AcceptedSpaceInvitationResponse>("POST", `${base}/accept`);
+        const next = invitations().filter((entry) => entry.id !== invitation.id);
+        setInvitations(next);
+        reportPending(next);
+        // The answer names the way into the Space, so the browser follows it
+        // after the list and count already reflect the acceptance.
+        if (answer?.url) browserLocation.assign(answer.url);
+      } else {
+        await call("POST", `${base}/decline`);
+        const next = invitations().filter((entry) => entry.id !== invitation.id);
+        setInvitations(next);
+        reportPending(next);
+      }
+    } catch (reason) {
+      setActionError(messageOf(reason));
+    } finally {
+      setActing(null);
+    }
+  }
+
+  const actingOn = (invitation: ReceivedSpaceInvitation, kind: RowAction["kind"]) =>
+    acting()?.id === invitation.id && acting()?.kind === kind;
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -52,43 +155,134 @@ export default function InvitationsView(props: InvitationsViewProps) {
         </div>
       </div>
 
-      <section class="host__section" aria-labelledby="console-received-invitations-title">
-        <h2 id="console-received-invitations-title">{t("console.invitations.received.title")}</h2>
-        <p class="host__muted">{t("console.invitations.received.empty")}</p>
-      </section>
+      <Show when={received().received}>
+        <section class="host__section" aria-labelledby="console-received-invitations-title">
+          <h2 id="console-received-invitations-title">{t("console.invitations.received.title")}</h2>
 
-      <section class="host__section" aria-labelledby="console-invitation-link-title">
-        <h2 id="console-invitation-link-title">{t("console.invitations.link.title")}</h2>
-        <p class="host__muted">{t("console.invitations.link.hint")}</p>
-        <form class="host__invite-form" onSubmit={submit}>
-          <label class="field">
-            <span class="field__label">{t("console.invitations.link.label")}</span>
-            <input
-              class="input"
-              type="text"
-              inputmode="url"
-              autocomplete="off"
-              spellcheck={false}
-              ref={field}
-              aria-invalid={error() === null ? undefined : "true"}
-              placeholder={t("console.invitations.link.placeholder")}
-              value={draft()}
-              onInput={(event) => {
-                setDraft(event.currentTarget.value);
-                setError(null);
-              }}
-            />
-          </label>
-          <button class="btn btn--primary" type="submit">
-            {t("console.invitations.link.action")}
-          </button>
-          <Show when={error()}>
-            <p class="host__error host__invite-hint" role="alert">
-              {error()}
-            </p>
+          <Show when={unverified()}>
+            <div class="host__unverified">
+              <p class="host__muted">{t("console.invitations.received.unverified")}</p>
+              <a class="btn btn--quiet" href="/console/account">
+                {t("console.invitations.received.unverified.action")}
+              </a>
+            </div>
           </Show>
-        </form>
-      </section>
+
+          <Show when={loadError()}>
+            {(message) => (
+              <div class="host__error" role="alert">
+                <span>{message()}</span>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  onClick={() => void loadReceived()}
+                  disabled={loading()}
+                >
+                  {t("console.invitations.received.retry")}
+                </button>
+              </div>
+            )}
+          </Show>
+
+          <Show when={loading() && invitations().length === 0 && !loadError() && !unverified()}>
+            <p class="host__muted">{t("console.invitations.received.loading")}</p>
+          </Show>
+
+          <Show when={!loading() && !loadError() && !unverified()}>
+            <Show
+              when={invitations().length > 0}
+              fallback={<p class="host__muted">{t("console.invitations.received.empty")}</p>}
+            >
+              <ul class="host__spaces host__invitation-list">
+                <For each={invitations()}>
+                  {(invitation) => (
+                    <li class="host__space host__invitation">
+                      <div class="host__space-main">
+                        <strong>{invitation.space_name}</strong>
+                        <span class="host__muted host__invitation-meta">
+                          {t("console.invitations.received.meta", {
+                            inviter: invitation.inviter,
+                            role: roleLabel(invitation.role),
+                            time: invitationTime(invitation.expires_at),
+                          })}
+                        </span>
+                      </div>
+                      <div class="host__space-actions">
+                        <button
+                          class="btn btn--primary"
+                          type="button"
+                          onClick={() => void act(invitation, "accept")}
+                          disabled={acting() !== null}
+                        >
+                          {t(
+                            actingOn(invitation, "accept")
+                              ? "console.invitations.received.accepting"
+                              : "console.invitations.received.accept",
+                          )}
+                        </button>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          onClick={() => void act(invitation, "decline")}
+                          disabled={acting() !== null}
+                        >
+                          {t(
+                            actingOn(invitation, "decline")
+                              ? "console.invitations.received.declining"
+                              : "console.invitations.received.decline",
+                          )}
+                        </button>
+                      </div>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+            <Show when={actionError()}>
+              {(message) => (
+                <p class="host__error" role="alert">
+                  {message()}
+                </p>
+              )}
+            </Show>
+          </Show>
+        </section>
+      </Show>
+
+      <Show when={received().can_join_by_link}>
+        <section class="host__section" aria-labelledby="console-invitation-link-title">
+          <h2 id="console-invitation-link-title">{t("console.invitations.link.title")}</h2>
+          <p class="host__muted">{t("console.invitations.link.hint")}</p>
+          <form class="host__invite-form" onSubmit={submit}>
+            <label class="field">
+              <span class="field__label">{t("console.invitations.link.label")}</span>
+              <input
+                class="input"
+                type="text"
+                inputmode="url"
+                autocomplete="off"
+                spellcheck={false}
+                ref={field}
+                aria-invalid={error() === null ? undefined : "true"}
+                placeholder={t("console.invitations.link.placeholder")}
+                value={draft()}
+                onInput={(event) => {
+                  setDraft(event.currentTarget.value);
+                  setError(null);
+                }}
+              />
+            </label>
+            <button class="btn btn--primary" type="submit">
+              {t("console.invitations.link.action")}
+            </button>
+            <Show when={error()}>
+              <p class="host__error host__invite-hint" role="alert">
+                {error()}
+              </p>
+            </Show>
+          </form>
+        </section>
+      </Show>
     </section>
   );
 }

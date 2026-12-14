@@ -2,6 +2,8 @@ import type { Accessor, Setter, StoreSetter } from "solid-js";
 import { createEffect, createSignal } from "solid-js";
 import type {
   Account,
+  Approval,
+  ApprovalAudienceView,
   ApprovalMode,
   Bot,
   BotPicture,
@@ -24,8 +26,10 @@ import type {
   SubagentStopResult as WireSubagentStopResult,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { approvalConversation } from "@/shared/lib/approvals";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
+import { isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 import type { CustomProviderInput, ProviderConnectInput } from "@/shared/ui/ProviderConnectForm";
 import { customProviderArguments, vendorConnectArguments } from "@/shared/ui/ProviderConnectForm";
 import { createAttentionRuntime } from "./attentionRuntime";
@@ -186,6 +190,10 @@ export interface ChatRuntimeDeps {
   // The open standalone Board id while the Board surface is visible, so its
   // active lease suppresses push notifications for that Board.
   activeBoardId?: Accessor<string | null>;
+  // Whether a conversation is a private container whose only human member is
+  // the acting User. A shell that knows a Board's membership answers it; the
+  // runtime answers for Groups from the list it already holds.
+  isSoloOwnerContainer?: (conversation: string, acting: string) => boolean;
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
@@ -286,6 +294,28 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const activeId = (): string | null => activeConversation()?.id ?? null;
   const isGroupConversation = (id: string) =>
     chatState.activeGroup?.id === id || chatState.groups.some((group) => group.id === id);
+  // A lasting answer belongs to a private Chat, or to a Group/Board whose only
+  // human member is the acting User. A shared container keeps one-time answers.
+  const lastsInConversation = (id: string): boolean => {
+    if (!isGroupConversation(id) && !isBoardConversation(id)) return true;
+    const acting = account()?.id ?? "";
+    if (acting === "") return false;
+    const known = deps.isSoloOwnerContainer?.(id, acting);
+    if (known !== undefined) return known;
+    const group =
+      chatState.activeGroup?.id === id
+        ? chatState.activeGroup
+        : chatState.groups.find((entry) => entry.id === id);
+    return group !== undefined && isSoloOwnerContainer(group, acting);
+  };
+  // The owner's first-use answer for the owner's own Computer sets that
+  // machine's policy even in a shared container.
+  const machineOwnerFirstUse = (card: Approval | ApprovalAudienceView): boolean =>
+    "reason" in card &&
+    card.reason === "first_use_local" &&
+    chatState.computers.some(
+      (computer) => computer.id === card.computer && computer.owner === account()?.id,
+    );
 
   // A Conversation is leased only while its Chat is the surface the User reads.
   // Settings, Search, libraries, and Bot details cover it; an active desktop
@@ -503,6 +533,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat,
     updateShell,
     isGroupConversation: (id) => isGroupConversation(id),
+    lastingAllowed: (card) =>
+      lastsInConversation(approvalConversation(card)) || machineOwnerFirstUse(card),
     answerGroupApproval: (approval, allowed) => answerGroupApproval(approval, allowed),
     isFollowing: (run) => isFollowing(run),
     resumeRun: (run) => resumeRun(run),
@@ -697,6 +729,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     seedChats: (chats) => seedChats(chats),
     withCards: (chat, messages) => retention.withCards(chat, messages),
     refreshOpenComputers,
+    refreshComputers,
+    isBoardConversation: (id) => isBoardConversation(id),
     refreshBots,
     isSubagentRun,
     noteRun,

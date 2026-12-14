@@ -38,6 +38,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             supports_grants: true,
             supports_full_access: true,
             supports_cwd: true,
+            execution_policy: None,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: None,
             home_bots: Vec::new(),
@@ -333,6 +334,63 @@ fn taint_tracks_mcp_and_other_computers() {
     view.actions.push(transfer);
     run = view.clone();
     assert!(!tainted_outside_computer(&state, &run, laptop));
+}
+
+#[test]
+fn a_library_page_read_taints_a_computer_pivot() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let laptop = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    let mut run = run(&mut state, &bot, RunOrigin::User);
+    state.computer_grants.insert((laptop, bot.id));
+
+    let page_read = |page: Option<Id>, thread: Option<Id>, status| {
+        let mut read = action(None, None);
+        read.tool = neha_loop::tools::SPACE_READ_CONTEXT.to_owned();
+        read.arguments = json!({"board": Id::new(), "page": page, "thread": thread});
+        read.status = status;
+        read
+    };
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.push(page_read(
+        Some(Id::new()),
+        None,
+        neha::record::ActionStatus::Succeeded,
+    ));
+    run = view.clone();
+    assert!(
+        tainted_outside_computer(&state, &run, laptop),
+        "a successful Library Page read pivots outside the Computer"
+    );
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(page_read(
+        None,
+        Some(Id::new()),
+        neha::record::ActionStatus::Succeeded,
+    ));
+    run = view.clone();
+    assert!(
+        !tainted_outside_computer(&state, &run, laptop),
+        "a Thread read stays inside the Space's trusted circle"
+    );
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(page_read(
+        Some(Id::new()),
+        None,
+        neha::record::ActionStatus::Failed,
+    ));
+    run = view.clone();
+    assert!(
+        !tainted_outside_computer(&state, &run, laptop),
+        "a refused Page read carries no external body"
+    );
 }
 
 #[test]

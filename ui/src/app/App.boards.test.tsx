@@ -794,6 +794,71 @@ describe("a standalone Board", () => {
     );
   });
 
+  it("offers a solo Board the lasting answer and sends it", async () => {
+    waitingBoard();
+    // Only the owner is human on this Board; its Bot does not make it shared.
+    space.boards = [
+      boardFixture({
+        members: [
+          { member: { kind: "user", id: "u1" }, role: "manage" },
+          { member: { kind: "bot", id: "b2" }, added_by: "u1", role: "post" },
+        ],
+      }),
+    ];
+    space.approvals = [
+      approvalFixture({
+        lasting_scope: { local_computer: { computer: "c1" } },
+      }),
+    ];
+    const view = await openBoardTask();
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(button(view, "Always allow all my Bots on this computer")));
+    await waitFor(() =>
+      expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: true }),
+    );
+  });
+
+  it("keeps a shared Board's answer one-time", async () => {
+    waitingBoard();
+    space.approvals = [
+      approvalFixture({
+        lasting_scope: { local_computer: { computer: "c1" } },
+      }),
+    ];
+    const view = await openBoardTask();
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy(),
+    );
+    // The default Board has a second human member, so no lasting answer shows.
+    expect(view.container.textContent).not.toContain("Always allow all my Bots");
+    flush(() => fireEvent.click(button(view, "Allow once")));
+    await waitFor(() =>
+      expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: false }),
+    );
+  });
+
+  it("lets the machine owner allow every Bot from a shared Board", async () => {
+    // The default Board has a second human member, so it is shared; the
+    // machine owner's own first-use answer still sets that machine's policy.
+    waitingBoard();
+    space.approvals = [
+      approvalFixture({
+        computer: "p9",
+        lasting_scope: { local_computer: { computer: "p9" } },
+      }),
+    ];
+    const view = await openBoardTask();
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(button(view, "Always allow all my Bots on this computer")));
+    await waitFor(() =>
+      expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: true }),
+    );
+  });
+
   it("declines a Credential request in the Task Thread", async () => {
     waitingBoard();
     const view = await openBoardTask();

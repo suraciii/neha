@@ -2772,6 +2772,7 @@ mod tests {
                     auth_kind: neha::record::SshAuthKind::PrivateKey,
                     read_only: false,
                 }),
+                None,
             )
             .unwrap(),
         );

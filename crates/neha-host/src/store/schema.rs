@@ -1,6 +1,6 @@
 //! Canonical SQLite Control Plane schema and authoritative Host table catalog.
 //!
-//! All 23 Control Plane business tables and 16 indexes use identical names and
+//! All 23 Control Plane business tables and 17 indexes use identical names and
 //! column contracts across SQLite and PostgreSQL.
 
 use std::path::Path;
@@ -43,7 +43,7 @@ pub(crate) const HOST_SHARED_TABLES: [&str; 23] = [
 ];
 
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA` + `HOST_V12_DIRECTORY_INDEXES`.
-const SQLITE_HOST_SCHEMA: [&str; 39] = [
+const SQLITE_HOST_SCHEMA: [&str; 40] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -100,9 +100,12 @@ const SQLITE_HOST_SCHEMA: [&str; 39] = [
         id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
         created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
         revoked_at INTEGER, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, \
-        use_count INTEGER NOT NULL DEFAULT 0)",
+        use_count INTEGER NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at INTEGER)",
     "CREATE INDEX IF NOT EXISTS space_invitations_space \
      ON space_invitations(space_id, used_at, expires_at)",
+    "CREATE INDEX IF NOT EXISTS space_invitations_recipient \
+     ON space_invitations(recipient_identifier, expires_at) \
+     WHERE recipient_identifier IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS host_passkeys (\
         credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
         passkey_json TEXT NOT NULL, name TEXT, created_at INTEGER NOT NULL)",
@@ -264,6 +267,10 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
             "unsupported Host SQLite schema version {version}; expected {SCHEMA_VERSION} in the unified layout"
         )));
     }
+    // A v13 database already has `space_invitations`, so `CREATE TABLE IF NOT
+    // EXISTS` leaves it without the additive v14 columns and the partial index
+    // below needs its key column to exist first.
+    ensure_space_invitation_columns(&mut tx).await?;
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
     }
@@ -275,6 +282,39 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
         .await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+/// The nullable `space_invitations` columns added by Host schema 14.
+const ADDITIVE_SPACE_INVITATION_COLUMNS: [(&str, &str); 2] =
+    [("recipient_identifier", "TEXT"), ("declined_at", "INTEGER")];
+
+/// Adds any missing [`ADDITIVE_SPACE_INVITATION_COLUMNS`] to an existing
+/// `space_invitations` table. A fresh database has no table yet and receives
+/// the full baseline instead.
+async fn ensure_space_invitation_columns(tx: &mut sqlx::SqliteConnection) -> Result<(), HostError> {
+    let exists: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'space_invitations'",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if exists.is_none() {
+        return Ok(());
+    }
+    let present: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+            .fetch_all(&mut *tx)
+            .await?;
+    for (column, data_type) in ADDITIVE_SPACE_INVITATION_COLUMNS {
+        if present.iter().any(|name| name == column) {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE space_invitations ADD COLUMN {column} {data_type}"
+        )))
+        .execute(&mut *tx)
+        .await?;
+    }
     Ok(())
 }
 
@@ -469,7 +509,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_unified_v12_host_database_upgrades_in_place_and_keeps_its_rows() {
+    async fn a_unified_v13_host_database_adds_space_invitation_columns_in_place() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let host = directory.path().join("host");
         std::fs::create_dir_all(&host).expect("a host directory");
@@ -482,10 +522,23 @@ mod tests {
             .connect_with(options)
             .await
             .expect("the previous baseline");
-        // The previous build wrote the unified layout without the identity
-        // tables, under the next-lower version.
+        // The v13 build wrote the unified layout without the recipient
+        // targeting columns or their partial index.
         for statement in super::SQLITE_HOST_SCHEMA {
-            if statement.contains("host_account_identities") {
+            if statement.contains("space_invitations_recipient") {
+                continue;
+            }
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS space_invitations") {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS space_invitations (\
+                     id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
+                     created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
+                     revoked_at INTEGER, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, \
+                     use_count INTEGER NOT NULL DEFAULT 0)",
+                )
+                .execute(&pool)
+                .await
+                .expect("the previous space_invitations shape");
                 continue;
             }
             sqlx::query(statement)
@@ -501,6 +554,10 @@ mod tests {
             .execute(&pool)
             .await
             .expect("a kept Session");
+        sqlx::query("INSERT INTO space_invitations (id, token_hash, space_id, created_by, created_at, expires_at) VALUES ('invitation-1', X'01', 'space-1', 'account-1', 1, 2)")
+            .execute(&pool)
+            .await
+            .expect("a kept Space invitation");
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {}",
             SCHEMA_VERSION - 1
@@ -527,6 +584,20 @@ mod tests {
                     .fetch_one(&upgraded)
                     .await
                     .expect("the identity table");
+            let invitation: (Option<String>, Option<i64>) = sqlx::query_as(
+                "SELECT recipient_identifier, declined_at FROM space_invitations \
+                 WHERE id = 'invitation-1'",
+            )
+            .fetch_one(&upgraded)
+            .await
+            .expect("the kept Space invitation");
+            let index: Option<String> = sqlx::query_scalar(
+                "SELECT sql FROM sqlite_master \
+                 WHERE type = 'index' AND name = 'space_invitations_recipient'",
+            )
+            .fetch_optional(&upgraded)
+            .await
+            .expect("the recipient index");
             let version: i64 = sqlx::query_scalar("PRAGMA user_version")
                 .fetch_one(&upgraded)
                 .await
@@ -534,9 +605,50 @@ mod tests {
             assert_eq!(accounts, 1);
             assert_eq!(sessions, 1);
             assert_eq!(identities, 0);
+            assert_eq!(invitation, (None, None));
+            assert!(
+                index
+                    .as_deref()
+                    .is_some_and(|sql| sql.contains("WHERE recipient_identifier IS NOT NULL")),
+                "the upgraded database has no recipient partial index: {index:?}"
+            );
             assert_eq!(version, SCHEMA_VERSION);
             upgraded.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_host_database_has_the_space_invitation_recipient_columns_and_index() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let pool = open_sqlite(directory.path())
+            .await
+            .expect("a fresh database");
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('space_invitations')")
+                .fetch_all(&pool)
+                .await
+                .expect("the space_invitations columns");
+        assert!(columns.iter().any(|name| name == "recipient_identifier"));
+        assert!(columns.iter().any(|name| name == "declined_at"));
+        let index: Option<String> = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_master \
+             WHERE type = 'index' AND name = 'space_invitations_recipient'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .expect("the recipient index");
+        assert!(
+            index
+                .as_deref()
+                .is_some_and(|sql| sql.contains("WHERE recipient_identifier IS NOT NULL")),
+            "the fresh database has no recipient partial index: {index:?}"
+        );
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&pool)
+            .await
+            .expect("the fresh version");
+        assert_eq!(version, SCHEMA_VERSION);
+        pool.close().await;
     }
 
     #[tokio::test]

@@ -1338,10 +1338,14 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
     send_hello(&mut wrong, CHANNEL_VERSION, &Id::new().to_string(), true).await;
     assert!(closed(&mut wrong).await);
 
-    // A daemon that cannot fence its machine never serves one.
-    let mut unfenced = raw_computer(&running, &machine).await;
-    send_hello(&mut unfenced, CHANNEL_VERSION, &computer.to_string(), false).await;
-    assert!(closed(&mut unfenced).await);
+    // A Local daemon declares its native execution with no fence, and is
+    // accepted. A Hosted Computer that declares the same is refused, which
+    // `a_hosted_computer_is_always_sandboxed` covers.
+    let mut native = raw_computer(&running, &machine).await;
+    send_hello(&mut native, CHANNEL_VERSION, &computer.to_string(), false).await;
+    wait_online(&mut socket, computer).await;
+    native.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
 
     // Only adjacent versions are compatible. Two releases behind and a future
     // version are refused in either direction of upgrade.

@@ -237,9 +237,9 @@ Ask the new Bot to work:
 target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 ```
 
-The first action on this Local Computer asks for approval. At the card, type `a` to allow it once; [Approvals](approvals.md) covers the other answers.
+The first action on this Local Computer follows its execution policy. A newly paired machine asks once, so type `a` at the card to allow it; [Approvals](approvals.md) covers the other answers.
 
-The Bot works in its own directory on the machine, `~/.neha/computer-workspaces/<slug>/<bot-id>` by default, and `pwd` prints that folder. Windows uses `~/Neha/computer-workspaces/<slug>/<bot-id>`. A version 1 pairing keeps the older `~/.neha/workspaces/<bot-id>` path; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers both. The machine needs `bubblewrap`: each shell command runs in a sandbox that allows persistent writes only in the Bot's own directory, the folders its owner granted, and the directory a run names with `--cwd`, unless the Bot has full access, and the file tools check their own write paths. In granted mode the Bot reads only its own directory, the granted folders, the selected toolchain, and the system runtime; the machine user's home stays unreadable, and a file read outside the list asks for approval first. Files move through the Bot's shell with `neha file get` and `neha chat send --file`. [Computers](computer.md) covers the fence, pairing, offline behavior, and [moving a Bot](computer.md#moving-a-bot).
+The Bot works in its own directory on the machine, `~/.neha/computer-workspaces/<slug>/<bot-id>` by default, and `pwd` prints that folder. Windows uses `~/Neha/computer-workspaces/<slug>/<bot-id>`. A version 1 pairing keeps the older `~/.neha/workspaces/<bot-id>` path; [Computers](computer.md#the-local-computers-workspace) covers both. The machine needs no sandbox: after your consent, commands and file tools run natively with your `PATH` and installed tools, at any directory depth, and a path you name in the Chat works without a folder grant. Files move through the Bot's shell with `neha file get` and `neha chat send --file`. [Computers](computer.md) covers [the execution policy](computer.md#the-execution-policy), pairing, offline behavior, and [moving a Bot](computer.md#moving-a-bot).
 
 ## Manage a Bot in the browser
 
@@ -268,7 +268,7 @@ The gear in the Chat header, the gear at the top of the overview, and **Bot sett
 
 Choose another Model or thinking level in **Model** or from the Model control beside the message box. When the Bot follows the Space's default, hover over the control to see the Model and thinking level. Choosing a Model changes the Bot, not just the next Message. A Model that is no longer available stays named and marked. Move the Bot to another Computer you own from **Advanced settings → Computer & permissions**.
 
-For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the folders the Bot may read or write and whether it has full access. Grant a folder there, or turn full access on. Turning full access on states the risk and asks you to confirm before it changes. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
+For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the Computers the Bot may use. Its machine's execution policy is in **Settings → Personal → Personal Computers**. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
 **Settings → Space → Models** shows the default Model and connected Providers. Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model.
 
@@ -291,7 +291,7 @@ MODEL_ID=$(target/debug/neha model list | awk '/  tools/ {print $1; exit}')
 target/debug/neha model default "$MODEL_ID"
 ```
 
-[Approvals](approvals.md) covers Approval rules and the answers, and [Computers](computer.md#file-access-and-a-runs-directory) covers the folders and full access.
+[Approvals](approvals.md) covers Approval rules and the answers, and [Computers](computer.md#the-execution-policy) covers the Local Computer's execution policy.
 
 ## Invite someone else
 

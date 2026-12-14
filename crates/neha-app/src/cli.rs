@@ -1029,7 +1029,7 @@ impl ApprovalCard {
         // else is true; then ambiguity wins because no rule can name what
         // asked.
         if self.reason == neha::record::ApprovalReason::FirstUseLocal {
-            "first use of your Local Computer".to_owned()
+            "the first use of this computer, which runs commands as its owner".to_owned()
         } else if self.ambiguous {
             "a form no rule can judge".to_owned()
         } else if self.reason == neha::record::ApprovalReason::Rule {

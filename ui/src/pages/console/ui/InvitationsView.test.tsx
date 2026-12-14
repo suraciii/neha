@@ -1,0 +1,296 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
+import type {
+  ConsoleCapabilities,
+  ConsoleInvitationsCapability,
+  ReceivedSpaceInvitation,
+} from "../model/hostTypes";
+import InvitationsView from "./InvitationsView";
+
+function capabilities(
+  invitations: Partial<ConsoleInvitationsCapability> = {},
+): ConsoleCapabilities {
+  return {
+    default_section: "invitations",
+    spaces: { visible: true, can_create: false },
+    invitations: {
+      received: true,
+      can_join_by_link: false,
+      pending_count: 1,
+      ...invitations,
+    },
+    account: {
+      credentials: true,
+      email: true,
+      external_identities: false,
+      sessions: true,
+      devices: true,
+    },
+    administration: null,
+  };
+}
+
+function invitation(overrides: Partial<ReceivedSpaceInvitation> = {}): ReceivedSpaceInvitation {
+  return {
+    id: "inv-1",
+    space_id: "space-work",
+    space_name: "Work",
+    space_address: "work",
+    inviter: "Ada",
+    role: "member",
+    created_at: 1_700_000_000_000_000,
+    expires_at: 1_700_000_900_000_000,
+    ...overrides,
+  };
+}
+
+function jsonAnswer(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function renderView(
+  options: {
+    invitations?: Partial<ConsoleInvitationsCapability>;
+    onJoin?: (url: string) => void;
+    onPendingCount?: (count: number) => void;
+  } = {},
+) {
+  return render(() => (
+    <InvitationsView
+      capabilities={capabilities(options.invitations)}
+      rootOrigin={window.location.origin}
+      onJoin={options.onJoin ?? (() => {})}
+      onPendingCount={options.onPendingCount}
+    />
+  ));
+}
+
+type Route = (method: string, path: string) => Response | Promise<Response>;
+
+function mockApi(route: Route) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    return await route(init?.method ?? "GET", String(input));
+  });
+}
+
+beforeEach(() => {
+  setLocale("en-US");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  history.replaceState(null, "", "/");
+});
+
+describe("InvitationsView received inbox", () => {
+  it("shows the loading state while the inbox is read", async () => {
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockApi(() => gate);
+    const view = renderView({ invitations: { pending_count: 1 } });
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    expect(view.getByText("Loading invitations…")).toBeTruthy();
+    expect(view.queryByText(/No invitations yet/)).toBeNull();
+
+    release(jsonAnswer({ invitations: [] }));
+    await waitFor(() => expect(view.getByText(/No invitations yet/)).toBeTruthy());
+    expect(view.queryByText("Loading invitations…")).toBeNull();
+  });
+
+  it("lists the Space, inviter, role, and expiry of every received invitation", async () => {
+    const onPendingCount = vi.fn();
+    mockApi(() => jsonAnswer({ invitations: [invitation()] }));
+    const view = renderView({ onPendingCount });
+
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+    expect(view.baseElement.textContent).toContain("From Ada · Member · Expires");
+    expect(view.getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Decline" })).toBeTruthy();
+    await waitFor(() => expect(onPendingCount).toHaveBeenLastCalledWith(1));
+  });
+
+  it("accepts an invitation, removes its row, and follows the answer's URL", async () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const onPendingCount = vi.fn();
+    const fetchSpy = mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path === "/api/host/space-invitations/received/inv-1/accept") {
+        return jsonAnswer({
+          space: { id: "space-work", address: "work", name: "Work", role: "member" },
+          url: "https://work.example.test/__auth?code=handoff-code",
+        });
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const view = renderView({ onPendingCount });
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://work.example.test/__auth?code=handoff-code"),
+    );
+    await waitFor(() => expect(view.queryByText("Work")).toBeNull());
+    expect(view.getByText(/No invitations yet/)).toBeTruthy();
+    expect(onPendingCount).toHaveBeenLastCalledWith(0);
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/host/space-invitations/received/inv-1/accept" &&
+          init?.method === "POST",
+      ),
+    ).toBe(true);
+  });
+
+  it("declines an invitation without leaving the page", async () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const onPendingCount = vi.fn();
+    mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path === "/api/host/space-invitations/received/inv-1/decline") {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const view = renderView({ onPendingCount });
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Decline" })));
+
+    await waitFor(() => expect(view.queryByText("Work")).toBeNull());
+    expect(view.getByText(/No invitations yet/)).toBeTruthy();
+    expect(onPendingCount).toHaveBeenLastCalledWith(0);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("shows the server message when accepting fails and keeps the row", async () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path.endsWith("/accept")) {
+        return jsonAnswer(
+          { code: "invitation_not_pending", message: "the invitation is no longer available" },
+          409,
+        );
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const view = renderView();
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+
+    const alert = await waitFor(() => {
+      const element = view.baseElement.querySelector(".host__error[role='alert']");
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    expect(alert.textContent).toContain("the invitation is no longer available");
+    expect(view.getByText("Work")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("asks for email verification instead of showing an empty inbox", async () => {
+    mockApi(() =>
+      jsonAnswer(
+        { code: "email_unverified", message: "verify your email before reading invitations" },
+        403,
+      ),
+    );
+    const view = renderView({ invitations: { pending_count: 0 } });
+
+    const prompt = await waitFor(() => {
+      const text = view.baseElement.querySelector(".host__unverified");
+      expect(text).toBeTruthy();
+      return text as HTMLElement;
+    });
+    expect(prompt.textContent).toContain(
+      "Verify your email address before accepting Space invitations.",
+    );
+    const link = view.getByRole("link", { name: "Verify email in Account" });
+    expect(link.getAttribute("href")).toBe("/console/account");
+    expect(view.queryByText(/No invitations yet/)).toBeNull();
+  });
+
+  it("shows the server message on a failed read and retries the inbox", async () => {
+    let reads = 0;
+    mockApi(() => {
+      reads += 1;
+      if (reads === 1) {
+        return jsonAnswer(
+          { code: "refused", message: "the invitation list is not available" },
+          400,
+        );
+      }
+      return jsonAnswer({ invitations: [invitation()] });
+    });
+    const view = renderView();
+
+    const alert = await waitFor(() => {
+      const element = view.baseElement.querySelector(".host__error[role='alert']");
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    expect(alert.textContent).toContain("the invitation list is not available");
+    expect(view.queryByText(/No invitations yet/)).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+    expect(view.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the link form beside the inbox when the Deployment offers both", async () => {
+    mockApi(() => jsonAnswer({ invitations: [] }));
+    const onJoin = vi.fn();
+    const view = renderView({
+      invitations: { received: true, can_join_by_link: true, pending_count: 0 },
+      onJoin,
+    });
+
+    await waitFor(() => expect(view.getByText(/No invitations yet/)).toBeTruthy());
+    expect(view.getByRole("heading", { name: "Received invitations" })).toBeTruthy();
+    expect(view.getByRole("heading", { name: "Join with an invitation link" })).toBeTruthy();
+
+    const field = view.baseElement.querySelector<HTMLInputElement>(
+      'section[aria-labelledby="console-invitation-link-title"] input',
+    );
+    if (!field) throw new Error("the invitation link field is missing");
+    flush(() =>
+      fireEvent.input(field, {
+        target: { value: `${window.location.origin}/space-invite#space-token` },
+      }),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Join" })));
+    expect(onJoin).toHaveBeenCalledWith(`${window.location.origin}/space-invite#space-token`);
+  });
+
+  it("offers only the link form when the Deployment has no received inbox", async () => {
+    const fetchSpy = mockApi(() => jsonAnswer({ invitations: [] }));
+    const view = renderView({
+      invitations: { received: false, can_join_by_link: true, pending_count: 0 },
+    });
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Join with an invitation link" })).toBeTruthy(),
+    );
+    expect(view.queryByRole("heading", { name: "Received invitations" })).toBeNull();
+    expect(view.queryByText(/No invitations yet/)).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});

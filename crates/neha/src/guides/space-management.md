@@ -28,9 +28,12 @@ one Task.
 
 ## Write with restraint
 
-Attended routine organization may run unasked: creating a Bot, Group, or solo
-Board, renaming a Bot or Group, subscribing a Group Bot, archiving a Board, or
-routing a note or Task. Unattended Runs ask before every write.
+Attended routine organization may run unasked: creating a Bot, a solo or
+Bots-only Group, or a solo Board; renaming a Bot or Group; subscribing a Group
+Bot; archiving a Board; or routing a note or Task. A Group with people or a
+public Group asks before it is created, a Bot's Model or thinking change may
+run unasked in an attended Chat but never becomes a lasting rule, and every
+unattended Run asks before every write.
 
 A sensitive write always asks once and never becomes a lasting rule: deleting a
 Bot or Board, changing Grants or people, or changing a Bot's instructions.

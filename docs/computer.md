@@ -9,7 +9,7 @@ This guide pairs the machine that runs the Space through its local ticket, and a
 ## What you need
 
 - A machine with the Neha CLI. [Building and verification](building.md) covers the build. The examples use `target/debug/neha`.
-- `bubblewrap` on a Linux machine. A Local Computer runs each shell command in a sandbox it starts, unless the Bot has full access, and a Local Space needs it for a process-local Hosted Computer too; the file tools check their own paths. A Windows Local Computer uses its restricted-token write fence instead. A containerized Hosted Space uses its worker containers instead. [Building and verification](building.md#a-computer-sandbox) covers the install.
+- `bubblewrap` on a Linux machine that runs a process-local Hosted Computer. The Local Computer needs no sandbox package: after your consent it runs commands and file tools natively as your own user. A containerized Hosted Space uses its worker containers instead. [Building and verification](building.md#a-computer-sandbox) covers the install.
 - A Space the machine can reach: `http://127.0.0.1:7337` when the Space runs on the same machine, or the Space's public `https://` origin when it runs elsewhere.
 - A CLI signed in to the Space for commands such as `computer list`, `computer create`, and `bot create`, and for the HTTP fallback that asks for a ticket; pairing from a startup ticket file needs no sign-in. [Quick start](quickstart.md#join-as-the-space-owner-from-the-cli) covers `neha join`.
 
@@ -55,7 +55,7 @@ Physical control of a Local Computer is exclusive across every daemon of the sam
 
 `neha computer pairings` lists the Spaces this machine serves, one per line: the stable Space key, the Space URL, the Computer id, and the Workspace root. `neha computer unpair --space <url>` forgets one pairing and leaves the rest; stop `neha computer run` first, because a running daemon keeps serving the Space it loaded.
 
-The ticket admits one pairing for one Space start and expires after 10 minutes. A Space with a Space Owner writes its startup ticket as one file per Space under the machine's Neha configuration directory, with mode 0600, which granted mode hides from Bots.
+The ticket admits one pairing for one Space start and expires after 10 minutes. A Space with a Space Owner writes its startup ticket as one file per Space under the machine's Neha configuration directory, with mode 0600, which the built-in file tools do not read.
 
 Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-computer.ticket`, or `~/.config/neha/spaces/<space-key>/local-computer.ticket` when `XDG_CONFIG_HOME` is not set; on Windows it is under `%LOCALAPPDATA%\Neha\spaces`. `computer pair` scans `spaces/` and pairs the Space whose URL its ticket names; `--ticket-file` names another file. When no ticket file exists, a signed-in CLI asks the Space that saved its session for one, so only that fallback needs a signed-in CLI.
 
@@ -72,8 +72,8 @@ reach it outbound but the server has no desktop session. The same machine may
 also be a Local Computer for a Space elsewhere; the daemon dials the Space, so
 no inbound port or public SSH listener is required.
 
-Install the CLI and the sandbox once, as the account that will serve the
-Computer. Use the prebuilt Linux archive from the release, or build a checkout:
+Install the CLI once, as the account that will serve the Computer. Use the
+prebuilt Linux archive from the release, or build a checkout:
 
 ```bash
 # Prebuilt archive: extract it and install the binary it contains.
@@ -82,8 +82,6 @@ sudo install -m 0755 neha /usr/local/bin/neha
 # Or from a checkout (installs the binary and the browser client):
 python3 scripts/install.py --prefix /usr/local
 
-# Debian/Ubuntu; use the distribution's bubblewrap package elsewhere.
-sudo apt-get install -y bubblewrap
 ```
 
 There is no separate `--service` switch: `neha computer run` is a foreground
@@ -133,10 +131,10 @@ does not fit the host's policy. A unit that runs `neha computer run` must not
 run `neha computer pair` as well; pairing is a one-time interactive step.
 
 Linux without a desktop still has no screen, application, or browser tools.
-File and shell tools work; the Bot's shell runs in the bubblewrap sandbox for a
-granted-mode Local Computer. A server that already runs an SSH daemon may use
-an [SSH Computer](#add-an-ssh-computer) instead; that path installs nothing on
-the host and does not need the daemon.
+File and shell tools work; the Bot's shell runs natively as the account that
+serves the Computer. A server that already runs an SSH daemon may use an
+[SSH Computer](#add-an-ssh-computer) instead; that path installs nothing on the
+host and does not need the daemon.
 
 ## Pair another machine
 
@@ -235,7 +233,7 @@ Ask the Bot to work and check where the work ran:
 target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 ```
 
-The first action on this Local Computer asks for approval in the Chat: the Bot waits until you Allow or Deny. Each Local Computer asks once for each Bot and User, so a Bot moved to another Local Computer asks again there. When you own the machine, the card also offers Always allow, which covers every Bot you have there. [Approvals](approvals.md) covers the card and the commands.
+The first action on this Local Computer follows its execution policy. A newly paired machine starts at Ask first, so the Bot waits once until you answer; choose **Always allow all my Bots on this computer** to run later actions directly. A Bot moved to another Local Computer follows that machine's policy in turn. [Approvals](approvals.md) covers the card and the commands.
 
 ## The Hosted Computer
 
@@ -282,7 +280,7 @@ A process-local Hosted Computer needs `bubblewrap` on the Space machine. Where i
 
 An SSH Computer is a host you hold an account on. The Space signs in to it over SSH itself, installs nothing there, and runs each action with that account's own rights and no Neha file fence.
 
-An SSH Computer has no Screen, no folder grants, and no full access. It can be a Bot's Home Computer or a Computer Grant's target, and a writable one asks before every action that executes or writes there. A read-only one refuses every action that runs or writes, and still reads and lists files.
+An SSH Computer has no Screen, no folder grants, and no Local execution policy. It can be a Bot's Home Computer or a Computer Grant's target, and a writable one asks before every action that executes or writes there. A read-only one refuses every action that runs or writes, and still reads and lists files.
 
 An SSH Computer is not a Vault entry. A Vault `ssh` entry stores a credential a Bot's shell or skill script uses, while an SSH Computer is a machine the Space reaches on its own. [Vault](vault.md#templates) covers the entry.
 
@@ -406,7 +404,7 @@ For a containerized Hosted Deployment with its own Supervisor container (`neha s
 
 Stop the Supervisor with Ctrl-C or `SIGTERM`; it stops both listeners and removes the bridge network it created.
 
-## The Local Computer's Workspace and the write fence
+## The Local Computer's Workspace
 
 On a Local Computer, each Space serves its own Workspace root. A Space paired now gets `~/.neha/computer-workspaces/<slug>` by default, where `<slug>` is stable for that Space (Windows `~/Neha/computer-workspaces/<slug>`); a version 1 pairing keeps its old `~/.neha/workspaces` root. `--workspace` on `computer pair` chooses another root for that one Space. The root holds one directory for each Bot, named by the Bot's id:
 
@@ -416,40 +414,47 @@ On a Local Computer, each Space serves its own Workspace root. A Space paired no
 
 The directory is created when the Bot first runs an action. Every action of the Bot starts in its own directory, or in the directory `--cwd` names for that run: a relative path names a file inside it, and `pwd` prints it. The `Workspace root:` line from `neha computer run` names the root the daemon actually serves.
 
-The file tools check every write path. In granted mode a run writes its own directory, the granted folders, and the `--cwd` directory it named, and a file written in that directory stays on the machine; a `..` climb or a symlink out is refused, and no file is created. The shell can also write in external directories that pass its fence checks. [File access and a run's directory](#file-access-and-a-runs-directory) covers a write outside that range and what full access changes.
+A Local Computer carries no operating-system sandbox. After the owner consents, the Bot's shell and file tools run as the machine's own user with the machine's real `PATH` and installed tools. Any directory depth works, and symlinks, junctions, and hard links work as they do for your own terminal. Naming another absolute path in your message is enough; the Bot does not need a folder grant.
 
-In granted mode the file tools read the Bot's own directory inside the Workspace root, its granted folders, a selected toolchain, and the system's runtime directories (`/usr`, `/etc`, and the like, or `%SystemRoot%` and `%ProgramFiles%` on Windows). They do not read the machine user's home by default. On Linux a read follows a symlink as the machine user's own tools do, and the opened file's resolved path is then checked against the boundary, so a link cannot carry a read past it. On Windows a reparse point or hard link is refused, and the opened handle's final path is checked against hidden, denied, and protected roots. A FIFO or a device is not read.
+The built-in file tools still refuse two places: the machine's Neha configuration directory, which holds the saved pairing and the machine token, and the Space's home, where a co-located Space keeps its database. That refusal protects Neha's own data from a mistaken write; it is not a fence around your files.
 
-In granted mode two sets stay out of reach even inside a granted folder. The Computer's own configuration directory holds the saved pairing and its token, and a list of user-sensitive places holds what a prompt injection wants: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, netrc and registry credential files, password-manager stores, keyrings, and browser profiles. A path that resolves into either is refused, even through a symlink. The configuration directory is `~/.config/neha` by default. The daemon creates and probes only its own configuration directory; it never creates, labels, or probes a user-sensitive path. A Bot with full access reads both as the machine's user does.
+### The execution policy
 
-The same split reaches Files: in the shell, `neha file get` writes a File of the Chat into the Bot's own directory, and `neha chat send --file` reads a file there and sends it to the Chat. Both run as shell commands and go through the approval gate like other shell commands. [Send and receive Files](files.md#let-the-bot-take-and-deliver) covers them.
+Each Local Computer has one execution policy, which only its owner sets in Settings or with `neha computer policy`:
 
-In granted mode on Linux a shell command runs in a sandbox that starts from an empty root. The host's system directories are mounted read-only so programs run, and only the Bot's own directory, its read-write grants, and the run's `--cwd` directory are writable; a read-only grant and the toolchain are mounted read-only. The machine user's home and `/run` are not mounted at all, so a command cannot read `~/.ssh` or another unread place, and the session bus, Docker socket, and user runtime sockets are absent. An empty tmpfs covers the Computer's configuration directory and each user-sensitive store, and `/dev`, `/proc`, and a fresh `/tmp` are the sandbox's own. A private IPC namespace and a fresh session keep the machine's shared memory, message queues, and controlling terminal out of the sandbox. A write outside the writable roots, such as one in that `/tmp`, is gone when the command ends and never reaches the machine's own `/tmp`; every other path in the sandbox is read-only, so a `..` out of the Bot's folder fails instead of landing in a scratch directory. The resolver configuration is the one host file the sandbox binds by itself, and it never mounts the whole of `/run`. This minimal root file system is Linux-only; macOS and Windows use the Seatbelt policy and the restricted token described below.
-
-On macOS the desktop app starts the paired Local Computer. A granted shell uses `/usr/bin/sandbox-exec` with a fresh Seatbelt profile for each command or skill script. The profile denies reads of your home folder, AppleEvent sending, the login keychain, and the shared launchd and X11 sockets; it also denies reading another process's information and signalling processes outside the sandbox. The shell can read the Bot folder, a selected toolchain, and its grants, and can write in the Bot folder, its read-write grants, the run's `--cwd`, and a private `TMPDIR`. The Computer configuration and the user-sensitive places stay denied even inside a grant. File tools check opened descriptors with `F_GETPATH`. Full access runs directly as the machine user. Cancellation and timeout signal the shell's process group. The Mac build is **Experimental** until the real-machine checks below pass.
-
-Keep the Bot folder, grants, and run directory in place while a macOS command runs. Seatbelt grants access by path. If you replace a writable directory at the same path, the running command can write in its replacement.
-
-Apple has deprecated `sandbox-exec`. Before connecting, the daemon checks that the installed version enforces the policy. If that check fails, `neha computer run` reports a fence error and stops. Record `sw_vers` and `uname -rm` when reporting a failure. Check the following on each target Mac with the signed desktop app.
-
-| Check | What to verify |
+| Policy | What happens |
 | --- | --- |
-| M-1 | Use a disposable file outside the allowed folders. A granted shell must refuse both overwriting and deleting it. Write in the Bot folder, a grant, and the run directory. Check timeout and cancellation with a long-running child. |
-| M-2 | A granted shell must refuse to read a marker in the configuration directory, a marker in your home folder, and a marker in `~/.ssh`. It must be able to read a file under `~/.rustup/toolchains`. The desktop app must still pair and reconnect. |
-| M-3 | Use a test environment with `sandbox-exec` unavailable. Starting the daemon must report the fence failure and leave the Computer offline. |
-| M-4 | Start the packaged desktop app and check the Local Computer connection. Record the Accessibility and Screen Recording permission status for the signed app. |
+| Allow | Routine mutations run directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct. |
+| Ask first | Each Bot asks once on this machine, then runs; the owner's lasting answer can allow every Bot they have there. |
+| Ask every | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
+| Paused | Every new action is refused. The pairing stays connected, so resuming needs no new pairing. |
 
-On Windows the Local Computer starts each shell under a read-and-write restricted token at Low integrity, so the shell must be PowerShell 7 (`pwsh`): Windows PowerShell 5.1 cannot read its policy registry keys with the restricted token's rights, and a Computer that only has 5.1 fails its startup probe instead of serving without read isolation. Install PowerShell 7 to serve a read-isolated Local Computer. A fenced command starts another program directly or with PowerShell's `Start-Process`, which uses the normal process-creation path; `cmd.exe`'s `start` builtin asks the shell to launch it instead, and the read-restricted token can refuse that launch. The token can read the Bot folder, its grants, a selected toolchain, and the system directories, and it cannot read the rest of your user profile; its `%APPDATA%` and `%LOCALAPPDATA%` point into the Bot folder, so programs that keep settings there still run. The shell can write and delete in the Bot folder, a fresh private temporary directory, and accepted read-write grants and `--cwd` directories. An external directory must have a DACL that permits the fence to isolate its writes. For example, an allow ACE granting Everyone write access prevents the shell from starting. An inheritable ACE reaches only entries created after it is written, so each command also applies the capability ACE and Low label to the entries a write root already holds. That walk shares the folder scan's entry and depth limits (10,000 entries, depth 8); a tree beyond them fails the command closed instead of starting half-fenced, and the toolchain and CLI roots use the same budget and fail the shell closed. A one-off answer's root and existing entries, and the run's `--cwd`, are restored when the command ends; files created inside a one-off root during the command are not part of that restore. A standing write grant keeps the ACE and Low label on its existing entries after the command, and revoking the grant does not remove them from those entries; this is a known Experimental deviation. A standing read-only grant and the toolchain and CLI roots get a read-only ACE on existing entries too; revoking the grant removes it from the grant's root and the entries the fence scanned (10,000 entries, depth 8), while the toolchain roots stay, and a larger tree keeps the ACE because that removal is best-effort. Each read-only grant has its own capability SID, and a newly built token carries only the grants the current list still names, so a restart or an offline revocation cannot leave a token that still reads the folder. An install upgraded from the previous Experimental build can still hold read ACEs written under the Workspace capability SID, which every token carries for the Bot folder. Revoking such a grant on the upgraded build removes both the current grant's ACE and that legacy ACE, but only after at least one Local Action has reached that Computer on the upgraded build while the grant was still current: `neha bot grant` changes only the Space record and sends no frame. With no such Action, only an `icacls` removal clears the ACE. A folder already revoked while the old daemon was offline needs the same grant, one Local Action, and revoke sequence, or an `icacls` removal. The daemon probes that write fence before it serves and fails closed if the token or fence cannot start. A Bot folder containing a hard link, reparse point, or special file is refused until it is cleaned. Grants, full access, and `--cwd` use the same access model as Linux for file tools and the run's working directory.
+An unallowed machine starts at Ask first, so its first action asks once; **Always allow all my Bots on this computer** on that card, or the policy control in Settings, records the owner's consent. A machine paired to a Hosted Space also starts at Ask first, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Personal → Personal Computers**, or from the CLI (`disabled` is **Paused** there):
 
-The Computer's configuration directories and their existing children carry a Medium `NO_READ_UP | NO_WRITE_UP` label as a second layer under the restricted token. The daemon probes a pre-existing marked file, a readable control inside the Bot folder, and a file outside every grant that the token must not read. If Windows refuses the label or the probe can still read a marked or outside file, the daemon fails closed instead of serving a weaker boundary. The daemon recurses only into the write roots it fences and the read-only roots it grants, and only within the bounded scan; it never rewrites the rest of a user directory. This Experimental boundary covers what the shell reads inside your user profile and what it writes; it does not isolate resources a program reaches through profile-public directories or through DPAPI and Credential Manager, which stay readable to the machine user's own programs. Isolating those is part of the AppContainer work that makes Windows a Tier 1 Computer. The Windows build is **Experimental** until the real-machine checks pass. `NEHA_ALLOW_UNSANDBOXED_COMPUTERS` remains only for older Windows binaries that report no fence.
+```bash
+target/debug/neha computer policy <computer-id> allow
+target/debug/neha computer policy <computer-id> ask-every
+```
 
-Windows commands prefer PowerShell 7 from its standard installation or a non-`WindowsApps` `PATH` entry, then Windows PowerShell 5.1, then `cmd.exe`. PowerShell output uses UTF-8, and the `cmd.exe` fallback switches to UTF-8 before the command. PowerShell uses a process-scoped execution-policy bypass and does not change the system policy; if Group Policy enforces a stricter policy, a long command or script fails through the normal shell failure path. A native exit code is preserved when the final command is a literal, bare variable, or expandable string that resolves to an Application; scriptblocks and other dynamic forms return 1 on failure. Expandable targets containing `$()` subexpressions are not re-expanded for exit-code detection and also return 1 on failure. A long PowerShell command runs from a private temporary `.ps1` file that is removed when the action ends. The UTF-8 preamble precedes the command, so script-level `using namespace` declarations and top-level `param()` bindings are not available to shell commands; skill scripts keep their own top-level semantics.
+### What still protects the machine
 
-Every command starts suspended in a Job Object. Once Windows accepts the Job assignment, a timeout, cancellation, closed channel, or daemon exit ends the command and its descendants. Spawn and assignment are separate API calls, so a daemon exit in the tiny window before assignment can still leave the suspended child; DSH's launcher has the same window. A Windows skill script must be a `.ps1`; other extensions are refused instead of being reparsed by another shell. PowerShell runs a fixed private wrapper with `-File` and no host arguments; the wrapper reads the script path and Base64 argument file from environment variables and invokes the script with splatted arguments, so a trailing `-label:` stays an argument. An explicit script exit code is preserved, while a script that finishes normally returns 0. The wrapper command line is limited to 30,000 UTF-16 units. The script, argument file, and wrapper are removed on success, failure, cancellation, or a dropped action.
+- A Run that read external content asks once before it runs a command or write that changes the Local Computer; a read, or a shell pipeline the classifier proves read-only, stays clean. Its own commands, file reads, and screen do not taint the Run. [Approvals](approvals.md#tainted-runs) covers the card.
+- Every command starts in a process tree the daemon can end: a Windows Job Object, a macOS process tree, or a Linux subreaper. A timeout, cancellation, or dropped connection ends the tree instead of leaving orphaned processes.
+- The shell inherits the machine user's environment, including `PATH`, `HOME` or `USERPROFILE`, proxy settings, and locale. All `NEHA_*` daemon variables are stripped, and `NEHA_WORKSPACE` names the Bot's directory.
+- The built-in file tools refuse Neha's configuration directories. The shell itself runs with your own rights, so treat a Bot like a program you run yourself.
+- Only the machine's owner pairs it, chooses its policy, or revokes it. In a shared Group or Board, another member never runs commands on your machine silently.
 
-In granted mode the daemon checks a Bot's folder before it serves it. A hard link, a symlink or reparse point, or a special file in the folder makes the daemon refuse that folder until it is cleaned; keep links and special files out of the Bot's directory. A Bot with full access is served without that check.
+### A run's directory
 
-On Linux, a machine whose `bubblewrap` cannot start a sandbox does not serve as a Computer.
+A run can start its actions in another directory with `neha chat send --cwd`:
+
+```sh
+neha chat send --bot "$BOT_ID" --cwd /data/project "review the notes here"
+```
+
+On a Local Computer, `--cwd` names the directory the run starts in; without it the run starts in the Bot's own directory inside the Computer's Workspace. The directory must be absolute and must already exist; the Bot then works there natively. A Hosted Computer starts in the Bot's own directory and refuses `--cwd`. The directory is recorded with the run and appears on an approval card.
+
+On POSIX a directory whose name ends in a space is typed with a trailing `/.`, which folds away and keeps the space: `--cwd '/data/logs /.'` records `/data/logs `. Windows uses drive-letter absolute paths and rejects a component that ends in a space or dot.
 
 ## Local screen viewing
 
@@ -531,8 +536,8 @@ No real-machine acceptance is recorded yet. Before you rely on a platform or on 
 
 Use the following checklist on Windows 10 Home, Windows 11 Home, and macOS 14 or later. Record the app build, display configuration and scale, permissions, and observed result separately for each machine. Mark skipped checks as untested.
 
-1. On Windows, give a Bot a disposable project folder grant and run a shell in a separate disposable `--cwd`. Check that it can create and remove files in both directories and cannot overwrite or delete a sibling file. Remove the grant, run another action with the updated grants, and inspect the folder ACL for removal of the Bot-specific allow ACE.
-2. On macOS, run checks M-1 through M-4 in [the write fence guide](#the-local-computers-workspace-and-the-write-fence). Check both the denied and granted Screen Recording and Accessibility states. Reconnect after each change. Verify Watch needs Screen Recording and Take control additionally needs Accessibility.
+1. On Windows and macOS, run a disposable shell in a project folder and check that the Bot creates, reads, and removes files there with your own account's rights. Check the same through `--cwd`.
+2. Check both the denied and granted Screen Recording and Accessibility states. Reconnect after each change. Verify Watch needs Screen Recording and Take control additionally needs Accessibility.
 3. Enable the Local Computer on a clean desktop installation. Check that **Neha → Settings** reports the pinned driver installed. Test Windows without Git Bash. Exercise the six application tools below on a disposable editor and browser, including refusal of Neha's own windows.
 4. From another device, open **Watch**, **Take control**, click and type in a disposable window, and choose **I’m done**. Verify the local application menu at each step. The local Computer panel should show status without a picture of itself. Lock the machine during a watch and check that the viewer reports capture unavailable.
 5. Open two remote viewers. Take control in one, hold a modifier key, and quit Neha on the machine. Check that the key comes up, both sessions disconnect, and the menu and Space close cleanly. See [screen limits](screen.md#what-the-panel-does-not-do-yet) for cases to record separately.
@@ -569,11 +574,11 @@ target/debug/neha computer grant "$LAPTOP_ID" "$BOT_ID"
 
 In the app, open the Bot's settings, expand **Advanced settings**, and choose **Computer & permissions**: **Granted computers** lists each machine you let it use, with that machine's kind and status. Under **Add computer**, choose another Local or SSH Computer, then choose **Grant access**; the remove action revokes one.
 
-An SSH Computer has no folders and no full access; its machine decides what it allows. It also offers no Screen and no app control, because the Space reaches it over SSH alone.
+An SSH Computer has no folders and no Local execution policy; its machine decides what it allows. It also offers no Screen and no app control, because the Space reaches it over SSH alone.
 
-Open a machine in **Settings → Personal Computers** to see the Bots that run there and those granted access from another Home. Check a Bot's file access on its row. A machine's system permissions are separate: they do not give every Bot full access. The grant action appears only when another Bot you own can be granted access.
+Open a machine in **Settings → Personal Computers** to see the Bots that run there and those granted access from another Home. Check a Bot's access on its row. A machine's system permissions are separate from the Space's Grants. The grant action appears only when another Bot you own can be granted access.
 
-`neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine. A grant works only when you own both the Bot and the Computer, and only in your own private Chat with that Bot: a Group, a Board Task, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
+`neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine. A grant works only when you own both the Bot and the Computer, and only in your own Chat with that Bot: a Group, a Board Task, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
 
 Ask the Bot to work on the second machine by naming it:
 
@@ -589,14 +594,13 @@ While a Chat's Bot may use more than its Home Computer, the overview's **Activit
 
 `neha computer grant` names a Local or SSH Computer in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
 
-Each Computer keeps its own approval rules; a Local Computer also keeps its own folder grants and full access. Use `--computer` to change the second machine's access without touching the Home Computer:
+Each Computer keeps its own approval rules, and a Local Computer also keeps its own execution policy. To make the second machine ask before each execution or write while the Bot keeps its Home:
 
 ```bash
-target/debug/neha bot grant "$BOT_ID" ~/Desktop --computer "$LAPTOP_ID"
-target/debug/neha bot full-access "$BOT_ID" on --computer "$LAPTOP_ID"
+target/debug/neha computer policy "$LAPTOP_ID" ask-every
 ```
 
-`neha bot access "$BOT_ID"` then prints one block per Computer. A Hosted or SSH Computer serves no folder grants, so `--computer` applies only to a Local Computer.
+A Hosted or SSH Computer serves no Local execution policy, so the command applies only to a Local Computer.
 
 If a run read something outside the granted machine first, such as a web page through an MCP server or a command on the Home Computer, the next command or write on the laptop or SSH host asks once before it runs. That card explains the cross-machine move, offers only Allow once or Deny, and cannot be skipped by Minimal prompts or Auto review; it never becomes a lasting rule. A new message starts a clean run.
 
@@ -610,11 +614,11 @@ COMPUTER_ID="<the id of the other Computer>"
 target/debug/neha bot move "$BOT_ID" --computer "$COMPUTER_ID"
 ```
 
-An exclusive target accepts one Bot, so a move to it is refused when it already holds another Bot; make it shared first or choose another Computer. If the Bot has granted folders or full access, a move to a Hosted or SSH Computer is refused because neither serves them. The refusal names what to change.
+An exclusive target accepts one Bot, so a move to it is refused when it already holds another Bot; make it shared first or choose another Computer. The target's own policy then governs the Bot's actions there.
 
 The command prints the Computer the Bot now works on. The Bot's memory, its Chats, and the Files it delivered stay with it.
 
-Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. A Local or Hosted Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. An SSH Computer creates nothing: every Bot on it works in the login directory or the default remote directory the owner set, so Bots there share the remote tree. A Bot moved to a Local Computer asks for approval on its first action there, and one moved to an SSH Computer asks on every action that runs or writes; a Hosted Computer asks nothing.
+Files do not move. The old Computer keeps its Workspace, so work the Bot did not deliver stays there. A Local or Hosted Computer gives the Bot a directory of its own inside its Workspace; the first action there creates the directory when it does not exist, and a directory that already exists keeps its files. An SSH Computer creates nothing: every Bot on it works in the login directory or the default remote directory the owner set, so Bots there share the remote tree. A Bot moved to a Local Computer follows that machine's execution policy, so an Ask first machine asks once; one moved to an SSH Computer asks on every action that runs or writes, and a Hosted Computer asks nothing.
 
 A run already under way finishes on the old Computer. A run that starts after the move uses the new Computer, including a request that was still waiting in the queue for a reset or for Local Standing Work.
 
@@ -665,7 +669,7 @@ A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check
 
 On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, or stop it. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section. A force stop ends the Runs working on that Computer (they are recorded cancelled) and releases its screens before the Worker stops, so the stop is not undone by their demand; it changes nothing else. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The channel speaks version 18, and a Space accepts versions 17 and 18 during an upgrade. A version 17 daemon still serves Run-bound processes, but a background process, the screen view, a silence watch, and the read-only terminal inspect are refused with an answer that the Computer must be updated; everything else keeps working. A version 16 daemon is refused now that the one-version upgrade window has moved. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
+The channel speaks version 19, and a Space accepts versions 18 and 19 during an upgrade. A version 18 daemon keeps its old fence around file tools; the Space asks it for full access on execution frames, so a daemon that has not been updated can still run commands natively. A version 17 daemon still serves Run-bound processes, but a background process, the screen view, a silence watch, and the read-only terminal inspect are refused with an answer that the Computer must be updated; everything else keeps working. If the Space refuses an older daemon, update both to the same release and restart `neha computer run`.
 
 A background process survives the Run that started it and the channel it started on. While the daemon holds no channel, the process keeps running and its exit or silence wake waits in the daemon's bounded event buffer. On reconnect the Computer sends a synchronization frame first: metadata and read cursors for every background session it still holds, never their output. The Space then catches up the buffered notices, and a Session the Computer no longer lists is treated as ended. A Restart of the daemon itself ends its background sessions: a new daemon process gets a new identity, so stale session ids can never collide with the old ones.
 
@@ -677,7 +681,7 @@ If the connection drops while an action runs, the Space records that action as u
 
 If the Space itself stops while a run works, the next start continues the run from its record. Completed steps replay into the Model's context; an action that started and never returned is checked, not run again: a `write_file` counts as done only when the file holds exactly the requested content, and any other unfinished action makes the run fail with its result unknown. A step whose Model reply never arrived is called again from its start; that call may be billed twice even though the Space did not keep its usage. A recovered continuation can still fail if its Provider is unavailable. The Bot answers once, and no recorded action runs twice.
 
-A run recorded before the Space recorded the access it starts with continues with granted access only: no full access and no grants. A run whose record names a working directory from before the Space marked one writable does not continue: the Bot asks you to send the message again, and that directory is not made a write root.
+A run recorded before the Space recorded a Local execution policy continues under the policy its record resolves to: a machine the owner already allowed keeps Allow, and every other machine starts at Ask first. A run whose record names a working directory from before the Space marked one writable does not continue: the Bot asks you to send the message again.
 
 The machine ends the command it was running when the channel drops. macOS cleans up the process group and children it has observed. A child that leaves the group and loses its parent before an observation can remain running.
 
@@ -695,24 +699,22 @@ The machine ends the command it was running when the channel drops. macOS cleans
 | A `computer list` workspace is empty | A Local Computer's workspace is empty when the Space recorded no path for it; a Local Computer paired with `computer pair` records none. `neha computer run` prints the real root. |
 | `bot create` or `bot move` refuses an exclusive Computer | The Computer already has a Bot. Make it shared with `neha computer update <computer-id> --shared`, or choose another Computer. |
 | `computer update` refuses `--exclusive` | More than one Bot uses the Computer. Move a Bot to another Computer first. |
-| `bot move` to a Hosted Computer is refused | The Bot carries granted folders or full access, and a Hosted Computer serves neither. Turn them off, then move the Bot again. |
 | An older record uses `real` or `managed` | An old `real` Computer reads as Local and an old `managed` one as Hosted. No action is needed. |
 | `pair` or `computer run` reports the workspace is inside the configuration directory | The configuration directory is `~/.config/neha` by default, and a Workspace root inside it is refused. Pair again with `--workspace` outside that directory. |
 | `chat send` stops with a run waiting for approval | Answer the card in a terminal, or use `neha approval allow <approval-id>` from the ids it printed. [Approvals](approvals.md) covers it. |
 | `chat send` stops with a run waiting for a Question | Send another Message in that Chat or Group to answer it, or use `neha question answer <question-id>`. `neha question skip <question-id>` continues without an answer Message. |
 | The ticket is not valid | A ticket lasts one pairing and one Space start. Restart the Space, then run `neha computer pair` again; a signed-in CLI can also ask for a ticket when no ticket file is present. |
-| A read reports the path is hidden from this Computer | The path is inside the Computer's configuration directory, which granted mode hides from Bots. A Bot with full access reads it; turn full access off to hide it again. |
-| A Bot's folder is refused | The daemon reports `it contains a hard link`, `it contains a symlink`, or `it contains a special file`, or `it is a symlink` or `it is not a directory` when the folder itself is the problem, or the folder exceeds its scan limits (about 10,000 entries and 8 levels deep). Delete those entries from that Space's root under `~/.neha/computer-workspaces/<slug>/<bot-id>` (a version 1 pairing keeps `~/.neha/workspaces/<bot-id>`), or from your `--workspace` folder, then start `computer run` again. |
-| The daemon stops after pairing | `bubblewrap` is missing or cannot start a sandbox. Install it and check the sandbox with `bwrap --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 --dev /dev --proc /proc -- /bin/true`. |
+| A file tool reports the path is hidden from this Computer | The path is inside Neha's own configuration directory, which the built-in file tools refuse. The shell runs with your rights, so it can still reach the path if you really need that. |
+| The daemon stops after pairing | Check the error it prints. A Local Computer no longer needs `bubblewrap`; a missing sandbox package affects only a Hosted Computer on the Space's machine. |
 | `bot create` or `computer create` fails because a Hosted Computer cannot start | The Space machine needs a working `bubblewrap`. Install it; for a Bot, pairing this machine and running `neha bot create <name> --computer local` is the alternative. |
 | A Bot on a Hosted Computer says it could not start its Computer | `bubblewrap` on the Space machine is missing or broken. Install it and check the sandbox as above; the run fails instead of starting. |
 | `computer reset` reports a run in progress | A queued, running, or waiting run blocks the reset. Wait for the run to end, then run `neha computer reset <computer-id>` again. |
 | A Computer shows offline | The daemon is not running, or it lost the Space. Start it with `neha computer run` and check its terminal; a reconnect prints a `computer.connect.failed` event on stderr. A daemon that speaks a different channel version is closed the same way: restart it with the matching `neha computer run`. |
-| A write is refused | The path is outside the Bot's Workspace, the folders its owner granted, and the run's `--cwd` directory. Write inside those, grant the folder, or answer the approval card that asks for it. Full access removes the fence. |
+| A command fails with a permission error | A Local Computer runs as your own operating-system user, so it has exactly your rights. Check the file's owner and permission, or run the same command yourself to compare. |
 | Application tools are missing | Install the pinned native driver at the Local Computer's `agent-desktop/1.4.0/` path and grant the required operating-system permission. Reconnect the Local Computer so it renegotiates `supports_app_control`; refreshing permissions alone is not enough. A Hosted Computer does not offer these tools. |
 | An application ref is stale | The window or process changed, or a newer snapshot replaced it. Run `app_windows` again and take a fresh `app_snapshot`. |
 
-[Building and verification](building.md#a-computer-sandbox) shows how to install `bubblewrap`.
+[Building and verification](building.md#a-computer-sandbox) shows how to install `bubblewrap` for a process-local Hosted Computer.
 
 ## Limits
 
@@ -721,58 +723,19 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
 - Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. Saving and restoring a Workspace are not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
-- An SSH Computer has no Screen and no folder fence. A Bot there runs with the remote account's own rights, and a read-only one refuses every action that runs or writes.
+- An SSH Computer has no Screen and no folder grants. A Bot there runs with the remote account's own rights, and a read-only one refuses every action that runs or writes.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.
 - A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
-- An independent reviewer of approvals is not available.
+- An independent human reviewer of approvals is not available.
 - A background process's terminal is a read-only snapshot. A Computer's owner can stop another User's process but cannot read its terminal, label, command, or working directory.
-- The desktop app enables this computer's fenced Local Computer by default when you start **This computer** and sign in to the Local Space. Startup requires a working [platform write fence](#the-local-computers-workspace-and-the-write-fence).
+- The desktop app enables this computer's Local Computer after your consent when you start **This computer** and sign in to the Local Space. Its [execution policy](#the-execution-policy) can pause or resume it at any time.
 - Local application control has no completed real-machine acceptance. Background operation and macOS TCC responsible-process behavior must be checked for each supported launch path.
-
-## File access and a run's directory
-
-A Bot on a Local Computer starts in its own directory inside the Computer's Workspace and may write only there. The owner can widen that with `neha bot grant` and `neha bot full-access`:
-
-```sh
-BOT_ID=$(neha bot list | awk '$2 == "Runner" {print $1; exit}')
-neha bot access "$BOT_ID"
-neha bot grant "$BOT_ID" /data/shared
-neha bot revoke "$BOT_ID" /data/shared
-neha bot full-access "$BOT_ID" on
-neha bot full-access "$BOT_ID" off
-```
-
-`neha bot grant <bot-id> <path>` adds one extra folder the Bot may read and write; repeat the command for more. A read-only grant is recorded when you answer a Bot's request to read one folder, so the Bot can read and list it without changing it; the two levels are counted separately in **Settings → Computers**. A user-sensitive path such as `~/.ssh` or a browser profile is refused even when you name it, and a folder that contains one of these paths cannot be granted for later runs, run in, or named as `--cwd`: an inherited capability must not reach the store through its parent. A one-time answer may name such a folder for one action; the protected path inside it is still refused. The folder must exist on the Computer that runs the Bot: the client sends the absolute path without checking it, so you can grant a folder from another machine, and the Computer resolves it when it opens the write root. Grant the real folder, not a symlink: the Computer opens a write root without following one. On POSIX, the path is trimmed once where you type it, and a folder name that ends in a space is its own folder: `logs` and `logs ` are different. `neha bot revoke <bot-id> <path>` takes one away, and it also takes away a grant whose folder is gone, matching the path `neha bot access <bot-id>` shows. `neha bot grant <bot-id> <path> --read-only` records only the read-only level, and `neha bot revoke <bot-id> <path> --read-only` removes it without touching a read-write grant for the same folder. A revoke compares the path exactly as you spell it first, so keep a trailing space by quoting the path: `neha bot revoke <bot-id> '/data/logs '` takes the grant for `/data/logs ` and leaves `/data/logs` alone. `neha bot access <bot-id>` shows what is in effect: `full access: on` or `full access: off`, then one `grant` line per folder, or `grants: none`. Only the Bot's owner can change this. Each run fixes its file-tool access when it starts; a change made while a run works applies to the next run, and the current run's file tools keep the access they started with until it ends. The shell mounts the pinned grants that are still current: a grant added while a run works joins the next run, while a revoked folder stops being mounted in the run's next shell command. This is the Bot's file access, not its sharing: `neha bot share` and `neha bot unshare` change who may use the Bot and leave its folders and full access alone.
-
-The Computer's greeting tells the Space whether its paths use POSIX or Windows rules. POSIX paths keep the trimming and component-name behavior above. Windows paths must name a drive-letter absolute folder, such as `C:\Work\Repo`; `/` folds to `\`, repeated separators fold away, and the drive letter becomes uppercase. Windows refuses UNC and device paths, `C:foo`, `..`, NUL, and any component ending in a space or dot. Windows grant comparisons ignore ASCII case, so `c:\work\repo` and `C:\Work\Repo` name one grant. A drive root such as `C:\` is not a granted folder.
-
-A Bot cannot move to a Computer with a different path style while it carries grants. Revoke the grants first, move the Bot, then add grants in the new Computer's path style.
-
-`neha bot full-access <bot-id> on` gives the Bot the daemon process's own file rights and starts no sandbox for it, so the Bot writes and deletes what the machine's user can and its shell sees the machine's own temporary directories and process view. The risk it prints names what that reaches: the Bot can read the Computer's configuration directory, `~/.config/neha` by default, which holds the saved pairing, the machine's token, and the CLI's session credential. Turn full access on only when the Bot needs that range; `off` restores the fence. `on` asks for confirmation at a terminal and needs `--yes` without one; `off` asks for nothing.
-
-A record that turned full access on before the owner's answer was versioned replays as granted, so a Space updated from an older build shows the Bot as granted. The owner turns it on again with `neha bot full-access <bot-id> on --yes`, which records the new answer.
-
-In granted mode a `write_file` action that would write outside the Bot's own directory, the granted folders, and the run's `--cwd` directory makes the run wait for the owner's approval instead of running the action; the Space asks only when it can locate the target path. Allow runs that action once; Always allow grants the folder for later runs. Deny rejects that action and the run continues. A shell that writes outside the fence is refused rather than turned into a request, because the Space does not know the Local Computer's Workspace path. A shell mounted into a grant or into the run's `--cwd` directory is not writable when that folder contains a hard link, symlink or reparse point, or special file, so it cannot change a file outside it. The approval gate still applies with full access: the first use of the Computer asks, and an Ask rule still asks, but full access raises no folder card.
-
-A run can start its actions in another directory with `neha chat send --cwd`:
-
-```sh
-neha chat send --bot "$BOT_ID" --cwd /data/project "review the notes here"
-```
-
-On a Local Computer, `--cwd` names the directory the run starts in; without it the run starts in the Bot's own directory inside the Computer's Workspace. A Hosted Computer starts in the Bot's own directory and refuses `--cwd`; its shell can reach the rest of the Computer's Workspace. The directory must be absolute, must already exist, and must be a folder. On POSIX, a directory whose name ends in a space is typed with a trailing `/.`, which folds away and keeps the space: `--cwd '/data/logs /.'` records `/data/logs `. A POSIX path that ends in the space itself is trimmed and names the folder next to it. Windows uses the drive-letter rules above and rejects a component that ends in a space or dot.
-
-The directory is that run's file-tool write root and grants nothing to a later run. The shell may also write there when the directory passes its fence checks. The directory is recorded with the run and appears on an approval card. In granted mode the Computer refuses a run whose directory sits inside a hidden root, holds one, or contains a user-sensitive path. The shell mounts an outside write root as writable only when its tree holds no link or special file and stays inside the scan limits; the file tools check every write path. In granted mode a read outside the Bot's directory, its grants, the toolchain, and the system runtime makes the run wait for your answer: Allow reads once, Always allow records a read-only grant for that folder, and Deny rejects that action. A read of a hidden or user-sensitive path is refused without a card. With full access, reads follow the machine user's rights.
 
 ## Use an installed coding-agent CLI
 
-An installed coding agent is ordinary software on the Computer, like `git` or a compiler. To let a Bot drive the coding CLI you already use on a Local Computer (or a dedicated dev machine), enable **Full access** for that Bot:
+An installed coding agent is ordinary software on the Computer, like `git` or a compiler. A Local Computer runs it natively as your own user, so an installed `codex`, `claude`, `pi`, or `grok` CLI, your `git` checkout, toolchains, Keychain or file credentials, and proxy settings work as they do in your own terminal.
 
-```sh
-neha bot full-access "$BOT_ID" on
-```
+The Bot runs the CLI in its shell or through the `process_*` tools, the same way you would. When the CLI is not installed, the Bot installs it as a person would, or asks you to install it and sign in. A Hosted Computer runs only the tools its worker image or its Workspace provides.
 
-With full access enabled, the Bot's shell and managed processes run in the machine user's normal terminal environment (with Neha's own daemon variables stripped). That means an installed `codex`, `claude`, `pi`, or `grok` CLI, `git`, toolchains, Keychain or file credentials, and proxy settings work just as they do when you open a terminal yourself. The Bot runs the CLI in its shell or through the `process_*` tools, the same way you would. When the CLI is not installed, the Bot installs it as a person would, or asks you to install it and sign in.
-
-You can also toggle **Full access** from the Bot's settings under **Advanced settings → Computer & permissions**, and turn it off at any time with `neha bot full-access "$BOT_ID" off` to restore the sandbox fence.
+[Approvals](approvals.md#when-a-bot-asks) covers when the Local Computer asks before one of those commands.

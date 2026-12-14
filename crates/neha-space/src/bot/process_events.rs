@@ -1427,6 +1427,7 @@ mod tests {
             supports_grants: true,
             supports_full_access: true,
             supports_cwd: true,
+            execution_policy: None,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: Some(true),
             granted_bots: Vec::new(),

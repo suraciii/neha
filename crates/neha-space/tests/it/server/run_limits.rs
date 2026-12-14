@@ -1058,6 +1058,22 @@ async fn bot_usage_keeps_billed_replies_of_a_cancelled_waiting_run_and_replays()
         ],
     )
     .await;
+    // An explicit Ask rule makes the second tool wait for its own answer, so
+    // the Run is waiting when it is cancelled. A native Local write outside
+    // the Bot's folder no longer needs a folder grant, so without the rule it
+    // would run straight through.
+    command(
+        &mut local.socket,
+        Id::new(),
+        add_rule(
+            local.bot,
+            neha::record::RuleEffect::Ask,
+            "write_file",
+            None,
+            None,
+        ),
+    )
+    .await;
     let run = run_of(&submit(&mut local.socket, local.chat, "run", None).await);
 
     let first = wait_approval(&mut local.socket, run, None).await;

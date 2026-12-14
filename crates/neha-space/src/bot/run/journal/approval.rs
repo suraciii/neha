@@ -6,7 +6,9 @@
 
 use neha::folder::PathStyle;
 use neha::id::Id;
-use neha::record::{ApprovalReason, ApprovalScope, RuleEffect, SshComputerConfig};
+use neha::record::{
+    ApprovalReason, ApprovalScope, LocalExecutionPolicy, RuleEffect, SshComputerConfig,
+};
 use neha_loop::{Decision, Dispatched, RecordedCall as LoopCall};
 use serde_json::Value;
 
@@ -48,18 +50,26 @@ pub(super) struct ApprovalCard {
     /// will read the bytes, so a copy cannot leave a machine the User did not
     /// see.
     pub(super) transfer_from_settings: Option<String>,
+    /// Whether Auto review may judge this card before the User sees it.
+    ///
+    /// Set for a tainted mutation and for a boundary card that is not a hard
+    /// red line: the review Model may allow the action under its own mode, and
+    /// a refusal still leaves the User the card. A hard line (an explicit Ask
+    /// rule, a blind secret fill, app control, a transfer, or a cross-computer
+    /// pivot) never sets it.
+    pub(super) auto_review: bool,
     pub(super) dispatched: Dispatched,
 }
 
 /// Returns whether Minimal prompts may skip a routine card for this Run.
 ///
-/// The low-friction answer belongs to an attended private Chat a person is
-/// watching. A Group, an unattended Run, and a Board Task keep their cards.
+/// The low-friction answer belongs to an attended private conversation a
+/// person is watching: a 1:1 Chat, or a non-public Group/Board whose only
+/// human member is the acting User. A shared container, another User's Run,
+/// and an unattended Run keep their cards.
 pub(super) fn minimal_prompts_may_skip(state: &State, run: &crate::state::RunView) -> bool {
-    // Threaded containers cannot inherit private Chat approval shortcuts.
     state.attended_for_management(run)
-        && crate::state::StateAccess::container_kind(state, run.chat)
-            == Some(crate::state::ContainerKind::Chat)
+        && crate::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
 }
 
 /// What one ordinary Computer action's approval check decided.
@@ -431,6 +441,11 @@ fn plan_approval_bound_with_taint(
     // has no fence to consent to, so its own guard below decides every action.
     let local = computer_view.kind == "local";
     let ssh = computer_view.kind == "ssh";
+    // Whether this Run read text the target Computer did not produce. A Local
+    // Computer now runs natively, so this is also the one prompt-injection
+    // boundary that gates its mutations.
+    let tainted = outside_taint.unwrap_or(false)
+        || crate::bot::computer_access::tainted_outside_computer(state, &run, computer);
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one. The
     // process-write gate below uses it too: a background process outlives the
@@ -439,6 +454,17 @@ fn plan_approval_bound_with_taint(
     let first_use = local
         && !state.first_use_allowed(bot.id, log.acting, computer)
         && !state.local_run_allowed(log.run);
+    // A paused Local Computer refuses every new action before any policy,
+    // stored rule, or same-Run consent can allow it: this is the owner's
+    // kill switch, so it runs before every early Allow below.
+    if local
+        && state.effective_local_execution_policy(&computer_view) == LocalExecutionPolicy::Disabled
+    {
+        return Ok(ApprovalPlan::Refuse(format!(
+            "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
+            computer_view.name
+        )));
+    }
     // A managed session runs on a Computer this Space hosts. An SSH host has
     // no session to start or reach, and asking for approval - or recording the
     // Vault use behind one - would promise work the machine can never do.
@@ -537,6 +563,7 @@ fn plan_approval_bound_with_taint(
                 cwd: None,
                 ssh_settings: None,
                 transfer_from_settings: None,
+                auto_review: false,
                 dispatched: Dispatched {
                     script: None,
                     mcp: None,
@@ -568,6 +595,40 @@ fn plan_approval_bound_with_taint(
                 cwd: None,
                 ssh_settings: None,
                 transfer_from_settings: None,
+                // A process wake writes on the strength of text a program
+                // printed, which is exactly a prompt-injection path: the
+                // human answers this one, never a reviewer Model.
+                auto_review: false,
+                dispatched: Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                },
+            })));
+        }
+        // Words a Run read outside this machine must not be typed into a
+        // terminal on it: the write asks once, and no lasting answer covers it.
+        if local && writes && tainted {
+            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
+                bot: bot.id,
+                computer,
+                path_style: style,
+                chat: run.chat,
+                reason: neha::record::ApprovalReason::Review,
+                ambiguous: false,
+                rule: None,
+                lasting_scope: None,
+                lasting_scope_display: None,
+                grant_folder: None,
+                read_grant_folder: None,
+                transfer_from: None,
+                cwd: None,
+                ssh_settings: None,
+                transfer_from_settings: None,
+                // Words this Run read outside the machine are a
+                // prompt-injection path, so a reviewer Model may judge the
+                // write but never waive the card.
+                auto_review: true,
                 dispatched: Dispatched {
                     script: None,
                     mcp: None,
@@ -581,8 +642,7 @@ fn plan_approval_bound_with_taint(
                 granted,
                 computer == home && ssh,
                 local || ssh,
-                outside_taint.unwrap_or(false)
-                    || crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+                tainted,
             );
         if cross_boundary {
             return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
@@ -604,6 +664,7 @@ fn plan_approval_bound_with_taint(
                 cwd: None,
                 ssh_settings: None,
                 transfer_from_settings: None,
+                auto_review: false,
                 dispatched: Dispatched {
                     script: None,
                     mcp: None,
@@ -764,6 +825,271 @@ fn plan_approval_bound_with_taint(
             computer: (computer != home).then_some(computer),
         }));
     }
+    if local {
+        // A Local Computer now runs natively as its owner. Folder Grants and
+        // read grants no longer fence anything here: the per-machine execution
+        // policy, the ownership/attendance boundaries, and the external-taint
+        // defense below are the whole decision. Hosted and SSH Computers keep
+        // their existing rules and grant cards untouched.
+        let policy = state.effective_local_execution_policy(&computer_view);
+        // A 1:1 Chat and a non-public single-owner Group or Board carry the
+        // same trust. A shared container, another User's message, and an
+        // unattended Run never take the owner's Allow shortcut.
+        let solo = crate::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting);
+        // The policy dimension: every execution or write changes the machine,
+        // including a shell pipeline the classifier proves read-only (it still
+        // starts a process). The taint dimension is narrower: a read-only
+        // pipeline produces no effect an injected instruction could use.
+        let read_only_shell = call.tool == neha_loop::tools::SHELL
+            && call
+                .arguments
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(crate::bot::approval::is_read_only_shell_command);
+        let changes_machine = matches!(
+            call.tool.as_str(),
+            neha_loop::tools::WRITE_FILE
+                | neha_loop::tools::RUN_SKILL_SCRIPT
+                | neha_loop::tools::PROCESS_START
+                | neha_loop::tools::TRANSFER_FILE
+                | neha_loop::tools::SHELL
+        );
+        let tainted_mutation =
+            changes_machine && (call.tool != neha_loop::tools::SHELL || !read_only_shell);
+        let local_dispatched = || Dispatched {
+            script: identity.clone(),
+            mcp: None,
+            computer: (computer != home).then_some(computer),
+        };
+        let attended = state.attended_for_management(&run);
+        let local_card =
+            |reason: ApprovalReason, lasting: Option<ApprovalScope>, auto_review: bool| {
+                // A Run nobody watches may not answer a rule or review card
+                // with persistent trust. The machine's first-use card is the
+                // one exception: it asks whether this Bot may run there at
+                // all, and the owner's own answer to it sets that consent.
+                let lasting = if attended || reason == ApprovalReason::FirstUseLocal {
+                    lasting
+                } else {
+                    None
+                };
+                let lasting_scope_display = lasting.as_ref().map(display_scope);
+                ApprovalPlan::Wait(Box::new(ApprovalCard {
+                    bot: bot.id,
+                    computer,
+                    path_style: style,
+                    chat: run.chat,
+                    reason,
+                    ambiguous: false,
+                    rule: None,
+                    lasting_scope: lasting,
+                    lasting_scope_display,
+                    grant_folder: None,
+                    read_grant_folder: None,
+                    transfer_from: None,
+                    cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
+                    ssh_settings: None,
+                    transfer_from_settings: None,
+                    auto_review,
+                    dispatched: local_dispatched(),
+                }))
+            };
+        // (b) Hard red lines and the User's own Ask rules decide before any
+        // policy shortcut. A more specific Allow rule still beats a wider Ask
+        // one, exactly as the ordinary rule logic decides it. An ambiguous
+        // form raises the ordinary rule card so a prefix Ask rule cannot be
+        // bypassed.
+        let rule_decision = decisive_rule(&matching);
+        let rule_wait = rule_decision == Some(Decision::Wait);
+        if rule_wait || ambiguous_form {
+            let rule = (!ambiguous_form)
+                .then(|| {
+                    matching
+                        .iter()
+                        .filter(|rule| rule.effect == RuleEffect::Ask)
+                        .max_by_key(|rule| rule_specificity(rule))
+                        .map(|rule| rule.rule)
+                })
+                .flatten();
+            // An ambiguous form still offers the range its first word names:
+            // the User answering "Always allow" widens exactly that prefix,
+            // and the Ask rule it cannot cover stays for other forms. An
+            // unattended Run's answer never lasts.
+            let lasting = attended
+                .then(|| lasting_scope_at(judged, judged_cwd, style))
+                .flatten();
+            let lasting_scope_display = lasting.as_ref().map(display_scope);
+            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
+                bot: bot.id,
+                computer,
+                path_style: style,
+                chat: run.chat,
+                reason: ApprovalReason::Rule,
+                ambiguous: ambiguous_form,
+                rule,
+                lasting_scope: lasting,
+                lasting_scope_display,
+                grant_folder: None,
+                read_grant_folder: None,
+                transfer_from: None,
+                cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
+                ssh_settings: None,
+                transfer_from_settings: None,
+                auto_review: false,
+                dispatched: local_dispatched(),
+            })));
+        }
+        if forced_transfer {
+            // A copy between two filesystems always asks which machine
+            // receives the bytes, whatever the policy says.
+            return Ok(local_card(ApprovalReason::CrossComputerPivot, None, false));
+        }
+        if forced_secret_fill {
+            // Blind-typing a saved Vault secret never reaches a review Model:
+            // it is a hard line answered by the User once.
+            return Ok(local_card(ApprovalReason::Review, None, false));
+        }
+        if app_tool {
+            // App control is offered only to the machine owner while a person
+            // watches the Run: an unattended Run cannot leave a card waiting
+            // for a driver nobody will watch.
+            if !state.attended_for_management(&run) {
+                return Ok(ApprovalPlan::Refuse(
+                    "app control requires the machine owner watching this conversation".to_owned(),
+                ));
+            }
+            // The first one always asks before a later lasting consent covers
+            // the family.
+            return Ok(local_card(
+                ApprovalReason::FirstAppControl,
+                Some(ApprovalScope::AppControl { computer }),
+                false,
+            ));
+        }
+        if crate::bot::computer_access::requires_cross_boundary_card(
+            &call.tool, granted, false, true, tainted,
+        ) {
+            // A granted Computer reached with outside content keeps the
+            // existing one-time pivot card.
+            return Ok(local_card(ApprovalReason::CrossComputerPivot, None, false));
+        }
+        // A read changes nothing: it follows the stored rules and the
+        // machine's first-use question, never a mutation boundary.
+        if !changes_machine {
+            let first_use_read = first_use
+                && (run.acting != computer_view.owner || policy == LocalExecutionPolicy::AskFirst);
+            if first_use_read {
+                let lasting = (run.acting == computer_view.owner)
+                    .then_some(ApprovalScope::LocalComputer { computer });
+                return Ok(local_card(ApprovalReason::FirstUseLocal, lasting, false));
+            }
+            return Ok(ApprovalPlan::Allow(local_dispatched()));
+        }
+        // (e) A Run that read external content may keep reading, but it may
+        // not change the machine on the strength of the Allow policy. A
+        // read-only pipeline still passes.
+        if tainted && tainted_mutation {
+            return Ok(local_card(ApprovalReason::Review, None, true));
+        }
+        // (c) A shared container and a non-owner never inherit the owner's
+        // Allow shortcut: an execution or write there needs the first-use
+        // answer or a one-time confirmation, and never makes a lasting rule.
+        if run.acting != computer_view.owner || !solo {
+            if first_use {
+                let lasting = (run.acting == computer_view.owner)
+                    .then_some(ApprovalScope::LocalComputer { computer });
+                return Ok(local_card(ApprovalReason::FirstUseLocal, lasting, false));
+            }
+            return Ok(local_card(ApprovalReason::Review, None, true));
+        }
+        // (d) An unattended Run never takes the machine's Allow policy or a
+        // retired first-use consent as a silent pass, even in the owner's
+        // solo conversation. Its stored Allow rules still decide; otherwise
+        // the mutation asks, and a configured reviewer may judge it.
+        if !attended {
+            // A Run nobody is watching never takes the Allow policy, and a
+            // rule or review card it raises carries no lasting range, so a
+            // wake cannot mint trust for the next one. The first-use card is
+            // different: it asks whether this Bot may run on the machine at
+            // all, and the owner's own answer records that consent.
+            if first_use {
+                let lasting = (run.acting == computer_view.owner)
+                    .then_some(ApprovalScope::LocalComputer { computer });
+                return Ok(local_card(ApprovalReason::FirstUseLocal, lasting, false));
+            }
+            // A read-only pipeline is not a mutation: a Watcher's fixed `cat`
+            // check keeps running without a card.
+            if !tainted_mutation {
+                return Ok(ApprovalPlan::Allow(local_dispatched()));
+            }
+            // An externally triggered Run (Automation, Watcher, process wake,
+            // Board Task, Subagent delivery) may not run a host command on the
+            // strength of a stored Allow rule either: the external event asks
+            // the reviewer or the User, while a user-origin handoff keeps its
+            // own stored rules.
+            if run.origin != neha::record::RunOrigin::User {
+                return Ok(local_card(ApprovalReason::Review, None, true));
+            }
+            // A handoff the owner already admitted with Ask first runs under
+            // that answer; the Allow policy itself never passes silently here,
+            // and a stored Allow rule still decides first.
+            return match rule_decision {
+                Some(Decision::Allow) => Ok(ApprovalPlan::Allow(local_dispatched())),
+                _ if policy == LocalExecutionPolicy::AskFirst => {
+                    Ok(ApprovalPlan::Allow(local_dispatched()))
+                }
+                _ => Ok(local_card(ApprovalReason::Rule, None, true)),
+            };
+        }
+        // (f) The owner's per-machine policy for a clean Run the boundaries
+        // above did not catch: the owner's watched, solo conversation.
+        return match policy {
+            LocalExecutionPolicy::Allow => Ok(ApprovalPlan::Allow(local_dispatched())),
+            LocalExecutionPolicy::AskFirst => {
+                if first_use {
+                    return Ok(local_card(
+                        ApprovalReason::FirstUseLocal,
+                        Some(ApprovalScope::LocalComputer { computer }),
+                        false,
+                    ));
+                }
+                Ok(ApprovalPlan::Allow(local_dispatched()))
+            }
+            LocalExecutionPolicy::AskEvery => {
+                match rule_decision {
+                    // A stored Allow rule (or a more specific Allow than Ask)
+                    // lets the routine action run without a card.
+                    Some(Decision::Allow) => Ok(ApprovalPlan::Allow(local_dispatched())),
+                    // The explicit Ask rule was answered above; a wait rule
+                    // here is unreachable but still fails closed.
+                    Some(Decision::Wait) => Ok(local_card(ApprovalReason::Rule, None, false)),
+                    None => {
+                        // Minimal prompts skips the routine AskEvery card,
+                        // never the taint or boundary cards above.
+                        if never_ask {
+                            return Ok(ApprovalPlan::Allow(local_dispatched()));
+                        }
+                        // A first script run keeps its own derived scope; an
+                        // ordinary mutation offers the command or path scope a
+                        // later stored Allow rule would cover.
+                        if script_first && !explicit_ask {
+                            return Ok(local_card(
+                                ApprovalReason::FirstScriptRun,
+                                lasting_scope_at(judged, judged_cwd, style),
+                                false,
+                            ));
+                        }
+                        Ok(local_card(
+                            ApprovalReason::Rule,
+                            lasting_scope_at(judged, judged_cwd, style),
+                            true,
+                        ))
+                    }
+                }
+            }
+            LocalExecutionPolicy::Disabled => unreachable!("refused above"),
+        };
+    }
     if !local
         && !ssh_guard
         && !explicit_ask
@@ -852,8 +1178,7 @@ fn plan_approval_bound_with_taint(
         granted,
         home_ssh,
         local || ssh,
-        outside_taint.unwrap_or(false)
-            || crate::bot::computer_access::tainted_outside_computer(state, &run, computer),
+        tainted,
     );
     let (reason, rule, ambiguous) = if cross_boundary {
         // A Granted SSH Computer joins the cross-boundary guard: the Run read
@@ -1078,6 +1403,7 @@ fn plan_approval_bound_with_taint(
         cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
         ssh_settings,
         transfer_from_settings,
+        auto_review: false,
         dispatched: Dispatched {
             script: identity,
             mcp: None,
@@ -1185,47 +1511,15 @@ fn transfer_precheck(
         return Err(error.message().to_owned());
     }
 
-    let source_style = log.links().path_style(source);
-    let source_access = run
-        .access
-        .as_ref()
-        .map(|access| access.scoped(home, source))
-        .unwrap_or_default();
-    let isolation = log.links().read_isolation(source);
-    let read = read_grant_for(ReadTarget {
-        access: &source_access,
-        cwd: (source == home).then_some(log.cwd.as_deref()).flatten(),
-        call: &LoopCall {
-            call: "transfer-source".to_owned(),
-            tool: neha_loop::tools::READ_FILE.to_owned(),
-            arguments: serde_json::json!({"path": from_path}),
-            ..LoopCall::default()
-        },
-        style: source_style,
-        workspace: isolation
-            .as_ref()
-            .and_then(|isolation| isolation.workspace.as_deref()),
-        bot: &bot.id.to_string(),
-        isolation: isolation.as_ref(),
-    });
-    match read {
-        ReadDecision::Allowed => {}
-        ReadDecision::Refused(reason) => return Err(reason),
-        ReadDecision::Ask { .. } => {
-            return Err(format!(
-                "the Bot may not read {from_path} on that Computer; grant the folder before transferring"
-            ));
-        }
-    }
-
-    // An SSH Computer's host has no daemon fence: the approval card is the
-    // boundary, and the runtime writes whatever path the User approved. A
-    // Local Computer keeps its write-root check.
-    let destination_is_ssh = state
+    // A Local Computer runs natively as its owner and an SSH host has no
+    // daemon fence: the card is the boundary, and the runtime reads and writes
+    // the paths the User approved. No folder Grant gates the copy. Only a
+    // Hosted Computer keeps its Workspace write roots.
+    let destination_kind = state
         .computers
         .get(&destination)
-        .is_some_and(|view| view.kind == "ssh");
-    if !destination_is_ssh {
+        .map(|view| view.kind.as_str());
+    if destination_kind == Some("hosted") {
         let destination_access = run
             .access
             .as_ref()
@@ -1290,7 +1584,8 @@ mod tests {
 
     use neha::id::Id;
     use neha::record::{
-        ApprovalReason, ApprovalScope, ComputerSharing, RuleEffect, SshAuthKind, SshComputerConfig,
+        ApprovalReason, ApprovalScope, ComputerSharing, LocalExecutionPolicy, RuleEffect,
+        SshAuthKind, SshComputerConfig,
     };
     use serde_json::json;
 
@@ -1305,6 +1600,8 @@ mod tests {
         bot: BotView,
         run: RunView,
         computer: Id,
+        /// The User this Run acts for.
+        acting: Id,
         /// The directory the Run named, when it named one.
         cwd: Option<String>,
     }
@@ -1344,6 +1641,7 @@ mod tests {
             ComputerSharing::Shared,
             false,
             ssh,
+            None,
         )
         .expect("an SSH Computer view");
         {
@@ -1355,6 +1653,9 @@ mod tests {
                 .insert(bot.chat, crate::commands::fixtures::private_chat(&bot));
             state.bots.insert(bot.id, bot.clone());
             state.runs.insert(run.id, run.clone());
+            // The panel's default Run came from a Message its acting User
+            // wrote: tests about attendance change the origin explicitly.
+            state.insert_attended_run(run.id);
         }
         // A Local Computer's actions reach it across a channel, so the policy
         // refuses one that has no live link before any card. These fixtures
@@ -1375,6 +1676,7 @@ mod tests {
             bot,
             run,
             computer,
+            acting: owner,
             cwd: cwd.map(ToOwned::to_owned),
         }
     }
@@ -1386,7 +1688,7 @@ mod tests {
                 plane: self.space.plane.as_ref(),
                 deps: self.space.deps(),
                 bot: self.bot.id,
-                acting: self.bot.owner,
+                acting: self.acting,
                 run: self.run.id,
                 chat: self.bot.chat,
                 cwd: self.cwd.clone(),
@@ -1398,7 +1700,7 @@ mod tests {
                     bot: self.bot.id,
                     chat: self.bot.chat,
                     run: self.run.id,
-                    acting: self.bot.owner,
+                    acting: self.acting,
                     skills: String::new(),
                     unavailable_mcps: Vec::new(),
                     prerequisite_evidence: HashMap::new(),
@@ -1443,6 +1745,7 @@ mod tests {
                     auth_kind: SshAuthKind::PrivateKey,
                     read_only: false,
                 }),
+                None,
             )
             .expect("a granted SSH Computer view");
             {
@@ -1458,6 +1761,59 @@ mod tests {
         fn allow_first_use(&self) {
             let mut state = self.space.state.write().expect("the Space state");
             state.insert_first_use_allowed((self.bot.id, self.bot.owner, self.computer));
+        }
+
+        /// Records one explicit execution policy for the Home Computer.
+        fn set_policy(&self, policy: LocalExecutionPolicy) {
+            let mut state = self.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&self.computer)
+                .expect("the Home Computer")
+                .execution_policy = Some(policy);
+        }
+
+        /// Makes this Run act for another User.
+        fn set_acting(&mut self, acting: Id) {
+            self.acting = acting;
+            let mut state = self.space.state.write().expect("the Space state");
+            state.runs.get_mut(&self.run.id).expect("the Run").acting = acting;
+        }
+
+        /// Moves this Run into a private Group with the given second User, or
+        /// makes the Group public.
+        fn move_to_group(&self, owner: Id, second: Option<Id>, public: bool) -> Id {
+            let group = Id::new();
+            let mut members = vec![json!({"member": {"kind": "bot", "id": self.bot.id}})];
+            if let Some(second) = second {
+                members.push(json!({"member": {"kind": "user", "id": second}}));
+            }
+            let view: crate::state::GroupView = serde_json::from_value(json!({
+                "id": group,
+                "owner": owner,
+                "name": "Solo",
+                "members": members,
+                "everyone": if public { Some("read") } else { None },
+            }))
+            .expect("a Group view");
+            let mut state = self.space.state.write().expect("the Space state");
+            state.groups.insert(group, view);
+            state.runs.get_mut(&self.run.id).expect("the Run").chat = group;
+            group
+        }
+
+        /// Adds one second User to a Group this Run works in.
+        fn add_group_member(&self, group: Id, _owner: Id, member: Id) {
+            let mut state = self.space.state.write().expect("the Space state");
+            state
+                .groups
+                .get_mut(&group)
+                .expect("the Group")
+                .members
+                .push(
+                    serde_json::from_value(json!({"member": {"kind": "user", "id": member}}))
+                        .expect("a Group member"),
+                );
         }
     }
 
@@ -2576,5 +2932,393 @@ mod tests {
             ),
             _ => panic!("expected a first-use card for a signal"),
         }
+    }
+
+    /// Records one approval mode for the panel's acting User.
+    fn set_mode(panel: &Panel, mode: neha::record::ApprovalMode) {
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .approval_modes
+            .insert(panel.acting, mode);
+    }
+
+    /// Returns the card one plan waits for, or panics with the actual plan.
+    fn wait_card(plan: ApprovalPlan) -> Box<super::ApprovalCard> {
+        match plan {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("expected an approval card"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_allow_policy_runs_owner_actions_in_a_solo_chat_without_a_card() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ask_first_asks_once_and_then_runs_the_machine_cleanly() {
+        let panel = panel_with("local", false, None).await;
+
+        let card = wait_card(panel.plan("read_file", json!({"path": "notes.txt"})));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert_eq!(
+            card.lasting_scope,
+            Some(ApprovalScope::LocalComputer {
+                computer: panel.computer
+            }),
+            "the machine owner is offered the all-my-Bots answer"
+        );
+
+        panel.allow_first_use();
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ask_every_runs_reads_and_asks_for_mutations() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("list_files", json!({"path": "."})),
+            ApprovalPlan::Allow(_)
+        ));
+
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review, "Auto review may judge the routine write");
+        assert!(card.lasting_scope.is_some(), "the answer may become a rule");
+
+        let card = wait_card(panel.plan("shell", json!({"command": "rm -rf target"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert_eq!(
+            card.lasting_scope,
+            Some(ApprovalScope::Shell {
+                prefix: "rm".to_owned()
+            })
+        );
+        // An execution asks even when its pipeline is read-only: the policy
+        // says every command, and only the Caution badge is dropped.
+        let card = wait_card(panel.plan("shell", json!({"command": "pwd; ls"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(
+            matches!(
+                card.lasting_scope,
+                Some(ApprovalScope::Shell { ref prefix }) if prefix.starts_with("pwd")
+            ),
+            "the answer offers the command's first word"
+        );
+        assert!(
+            crate::bot::approval::cautions_for_call(
+                neha_loop::tools::SHELL,
+                &json!({"command": "pwd; ls"})
+            )
+            .is_empty(),
+            "a read-only pipeline carries no NotUndoable caution"
+        );
+
+        // A stored Allow rule covers the same command on the next try.
+        write_rule(&panel, RuleEffect::Allow, "cargo");
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ask_every_lets_minimal_prompts_skip_a_routine_mutation() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
+
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // An explicit Ask rule is the User's own boundary and keeps its card.
+        write_rule(&panel, RuleEffect::Ask, "rm");
+        let card = wait_card(panel.plan("shell", json!({"command": "rm -rf target"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_policy_refuses_every_action() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Disabled);
+
+        for (tool, arguments) in [
+            ("read_file", json!({"path": "notes.txt"})),
+            ("write_file", json!({"path": "notes.txt", "content": "x"})),
+            ("shell", json!({"command": "pwd"})),
+        ] {
+            match panel.plan(tool, arguments) {
+                ApprovalPlan::Refuse(reason) => {
+                    assert!(reason.contains("Settings -> Computers"), "{reason}");
+                }
+                _ => panic!("a Disabled machine refuses {tool}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_solo_group_carries_the_same_trust_as_a_chat() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.move_to_group(panel.bot.owner, None, false);
+
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_second_human_or_a_public_role_tightens_the_solo_group_at_once() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        // The machine was already allowed before the container grew a second
+        // human, so the next mutation cannot fall back to the first-use card.
+        panel.allow_first_use();
+        let group = panel.move_to_group(panel.bot.owner, None, false);
+        let second = Id::new();
+
+        // The second human arrives while the machine is still Allow: the very
+        // next mutation is a boundary card with no lasting answer.
+        panel.add_group_member(group, panel.bot.owner, second);
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // A public role alone tightens the next solo Group the same way.
+        let public = panel_with("local", false, None).await;
+        public.set_policy(LocalExecutionPolicy::Allow);
+        public.allow_first_use();
+        public.move_to_group(public.bot.owner, None, true);
+        let card = wait_card(public.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert_eq!(card.lasting_scope, None);
+    }
+
+    #[tokio::test]
+    async fn a_non_owner_in_a_shared_group_never_uses_allow_or_lasts() {
+        let mut panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        let second = Id::new();
+        panel.move_to_group(panel.bot.owner, Some(second), false);
+        panel.set_acting(second);
+
+        // The first use of the owner's machine asks, and a non-owner's answer
+        // cannot become a lasting rule.
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert_eq!(card.lasting_scope, None);
+
+        // After the one-time answer, a later mutation still asks: the Allow
+        // policy belongs to the machine owner's own solo conversations.
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_first_use_allowed((panel.bot.id, second, panel.computer));
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert_eq!(card.lasting_scope, None);
+
+        // A read stays ordinary work and runs without a card.
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unattended_run_never_takes_the_allow_shortcut() {
+        use neha::record::RunOrigin;
+
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected")
+                .origin = RunOrigin::StandingWork;
+        }
+
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        // A read is still ordinary work, and a read-only pipeline is not a
+        // mutation-class action: a Watcher's fixed `cat` check keeps running.
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cat notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_handoff_run_keeps_its_first_use_and_rules_not_the_allow_shortcut() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        {
+            // A Bot handoff starts a user-origin Run with no User Message:
+            // unattended, but not externally triggered.
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+
+        // The Allow policy is no shortcut for an unattended Run: its first
+        // use still asks.
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+
+        // After the machine is allowed for this Bot, an unattended handoff Run
+        // still asks: the Allow policy is the owner's watched-conversation
+        // shortcut, and only a stored rule decides a Run nobody watches.
+        panel.allow_first_use();
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert_eq!(card.lasting_scope, None);
+        assert!(card.auto_review);
+
+        // A stored Allow rule is the one answer that covers it.
+        write_shell_rule_for(&panel, panel.computer, RuleEffect::Allow, "cargo test");
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // An externally triggered Run (Automation, Watcher, process wake)
+        // still asks for a mutation-class action.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.runs.get_mut(&panel.run.id).expect("the Run").origin =
+                neha::record::RunOrigin::StandingWork;
+        }
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert_eq!(card.lasting_scope, None);
+    }
+
+    #[tokio::test]
+    async fn external_taint_reviews_mutations_but_not_reads() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        for (tool, arguments) in [
+            (
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            ),
+            ("shell", json!({"command": "rm -rf target"})),
+            (
+                "process_start",
+                json!({"command": "cargo build", "wait_ms": 0}),
+            ),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(
+                card.reason,
+                ApprovalReason::Review,
+                "a tainted {tool} is reviewed"
+            );
+            assert!(card.auto_review, "Auto review may judge a tainted {tool}");
+            assert_eq!(card.lasting_scope, None);
+        }
+
+        // A read and a read-only pipeline change nothing and still run.
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        for command in ["pwd", "ls -la", "git status"] {
+            assert!(
+                matches!(
+                    panel.plan("shell", json!({"command": command})),
+                    ApprovalPlan::Allow(_)
+                ),
+                "tainted {command} is read-only and runs"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn minimal_prompts_never_skips_a_tainted_local_mutation() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        let card =
+            wait_card(panel.plan("write_file", json!({"path": "notes.txt", "content": "x"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
     }
 }

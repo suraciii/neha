@@ -127,6 +127,7 @@ function card(
   canLasting?: boolean,
   known: Computer[] = [],
   home?: { homeComputer: string; computer: Computer },
+  shared?: { group?: boolean; machineOwnerFirstUse?: boolean },
 ) {
   return render(() => (
     <ApprovalCard
@@ -137,6 +138,8 @@ function card(
       computers={known}
       homeComputer={home?.homeComputer}
       computer={home?.computer}
+      group={shared?.group}
+      machineOwnerFirstUse={shared?.machineOwnerFirstUse}
       onDecide={() => undefined}
     />
   ));
@@ -196,7 +199,7 @@ describe("ApprovalCard", () => {
   it("asks a question about the Bot, not a tool identifier", () => {
     const first = card(firstUse);
     expect(element(first.container, ".approval__head").textContent).toContain(
-      "Allow Scout to run a command on your computer?",
+      "Allow Scout to run commands and read or write files on this computer?",
     );
     // The Bot's picture stands beside the question.
     expect(first.container.querySelector(".approval .bav")).not.toBeNull();
@@ -212,13 +215,13 @@ describe("ApprovalCard", () => {
     );
 
     // The one action of the User's Computer that is not a command or a file
-    // says whose computer it is, in the same words as the reason below it.
+    // still asks what the whole native access covers.
     const local = card({ ...firstUse, reason: "first_use_local", tool: "screenshot" });
     expect(element(local.container, ".approval__head").textContent).toContain(
-      "Allow Scout to use your computer?",
+      "Allow Scout to run commands and read or write files on this computer?",
     );
     expect(element(local.container, ".approval__reason").textContent).toBe(
-      "This is the first time Scout uses your Computer.",
+      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Personal Computers.",
     );
 
     const other = card({ ...firstUse, reason: "rule", tool: "screenshot" });
@@ -535,6 +538,30 @@ describe("ApprovalCard", () => {
     expect(denied.container.querySelector(".approval__actions")).toBeNull();
   });
 
+  it("lets the machine owner persist the machine's policy from a shared container", () => {
+    const allowance = {
+      ...firstUse,
+      lasting_scope: { local_computer: { computer: "c1" } },
+      lasting_scope_display: { local_computer: { computer: "c1" } },
+    } as Approval;
+    // A second human makes the container shared, which normally keeps every
+    // answer one-time; the machine owner's own first-use answer still lasts.
+    const shared = card(allowance, false, true, [], undefined, { group: true });
+    expect(buttons(shared.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+    const owner = card(allowance, false, true, [], undefined, {
+      group: true,
+      machineOwnerFirstUse: true,
+    });
+    expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Always allow all my Bots on this computer",
+      "Deny",
+    ]);
+  });
+
   it("offers the owner a lasting answer for every Bot on the Computer", () => {
     const owner = card({
       ...firstUse,
@@ -546,7 +573,7 @@ describe("ApprovalCard", () => {
     );
     expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
       "Allow once",
-      "Always allow",
+      "Always allow all my Bots on this computer",
       "Deny",
     ]);
 
@@ -576,7 +603,7 @@ describe("ApprovalCard", () => {
     expect(screen.container.querySelector(".approval__actions")).toBeNull();
     // The card keeps what it asked, so the reader knows what ended.
     expect(element(screen.container, ".approval__head h2").textContent).toBe(
-      "Allow Scout to run a command on your computer?",
+      "Allow Scout to run commands and read or write files on this computer?",
     );
   });
 

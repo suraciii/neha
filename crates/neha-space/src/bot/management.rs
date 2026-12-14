@@ -544,6 +544,7 @@ fn precheck_composed(
     acting: Id,
     call: &SpaceManagementCall,
 ) -> Result<(), ApiError> {
+    validate_composed_description(call)?;
     match call {
         SpaceManagementCall::CreateBoard(arguments) => {
             let members = board_members(arguments);
@@ -621,6 +622,37 @@ fn precheck_composed(
         }
         _ => Ok(()),
     }
+}
+
+/// Rejects an invalid description before a composed Board write starts.
+///
+/// `validate_management_call` already refuses it before the approval card;
+/// this second gate keeps a replayed or directly constructed call from
+/// committing a Grant step before the failing description field.
+fn validate_composed_description(call: &SpaceManagementCall) -> Result<(), ApiError> {
+    let (description, clear) = match call {
+        SpaceManagementCall::CreateBot(arguments) => (arguments.description.as_deref(), false),
+        SpaceManagementCall::UpdateBot(arguments) => (
+            arguments.description.as_deref(),
+            arguments.clear_description,
+        ),
+        SpaceManagementCall::CreateGroup(arguments) => (arguments.description.as_deref(), false),
+        SpaceManagementCall::UpdateGroup(arguments) => (
+            arguments.description.as_deref(),
+            arguments.clear_description,
+        ),
+        SpaceManagementCall::CreateBoard(arguments) => (arguments.description.as_deref(), false),
+        SpaceManagementCall::UpdateBoard(arguments) => (
+            arguments.description.as_deref(),
+            arguments.clear_description,
+        ),
+        _ => return Ok(()),
+    };
+    if description.is_none() && !clear {
+        return Ok(());
+    }
+    neha::record::validate_description(description.map(str::trim), clear)
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))
 }
 
 /// Runs one step of a composed Board write through the real Board handler.
@@ -1025,6 +1057,9 @@ fn check_authority_state(state: &State, log: &RunLog<'_>) -> Result<(), ApiError
         .runs
         .get(&log.run)
         .ok_or_else(|| ApiError::internal("the run is gone"))?;
+    if refuses_subagent_context(state, log.run) {
+        return Err(ApiError::forbidden("a Subagent does not manage the Space"));
+    }
     if run.bot != log.bot || run.acting != log.acting || !state.manages_space(run.bot, run.acting) {
         return Err(ApiError::forbidden(
             "this Run cannot manage the acting User's Space",
@@ -1341,17 +1376,21 @@ async fn read_context(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         check_authority_state(&state, log)?;
-        if refuses_subagent_context(&state, log.run) {
-            return Err(ApiError::forbidden(
-                "a Subagent reads no Space management context",
-            ));
-        }
         state
             .reads_board(board, log.acting)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
     }
     let answer = match (arguments.thread, arguments.page) {
-        (Some(thread), None) => read_thread_tail(plane, board, thread, arguments.tail).await?,
+        (Some(thread), None) => {
+            read_thread_tail(
+                plane,
+                board,
+                thread,
+                arguments.tail,
+                arguments.before_seq.and_then(neha::seq::Seq::from_i64),
+            )
+            .await?
+        }
         (None, Some(page)) => read_library_page(plane, log.acting, board, page).await?,
         _ => {
             return Err(ApiError::invalid_argument(
@@ -1387,6 +1426,7 @@ async fn read_thread_tail(
     board: Id,
     thread: Id,
     tail: Option<u32>,
+    before_seq: Option<neha::seq::Seq>,
 ) -> Result<Value, ApiError> {
     let reader = plane.store.reader();
     if reader
@@ -1411,7 +1451,7 @@ async fn read_thread_tail(
             thread: Some(thread),
             around_seq: None,
             after_seq: None,
-            before_seq: None,
+            before_seq,
             max_seq: live,
             limit: tail + 1,
         })

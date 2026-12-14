@@ -1407,6 +1407,10 @@ impl SpaceServer {
                     get(directory::invitations).post(directory::create_invitation),
                 )
                 .route(
+                    "/api/space/invitations/received-count",
+                    get(directory::received_invitation_count),
+                )
+                .route(
                     "/api/space/invitations/{invitation_id}/revoke",
                     post(directory::revoke_invitation),
                 );

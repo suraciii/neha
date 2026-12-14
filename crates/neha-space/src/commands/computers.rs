@@ -207,6 +207,10 @@ pub(crate) async fn computer_add(
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,
+        // A newly paired machine has no recorded policy yet: the effective
+        // policy is AskFirst until the owner's first lasting answer records
+        // one, and a listing says the same.
+        execution_policy: Some(neha::record::LocalExecutionPolicy::AskFirst),
         path_style: Default::default(),
         sandboxed: None,
         home_bots: Vec::new(),
@@ -351,6 +355,12 @@ pub(crate) async fn list_computers(
                     context.worker,
                     context.compute_meter(),
                 );
+                // A client cannot derive the consent its owner's past answer
+                // implies, so the roster carries the policy the machine really
+                // runs. The persisted record keeps the explicit choice.
+                if view.kind == "local" {
+                    view.execution_policy = Some(state.effective_local_execution_policy(&view));
+                }
                 fill_computer_roster(&state, &mut view, owner);
                 view
             })
@@ -545,6 +555,7 @@ fn new_hosted(
         supports_grants: false,
         supports_full_access: false,
         supports_cwd: false,
+        execution_policy: None,
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox.
         sandboxed: Some(true),
@@ -820,6 +831,10 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         supports_grants: true,
         supports_full_access: true,
         supports_cwd: true,
+        // A newly paired machine has no recorded policy yet: the effective
+        // policy is AskFirst until the owner's first lasting answer records
+        // one, and a listing says the same.
+        execution_policy: Some(neha::record::LocalExecutionPolicy::AskFirst),
         path_style: Default::default(),
         sandboxed: None,
         home_bots: Vec::new(),
@@ -1269,6 +1284,7 @@ pub(crate) async fn computer_ssh_create(
         sharing,
         false,
         Some(config),
+        None,
     )
     .map_err(ApiError::invalid_argument)?;
     let result = json!(viewed_computer(
@@ -1712,6 +1728,80 @@ pub(crate) async fn computer_rename(
         return recorded_outcome(context.store, command_id).await;
     }
 
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Chooses how much a Local Computer's owner lets their Bots do there.
+///
+/// The machine runs actions natively as its own user, so the policy is the
+/// owner's standing consent for it. Only the owner records one, and only for a
+/// Local Computer: a Hosted Computer is fenced by its container, and an SSH
+/// Computer has no Neha runtime whose conduct a policy could describe.
+pub(crate) async fn computer_execution_policy_set(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    computer: Id,
+    policy: neha::record::LocalExecutionPolicy,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let current = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer has an execution policy",
+            ));
+        }
+        view
+    };
+    let mut updated = current;
+    updated.execution_policy = Some(policy);
+    let result = json!(viewed_computer(
+        &updated,
+        context.runtime,
+        context.links,
+        context.ssh,
+        context.worker,
+        context.compute_meter(),
+    ));
+    let draft = EventDraft::new(
+        EventKind::LocalExecutionPolicySet,
+        Author::User(account.id),
+        json!({"computer": computer, "policy": policy}),
+    );
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![draft],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

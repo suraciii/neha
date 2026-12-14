@@ -78,7 +78,7 @@ pub mod deployment {
 }
 
 /// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 13;
+pub const HOST_SCHEMA_VERSION: i64 = 14;
 
 pub use auth::passkey::MAX_PASSKEYS;
 pub use auth::password::MIN_PASSWORD_BYTES;

@@ -969,7 +969,7 @@ fn a_rule_can_be_removed_by_its_bots_owner() {
 }
 
 #[test]
-fn a_group_answer_keeps_its_consent_inside_the_run() {
+fn a_solo_group_first_use_answer_lasts_like_a_chat() {
     let (mut state, owner, bot, _chat) = bot_state(1);
     let computer = state.bots[&bot].computer;
     state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
@@ -979,7 +979,7 @@ fn a_group_answer_keeps_its_consent_inside_the_run() {
         .apply(&event(
             EventKind::GroupCreated,
             Author::User(owner),
-            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            serde_json::json!({"group": group, "owner": owner, "name": "Solo"}),
             20,
         ))
         .unwrap();
@@ -997,6 +997,122 @@ fn a_group_answer_keeps_its_consent_inside_the_run() {
         .unwrap();
     let run = Id::new();
     let mut seq = start_run(&mut state, bot, owner, group, run, 22);
+    let mut data = approval_requested(group, bot, computer, owner, run, Id::new());
+    data["reason"] = serde_json::json!("first_use_local");
+    data["tool"] = serde_json::json!("shell");
+    // An attended solo Group offers the machine's whole range, so its answer
+    // carries the cross-Run first use.
+    data["lasting_scope"] = serde_json::json!({"local_computer": {"computer": computer}});
+    data["lasting_scope_display"] = serde_json::json!({"local_computer": {"computer": computer}});
+    let approval = serde_json::from_value(data["approval"].clone()).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        seq,
+    );
+
+    assert!(
+        state.first_use_allowed.contains(&(bot, owner, computer)),
+        "a solo Group carries the same cross-Run trust as a Chat"
+    );
+    assert!(
+        !state.local_run_allowed(run),
+        "a solo Group does not need a run-scoped fallback"
+    );
+}
+
+#[test]
+fn a_first_use_answer_with_no_range_keeps_its_consent_inside_the_run() {
+    // An unattended Run's card offers no lasting range, so its allow covers
+    // this Run only even in a Chat where an attended answer would last.
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, owner, chat, run, 2);
+    let mut data = approval_requested(chat, bot, computer, owner, run, Id::new());
+    data["reason"] = serde_json::json!("first_use_local");
+    data["tool"] = serde_json::json!("shell");
+    let approval = serde_json::from_value(data["approval"].clone()).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        seq,
+    );
+    assert!(state.local_run_allowed(run));
+    assert!(
+        state.first_use_allowed.is_empty(),
+        "a card with no lasting range writes no cross-Run first use"
+    );
+}
+
+#[test]
+fn a_shared_group_answer_keeps_its_consent_inside_the_run() {
+    let (mut state, owner, bot, _chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let group = Id::new();
+    a_user(&mut state, owner, 19);
+    // A second human member keeps this Group shared, so its answer stays
+    // Run-scoped.
+    let member = Id::new();
+    a_user(&mut state, member, 20);
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            21,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot},
+                "added_by": owner,
+            }),
+            22,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "group": group,
+                "member": {"kind": "user", "id": member},
+                "added_by": owner,
+            }),
+            23,
+        ))
+        .unwrap();
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, owner, group, run, 24);
     fn ask(
         state: &mut State,
         seq: i64,
@@ -1061,7 +1177,7 @@ fn a_group_answer_keeps_its_consent_inside_the_run() {
     assert!(state.local_run_allowed(run));
     assert!(
         state.first_use_allowed.is_empty(),
-        "a Group never writes the cross-Run first use"
+        "a shared Group writes no cross-Run first use"
     );
     assert!(state.owner_computer_allowed.is_empty());
 

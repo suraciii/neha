@@ -712,6 +712,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 supports_grants: true,
                 supports_full_access: true,
                 supports_cwd: true,
+                execution_policy: None,
                 path_style: Default::default(),
                 sandboxed: None,
                 granted_bots: Vec::new(),

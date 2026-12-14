@@ -933,7 +933,7 @@ async fn watcher_fingerprints_use_exit_code_and_stdout_not_stderr() {
             "automation_create",
             json!({
                 "name": "structured watch",
-                "when": {"kind": "watch", "command": "check", "every_seconds": 300},
+                "when": {"kind": "watch", "command": "cat result.txt", "every_seconds": 300},
                 "prompt": "explain the change"
             }),
         ),
@@ -994,7 +994,7 @@ async fn a_timed_out_watch_is_a_failed_check_and_keeps_the_baseline() {
             "automation_create",
             json!({
                 "name": "timeout watch",
-                "when": {"kind": "watch", "command": "slow", "every_seconds": 300},
+                "when": {"kind": "watch", "command": "cat value.txt", "every_seconds": 300},
                 "prompt": "explain the change"
             }),
         ),
@@ -1892,7 +1892,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
             "automation_create",
             json!({
                 "name": "command change",
-                "when": {"kind": "watch", "command": "old-command", "every_seconds": 300},
+                "when": {"kind": "watch", "command": "cat old.txt", "every_seconds": 300},
                 "prompt": "explain a change"
             }),
         ),
@@ -1927,7 +1927,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
             trigger: Some(
                 serde_json::from_value(json!({
                     "kind": "watch",
-                    "command": "new-command",
+                    "command": "cat new.txt",
                     "every_seconds": 300
                 }))
                 .unwrap(),
@@ -1956,7 +1956,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
             trigger: Some(
                 serde_json::from_value(json!({
                     "kind": "watch",
-                    "command": "old-command",
+                    "command": "cat old.txt",
                     "every_seconds": 300
                 }))
                 .unwrap(),
@@ -3320,7 +3320,10 @@ async fn allow_first_check(fixture: &mut Fixture, work: Id) -> Id {
         (run.id, approval)
     };
     if let Some(approval) = approval {
-        decide_approval(&mut fixture.local.socket, approval, true, true).await;
+        // An automation Run is unattended, so its cards never offer a lasting
+        // answer: the one-time allow covers the Run, and the Chat's own first
+        // use was already answered above.
+        decide_approval(&mut fixture.local.socket, approval, true, false).await;
     }
     run
 }

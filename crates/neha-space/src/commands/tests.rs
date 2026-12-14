@@ -5,6 +5,7 @@ mod board_chain;
 mod canvas;
 mod computer_grants;
 mod computer_pairing;
+mod computer_policy;
 mod mcp;
 mod memory;
 mod oauth;

@@ -49,6 +49,49 @@ async fn standalone_board(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_empty_board_update_is_refused_without_recording_anything() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let board = standalone_board(&mut socket, Vec::new(), Vec::new(), Vec::new()).await;
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
+            board,
+            name: None,
+            claimants: None,
+            tags: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("a Board update changes")
+        ),
+        "an update that names no field is refused: {refused:?}"
+    );
+
+    let events = live_record(&running).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::BoardUpdated
+                && event.data["board"] == json!(board)),
+        "the refusal records no BoardUpdated event"
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::BoardShow { board }).await;
+    assert_eq!(shown["name"], json!("Board Ops"));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn standalone_board_claims_a_task_replies_in_its_thread_and_answers_a_follow_up() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;

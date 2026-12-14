@@ -556,6 +556,12 @@ pub enum HostingError {
     /// The requested external identity belongs to another Account.
     #[error("that external account is already linked to another Account")]
     IdentityTaken,
+    /// The Account must verify its email address before opening Space invitations.
+    #[error("verify your email address before opening Space invitations")]
+    EmailUnverified,
+    /// The direct invitation's recipient already belongs to the Space.
+    #[error("that Account is already a Member of this Space")]
+    RecipientAlreadyMember,
 }
 
 /// A hash an unknown email is checked against, so the answer takes the same

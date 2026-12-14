@@ -587,7 +587,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::PluginReported => Kind::Admins,
         EventKind::RunAccess => Kind::Nobody,
         EventKind::BotMoved | EventKind::BotRenamed => Kind::BotUsers,
-        EventKind::BotUpdated => Kind::BotPicture,
+        EventKind::BotUpdated => Kind::BotSharedUpdate,
         EventKind::ProviderAdded
         | EventKind::ProviderUpdated
         | EventKind::ProviderModelsUpdated
@@ -659,6 +659,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::ComputerDeleted
         | EventKind::ComputerGrantAdded
         | EventKind::ComputerGrantRemoved
+        | EventKind::LocalExecutionPolicySet
         | EventKind::ChatCreated
         | EventKind::GroupStateChanged
         | EventKind::RuleRemoved
@@ -693,7 +694,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 122);
+    assert_eq!(EventKind::ALL.len(), 123);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }
@@ -1764,9 +1765,130 @@ fn a_bot_picture_update_reaches_users_with_only_the_picture() {
         .expect("the owner keeps the full update");
     assert_eq!(owner.data["manage_bots"], json!(true));
     assert_eq!(owner.data["instructions"], json!("private"));
-    let legacy = full_projection(&fixture.state, fixture.member, update, &HashSet::new())
-        .expect("an older Reader still learns the Bot changed");
-    assert_eq!(legacy.data, json!({"bot": fixture.bot}));
+    assert!(
+        full_projection(&fixture.state, fixture.member, update, &HashSet::new()).is_none(),
+        "an older Reader has no field to apply and receives no empty refresh"
+    );
+}
+
+#[test]
+fn a_bot_description_update_reaches_users_without_private_fields() {
+    let fixture = fixture();
+    let capabilities = all_capabilities();
+    let described = event(
+        EventKind::BotUpdated,
+        Author::User(fixture.owner),
+        json!({
+            "bot": fixture.bot,
+            "description": "Owns the parser.",
+            "instructions": "private",
+            "manage_bots": true,
+            "full_access": true,
+            "grants": ["/data/secret"],
+        }),
+    );
+    let context = AudienceContext::FullState(&fixture.state);
+    assert!(
+        candidates(fixture.member, &candidate_accounts(&described, &context)),
+        "a User of the Bot is a delivery candidate"
+    );
+    let shared = full_projection(
+        &fixture.state,
+        fixture.member,
+        described.clone(),
+        &capabilities,
+    )
+    .expect("a User of the Bot learns the description changed");
+    assert_eq!(
+        shared.data,
+        json!({"bot": fixture.bot, "description": "Owns the parser."})
+    );
+
+    // The owner still receives the private settings that share the record.
+    let owner = full_projection(
+        &fixture.state,
+        fixture.owner,
+        described.clone(),
+        &capabilities,
+    )
+    .expect("the owner keeps the full update");
+    assert_eq!(owner.data["instructions"], json!("private"));
+    assert_eq!(owner.data["manage_bots"], json!(true));
+    assert_eq!(owner.data["full_access"], json!(true));
+    assert_eq!(owner.data["grants"], json!(["/data/secret"]));
+
+    // A clear-only update reaches the User the same way.
+    let cleared = event(
+        EventKind::BotUpdated,
+        Author::User(fixture.owner),
+        json!({
+            "bot": fixture.bot,
+            "clear_description": true,
+            "read_grants": ["/data/secret"],
+        }),
+    );
+    let shared = full_projection(
+        &fixture.state,
+        fixture.member,
+        cleared.clone(),
+        &capabilities,
+    )
+    .expect("a User of the Bot learns the description was cleared");
+    assert_eq!(
+        shared.data,
+        json!({"bot": fixture.bot, "clear_description": true})
+    );
+
+    // A reader from before the capability has no field it can apply; the
+    // projection yields nothing rather than an empty `{bot}` refresh.
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            described.clone(),
+            &HashSet::new(),
+        )
+        .is_none()
+    );
+    assert!(full_projection(&fixture.state, fixture.member, cleared, &HashSet::new()).is_none());
+    // A kind that only the capability admits is still refused outright.
+    assert!(!admits(&HashSet::new(), EventKind::GroupUpdated));
+    assert!(admits(&capabilities, EventKind::GroupUpdated));
+
+    // An update that changes no shared field stays with the owner, and a User
+    // who may not use the Bot reads no update at all.
+    let private = event(
+        EventKind::BotUpdated,
+        Author::User(fixture.owner),
+        json!({"bot": fixture.bot, "instructions": "private"}),
+    );
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            private.clone(),
+            &capabilities
+        )
+        .is_none(),
+        "a User of the Bot reads no owner-only update"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.owner, private, &capabilities).is_some(),
+        "the owner keeps the owner-only update"
+    );
+    let not_cleared = event(
+        EventKind::BotUpdated,
+        Author::User(fixture.owner),
+        json!({"bot": fixture.bot, "clear_description": false}),
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.member, not_cleared, &capabilities).is_none(),
+        "an explicit false is not a clear and leaves no shared field"
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.stranger, described, &capabilities).is_none(),
+        "a User who may not use the Bot reads no update"
+    );
 }
 
 #[test]

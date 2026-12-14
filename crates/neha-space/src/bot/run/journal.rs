@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
 use crate::bot::approval::{
-    cautions, decisive_rule, mcp_tool_is_read_only, rule_matches_at_for, rule_specificity,
+    cautions_for_call, decisive_rule, mcp_tool_is_read_only, rule_matches_at_for, rule_specificity,
 };
 use crate::bot::expiry::Expiry;
 use crate::bot::memory::{MemoryWrite, plan_memory, plan_remember};
@@ -1160,6 +1160,17 @@ impl CallIndex {
     }
 }
 
+/// What one started Action records and decides when it finishes.
+pub(crate) struct ActionIdentity {
+    /// The tool's recorded name.
+    tool: String,
+    /// The MCP server the tool belongs to, when it has one.
+    server: Option<Id>,
+    /// Whether the call read a Library Page, which taints the Run once it
+    /// succeeds. A Thread read, and a failed or refused read, stays clean.
+    reads_page: bool,
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -1174,7 +1185,7 @@ pub(crate) struct RunRecorder<'a> {
     /// The MCP tools this run offers, by the name the Model sees.
     pub(crate) mcp: McpCatalog,
     /// What each started action records, by its identifier.
-    pub(crate) identities: HashMap<Id, (String, Option<Id>)>,
+    pub(crate) identities: HashMap<Id, ActionIdentity>,
     /// The sentence a started takeover request will record.
     pub(crate) pending_takeover: Option<String>,
     /// Whether the run's takeover wait was recorded with its request.
@@ -1190,12 +1201,13 @@ pub(crate) struct RunRecorder<'a> {
     ///
     /// A Run is tainted by external untrusted text only: an MCP server's tool
     /// answer, shell output, a file read, a skill's script, a screen or app
-    /// snapshot, or a tainted Subagent delivery or detail read. Space-internal
-    /// Messages, Group history, and Canvas are a trusted circle and never set
-    /// it. A resumed Run rebuilds this flag from its recorded Actions,
-    /// deliveries, and detail reads, so a restart cannot launder a tainted
-    /// Run. Silent compaction Note flush is skipped once this is true, so
-    /// untrusted text cannot persist into L0 memory without review.
+    /// snapshot, a successful `space_read_context` Library Page read, or a
+    /// tainted Subagent delivery or detail read. Space-internal Messages,
+    /// Group history, Canvas, and a Task Thread read are a trusted circle and
+    /// never set it. A resumed Run rebuilds this flag from its recorded
+    /// Actions, deliveries, and detail reads, so a restart cannot launder a
+    /// tainted Run. Silent compaction Note flush is skipped once this is true,
+    /// so untrusted text cannot persist into L0 memory without review.
     pub(crate) tainted: bool,
     /// The system Message this Run sends, and whether a compaction asked the
     /// next request to carry a rebuilt one.
@@ -2116,56 +2128,11 @@ impl Recorder for RunRecorder<'_> {
         }
         // The deterministic approval rules run before the Auto-review model,
         // so a refusal the User already made, an SSH host, a draining Worker,
-        // or an older channel always wins. A process wake writes on the
-        // strength of text a program printed, and that text is exactly how a
-        // prompt injection reaches a Model: when the planner would allow the
-        // write, Auto review still judges it against the User's own Message,
-        // and every other mode asks the User with one card.
+        // or an older channel always wins. The planner marks the cards a
+        // review Model may judge: a tainted local mutation, a boundary card
+        // for a shared container or an unattended Run, and a routine AskEvery
+        // mutation. Every hard red line stays a human card.
         let mut plan = approval::plan_approval_async(&self.log, call).await?;
-        let reviewable = match &plan {
-            ApprovalPlan::Refuse(_) => false,
-            ApprovalPlan::Allow(_) => true,
-            ApprovalPlan::Wait(card) => card.reason == neha::record::ApprovalReason::Review,
-        };
-        if reviewable && call.tool == neha_loop::tools::PROCESS_WRITE && self.run_is_process_event()
-        {
-            let mode = self
-                .log
-                .state()
-                .read()
-                .ok()
-                .map(|state| state.approval_mode(self.log.acting));
-            if mode == Some(neha::record::ApprovalMode::Auto)
-                && let crate::bot::run::auto_review::ApprovalGate::Auto(target) =
-                    crate::bot::run::auto_review::effective_gate(
-                        Some(self.log.deps),
-                        self.log.acting,
-                    )
-                    .await
-            {
-                let decision = crate::bot::run::auto_review::review_call(
-                    self.log.deps,
-                    &self.log,
-                    self.reasoning_redactor,
-                    &target,
-                    self.meter.as_deref(),
-                    &call.tool,
-                    None,
-                    &call.arguments,
-                )
-                .await?;
-                if decision.allows() {
-                    return Ok(neha_loop::Authorization::Allow(
-                        neha_loop::Dispatched::default(),
-                    ));
-                }
-                self.write_review_card(step, call, action, skipped, handoff, decision.reason())
-                    .await?;
-                return Ok(neha_loop::Authorization::Wait(
-                    neha_loop::Dispatched::default(),
-                ));
-            }
-        }
         // The target may reconnect between the online check and approval: the
         // first pass then sees no FirstUseLocal claim but the planner writes
         // one. Claim now and re-plan under that claim instead of writing an
@@ -2195,6 +2162,100 @@ impl Recorder for RunRecorder<'_> {
         if !keep_claim {
             // Drop releases the claim on the Allow/Refuse/other-Wait paths.
             claim = None;
+        }
+        // A reviewable card is one the deterministic rules wanted to ask
+        // about, not a hard red line. Auto mode lets its review Model allow
+        // it, and Minimal prompts keeps its own reviewer path; Standard leaves
+        // the card to the User.
+        let mut review_reason = None;
+        if let ApprovalPlan::Wait(card) = &plan
+            && card.auto_review
+        {
+            let mode = self
+                .log
+                .state()
+                .read()
+                .ok()
+                .map(|state| state.approval_mode(self.log.acting));
+            let target = match mode {
+                Some(neha::record::ApprovalMode::Auto) => {
+                    match crate::bot::run::auto_review::effective_gate(
+                        Some(self.log.deps),
+                        self.log.acting,
+                    )
+                    .await
+                    {
+                        crate::bot::run::auto_review::ApprovalGate::Auto(target) => Some(target),
+                        _ => None,
+                    }
+                }
+                // Minimal prompts never skips a taint or boundary card on its
+                // own, and a configured reviewer may judge one only where
+                // Minimal prompts already trusts the conversation: an
+                // attended, solo-owned container. A shared or unattended card
+                // stays with its human, exactly as a tainted MCP write does.
+                Some(neha::record::ApprovalMode::NeverAsk) => {
+                    let may_skip = self.log.state().read().is_ok_and(|state| {
+                        state
+                            .runs
+                            .get(&self.log.run)
+                            .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run))
+                    });
+                    if may_skip {
+                        crate::bot::run::auto_review::review_target(Some(self.log.deps))
+                            .await
+                            .map(Box::new)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some(target) = target {
+                let decision = crate::bot::run::auto_review::review_call(
+                    self.log.deps,
+                    &self.log,
+                    self.reasoning_redactor,
+                    &target,
+                    self.meter.as_deref(),
+                    &call.tool,
+                    None,
+                    &call.arguments,
+                )
+                .await?;
+                if decision.allows() {
+                    // The model judged the state the call was planned in. A
+                    // paused machine, a changed approval mode, a newly added
+                    // explicit Ask rule, or a conversation that stopped being
+                    // an attended solo one while it thought wins over that
+                    // answer: fall through and ask the User.
+                    let still_allowed = self.log.state().read().is_ok_and(|state| {
+                        let computer = state.computers.get(&card.computer);
+                        let policy_holds = !computer.is_some_and(|view| {
+                            view.kind == "local"
+                                && state.effective_local_execution_policy(view)
+                                    == neha::record::LocalExecutionPolicy::Disabled
+                        });
+                        let mode_holds = mode == Some(state.approval_mode(self.log.acting));
+                        let ask_rule_holds = !explicit_ask_rule(
+                            &state.rules_of(self.log.bot),
+                            self.log.acting,
+                            &call.tool,
+                        );
+                        let minimal_holds = mode != Some(neha::record::ApprovalMode::NeverAsk)
+                            || state
+                                .runs
+                                .get(&self.log.run)
+                                .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run));
+                        policy_holds && mode_holds && ask_rule_holds && minimal_holds
+                    });
+                    if still_allowed {
+                        return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
+                    }
+                } else {
+                    review_reason = decision.reason().map(str::to_owned);
+                }
+            }
         }
         match plan {
             ApprovalPlan::Allow(dispatched) => Ok(neha_loop::Authorization::Allow(dispatched)),
@@ -2248,10 +2309,13 @@ impl Recorder for RunRecorder<'_> {
                     "read_grant_folder": card.read_grant_folder,
                     "cwd": card.cwd,
                     "path_style": card.path_style,
-                    "cautions": cautions(&call.tool),
+                    "cautions": cautions_for_call(&call.tool, &call.arguments),
                     "decision": self.log.decision(),
                     "expires_at": self.log.expires_at().await?,
                 });
+                if let Some(reason) = &review_reason {
+                    data["review_reason"] = json!(reason);
+                }
                 if let Some(source) = transfer_from {
                     data["transfer_from"] = json!(source);
                 }
@@ -2325,6 +2389,19 @@ impl Recorder for RunRecorder<'_> {
             return Ok(neha_loop::Authorization::Refuse(
                 "the User's Computer Grant was revoked before the action ran".to_owned(),
             ));
+        }
+        // The owner may pause the machine while the card waits. The answer
+        // must not run work the machine now refuses, whatever the card said.
+        if approval.server.is_none()
+            && let Some(computer) = state.computers.get(&approval.computer)
+            && computer.kind == "local"
+            && state.effective_local_execution_policy(computer)
+                == neha::record::LocalExecutionPolicy::Disabled
+        {
+            return Ok(neha_loop::Authorization::Refuse(format!(
+                "execution on {} is paused, so nothing runs there now",
+                computer.name
+            )));
         }
         let dispatched_computer = (approval.computer != home).then_some(approval.computer);
         if let Some(server) = approval.server {
@@ -2434,7 +2511,14 @@ impl Recorder for RunRecorder<'_> {
         {
             self.pending_takeover = Some(reason);
         }
-        self.identities.insert(action, (tool.clone(), server));
+        self.identities.insert(
+            action,
+            ActionIdentity {
+                reads_page: crate::bot::run::auto_review::reads_library_page(&tool, &arguments),
+                tool: tool.clone(),
+                server,
+            },
+        );
         self.log
             .append_action_started(vec![self.log.bot_draft(
                 EventKind::ActionStarted,
@@ -2476,16 +2560,20 @@ impl Recorder for RunRecorder<'_> {
         };
         // The identity is the one this action started with, so two calls to
         // one tool and a call whose server went away still name one action.
-        let (tool, server) = match self.identities.get(&action) {
-            Some((tool, server)) => (tool.clone(), *server),
+        let (tool, server, reads_page) = match self.identities.get(&action) {
+            Some(identity) => (identity.tool.clone(), identity.server, identity.reads_page),
             None => match self.mcp.get(&tool) {
-                Some(found) => (found.tool.clone(), Some(found.server)),
-                None => (tool, None),
+                Some(found) => (found.tool.clone(), Some(found.server), false),
+                None => (tool, None, false),
             },
         };
         // A result the Run did not write may carry untrusted text from now on;
-        // every later call that writes something durable is reviewed.
-        if crate::bot::run::auto_review::action_taints(&tool, server) {
+        // every later call that writes something durable is reviewed. A
+        // Library Page counts only when the read succeeded: a refused or
+        // missing Page answers an error and never returns a body.
+        if crate::bot::run::auto_review::action_taints(&tool, server)
+            || (reads_page && status == RecordedActionStatus::Succeeded)
+        {
             self.tainted = true;
         }
         // The Server answered this Run once; its read-only tools need no
@@ -3197,19 +3285,6 @@ pub(crate) fn deliveries_in_thread(
 }
 
 impl RunRecorder<'_> {
-    /// Whether a background process woke this Run.
-    ///
-    /// Such a Run reads a terminal snapshot or process output as its trigger,
-    /// so its writes into the same terminal never run on that text's word.
-    fn run_is_process_event(&self) -> bool {
-        self.log
-            .state()
-            .read()
-            .ok()
-            .and_then(|state| state.runs.get(&self.log.run).map(|run| run.origin))
-            == Some(neha::record::RunOrigin::ProcessEvent)
-    }
-
     /// Reviews a tainted Standing Work write and waits when review asks.
     async fn tainted_standing_wait(
         &mut self,
@@ -3550,8 +3625,11 @@ impl RunRecorder<'_> {
             // Minimal prompts skips routine organization, never a boundary
             // action (delete, instructions, grants, adding people) or an Ask
             // rule the User wrote. A tainted Run keeps review or a card
-            // instead of the skip.
+            // instead of the skip. Space management is not a Computer action:
+            // a threaded container keeps its card even when its owner is the
+            // only member, because no person is watching a Group or Board.
             let never_ask = attended
+                && private_chat
                 && may_skip
                 && !always_asks
                 && approval_mode == neha::record::ApprovalMode::NeverAsk
@@ -4593,6 +4671,20 @@ pub(crate) fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
             call.as_bytes(),
         ],
     )
+}
+
+/// Whether a stored explicit Ask rule covers one call of this tool.
+///
+/// A managed start is a shell command under the planner's fence, so the rule
+/// a User adds for `shell` also covers `process_start`.
+fn explicit_ask_rule(rules: &[&RuleView], user: Id, tool: &str) -> bool {
+    let tool = neha_loop::tools::approval_tool(tool);
+    rules.iter().any(|rule| {
+        rule.user == user
+            && rule.server.is_none()
+            && rule.tool == tool
+            && rule.effect == RuleEffect::Ask
+    })
 }
 
 #[cfg(test)]

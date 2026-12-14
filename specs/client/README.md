@@ -27,7 +27,6 @@ Neha serves one web client over HTTP and WebSocket from Control Plane and Space 
 ## Gaps
 
 - Remote keyboard/mouse control is available only on worker-backed Hosted Computers; composed IME text input does not yet reach controlled Screens.
-- Received Space invitations in the Console are not yet implemented; Accounts join another Space through an invitation link.
 
 ## User stories
 

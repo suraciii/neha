@@ -11,8 +11,8 @@ use tempfile::{TempDir, tempdir};
 use crate::RegistrationMode;
 use crate::store::{
     HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentConfigExt as _, HostModelRecord,
-    HostProviderRecord, SpaceInvitationStatus, email_change_code_purpose, hash_token,
-    reset_code_purpose, security_tests, space_invitation_code_purpose,
+    HostProviderRecord, SpaceInvitationKind, SpaceInvitationStatus, email_change_code_purpose,
+    hash_token, reset_code_purpose, security_tests, space_invitation_code_purpose,
 };
 use crate::{HostError, HostStore, SpaceLeave};
 
@@ -3272,6 +3272,266 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     );
 }
 
+async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let host = &fixture.host;
+    let owner = host
+        .create_account("owner@example.com", "Owner", "hash", true, 5)
+        .await
+        .unwrap();
+    let member = host
+        .create_account("member@example.com", "Member", "hash", false, 1)
+        .await
+        .unwrap();
+    let invitee = host
+        .create_account("invitee@example.com", "Invitee", "hash", false, 1)
+        .await
+        .unwrap();
+    let outsider = host
+        .create_account("outsider@example.com", "Outsider", "hash", false, 1)
+        .await
+        .unwrap();
+    let space = host
+        .reserve_space(Id::new(), "direct-space", "Direct", owner.id, 5, None)
+        .await
+        .unwrap();
+    host.activate_space(space.id).await.unwrap();
+    let now = Timestamp::now().as_microseconds();
+
+    // 1. Creation: one live direct invitation per recipient, idempotent by id.
+    assert!(matches!(
+        host.create_direct_space_invitation(
+            member.id,
+            space.id,
+            Duration::from_secs(60),
+            None,
+            "invitee@example.com",
+            None,
+        )
+        .await,
+        Err(HostError::Invitation("the Space is no longer available"))
+    ));
+    let request_id = Id::new();
+    let invitation = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(60),
+            Some("hello"),
+            "invitee@example.com",
+            Some(request_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invitation.id, request_id);
+    assert_eq!(invitation.kind, SpaceInvitationKind::Direct);
+    assert_eq!(invitation.recipient.as_deref(), Some("invitee@example.com"));
+    assert_eq!(invitation.max_uses, 1);
+    assert_eq!(invitation.use_count, 0);
+    let replay = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(60),
+            Some("hello"),
+            "invitee@example.com",
+            Some(request_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay.id, invitation.id);
+    assert!(matches!(
+        host.create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(60),
+            Some("hello"),
+            "outsider@example.com",
+            Some(request_id),
+        )
+        .await,
+        Err(HostError::Invitation(
+            "the request_id was used for a different invitation"
+        ))
+    ));
+    assert!(matches!(
+        host.create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(60),
+            None,
+            "invitee@example.com",
+            None,
+        )
+        .await,
+        Err(HostError::InvitationAlreadyPending)
+    ));
+
+    // 2. The inbox is recipient-scoped and joins the Space and inviter.
+    let received = host
+        .received_space_invitations("invitee@example.com", now)
+        .await
+        .unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].invitation.id, invitation.id);
+    assert_eq!(received[0].space_name, "Direct");
+    assert_eq!(received[0].space_address, "direct-space");
+    assert_eq!(received[0].inviter, "Owner");
+    assert_eq!(
+        host.count_received_space_invitations("invitee@example.com", now)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        host.received_space_invitations("outsider@example.com", now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        host.count_received_space_invitations("outsider@example.com", now)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // 3. Accepting is scoped to the named recipient and consumable once.
+    assert!(matches!(
+        host.accept_received_space_invitation(invitation.id, outsider.id, "outsider@example.com")
+            .await,
+        Err(HostError::Invitation(
+            "the invitation is not valid or has expired"
+        ))
+    ));
+    let (accepted, inserted) = host
+        .accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+        .await
+        .unwrap();
+    assert!(inserted);
+    assert_eq!(accepted.used_by, Some(invitee.id));
+    assert_eq!(accepted.use_count, 1);
+    assert_eq!(
+        host.space_membership(space.id, invitee.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("member")
+    );
+    let (replayed, inserted) = host
+        .accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+        .await
+        .unwrap();
+    assert!(!inserted);
+    assert_eq!(replayed.used_by, Some(invitee.id));
+    assert!(matches!(
+        host.accept_received_space_invitation(invitation.id, member.id, "invitee@example.com")
+            .await,
+        Err(HostError::InvitationNotPending)
+    ));
+    assert_eq!(
+        host.count_received_space_invitations("invitee@example.com", now)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // 4. Declining hides the invitation and is idempotent.
+    let declined = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::from_secs(60),
+            None,
+            "outsider@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    host.decline_received_space_invitation(declined.id, outsider.id, "outsider@example.com")
+        .await
+        .unwrap();
+    host.decline_received_space_invitation(declined.id, outsider.id, "outsider@example.com")
+        .await
+        .unwrap();
+    assert!(
+        host.received_space_invitations("outsider@example.com", now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        host.decline_received_space_invitation(declined.id, invitee.id, "invitee@example.com")
+            .await,
+        Err(HostError::Invitation(
+            "the invitation is not valid or has expired"
+        ))
+    ));
+    let summaries = host.list_space_invitations(space.id).await.unwrap();
+    let declined_summary = summaries
+        .iter()
+        .find(|summary| summary.id == declined.id)
+        .expect("the declined invitation");
+    assert_eq!(declined_summary.status, SpaceInvitationStatus::Declined);
+    assert_eq!(declined_summary.kind, SpaceInvitationKind::Direct);
+    assert!(declined_summary.declined_at.is_some());
+    assert!(matches!(
+        host.revoke_space_invitation(space.id, declined.id).await,
+        Err(HostError::InvitationNotPending)
+    ));
+    let still_declined = host
+        .list_space_invitations(space.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.id == declined.id)
+        .expect("the declined invitation");
+    assert_eq!(still_declined.status, SpaceInvitationStatus::Declined);
+    assert!(still_declined.revoked_at.is_none());
+    let used_summary = summaries
+        .iter()
+        .find(|summary| summary.id == invitation.id)
+        .expect("the used invitation");
+    assert_eq!(used_summary.status, SpaceInvitationStatus::Used);
+
+    // 5. Direct invitations never redeem through the link paths, and an
+    // expired one is no longer pending.
+    assert!(matches!(
+        host.accept_space_invitation_by_id(declined.id, outsider.id)
+            .await,
+        Err(HostError::Invitation(_))
+    ));
+    let expired = host
+        .create_direct_space_invitation(
+            owner.id,
+            space.id,
+            Duration::ZERO,
+            None,
+            "outsider@example.com",
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!expired.is_exhausted());
+    let after_expiry = Timestamp::now().as_microseconds();
+    assert!(
+        host.received_space_invitations("outsider@example.com", after_expiry)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        host.accept_received_space_invitation(expired.id, outsider.id, "outsider@example.com")
+            .await,
+        Err(HostError::InvitationNotPending)
+    ));
+    assert!(matches!(
+        host.decline_received_space_invitation(expired.id, outsider.id, "outsider@example.com")
+            .await,
+        Err(HostError::InvitationNotPending)
+    ));
+}
+
 macro_rules! host_storage_contract_tests {
     ($name:ident, $fixture:ty) => {
         mod $name {
@@ -3346,6 +3606,16 @@ macro_rules! host_storage_contract_tests {
                     return;
                 }
                 super::spaces_invitations_and_memberships_contract::<$fixture>().await;
+            }
+
+            #[tokio::test]
+            async fn received_direct_invitations_are_recipient_scoped_and_one_use() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::received_direct_invitations_are_recipient_scoped_and_one_use::<$fixture>()
+                    .await;
             }
         }
     };

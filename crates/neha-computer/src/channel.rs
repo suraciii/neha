@@ -57,7 +57,13 @@ use neha::folder::PathStyle;
 /// channel. Version 18 also carries [`HostFrame::ProcessPeek`], the cursor-free
 /// read a person watching a terminal uses; a Space sends it only to a version
 /// 18 Computer and refuses the client inspect command on a version 17 one.
-pub const CHANNEL_VERSION: u32 = 18;
+/// Version 19 makes a Local Computer's native execution explicit: a Local
+/// daemon reports `sandbox: false` and `read_isolation: None`, accepts a run
+/// directory, and ignores the access fields for its file decisions, while a
+/// Hosted worker keeps reporting its container as the sandbox. The access
+/// fields stay on the wire so a Space still speaks to a version 18 daemon,
+/// which it drives with `full_access: true` to reach the same native path.
+pub const CHANNEL_VERSION: u32 = 19;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -751,14 +757,12 @@ pub struct WirePicture {
     pub display_height: u32,
 }
 
-/// What a granted Local Computer lets a Bot read and refuses, as its greeting
-/// reports it.
+/// What an older Local Computer let a Bot read and refused, as its greeting
+/// reported it.
 ///
-/// The Space uses this to ask before a file tool reaches a folder the machine
-/// does not already allow, and to refuse a protected path without a card. A
-/// Computer that reads the whole machine, or a greeting written before the
-/// field existed, reports none, and then the daemon's own fence decides with
-/// no card.
+/// A Local daemon runs natively and reports none. This type stays so a Space
+/// still decodes a version 18 greeting and a record that stored its answer;
+/// the Local approval decision no longer reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadIsolationReport {
     /// The Computer Workspace root; the Bot's own folder sits directly under it.
@@ -1093,8 +1097,8 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_eighteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 18);
+    fn the_channel_is_pinned_to_version_nineteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 19);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
         assert_eq!(SECRET_SCREEN_VERSION, 16);

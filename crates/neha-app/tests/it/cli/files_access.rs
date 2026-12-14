@@ -392,98 +392,33 @@ async fn a_bot_owner_grants_access_and_a_run_can_name_its_directory() {
     assert!(access.contains("full access: off"), "{access}");
     assert!(access.contains("grants: none"), "{access}");
 
+    // A native Local Computer runs with the machine user's own rights, so it
+    // has no fence a folder grant could widen: the grant is refused.
     let granted_path = granted.to_str().unwrap().to_owned();
-    let granted_access = run(
+    let refused = cli(
         &computer.home,
         &computer.credential,
         &["bot", "grant", &computer.bot, &granted_path],
     );
-    assert!(
-        granted_access.contains("full access: off"),
-        "{granted_access}"
-    );
-    assert!(
-        granted_access.contains(&format!("grant {granted_path}")),
-        "{granted_access}"
-    );
-
-    // Granting the same folder twice is refused, and `bot show` prints the
-    // same access lines.
-    let duplicate = cli(
-        &computer.home,
-        &computer.credential,
-        &["bot", "grant", &computer.bot, &granted_path],
-    );
-    assert!(!duplicate.status.success());
-    let stderr = String::from_utf8_lossy(&duplicate.stderr);
-    assert!(stderr.contains("already has a grant"), "stderr: {stderr}");
-    let shown = run(
-        &computer.home,
-        &computer.credential,
-        &["bot", "show", &computer.bot],
-    );
-    assert!(shown.contains("full access: off"), "{shown}");
-    assert!(
-        shown.contains(&format!("grant {granted_path}")),
-        "`bot show` prints the same lines: {shown}"
-    );
-
-    // A non-interactive run must say `--yes` before the sandbox goes.
-    let refused = cli(
-        &computer.home,
-        &computer.credential,
-        &["bot", "full-access", &computer.bot, "on"],
-    );
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("--yes"), "stderr: {stderr}");
-
-    // Turning full access on keeps the grants the Bot already has.
-    let full = run(
-        &computer.home,
-        &computer.credential,
-        &["bot", "full-access", &computer.bot, "on", "--yes"],
-    );
-    assert!(full.contains("full access: on"), "{full}");
-    assert!(
-        full.contains(&format!("grant {granted_path}")),
-        "a grant survives full access: {full}"
-    );
-
-    // Turning it off restores the fence without a prompt, grants included.
-    let off = run(
-        &computer.home,
-        &computer.credential,
-        &["bot", "full-access", &computer.bot, "off"],
-    );
-    assert!(off.contains("full access: off"), "{off}");
-    assert!(
-        off.contains(&format!("grant {granted_path}")),
-        "a grant survives turning full access off: {off}"
-    );
-
-    // Revoking takes the grant back, and revoking a folder never granted is refused.
-    let revoked = run(
-        &computer.home,
-        &computer.credential,
-        &["bot", "revoke", &computer.bot, &format!("{granted_path}/")],
-    );
-    assert!(revoked.contains("grants: none"), "{revoked}");
-    let refused = cli(
-        &computer.home,
-        &computer.credential,
-        &["bot", "revoke", &computer.bot, "/var/tmp/never-granted"],
-    );
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        stderr.contains("the Bot has no grant for /var/tmp/never-granted"),
+        stderr.contains("does not support granted folders"),
         "stderr: {stderr}"
     );
+    assert!(
+        run(
+            &computer.home,
+            &computer.credential,
+            &["bot", "access", &computer.bot],
+        )
+        .contains("grants: none"),
+        "a refused grant leaves the access as it was"
+    );
+    assert!(granted.is_dir(), "the host folder is untouched");
 
-    // A run's working directory is where its shell starts, and with the fence
-    // back it is this run's own write root: the relative write below lands
-    // there because the run named it, not because a grant covers it.
+    // A run's working directory is where its shell starts: the relative write
+    // below lands there because the run named it.
     let work = computer.path().join("run-directory");
     std::fs::create_dir(&work).unwrap();
     script.call("shell", serde_json::json!({"command": "pwd > started.txt"}));

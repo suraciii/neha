@@ -130,6 +130,7 @@ function hostedLinks(overrides: Partial<ConsoleLinks> = {}): ConsoleLinks {
     account: "https://neha.test/console/account",
     spaces: "https://neha.test/console/spaces",
     invitations: "https://neha.test/console/invitations",
+    invitationsPending: 0,
     admin: "https://neha.test/console/admin",
     ...overrides,
   };
@@ -696,6 +697,8 @@ describe("the roster's account menu", () => {
       null,
       null,
     ]);
+    // No invitation waits, so the Invitations item carries no count.
+    expect(accountMenu(view).querySelector(".action-menu__count")).toBeNull();
     // The menu opens on its first action.
     await waitFor(() => expect(document.activeElement).toBe(items[0]));
 
@@ -719,6 +722,27 @@ describe("the roster's account menu", () => {
     ]);
   });
 
+  it("shows the pending invitation count on the Invitations item", () => {
+    const view = render(() => roster({ consoleLinks: hostedLinks({ invitationsPending: 2 }) }));
+    const items = openAccountMenu(view);
+
+    const invitations = items.find((item) => item.getAttribute("href")?.endsWith("/invitations"));
+    if (!invitations) throw new Error("no Invitations item");
+    expect(invitations.getAttribute("aria-label")).toBe("Invitations, 2 pending");
+    const count = invitations.querySelector(".action-menu__count");
+    expect(count?.textContent).toBe("2");
+    expect(count?.getAttribute("aria-hidden")).toBe("true");
+    // The count never leaks into the visible label of another item.
+    expect(accountLabels(items)).toEqual([
+      "Account & security",
+      "Your Spaces",
+      "Invitations2",
+      "Administration",
+      "Space settings",
+      "Sign out",
+    ]);
+  });
+
   it("keeps Local Settings and Sign out alone", () => {
     const onSettings = vi.fn();
     const onSignOut = vi.fn();
@@ -727,6 +751,7 @@ describe("the roster's account menu", () => {
     const items = openAccountMenu(view);
     expect(accountLabels(items)).toEqual(["Settings", "Sign out"]);
     expect(accountMenu(view).querySelector('a[href*="/console/"]')).toBeNull();
+    expect(accountMenu(view).querySelector(".action-menu__count")).toBeNull();
 
     const settings = items[0];
     if (!settings) throw new Error("no Settings item");

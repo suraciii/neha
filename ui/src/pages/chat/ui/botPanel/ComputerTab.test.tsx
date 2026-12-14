@@ -165,6 +165,23 @@ describe("ComputerTab Computer Grants", () => {
     expect([...(grants?.options ?? [])].map((item) => item.value)).toEqual(["", "p3"]);
   });
 
+  it("describes a granted native Local Computer by its execution policy", async () => {
+    const nativeLaptop: Computer = {
+      ...laptop,
+      sandboxed: false,
+      supports_grants: false,
+      supports_full_access: true,
+    };
+    const { view } = renderTab(grantedBot, [home, nativeLaptop, travel]);
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "This Bot runs natively on this computer. The execution policy in Settings → Personal Computers decides what asks.",
+      ),
+    );
+    expect(view.container.textContent).not.toContain("Full access is on.");
+    expect(view.container.textContent).not.toContain("/Volumes/Work");
+  });
+
   it("lists a granted Local Computer and removes it through the grant command", async () => {
     const { view, command } = renderTab(grantedBot);
     const section = view.container.querySelector<HTMLElement>(

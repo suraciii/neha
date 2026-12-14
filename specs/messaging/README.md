@@ -13,11 +13,11 @@ Messaging is the floor of Neha: one calm place where a User talks with a teammat
 
 ## Principles
 
-- **One Grant model for Groups**: Reading, posting, and managing share one explicit Grant model across public and private Groups. Any `Post` or `Manage` member answers Group Approvals and Questions.
+- **One Grant model for Groups**: Reading, posting, and managing share one explicit Grant model across public and private Groups. A single-owner private Group or standalone, unarchived Board follows the Chat rule for its owner, while any `Post` or `Manage` member answers Approvals and Questions in any other Group.
 - **Conversation state stays glanceable**: Each Chat or Group projects unread, working, and waiting attention directly from the Record. Personal Chats, Vault, and Memory stay strictly excluded from other Users' views and Search.
 - **Notifications respect attention**: Push and native notifications are content-free, honor personal Mutes, and stay quiet while the User is actively viewing that conversation on desktop.
 - **External channels stay bounded**: Each User binds at most one connection per external channel kind targeting one Bot, honoring platform messaging windows without silent queuing or webhook exposure.
-- **Thin push, on-demand pull blackboard**: Coordination writes only a thin, bounded note; each Bot pulls the Canvas, Task Thread, or Library Page it needs when it acts. A handoff MAY return to a Bot already on its chain once; a second return is refused.
+- **Thin push, on-demand pull blackboard**: Coordination writes only a thin, bounded note; each Bot pulls the Canvas, Task Thread, or Library Page it needs when it acts. [Board](board.md) owns the one-handoff-revisit boundary.
 
 ## Non-goals
 
