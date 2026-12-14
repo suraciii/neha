@@ -44,8 +44,6 @@ import type {
   VaultEntry,
   VaultList,
   VaultRequest,
-  VaultSubmission,
-  VaultSubmitResult,
   SubagentListItem as WireSubagentListItem,
   SubagentStopResult as WireSubagentStopResult,
 } from "@/shared/api";
@@ -79,7 +77,6 @@ import {
 } from "@/shared/lib/push";
 import { isOlderSeq } from "@/shared/lib/seq";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
-import type { CredentialSubmission } from "@/shared/lib/vault";
 import {
   type CustomProviderInput,
   customProviderArguments,
@@ -162,6 +159,7 @@ import {
 import { createTakeoverRuntime } from "./takeoverRuntime";
 import { uploadFailure } from "./uploads";
 import { type UsageAdoption, UsageLedger } from "./usage";
+import { createVaultRuntime } from "./vaultRuntime";
 
 // The answer a full-access switch carries: the version of the risk the owner
 // agreed to. A client that names an older one cannot widen a Bot's access.
@@ -532,9 +530,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Conversation. Message, Card, and Run reads may still be in flight behind a
   // loading Chat; they must not hold the whole client on the Boot surface.
   let initialOpenReady: (() => void) | null = null;
-  let vaultRequest = 0;
-  let vaultRequestsRevision = 0;
-  const vaultRequestRevisions = new Map<string, number>();
   function beginInitialOpen(callback: () => void) {
     initialOpenReady = callback;
   }
@@ -627,23 +622,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Quiet Watcher checks named by RunQueued or RunView. Their later started,
   // Message, and finished events stay out of Chat state and unread marks.
   const quietRuns = new Set<string>();
-  // The credential requests this page watched being answered. A read the Space
-  // sent before the answer describes the record as it was then, so an answer
-  // that lists one again must not put it back.
-  const answeredRequests = new Set<string>();
   // Terminal events can arrive before their Card's list read. Keep the event
   // until the Card appears, then apply it over any older pending projection.
   const questionEvents = new Map<string, QuestionEvent>();
   const approvalEvents = new Map<string, { seq: string; decided?: boolean; expired?: boolean }>();
-  const requestEvents = new Map<
-    string,
-    {
-      seq: string;
-      answer?: "saved" | "declined" | "granted";
-      grantedEntry?: string;
-      expired?: boolean;
-    }
-  >();
   // A Message in a Conversation this page has not read yet may be a Group's:
   // the record's snapshot can arrive before the Group list. A User Message
   // from someone else in such a Conversation defers its unread mark until the
@@ -695,6 +677,34 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     decideTakeover,
     cancelTakeover,
   } = takeover;
+
+  const vault = createVaultRuntime({
+    commands,
+    epochs,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    updateShell,
+    updateSettings,
+    adoptEntries: adoptVaultEntries,
+    chatOf: registry.chatOf,
+    isSettled: (run) => settledRuns.has(run),
+    isFollowing: (run) => isFollowing(run),
+    holdChatRun,
+    resumeRun,
+  });
+  const {
+    readChatVault,
+    adoptVault,
+    noteVaultRequest,
+    applyRequestEvents,
+    pruneCalibrationRequests,
+    refreshVault,
+    applyCredentialAnswer,
+    saveCredential,
+    grantCredential,
+    declineCredential,
+  } = vault;
 
   // The Space owns counting; this ledger only decides which authoritative
   // whole-Run total is newest and preserves it for duplicate cancelled reads.
@@ -1603,7 +1613,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // revision snapshot must predate the await so that refresh's new request
       // is not pruned by a read that never saw it.
       const sentRequestRevisions = new Map(
-        Object.keys(chatState.requests).map((id) => [id, vaultRequestRevisions.get(id) ?? 0]),
+        Object.keys(chatState.requests).map((id) => [id, vault.revisionOf(id)]),
       );
       if (scheduler.attentionUnsupported()) {
         await calibrateLegacy(groups, session);
@@ -1783,7 +1793,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // only the acting User's requests, even in a Group, so the map keeps the
       // strict visibility the record gives them.
       const waitingRequests = listedRequests.filter(
-        (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
+        (request) => !isRequestAnswered(request) && !vault.isAnswered(request.request),
       );
       for (const request of waitingRequests) noteVaultRequest(request);
       setChatState((draft) => {
@@ -1862,13 +1872,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     if (approvals !== null) rememberApprovalSeqs(setChatState, fullCards);
     const sentRequestRevisions = new Map(
-      Object.keys(chatState.requests).map((id) => [id, vaultRequestRevisions.get(id) ?? 0]),
+      Object.keys(chatState.requests).map((id) => [id, vault.revisionOf(id)]),
     );
-    const vault = await readVault();
+    const vaultList = await vault.readVault();
     if (session !== epochs.session()) return;
     const waitingRequests =
-      vault?.requests.filter(
-        (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
+      vaultList?.requests.filter(
+        (request) => !isRequestAnswered(request) && !vault.isAnswered(request.request),
       ) ?? [];
     setChatState((draft) => {
       if (approvals !== null) {
@@ -1888,15 +1898,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
             .map((card) => [card.approval, approvalConversation(card)]),
         );
       }
-      if (vault !== null) {
+      if (vaultList !== null) {
         draft.attention.requests = Object.fromEntries(
           waitingRequests.map((request) => [request.request, request.chat]),
         );
       }
     });
     applyApprovalEvents();
-    if (vault !== null) {
-      adoptVault(vault);
+    if (vaultList !== null) {
+      adoptVault(vaultList);
       pruneCalibrationRequests(
         waitingRequests.map((request) => request.request),
         sentRequestRevisions,
@@ -2850,7 +2860,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       forgetAnswerable("requests", id);
-      requestEvents.set(id, { seq: event.seq, expired: true });
+      vault.noteEvent(id, { seq: event.seq, expired: true });
       expireRequest(setChatState, id, event.seq);
       applyRequestEvents();
       setChatState((draft) => {
@@ -3102,7 +3112,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       forgetAnswerable("requests", request);
-      requestEvents.set(request, { seq: event.seq, answer: "saved" });
+      vault.noteEvent(request, { seq: event.seq, answer: "saved" });
       applyCredentialAnswer(request, "saved", null, event.seq);
       applyRequestEvents();
       void refreshVault();
@@ -3118,7 +3128,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       forgetAnswerable("requests", data.request);
-      requestEvents.set(data.request, {
+      vault.noteEvent(data.request, {
         seq: event.seq,
         answer: "granted",
         grantedEntry: data.entry,
@@ -3143,7 +3153,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       forgetAnswerable("requests", request);
-      requestEvents.set(request, { seq: event.seq, answer: "declined" });
+      vault.noteEvent(request, { seq: event.seq, answer: "declined" });
       applyCredentialAnswer(request, "declined", declinedRun, event.seq);
       applyRequestEvents();
       return;
@@ -3252,28 +3262,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
   }
 
-  function applyRequestEvents() {
-    if (requestEvents.size === 0) return;
-    setChatState((draft) => {
-      for (const [id, event] of requestEvents) {
-        const apply = (card: VaultRequest) => {
-          if (isOlderSeq(event.seq, card.seq)) return;
-          if (event.answer) {
-            card.saved = event.answer === "saved";
-            card.declined = event.answer === "declined";
-            if (event.grantedEntry) card.granted_entry = event.grantedEntry;
-          }
-          if (event.expired) card.expired = true;
-          card.seq = event.seq;
-        };
-        for (const card of draft.credentials) if (card.request === id) apply(card);
-        const pending = draft.requests[id];
-        if (pending) apply(pending);
-        delete draft.requests[id];
-      }
-    });
-  }
-
   // Answers one approval. The card waits for the Space and keeps the verdict.
   async function decideApproval(
     approval: Approval | ApprovalAudienceView,
@@ -3376,24 +3364,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Reads the caller's Vault: the entries the Settings section lists and the
   // credential requests that still wait for the reader. A failed read answers
   // null, so the page keeps what its events told it.
-  async function readVault(): Promise<VaultList | null> {
-    try {
-      return await commands.command("vault_list", {});
-    } catch {
-      return null;
-    }
-  }
-
   // Reads one Chat's credential request Cards, answered ones included, so a
   // verdict outlives the visit that gave it. A failed read answers null.
-  async function readChatVault(chat: string): Promise<VaultList | null> {
-    try {
-      return await commands.command("vault_list", { chat });
-    } catch {
-      return null;
-    }
-  }
-
   // Every Question in one Conversation, including its recorded outcome. An old
   // Space has no such read, so its live Question events remain the only source.
   async function readQuestions(conversation: string): Promise<QuestionView[] | null> {
@@ -3408,201 +3380,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // requests that still wait. The read says nothing about a request this page
   // already watched being answered, so that one stays away; the Cards of the
   // Chat on screen are read on their own, with their answers.
-  function adoptVault(list: VaultList) {
-    const waiting = list.requests.filter(
-      (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
-    );
-    for (const request of waiting) noteVaultRequest(request);
-    adoptVaultEntries(list.entries);
-    setChatState((draft) => {
-      for (const request of waiting) draft.requests[request.request] = { ...request };
-    });
-    applyRequestEvents();
-  }
-
   // A newer whole-Vault read may add or reaffirm a request while an older
   // calibration is still on its way. The revision lets that calibration prune
   // only the requests that have not changed since its own read began.
-  function noteVaultRequest(request: VaultRequest) {
-    vaultRequestRevisions.set(request.request, ++vaultRequestsRevision);
-  }
-
-  function pruneCalibrationRequests(waitingRequests: string[], sent?: Map<string, number>) {
-    const waiting = new Set(waitingRequests);
-    setChatState((draft) => {
-      for (const [id] of Object.entries(draft.requests)) {
-        if (waiting.has(id)) continue;
-        if (sent) {
-          const revision = sent.get(id);
-          if (revision === undefined || (vaultRequestRevisions.get(id) ?? 0) !== revision) {
-            continue;
-          }
-        }
-        delete draft.requests[id];
-        vaultRequestRevisions.delete(id);
-      }
-    });
-  }
-
   // Reads the Vault again after the record says an entry or a request changed.
   // Event-driven reads publish the same status as Settings' explicit read, so
   // a superseded Settings answer leaves the newer event's status untouched.
-  async function refreshVault(): Promise<VaultRefreshResult> {
-    const request = ++vaultRequest;
-    updateSettings({ vaultStatus: "loading" });
-    const list = await readVault();
-    if (request !== vaultRequest) return "superseded";
-    if (!list) {
-      updateSettings({ vaultStatus: "error" });
-      return "error";
-    }
-    adoptVault(list);
-    updateSettings({ vaultStatus: "ready" });
-    return "ready";
-  }
-
   // Applies an answer this page sent or heard about: the Card keeps the verdict,
   // the request stops waiting, and the Run it held either works again or ends.
-  function applyCredentialAnswer(
-    request: string,
-    answer: "saved" | "declined" | "granted",
-    run?: string | null,
-    seq?: string,
-    grantedEntry?: string | null,
-  ) {
-    const known = chatState.requests[request];
-    answeredRequests.add(request);
-    vaultRequestRevisions.delete(request);
-    setChatState((draft) => {
-      delete draft.requests[request];
-      const card = draft.credentials.find((candidate) => candidate.request === request);
-      if (!card) return;
-      card.saved = answer === "saved";
-      card.declined = answer === "declined";
-      if (grantedEntry) card.granted_entry = grantedEntry;
-      if (seq) card.seq = seq;
-    });
-    const held = run ?? known?.run ?? null;
-    if (!held) return;
-    // Only the Run still waiting on this exact request works again: an answer
-    // that arrives after the record ended its Run must leave the settled
-    // projection alone, and one that arrives after the Run began waiting on a
-    // newer request must not overwrite that wait.
-    if (settledRuns.has(held)) return;
-    if (known === undefined || known.run !== held) return;
-    const chat = registry.chatOf(held) ?? known.chat;
-    if (chatState.runs[chat]?.active[held] !== "waiting") return;
-    // The User answered, so the Run works again; the record writes the rest. A
-    // decline releases the Run the same way: the Space resumes it instead of
-    // failing it, so the Chat it works in stops reading as waiting even when
-    // this page follows another one, and the page resumes following the Run on
-    // screen as it does after a save.
-    holdChatRun(chat, held, "running");
-    if (isFollowing(held)) resumeRun(held);
-  }
-
   // Answers one credential request with the values the User typed. A secret
   // leaves with the command and is never kept on this page.
-  async function saveCredential(request: VaultRequest, submission: CredentialSubmission) {
-    if (chatState.answering) return;
-    const generation = epochs.run();
-    updateChat({ answering: request.request });
-    updateShell({ error: null });
-    try {
-      // A single value saved for good keeps the shape every older Space
-      // understands. A schema-shaped field set, a one-off entry, or a reuse
-      // grant uses the scoped command, which an older Space refuses outright
-      // instead of saving the answer with the wrong scope.
-      const legacy =
-        submission.value !== undefined &&
-        submission.secrets === undefined &&
-        submission.values === undefined &&
-        !submission.ephemeral;
-      let answer: VaultSubmitResult;
-      if (legacy) {
-        answer = await commands.command("vault_submit", {
-          request: request.request,
-          value: submission.value ?? "",
-        });
-      } else {
-        const input: VaultSubmission = {
-          request: request.request,
-          ephemeral: submission.ephemeral,
-        };
-        if (submission.value !== undefined) input.value = submission.value;
-        if (submission.secrets !== undefined) input.secrets = submission.secrets;
-        if (submission.values !== undefined) input.values = submission.values;
-        answer = await commands.command("vault_submit_scoped", input);
-      }
-      if (generation !== epochs.run()) return;
-      if (answer.status === "expired") {
-        setChatState((draft) => {
-          delete draft.requests[answer.request];
-        });
-      } else {
-        applyCredentialAnswer(answer.request, "saved", answer.run);
-        void refreshVault();
-      }
-    } catch (reason) {
-      if (generation === epochs.run()) updateShell({ error: reason });
-    } finally {
-      if (generation === epochs.run()) updateChat({ answering: null });
-    }
-  }
-
   // Answers one credential request with a saved entry the User chose. A
   // persistent grant also lets the Bot use that entry from now on.
-  async function grantCredential(request: VaultRequest, entry: string, persistent: boolean) {
-    if (chatState.answering) return;
-    const generation = epochs.run();
-    updateChat({ answering: request.request });
-    updateShell({ error: null });
-    try {
-      const input: VaultSubmission = {
-        request: request.request,
-        grant: { entry, persistent },
-        ephemeral: false,
-      };
-      const answer = await commands.command("vault_submit_scoped", input);
-      if (generation !== epochs.run()) return;
-      if (answer.status === "expired") {
-        setChatState((draft) => {
-          delete draft.requests[answer.request];
-        });
-      } else {
-        applyCredentialAnswer(answer.request, "granted", answer.run, undefined, entry);
-        void refreshVault();
-      }
-    } catch (reason) {
-      if (generation === epochs.run()) updateShell({ error: reason });
-    } finally {
-      if (generation === epochs.run()) updateChat({ answering: null });
-    }
-  }
-
   // Declines one credential request; the Run resumes with the refusal.
-  async function declineCredential(request: VaultRequest) {
-    if (chatState.answering) return;
-    const generation = epochs.run();
-    updateChat({ answering: request.request });
-    updateShell({ error: null });
-    try {
-      const answer = await commands.command("vault_decline", {
-        request: request.request,
-      });
-      if (generation !== epochs.run()) return;
-      if (answer.status === "expired") {
-        setChatState((draft) => {
-          delete draft.requests[answer.request];
-        });
-      } else applyCredentialAnswer(answer.request, "declined", answer.run);
-    } catch (reason) {
-      if (generation === epochs.run()) updateShell({ error: reason });
-    } finally {
-      if (generation === epochs.run()) updateChat({ answering: null });
-    }
-  }
-
   // Answers every card that still waits, one answer after another: the page
   // sends one decision at a time, and each card takes its own outcome.
   async function allowAllApprovals(cards: Approval[]) {
@@ -5187,9 +4977,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     invalidateBotReads();
     epochs.bumpSession();
     epochs.bumpRun();
-    vaultRequest += 1;
-    vaultRequestRevisions.clear();
-    vaultRequestsRevision = 0;
+    vault.reset();
     takeover.reset();
     followed = null;
     expectedRun = null;
@@ -5212,9 +5000,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   function dispose(): void {
     presence.stop();
-    vaultRequest += 1;
-    vaultRequestRevisions.clear();
-    vaultRequestsRevision = 0;
+    vault.reset();
     runReads.clear();
     runChangeListeners.clear();
     commands.onConnectionChange = null;
