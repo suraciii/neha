@@ -968,3 +968,40 @@ test("a saved SingleOrigin Console address reads back as the Space origin, never
     "the way back never loads the Console in the bridged view",
   );
 });
+
+test("a saved Console address without metadata probes its Space and still opens bridge-less", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const consoleUrl = `${singleSpace}/console/admin`;
+  const shell = await bootShell(t, {
+    savedModel: {
+      version: 3,
+      remotes: [{ url: consoleUrl }],
+      last: singleSpace,
+    },
+    onRequest: async (origin, options) => {
+      if (origin !== singleSpace) return { status: 404, body: "" };
+      if (options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({ address_mode: "single_origin", root_origin: singleSpace }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+  });
+  await flush();
+  await flush();
+  await flush();
+
+  const rootView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  const bridged = shell.views.filter(
+    (view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-space") &&
+      view.webContents.loads.includes(consoleUrl),
+  );
+  assert.ok(rootView, "the probed Console address opens the root view");
+  assert.equal(rootView.webContents.url, consoleUrl);
+  assert.deepEqual(bridged, [], "no Space renderer loads the Console page");
+});

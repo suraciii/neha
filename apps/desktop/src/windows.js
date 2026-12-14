@@ -579,23 +579,6 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   if (key !== selection.LOCAL_KEY && address === null) {
     throw new Error("that Space is not in the saved list");
   }
-  // An address saved by an earlier release may name the Console. A Hosted
-  // SingleOrigin Console shares the Space's origin, so it opens in the
-  // bridge-less root view; the shared view (or the native menu) returns to
-  // this Space afterwards.
-  if (address !== null && key !== selection.LOCAL_KEY) {
-    const sharedRoot = selection.singleOriginRootFor(ctx.model, key);
-    let savedPath = null;
-    try {
-      savedPath = new URL(address).pathname;
-    } catch {
-      savedPath = null;
-    }
-    if (sharedRoot !== null && savedPath !== null && selection.isConsolePath(savedPath)) {
-      await openRoot(sharedRoot, address, key);
-      return;
-    }
-  }
   let entry = ctx.spaces.get(key);
   if (key !== selection.LOCAL_KEY) {
     if (handoffRoot !== null) {
@@ -628,6 +611,23 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
     key === selection.LOCAL_KEY
       ? await ctx.ensureLocalSpace({ fromRestart: options.fromRestart === true })
       : address;
+  // An address saved by an earlier release may name the Console, including
+  // one whose SingleOrigin metadata the probe above just stamped. A Hosted
+  // Console shares the Space's origin, so it opens in the bridge-less root
+  // view; the shared view (or the native menu) returns to this Space after.
+  if (url !== null && key !== selection.LOCAL_KEY) {
+    const sharedRoot = selection.singleOriginRootFor(ctx.model, key);
+    let savedPath = null;
+    try {
+      savedPath = new URL(url).pathname;
+    } catch {
+      savedPath = null;
+    }
+    if (sharedRoot !== null && savedPath !== null && selection.isConsolePath(savedPath)) {
+      await openRoot(sharedRoot, url, key);
+      return;
+    }
+  }
   entry = ctx.spaces.get(key);
   let fresh = false;
   if (!entry) {
