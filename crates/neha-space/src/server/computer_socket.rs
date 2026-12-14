@@ -844,7 +844,7 @@ async fn handle_computer_socket(
                     // and the next settlement retries the check.
                     if !matches!(refusal, crate::billing::ComputeRefusal::StoreUnavailable) {
                         let code = crate::workers::DrainCode::for_refusal(&refusal);
-                        let reason = crate::workers::compute_drain_reason(&refusal);
+                        let reason = crate::space::workers::compute_drain_reason(&refusal);
                         refuse_reconnecting_compute(
                             &server,
                             runtime,
@@ -1333,7 +1333,7 @@ async fn handle_computer_socket(
         if let Some(refusal) = refusal
             && let Some(runtime) = &server.worker_runtime
         {
-            let reason = crate::workers::compute_drain_reason(&refusal);
+            let reason = crate::space::workers::compute_drain_reason(&refusal);
             runtime.mark_draining_with_code(
                 computer,
                 &reason,

@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub(crate) mod workers;
+
 use axum::Router;
 use neha::id::Id;
 use neha::seq::Seq;
@@ -326,7 +328,7 @@ impl OpeningSpace {
         ));
         if let Some(runtime) = self.server.worker_runtime.clone() {
             self.tasks
-                .track(crate::workers::spawn(Arc::clone(&self.server), runtime));
+                .track(self::workers::spawn(Arc::clone(&self.server), runtime));
         }
         Ok(())
     }
@@ -810,7 +812,7 @@ impl Running {
             server.subscribe_stopping(),
         ));
         if let Some(runtime) = server.worker_runtime.clone() {
-            tasks.track(crate::workers::spawn(Arc::clone(&server), runtime));
+            tasks.track(self::workers::spawn(Arc::clone(&server), runtime));
         }
         let fencing_server = Arc::clone(&server);
         tasks.spawn(async move {
