@@ -215,11 +215,15 @@ describe("record subscription", () => {
     const commands = new Commands();
 
     expect(commands.supportsStandingWork()).toBe(false);
+    // The Space's version is unknown before the hello: a process surface waits
+    // for the greeting instead of asking a Space that may predate the command.
+    expect(commands.supportsBackgroundProcesses()).toBe(false);
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0];
     if (!socket) throw new Error("no Space socket");
     expect(PROTOCOL_VERSION).toBe(SERVER_PROTOCOL_VERSION);
     expect(commands.supportsStandingWork()).toBe(true);
+    expect(commands.supportsBackgroundProcesses()).toBe(true);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,

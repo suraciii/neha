@@ -222,6 +222,17 @@ pub(crate) async fn message_send(
         plan.release();
         return recorded_outcome(context.store, command_id).await;
     }
+    // A human Message is the answer a process loop waits for, so it resets
+    // the automatic-wake budget of its ownership domain at commit time: even
+    // a Group or Board Message that names no Bot, and one whose Run is still
+    // queued, lifts the budget for the next turn.
+    crate::bot::process_events::clear_auto_wakes(
+        context.store,
+        arguments.chat,
+        intended_thread,
+        account.id,
+    )
+    .await;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

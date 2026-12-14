@@ -3,14 +3,43 @@ use super::{
     CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape,
     MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd,
     MessageSend, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, PixelGuildCompanion,
-    PixelGuildVariant, ProviderAdd, ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY,
-    ServerFrame, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
-    VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet,
-    VaultSubmission, VaultUpdate, event_capability,
+    PixelGuildVariant, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderAdd,
+    ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
+    VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::record::EventKind;
+
+#[test]
+fn process_session_requests_reject_unknown_fields() {
+    let id = Id::new();
+    assert!(
+        serde_json::from_value::<ProcessSessionList>(serde_json::json!({
+            "computer": id,
+            "unexpected": true,
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ProcessSessionInspect>(serde_json::json!({
+            "computer": id,
+            "session_id": "s1",
+            "unexpected": true,
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ProcessSessionStop>(serde_json::json!({
+            "computer": id,
+            "session_id": "s1",
+            "unexpected": true,
+        }))
+        .is_err()
+    );
+}
 
 #[test]
 fn board_list_defaults_to_active_boards_with_empty_arguments() {

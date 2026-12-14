@@ -17,7 +17,12 @@ import {
   hostedWorkerStateLabel,
 } from "@/shared/lib/computerState";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
-import { createProcessList, runningProcesses, sessionsOf } from "@/shared/lib/processes";
+import {
+  createProcessList,
+  runningProcesses,
+  sessionsOf,
+  watchProcessChanges,
+} from "@/shared/lib/processes";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
@@ -139,6 +144,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // confirms.
   const [armedStop, setArmedStop] = createSignal(false);
   const [runningHere, setRunningHere] = createSignal<number | null>(null);
+  // Every read of that count is tagged, so a slow answer for one Computer or
+  // an older arming cannot overwrite the confirmation now on screen.
+  let stopCount = 0;
   // A billed Computer's `Awake · Xm` must move on its own; one interval serves
   // the whole panel and only runs while the Computer reports a start.
   const [now, setNow] = createSignal(Date.now());
@@ -198,10 +206,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   createEffect(
     () => props.computer?.id,
     () => {
+      stopCount += 1;
       setStopping(false);
       setStopFailed(false);
       setWaking(false);
       setWakeFailed(false);
+      // A confirmation and its count belong to the Computer that was on screen
+      // when the reader armed them; another machine starts unarmed and unknown.
+      setArmedStop(false);
+      setRunningHere(null);
     },
   );
   createEffect(
@@ -421,6 +434,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       return null;
     }
   }
+  // The one place the confirmation's count is written: the newest read wins,
+  // and only while it still describes the armed Computer.
+  async function readRunningHere(computer: string) {
+    const current = ++stopCount;
+    const count = await countRunningProcesses(computer);
+    if (current !== stopCount) return;
+    if (props.computer?.id !== computer || !armedStop()) return;
+    setRunningHere(count);
+  }
   async function armStopComputer() {
     const computer = props.computer;
     if (computer === null) return;
@@ -428,9 +450,21 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     // The count is unknown until the read answers: the confirmation must not
     // promise "no processes" from a stale list or a failed read.
     setRunningHere(null);
-    const count = await countRunningProcesses(computer.id);
-    if (props.computer?.id === computer.id) setRunningHere(count);
+    await readRunningHere(computer.id);
   }
+  // While the confirmation waits, a process starting or ending on the shown
+  // Computer changes what the sleep would end. The count follows the wake
+  // instead of freezing the answer from the moment the reader armed it.
+  createEffect(
+    () => (armedStop() ? (props.computer?.id ?? null) : null),
+    (computer) => {
+      if (computer === null) return;
+      return watchProcessChanges(props.commands, (changed) => {
+        if (changed !== "" && changed !== computer) return;
+        void readRunningHere(computer);
+      });
+    },
+  );
   // The confirmation names the sessions that would end, and says the files
   // stay, so a sleep reads as reversible for the Workspace and final only for
   // the running commands. A failed process read leaves the plain wording.

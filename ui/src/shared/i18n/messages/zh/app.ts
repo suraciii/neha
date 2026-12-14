@@ -672,13 +672,16 @@ const app: Record<AppKey, string> = {
   "chat.processes.exitCode": "退出码 {code}",
   "chat.processes.exited": "已退出",
   "chat.processes.hide": "收起终端",
+  "chat.processes.hideOutput": "收起输出",
   "chat.processes.loadFailed": "无法读取终端。",
   "chat.processes.loading": "正在加载终端…",
   "chat.processes.noScreen": "该进程没有终端画面。",
-  "chat.processes.streamEnd": "这是保留输出的结束。",
+  "chat.processes.streamEnd": "保留输出到此为止。",
+  "chat.processes.streamTruncated": "更早的输出已不再保留。",
   "chat.processes.other": "其他用户的进程",
   "chat.processes.running": "运行中",
   "chat.processes.show": "查看终端",
+  "chat.processes.showOutput": "查看输出",
   "chat.processes.stop": "停止",
   "chat.processes.stopAria": "停止 {name}",
   "chat.processes.stopFailed": "无法停止该进程。",
@@ -1519,7 +1522,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.desktop.stop.hint":
     "托管计算机没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留。",
   "settings.computers.desktop.stop.hintUnknown":
-    "仅在没有运行中的任务且无人查看屏幕时停止该托管计算机。文件和 Workspace 会保留；正在运行的后端进程也可能一并结束。",
+    "仅在没有运行中的任务且无人查看屏幕时停止该托管计算机。文件和 Workspace 会保留；正在运行的后台进程也可能一并结束。",
   "settings.computers.desktop.stop.hintProcesses.one":
     "托管计算机没有运行中的任务且无人观看屏幕时才能停止。文件和 Workspace 会保留；其上运行的 1 个后台进程也会终止。",
   "settings.computers.desktop.stop.hintProcesses.other":
@@ -1566,7 +1569,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.reset.hint":
     "这会清空这个计算机的 Workspace 中所有 Bot 的目录。每个 Bot 的记忆和聊天会保留。",
   "settings.computers.reset.hintUnknown":
-    "清空该计算机 Workspace 中每个 Bot 的目录。正在运行的后端进程也可能一并结束。每个 Bot 会保留记忆和聊天。",
+    "清空该计算机 Workspace 中每个 Bot 的目录。正在运行的后台进程也可能一并结束。每个 Bot 会保留记忆和聊天。",
   "settings.computers.reset.hintProcesses.one":
     "这会清空这个计算机的 Workspace 中所有 Bot 的目录，并终止其上运行的 1 个后台进程。每个 Bot 的记忆和聊天会保留。",
   "settings.computers.reset.hintProcesses.other":

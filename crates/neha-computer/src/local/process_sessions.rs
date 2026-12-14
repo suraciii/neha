@@ -375,6 +375,19 @@ impl SessionEvent {
     fn is_watch(&self) -> bool {
         matches!(self, Self::WatchFired(_))
     }
+
+    /// Whether this event belongs to a background session.
+    ///
+    /// Only a background session outlives the channel that started it, so only
+    /// its events are worth keeping for the next channel. A Run-bound session
+    /// ends with its Run and the channel: a Space that reconnects has already
+    /// given up on it, and its notice would crowd out a real wake.
+    fn is_background(&self) -> bool {
+        match self {
+            Self::Ended(ended) => ended.owner_key.is_some(),
+            Self::WatchFired(_) => true,
+        }
+    }
 }
 
 /// The read positions one caller has consumed.
@@ -606,9 +619,80 @@ impl Ring {
         let skip = self.bytes.len().saturating_sub(budget);
         self.bytes.iter().skip(skip).copied().collect()
     }
+
+    /// Returns at most the last `budget` bytes as one snapshot chunk.
+    ///
+    /// The cursor names the first byte this answer shows and the lost count is
+    /// everything before it: a person watching the tail is told how much older
+    /// output the window no longer has, not just what the ring evicted.
+    fn tail_chunk(&self, budget: usize, closed: bool) -> Chunk {
+        let bytes = self.tail(budget);
+        let start = self.total - bytes.len() as u64;
+        Chunk {
+            cursor: start,
+            next_cursor: self.total,
+            text: decode_tail_lossy(&bytes),
+            lost_bytes: start,
+            at_end: closed,
+        }
+    }
+}
+
+/// The byte budget one snapshot gives each stream that has output.
+///
+/// Both streams must survive a snapshot: a program that printed a line to
+/// stdout and failed on stderr would otherwise lose its error entirely. When
+/// both wrote, the read budget is shared; when only one did, it gets it all.
+fn snapshot_budgets(stdout: &Ring, stderr: &Ring) -> (usize, usize) {
+    match (stdout.total > 0, stderr.total > 0) {
+        (true, true) => (MAX_READ_BYTES / 2, MAX_READ_BYTES - MAX_READ_BYTES / 2),
+        (true, false) => (MAX_READ_BYTES, 0),
+        (false, true) => (0, MAX_READ_BYTES),
+        (false, false) => (0, 0),
+    }
 }
 
 /// What one session's streams and process state look like right now.
+/// A test-only pause between recording an exit and publishing its event.
+#[cfg(test)]
+mod exit_publish_pause {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use tokio::sync::Notify;
+
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+    static SESSION: Mutex<Option<String>> = Mutex::new(None);
+    pub(super) static REACHED: Notify = Notify::const_new();
+    pub(super) static RELEASE: Notify = Notify::const_new();
+
+    pub(super) fn arm(session: &str) {
+        *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = Some(session.to_owned());
+        ENABLED.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn disarm() {
+        ENABLED.store(false, Ordering::SeqCst);
+        *SESSION.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
+    pub(super) async fn pause(session: &str) {
+        if !ENABLED.load(Ordering::SeqCst) {
+            return;
+        }
+        let matches = SESSION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_deref()
+            .is_some_and(|armed| armed == session);
+        if !matches {
+            return;
+        }
+        REACHED.notify_waiters();
+        RELEASE.notified().await;
+    }
+}
+
 #[derive(Default)]
 struct SessionState {
     stdout: Ring,
@@ -625,6 +709,18 @@ struct SessionState {
     terminal: Option<vt100::Parser>,
     /// When this session last produced output, for an unwatched idle limit.
     last_output_at: Option<tokio::time::Instant>,
+    /// When this session's last one-shot watch was spent or fired.
+    ///
+    /// The unwatched idle limit counts from whichever came last, the output or
+    /// the disarm: a session that was watched for the whole idle window has
+    /// not been forgotten just because its watch fired.
+    watch_disarmed_at: Option<tokio::time::Instant>,
+    /// Whether output arrived since the armed watch last compared its marker.
+    ///
+    /// Without this a watch would render the terminal (or hash the streams)
+    /// ten times a second for as long as the session stays silent; only a new
+    /// byte can change a marker.
+    watch_dirty: bool,
 }
 
 /// How one session's input reaches its command.
@@ -744,6 +840,17 @@ struct Session {
     start_settled: Notify,
     /// Whether the start's own answer already carried this exit.
     exit_delivered: AtomicBool,
+    /// Whether this session's exit was recorded but its event not published.
+    ///
+    /// A sync landing in that window must tell the Space to wait for the real
+    /// `ProcessEnded` snapshot instead of treating the session as vanished.
+    exit_pending: AtomicBool,
+    /// Whether this session's start was rolled back without an answer.
+    ///
+    /// No Space ever learned this session's id, so its exit must not become an
+    /// offline wake the next connection would replay for a session nobody can
+    /// address.
+    discarded: AtomicBool,
     state: Mutex<SessionState>,
     notify: Notify,
     input: tokio::sync::Mutex<Option<SessionInput>>,
@@ -852,7 +959,56 @@ impl EventHub {
             // instead of losing this exit.
             inner.sink = None;
         }
-        push_offline(&mut inner.offline, event);
+        // A Run-bound session dies with the channel that would have answered
+        // for it: keeping its notice would only evict a background wake.
+        if event.is_background() {
+            push_offline(&mut inner.offline, event);
+        }
+    }
+
+    /// Returns events a broken channel could not queue to the next one.
+    ///
+    /// A channel's sender can be gone before its forwarding task notices: the
+    /// events it already took from this hub would otherwise die with the
+    /// socket. They go back in their original order, at the front of the
+    /// offline queue because they are older than anything published since, and
+    /// a channel that attached in the meantime takes them first.
+    fn requeue(&self, events: Vec<SessionEvent>) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let mut remaining = Vec::new();
+        for event in events {
+            if !event.is_background() {
+                continue;
+            }
+            if let Some(sink) = inner.sink.as_ref() {
+                if sink.send(event.clone()).is_ok() {
+                    continue;
+                }
+                inner.sink = None;
+            }
+            remaining.push(event);
+        }
+        // They were produced in this order, so the front of the queue must show
+        // them in this order too: push each from the newest to the oldest.
+        for event in remaining.into_iter().rev() {
+            push_offline_front(&mut inner.offline, event);
+        }
+    }
+
+    /// Whether one session's exit is still waiting to reach the Space.
+    ///
+    /// The synchronization list is queued before the offline events are
+    /// attached to the new channel, so a `true` here promises the replayed
+    /// `ProcessEnded` immediately after it.
+    fn has_pending_exit_event(&self, owner_key: &str, session: &str) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.offline.iter().any(|event| {
+            matches!(
+                event,
+                SessionEvent::Ended(ended)
+                    if ended.owner_key.as_deref() == Some(owner_key) && ended.session == session
+            )
+        })
     }
 
     /// Starts one channel's delivery and returns its receiver.
@@ -903,6 +1059,27 @@ fn push_offline(queue: &mut VecDeque<SessionEvent>, event: SessionEvent) {
     }
 }
 
+/// Keeps one older event in front of the offline queue.
+///
+/// A requeued event was produced before everything already waiting, so it
+/// enters at the front. The same bound applies: an exit spends a watch's slot
+/// first, and a watch that finds no room is dropped rather than an exit.
+fn push_offline_front(queue: &mut VecDeque<SessionEvent>, event: SessionEvent) {
+    if queue.len() >= MAX_OFFLINE_EVENTS {
+        let watch = queue.iter().position(SessionEvent::is_watch);
+        match (watch, event.is_watch()) {
+            (Some(index), _) => {
+                queue.remove(index);
+            }
+            (None, true) => return,
+            (None, false) => {
+                queue.pop_front();
+            }
+        }
+    }
+    queue.push_front(event);
+}
+
 impl Session {
     /// Whether this session really belongs to one Run, rather than to an owner
     /// key.
@@ -938,6 +1115,16 @@ impl Session {
         self.settle_start();
     }
 
+    /// Marks this session as one no Space ever learned about.
+    ///
+    /// A rolled-back start ends its process, but the exit is not news: nothing
+    /// can read the session's output and the next connection would only be
+    /// woken for an id it cannot address. Fencing it here, before the kill, is
+    /// what keeps the exit out of the offline queue.
+    fn discard(&self) {
+        self.discarded.store(true, Ordering::SeqCst);
+    }
+
     /// Records one pump's bytes, unless the session already ended.
     ///
     /// The exit waits for its pumps, but a pump that outlives the drain grace
@@ -966,6 +1153,12 @@ impl Session {
                 Stream::Stderr => state.stderr.push(bytes),
             }
             state.last_output_at = Some(tokio::time::Instant::now());
+            if self.watch_armed.load(Ordering::Relaxed) {
+                // Only a new byte can change a watch's marker: without this
+                // flag the supervisor would have to re-render the terminal
+                // every 100 ms just to learn that nothing changed.
+                state.watch_dirty = true;
+            }
         }
         self.notify.notify_waiters();
         // A watch is rare; the flag keeps an ordinary command from waking the
@@ -1078,22 +1271,16 @@ impl Session {
 
     /// Builds one stream answer for a person's inspect without claiming a
     /// cursor or moving the shared read boundary.
+    ///
+    /// A person watches the newest output, so the answer is each stream's
+    /// tail rather than the oldest retained page: the window shows what the
+    /// program is doing now, and `lost_bytes` still says how much older output
+    /// the window does not show.
     fn peek_reply(&self) -> Result<ProcessReply, String> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let mut budget = MAX_READ_BYTES;
-        let stdout = chunk(
-            &state.stdout,
-            state.stdout.retained_start(),
-            budget,
-            state.stdout_closed,
-        )?;
-        budget = budget.saturating_sub(stdout.text.len());
-        let stderr = chunk(
-            &state.stderr,
-            state.stderr.retained_start(),
-            budget,
-            state.stderr_closed,
-        )?;
+        let (stdout_budget, stderr_budget) = snapshot_budgets(&state.stdout, &state.stderr);
+        let stdout = state.stdout.tail_chunk(stdout_budget, state.stdout_closed);
+        let stderr = state.stderr.tail_chunk(stderr_budget, state.stderr_closed);
         Ok(ProcessReply {
             session: self.id.clone(),
             stdout,
@@ -1150,8 +1337,10 @@ impl Session {
     /// The text a wake or an exit carries about this session.
     ///
     /// A terminal contributes its logical lines; a pipe session contributes
-    /// its newest output. Both are bounded by [`MAX_READ_BYTES`], because the
-    /// Space scrubs this text like any other answer.
+    /// the newest output of both its streams. Both are bounded by
+    /// [`MAX_READ_BYTES`], because the Space scrubs this text like any other
+    /// answer, and neither stream may be dropped for the other: a program that
+    /// printed a line and then failed on stderr still owes the error.
     fn snapshot_text(&self) -> String {
         if self.pty
             && let Ok(screen) = self.screen_snapshot()
@@ -1159,12 +1348,17 @@ impl Session {
             return screen.content;
         }
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let bytes = if state.stdout.total > 0 {
-            state.stdout.tail(MAX_READ_BYTES)
-        } else {
-            state.stderr.tail(MAX_READ_BYTES)
-        };
-        decode(&bytes, true).0
+        let (stdout_budget, stderr_budget) = snapshot_budgets(&state.stdout, &state.stderr);
+        let stdout = decode_tail_lossy(&state.stdout.tail(stdout_budget));
+        let stderr = decode_tail_lossy(&state.stderr.tail(stderr_budget));
+        match (stdout.is_empty(), stderr.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => stdout,
+            (true, false) => stderr,
+            // A labeled section keeps the two streams apart: without it a
+            // stack trace would read as part of the program's normal output.
+            (false, false) => format!("[stdout]\n{stdout}\n[stderr]\n{stderr}"),
+        }
     }
 
     /// The marker one watch compares to see whether the session did anything.
@@ -1196,6 +1390,12 @@ impl Session {
         let now = tokio::time::Instant::now();
         let marker = self.watch_marker();
         let id = self.watch_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        // A fresh watch starts from a clean slate: output from before it was
+        // armed is part of its baseline marker, not a change to render for.
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .watch_dirty = false;
         *self.watch.lock().unwrap_or_else(|error| error.into_inner()) = Some(ActiveWatch {
             id,
             idle_after: idle,
@@ -1233,21 +1433,52 @@ impl Session {
             .is_some();
         if armed {
             self.watch_armed.store(false, Ordering::SeqCst);
+        }
+        // An explicit disarm is a sign of life even when no watch was armed:
+        // the Hosted unwatched budget starts from it, not from the last byte.
+        let now = tokio::time::Instant::now();
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .watch_disarmed_at = Some(now);
+        if armed {
             self.watch_changed.notify_one();
         }
     }
 
     /// Returns when the supervisor next has to look at this session.
+    ///
+    /// A session that already decided to end drives no timer at all: its
+    /// expired limit would otherwise fire the supervisor's sleep the instant it
+    /// was armed, spinning a core until the process tree is reaped. A start
+    /// whose answer is not queued yet holds its watch for the same reason: the
+    /// Space would receive a wake for a session id it has not been told.
     fn next_timer_deadline(&self) -> Option<tokio::time::Instant> {
-        let watch = self.watch.lock().unwrap_or_else(|error| error.into_inner());
-        let mut deadline = watch.as_ref().map(|watch| {
-            let mut due = watch.next_check_at;
-            if watch.seen_activity {
-                due = due.min(watch.last_change_at + watch.idle_after);
-            }
-            due.min(watch.armed_at + watch.max_wait)
-        });
-        drop(watch);
+        if self.stop_reason.lock().is_ok_and(|reason| reason.is_some()) {
+            return None;
+        }
+        let start_pending = self.start_pending.load(Ordering::SeqCst);
+        let mut deadline = if start_pending {
+            None
+        } else {
+            let watch = self.watch.lock().unwrap_or_else(|error| error.into_inner());
+            let watch_deadline = watch.as_ref().map(|watch| {
+                let mut due = watch.armed_at + watch.max_wait;
+                if watch.seen_activity {
+                    due = due.min(watch.last_change_at + watch.idle_after);
+                }
+                // The 100 ms render is only worth scheduling when a byte
+                // arrived since the last one; a silent watch waits for its own
+                // idle or maximum deadline instead of polling ten times a
+                // second.
+                if self.watch_dirty() {
+                    due = due.min(watch.next_check_at);
+                }
+                due
+            });
+            drop(watch);
+            watch_deadline
+        };
         if let Some(limits) = self.limits {
             for at in [limits.max_ttl_at, self.unwatched_idle_deadline(limits)]
                 .into_iter()
@@ -1259,14 +1490,32 @@ impl Session {
         deadline
     }
 
+    /// Whether output arrived since the armed watch last compared its marker.
+    fn watch_dirty(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .watch_dirty
+    }
+
     /// When this session's unwatched idle limit would end it, if it applies.
+    ///
+    /// The budget starts at the last sign of life, output or a spent watch: a
+    /// session watched for a full idle window was not forgotten, and the Space
+    /// that just answered its wake gets the whole window to act on it.
     fn unwatched_idle_deadline(&self, limits: SessionLimits) -> Option<tokio::time::Instant> {
         let ttl = limits.unwatched_idle?;
         if self.watch_armed.load(Ordering::SeqCst) {
             return None;
         }
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        Some(state.last_output_at.unwrap_or(limits.created_at) + ttl)
+        let from = state
+            .last_output_at
+            .into_iter()
+            .chain(state.watch_disarmed_at)
+            .max()
+            .unwrap_or(limits.created_at);
+        Some(from + ttl)
     }
 
     /// Ends a Hosted Computer's session once one of its lifetime limits is
@@ -1302,8 +1551,13 @@ impl Session {
     /// Checks the armed watch and fires it if it is due.
     ///
     /// The watch is spent before the event is built, so a concurrent re-arm
-    /// cannot leave the old watch able to fire twice.
+    /// cannot leave the old watch able to fire twice. A start whose answer is
+    /// not queued yet holds its watch: a wake for a session id the Space does
+    /// not know yet would run the conversation for a session it cannot name.
     fn service_watch(&self, now: tokio::time::Instant) -> Option<WatchFired> {
+        if self.start_pending.load(Ordering::SeqCst) {
+            return None;
+        }
         let exited = self.exited();
         let mut guard = self.watch.lock().unwrap_or_else(|error| error.into_inner());
         let watch = guard.as_mut()?;
@@ -1319,6 +1573,13 @@ impl Session {
                 watch.seen_activity = true;
                 watch.last_change_at = now;
             }
+            // The marker was compared, so nothing is stale until the next byte
+            // arrives: without clearing this the supervisor would keep
+            // rendering on its 100 ms debounce forever.
+            self.state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .watch_dirty = false;
             watch.next_check_at = now + WATCH_MARKER_INTERVAL;
         }
         let idle = watch.seen_activity
@@ -1330,6 +1591,10 @@ impl Session {
         let watch = guard.take()?;
         self.watch_armed.store(false, Ordering::SeqCst);
         drop(guard);
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .watch_disarmed_at = Some(now);
         Some(WatchFired {
             bot: self.bot.clone(),
             owner_key: self.owner_key.clone().unwrap_or_default(),
@@ -1823,8 +2088,18 @@ async fn finish(
     // at its timers: one `select!` serves the exit, the one-shot watches, and
     // the Hosted lifetime limits without a polling task.
     let status = loop {
+        // Register the settle notification before asking whether the start is
+        // still pending: a settle between the check and the await used to be
+        // lost, holding this supervisor for the whole drain grace.
+        let settled = session.start_settled.notified();
+        tokio::pin!(settled);
+        settled.as_mut().enable();
+        let start_pending = session.start_pending.load(Ordering::SeqCst);
         session.service_limits();
-        if let Some(fired) = session.service_watch(tokio::time::Instant::now()) {
+        if !start_pending
+            && !session.discarded.load(Ordering::SeqCst)
+            && let Some(fired) = session.service_watch(tokio::time::Instant::now())
+        {
             session.hub.publish(SessionEvent::WatchFired(fired));
         }
         let deadline = session.next_timer_deadline();
@@ -1837,6 +2112,7 @@ async fn finish(
         tokio::select! {
             biased;
             status = &mut waiting => break status,
+            _ = settled, if start_pending => {}
             _ = session.watch_changed.notified() => {}
             _ = timer => {}
         }
@@ -1906,6 +2182,12 @@ async fn finish(
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if !state.exited
+            && !session.exit_delivered.load(Ordering::SeqCst)
+            && !session.discarded.load(Ordering::SeqCst)
+        {
+            session.exit_pending.store(true, Ordering::SeqCst);
+        }
         state.exited = true;
         // A pump that missed the drain grace is still reading a descriptor a
         // descendant keeps open. No more of its output may join the session
@@ -1942,14 +2224,25 @@ async fn finish(
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     let snapshot = session.snapshot_text();
+    // Register the settle notification before checking the flag: a start that
+    // settled while the snapshot was taken must not hold this supervisor for
+    // the whole grace before its exit is published.
+    let settled = session.start_settled.notified();
+    tokio::pin!(settled);
+    settled.as_mut().enable();
     if session.start_pending.load(Ordering::SeqCst) {
         // The start's own answer may carry this exit. Give it a bounded moment
         // to settle; a start task that vanished cannot hold the supervisor.
-        let _ = tokio::time::timeout(DRAIN_GRACE, session.start_settled.notified()).await;
+        let _ = tokio::time::timeout(DRAIN_GRACE, settled).await;
     }
-    if session.exit_delivered.load(Ordering::SeqCst) {
+    // A start whose answer never reached the Space rolled this session back:
+    // no Space knows its id, so its exit is not a wake to replay.
+    if session.exit_delivered.load(Ordering::SeqCst) || session.discarded.load(Ordering::SeqCst) {
+        session.exit_pending.store(false, Ordering::SeqCst);
         return;
     }
+    #[cfg(test)]
+    exit_publish_pause::pause(&session.id).await;
     session.hub.publish(SessionEvent::Ended(SessionEnded {
         bot: session.bot.clone(),
         run: session.run.clone(),
@@ -1960,6 +2253,7 @@ async fn finish(
         stop_reason,
         snapshot: (!snapshot.is_empty()).then_some(snapshot),
     }));
+    session.exit_pending.store(false, Ordering::SeqCst);
 }
 
 /// Waits for a session's leader to end, retrying a kill the platform could
@@ -2411,17 +2705,38 @@ impl Registry {
         before - self.sessions.len()
     }
 
-    /// Drops every exited background session that no start still answers for.
+    /// Drops exited background sessions that capacity pressure may take.
     ///
-    /// Capacity pressure may take a record whose wake the Space has not asked
-    /// for yet: the plan gives the slot to new work rather than wait for a
-    /// read that may never come. The session's exit event is not lost: it was
-    /// published when the process ended.
-    fn reclaim_exited_background(&mut self) -> usize {
+    /// The requester's own exited sessions yield their slots first: they belong
+    /// to the conversation asking for room, and its newest work matters more
+    /// than a wake it has not read yet. Nothing else is dropped before its
+    /// retention runs out: one owner's crowded quota must never flush another
+    /// owner's freshly exited process from the window its wake can still read.
+    fn reclaim_exited_background(
+        &mut self,
+        bot: &str,
+        owner_key: Option<&str>,
+        now: tokio::time::Instant,
+    ) -> usize {
         let unanswered = self.unanswered();
         let before = self.sessions.len();
         self.sessions.retain(|id, session| {
-            unanswered.contains(id) || !session.is_background() || !session.exited()
+            if unanswered.contains(id) || !session.is_background() || !session.exited() {
+                return true;
+            }
+            let own = owner_key.is_some_and(|owner_key| {
+                session.bot == bot && session.owner_key.as_deref() == Some(owner_key)
+            });
+            if own {
+                return false;
+            }
+            let ended = *session
+                .ended_at
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            ended.is_none_or(|ended| {
+                now.saturating_duration_since(ended) < EXITED_BACKGROUND_RETENTION
+            })
         });
         before - self.sessions.len()
     }
@@ -2511,6 +2826,16 @@ impl ProcessManager {
         self.hub.detach();
     }
 
+    /// Returns events a broken channel took but could not deliver.
+    ///
+    /// The channel's forwarding task calls this when its answer queue refuses a
+    /// frame: the events it already drained from the hub, and the one that
+    /// failed, wait for the next connection instead of dying with the socket.
+    /// Only background events are kept; a Run-bound notice has no reader left.
+    pub fn requeue_events(&self, events: Vec<SessionEvent>) {
+        self.hub.requeue(events);
+    }
+
     /// Reserves a slot for one Run-bound start before any task serves it.
     ///
     /// The record is in the same registry as the running sessions, so the
@@ -2581,7 +2906,7 @@ impl ProcessManager {
                 if registry.sessions_for_bot(bot) < MAX_SESSIONS_PER_BOT {
                     None
                 } else {
-                    registry.reclaim_exited_background();
+                    registry.reclaim_exited_background(bot, None, now);
                     (registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT).then(|| {
                         format!(
                             "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
@@ -2597,7 +2922,7 @@ impl ProcessManager {
                 if !over {
                     None
                 } else {
-                    registry.reclaim_exited_background();
+                    registry.reclaim_exited_background(bot, Some(owner_key), now);
                     if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
                         Some(format!(
                             "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
@@ -2783,6 +3108,8 @@ impl ProcessManager {
             start_pending: AtomicBool::new(true),
             start_settled: Notify::new(),
             exit_delivered: AtomicBool::new(false),
+            exit_pending: AtomicBool::new(false),
+            discarded: AtomicBool::new(false),
             read_lock: tokio::sync::Mutex::new(()),
             #[cfg(feature = "daemon")]
             answer_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -2829,6 +3156,37 @@ impl ProcessManager {
             .session
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&session));
+        // The initial watch is armed before the supervisor exists, so a process
+        // that exits while the start's answer is still being built cannot make
+        // the start fail on "this session has already ended": the armed watch
+        // waits for the answer to settle and is spent with the exit.
+        let watch_id = match request.watch {
+            Some(watch) => match session.arm_watch(watch.idle, watch.max_wait) {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    // A fresh background session can only refuse a zero idle
+                    // window. The child is already alive and has no supervisor
+                    // yet, so hand it one that ends it before answering.
+                    session.discard();
+                    session.kill();
+                    session.settle_start();
+                    let cleanup = Supervisor {
+                        background: session.is_background(),
+                        handle: tokio::spawn(finish(
+                            Arc::clone(&session),
+                            spawned.wait,
+                            Arc::clone(&self.unconfirmed),
+                        )),
+                    };
+                    self.supervisors
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .push(cleanup);
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
         // The supervising task owns the `Child` from this point: every later
         // failure (a cancelled start, a broken terminal, a refused commit) only
         // asks it to end the tree, so no path is left without a supervisor.
@@ -2866,6 +3224,7 @@ impl ProcessManager {
             // A Cancel, a Run's end, or a channel stop that landed since the
             // spawn found nothing to take. The flag still says so: the tree
             // ends here, not when the first-output wait runs out.
+            session.discard();
             session.kill();
             session.settle_start();
             return Err("the start was cancelled as its process appeared".to_owned());
@@ -2918,20 +3277,6 @@ impl ProcessManager {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = pumps;
         session.pumps_expected.store(expected, Ordering::SeqCst);
-        let watch_id = match request.watch {
-            Some(watch) => {
-                let armed = match session.arm_watch(watch.idle, watch.max_wait) {
-                    Ok(id) => id,
-                    Err(error) => {
-                        session.kill();
-                        session.settle_start();
-                        return Err(error);
-                    }
-                };
-                Some(armed)
-            }
-            None => None,
-        };
         let mut reply = match self
             .wait_for_output(
                 &session,
@@ -2943,26 +3288,26 @@ impl ProcessManager {
         {
             Ok(reply) => reply,
             Err(error) => {
+                session.discard();
                 session.settle_start();
                 return Err(error);
             }
         };
-        reply.watch_id = watch_id;
+        // A start that answered with the exit already delivered the only wake
+        // this session had: its watch is not a second one to arm.
+        reply.watch_id = if reply.exited { None } else { watch_id };
         // The last word on the transaction: under the registry lock, the
         // start must still be reserved, uncancelled, and on a live channel.
         // A Run that ended while the first output was awaited wins here.
         if !self.commit_start(ticket, Arc::clone(&session)) {
+            session.discard();
             session.kill();
             session.settle_start();
             return Err("the start was cancelled while it waited for output".to_owned());
         }
-        if reply.exited {
-            // The start's answer already says the process ended, so the exit
-            // event must not wake the conversation a second time.
-            session.settle_start_exited();
-        } else {
-            session.settle_start();
-        }
+        // The transaction stays open until the caller queues this answer: the
+        // ticket settles it after the enqueue, so no watch or exit event can
+        // overtake the `ProcessStart` result on the wire.
         reply.note = note;
         Ok(reply)
     }
@@ -2997,7 +3342,7 @@ impl ProcessManager {
         };
         let reply = self.start(&mut ticket, runtime, request).await?;
         // No channel queues this answer: the caller reads it at once.
-        if !ticket.answer(|| true) {
+        if !ticket.answer(reply.exited, || true) {
             return Err(
                 "this session was stopped while it started, so its answer was dropped".to_owned(),
             );
@@ -3105,10 +3450,9 @@ impl ProcessManager {
         watch: Option<WatchUpdate>,
     ) -> Result<ProcessReply, String> {
         let session = self.session(owner.into(), session)?;
-        let watch_id = match watch {
-            Some(update) => session.update_watch(update)?,
-            None => None,
-        };
+        // Every validation and the whole wait come before the watch change: a
+        // read the session refuses must leave the armed watch exactly as it
+        // found it, so a retry does not spend a wake the caller never got.
         if !view.is_stream() {
             if wait_for_exit {
                 return Err(
@@ -3117,12 +3461,31 @@ impl ProcessManager {
                 );
             }
             let mut reply = session.screen_reply()?;
+            // A read that reaches a session which just ended still answers
+            // what it read; only the watch it asked to arm is refused, and
+            // the reply carries the exit that explains why.
+            let watch_id = match watch {
+                Some(update) => match session.update_watch(update) {
+                    Ok(id) => id,
+                    Err(_) if session.exited() => None,
+                    Err(error) => return Err(error),
+                },
+                None => None,
+            };
             reply.watch_id = watch_id;
             return Ok(reply);
         }
         let mut reply = self
             .wait_for_output(&session, cursors, wait, wait_for_exit)
             .await?;
+        let watch_id = match watch {
+            Some(update) => match session.update_watch(update) {
+                Ok(id) => id,
+                Err(_) if session.exited() => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
+        };
         reply.watch_id = watch_id;
         Ok(reply)
     }
@@ -3185,8 +3548,16 @@ impl ProcessManager {
             session.signal(signal).await?;
             note = signal_note(cfg!(windows), session.pty, signal);
         }
+        // The input already reached the program: a process that chose this
+        // moment to exit must not turn that delivery into an error. Its watch
+        // cannot be armed any more, so the answer says the session ended with
+        // no watch instead of failing the write.
         let watch_id = match watch {
-            Some(update) => session.update_watch(update)?,
+            Some(update) => match session.update_watch(update) {
+                Ok(id) => id,
+                Err(_) if session.exited() => None,
+                Err(error) => return Err(error),
+            },
             None => None,
         };
         Ok(ProcessReply {
@@ -3325,7 +3696,10 @@ impl ProcessManager {
     ///
     /// The cursors are the boundary this Computer last answered on, so a Space
     /// that lost its memory resumes the same stream instead of asking from a
-    /// byte the Computer never sent.
+    /// byte the Computer never sent. A session whose exit event is still
+    /// waiting in the offline queue is flagged: this list is queued before
+    /// those events are attached, so the Space can wait for the real snapshot
+    /// instead of waking on an empty one.
     pub fn sync_sessions(&self) -> Vec<SyncedProcessSession> {
         let registry = self
             .registry
@@ -3344,13 +3718,18 @@ impl ProcessManager {
                     .last_read
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
+                let owner_key = session.owner_key.clone().unwrap_or_default();
+                let has_pending_exit_event =
+                    self.hub.has_pending_exit_event(&owner_key, &session.id)
+                        || session.exit_pending.load(Ordering::SeqCst);
                 SyncedProcessSession {
                     bot: session.bot.clone(),
-                    owner_key: session.owner_key.clone().unwrap_or_default(),
+                    owner_key,
                     session: session.id.clone(),
                     pty: session.pty,
                     running: !state.exited,
                     exit_code: state.exit_code,
+                    has_pending_exit_event,
                     stdout_cursor: last_read.stdout,
                     stderr_cursor: last_read.stderr,
                 }
@@ -3585,10 +3964,12 @@ impl ProcessManager {
                 self.unconfirmed.fetch_add(1, Ordering::SeqCst);
             }
         }
-        *self
-            .supervisors
+        // A start may have registered another supervisor while the removed
+        // handles were awaited; extend keeps it instead of dropping it.
+        self.supervisors
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = background;
+            .unwrap_or_else(|error| error.into_inner())
+            .extend(background);
         self.unconfirmed.load(Ordering::SeqCst)
     }
 
@@ -3793,7 +4174,13 @@ impl StartTicket {
     /// after it is too late for a Space that already dropped its request. A
     /// queue that cannot take the answer rolls the start back too: the Space
     /// would never learn the session's id, so nothing else could stop it.
-    pub fn answer(&mut self, enqueue: impl FnOnce() -> bool) -> bool {
+    ///
+    /// The start transaction settles only after the answer is in the queue:
+    /// `exited` tells the ticket whether that answer already carried the
+    /// session's end. A watch or an exit event published before this point
+    /// could otherwise overtake the `ProcessStart` result on the wire, or wake
+    /// a Space for a session id it has not been told.
+    pub fn answer(&mut self, exited: bool, enqueue: impl FnOnce() -> bool) -> bool {
         debug_assert!(
             self.committed && !self.answered,
             "only a committed start answers"
@@ -3821,8 +4208,24 @@ impl StartTicket {
         };
         if !sent {
             self.rollback();
+            self.answered = false;
+            return false;
         }
-        self.answered = sent;
+        self.answered = true;
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(session) = session {
+            if exited {
+                // The answer already says the process ended, so the exit event
+                // must not wake the conversation a second time.
+                session.settle_start_exited();
+            } else {
+                session.settle_start();
+            }
+        }
         sent
     }
 
@@ -3850,6 +4253,9 @@ impl StartTicket {
                 .take()
         });
         if let Some(session) = started {
+            // No Space ever learns this session's id: fence its exit before the
+            // kill so it cannot become the next connection's wake.
+            session.discard();
             session.kill();
             session.settle_start();
         }
@@ -3995,6 +4401,7 @@ fn signal_name(signal: i32) -> String {
 fn clean_label(label: Option<&str>) -> Option<String> {
     let label = label?;
     let cleaned: String = label
+        .trim()
         .chars()
         .filter(|character| {
             !character.is_control()
@@ -4093,6 +4500,26 @@ fn decode(bytes: &[u8], at_end: bool) -> (String, usize) {
             }
         }
     }
+}
+
+/// Decodes one stream's newest tail for a one-shot snapshot.
+///
+/// The tail usually begins in the middle of whatever the ring evicted last: an
+/// overwritten window of Chinese text starts on a continuation byte
+/// (`0x80..=0xBF`) two times out of three. The cursor decoder stops at the
+/// first byte it cannot complete, which would throw away the other 16,383
+/// readable bytes. A snapshot has no next page to carry a partial character
+/// to, so the orphaned continuation bytes (at most the three a four-byte
+/// character owns) are skipped and the rest is decoded whole; an invalid byte
+/// inside the tail becomes a replacement character without truncating what
+/// follows it.
+fn decode_tail_lossy(bytes: &[u8]) -> String {
+    let skip = bytes
+        .iter()
+        .take(3)
+        .take_while(|byte| (0x80..=0xBF).contains(*byte))
+        .count();
+    String::from_utf8_lossy(&bytes[skip..]).into_owned()
 }
 
 /// Whether one counted value is zero, for `skip_serializing_if`.
@@ -4717,7 +5144,7 @@ mod tests {
         manager.cancel_request(9);
         let mut queued = false;
         assert!(
-            !ticket.answer(|| {
+            !ticket.answer(false, || {
                 queued = true;
                 true
             }),
@@ -5169,7 +5596,7 @@ mod tests {
             reply.note
         );
         manager
-            .write(owner, &reply.session, Some("xenon\n"), None)
+            .write(owner, &reply.session, Some("xenon\n"), None, None)
             .await
             .expect("the session receives input");
         // The end-of-file ends the filter, so its output is complete.
@@ -6586,7 +7013,8 @@ mod background_tests {
 
     use super::{
         Cursors, MAX_OFFLINE_EVENTS, MAX_READ_BYTES, Owner, ProcessManager, Session, SessionEvent,
-        SessionOwner, StartRequest, WatchReason, WatchRequest, WatchUpdate, render_screen,
+        SessionOwner, StartRequest, WatchReason, WatchRequest, WatchUpdate, exit_publish_pause,
+        render_screen,
     };
     use crate::channel::ProcessReadView as View;
 
@@ -7423,6 +7851,726 @@ mod background_tests {
             next.is_ok(),
             "the Bot continues from its own cursor after an inspect: {next:?}"
         );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// Waits until the manager records one background session as ended.
+    async fn wait_for_background_exit(manager: &ProcessManager, session: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let exited = manager
+                .background_sessions()
+                .iter()
+                .any(|info| info.session == session && info.exited);
+            if exited {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the background session {session} exits"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Waits until the manager records one Run-bound session as ended.
+    async fn wait_for_run_bound_exit(manager: &ProcessManager, owner: Owner<'_>, session: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let exited = manager
+                .list(owner)
+                .await
+                .sessions
+                .iter()
+                .any(|info| info.session == session && info.exited);
+            if exited {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the session {session} exits"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A tail that starts inside a multi-byte character keeps every byte after
+    /// the split, instead of answering one replacement character and dropping
+    /// the rest of the window.
+    #[test]
+    fn a_tail_snapshot_skips_a_split_character_instead_of_dropping_the_rest() {
+        // The window was cut after the lead byte of a three-byte character.
+        assert_eq!(super::decode_tail_lossy(b"\xadhello"), "hello");
+        // At most the three continuation bytes of one character are skipped.
+        assert_eq!(super::decode_tail_lossy(b"\x80\x80\x80tail"), "tail");
+        // A byte that can never be a character is replaced in place; the text
+        // after it must survive.
+        assert_eq!(super::decode_tail_lossy(b"a\xffb"), "a\u{FFFD}b");
+    }
+
+    /// More than one read-window of Chinese output keeps its readable newest
+    /// bytes, and a peek answers the tail rather than the oldest page.
+    #[tokio::test]
+    async fn a_pipe_snapshot_and_peek_keep_the_newest_chinese_tail() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    wait: Duration::from_secs(10),
+                    ..background(
+                        "bot-1",
+                        "run-1",
+                        "owner-1",
+                        // 7000 two-character lines of 6 bytes each, with a
+                        // one-byte prefix so the 16 KiB window starts inside a
+                        // character.
+                        "printf 'x'; i=0; while [ $i -lt 7000 ]; do printf '中文'; i=$((i+1)); done; printf 'END\\n'",
+                    )
+                },
+            )
+            .await
+            .expect("the session starts");
+        wait_for_background_exit(&manager, &started.session).await;
+        let owner = SessionOwner::Background {
+            bot: "bot-1",
+            owner_key: "owner-1",
+        };
+        // 1 byte + 7000 * 6 + 4 bytes.
+        let total: u64 = 1 + 7000 * 6 + 4;
+        let session = internals(&manager, owner, &started.session);
+        let snapshot = session.snapshot_text();
+        assert!(
+            !snapshot.contains('\u{FFFD}'),
+            "a split character replaced the whole tail: {:?}",
+            snapshot.chars().take(20).collect::<String>()
+        );
+        assert!(snapshot.contains('中'), "the Chinese tail survived");
+        assert!(snapshot.ends_with("END\n"), "the newest bytes are kept");
+
+        let peeked = manager
+            .peek(owner, &started.session, View::Stream)
+            .await
+            .expect("the inspect reads the tail");
+        assert_eq!(peeked.stdout.next_cursor, total);
+        assert_eq!(
+            peeked.stdout.cursor,
+            total - super::MAX_READ_BYTES as u64,
+            "a peek shows the newest window, not the oldest retained page"
+        );
+        assert_eq!(
+            peeked.stdout.lost_bytes, peeked.stdout.cursor,
+            "the lost count names every byte before the shown window"
+        );
+        assert!(
+            !peeked.stdout.text.contains('\u{FFFD}'),
+            "peek tail decodes"
+        );
+        assert!(peeked.stdout.text.ends_with("END\n"));
+        assert!(peeked.stdout.text.contains('中'));
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A process that writes to stdout and then fails on stderr keeps both in
+    /// its exit snapshot; stdout having any bytes must not drop the error.
+    #[tokio::test]
+    async fn an_exit_snapshot_keeps_stderr_next_to_stdout() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        manager
+            .start_now(
+                &runtime,
+                background(
+                    "bot-1",
+                    "run-1",
+                    "owner-1",
+                    "printf 'Building...\\n'; printf 'fatal error: boom\\n' >&2; exit 2",
+                ),
+            )
+            .await
+            .expect("the session starts");
+        let ended = loop {
+            let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("the exit event arrives")
+                .expect("the channel stays open");
+            if let SessionEvent::Ended(ended) = event {
+                break ended;
+            }
+        };
+        assert_eq!(ended.exit_code, Some(2));
+        let snapshot = ended.snapshot.expect("the exit carries the output");
+        assert!(snapshot.contains("Building..."), "{snapshot}");
+        assert!(snapshot.contains("fatal error: boom"), "{snapshot}");
+        assert!(snapshot.contains("[stderr]"), "{snapshot}");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// Once a Hosted limit recorded its reason, the supervisor has nothing left
+    /// to schedule: the expired deadline it used to re-arm made every sleep
+    /// return at once and spun a core while the tree was reaped.
+    #[tokio::test]
+    async fn a_stopping_session_stops_driving_its_expired_limit() {
+        tokio::time::pause();
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    max_ttl: Some(Duration::from_millis(100)),
+                    ..background("bot-1", "run-1", "owner-1", "sleep 30")
+                },
+            )
+            .await
+            .expect("the session starts");
+        let session = internals(
+            &manager,
+            SessionOwner::Background {
+                bot: "bot-1",
+                owner_key: "owner-1",
+            },
+            &started.session,
+        );
+        // The paused clock reaches the limit; the supervisor records why the
+        // session is ending and asks for the kill.
+        tokio::time::advance(Duration::from_millis(150)).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while session
+            .stop_reason
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_none()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the TTL records its reason"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            session.next_timer_deadline(),
+            None,
+            "a session that already decided to end must not re-arm its expired limit"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A watch spent at the end of a long silence hands the session a fresh
+    /// unwatched-idle window instead of the limit counting the watch time
+    /// against it.
+    #[tokio::test]
+    async fn a_disarmed_watch_restarts_the_unwatched_idle_budget() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    unwatched_idle_ttl: Some(Duration::from_secs(30 * 60)),
+                    ..background("bot-1", "run-1", "owner-1", "sleep 30")
+                },
+            )
+            .await
+            .expect("the session starts");
+        let session = internals(
+            &manager,
+            SessionOwner::Background {
+                bot: "bot-1",
+                owner_key: "owner-1",
+            },
+            &started.session,
+        );
+        let limits = session.limits.expect("a hosted session has limits");
+        // The session has been silent for longer than its whole budget.
+        session
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .last_output_at = Some(tokio::time::Instant::now() - Duration::from_secs(45 * 60));
+        session
+            .arm_watch(Duration::from_secs(5), Duration::from_secs(60))
+            .expect("the watch arms");
+        assert_eq!(
+            session.unwatched_idle_deadline(limits),
+            None,
+            "an armed watch suspends the unwatched budget"
+        );
+        // The watch fires: its armed time is the last sign of life, so the
+        // full response window starts now.
+        let fired_at = tokio::time::Instant::now() + Duration::from_secs(61);
+        let fired = session
+            .service_watch(fired_at)
+            .expect("the watch reaches its maximum wait");
+        assert_eq!(fired.reason, WatchReason::Timeout);
+        assert_eq!(
+            session.unwatched_idle_deadline(limits),
+            Some(fired_at + Duration::from_secs(30 * 60)),
+            "the budget restarts at the watch's disarm"
+        );
+        // An explicit `watch_idle_secs: 0` with no armed watch is still a
+        // sign of life: a reader who checked on the session restarts its
+        // response window instead of inheriting the old silence.
+        let explicit_disarm = tokio::time::Instant::now();
+        session.spend_watch();
+        let deadline = session
+            .unwatched_idle_deadline(limits)
+            .expect("the hosted budget still applies");
+        assert!(
+            deadline >= explicit_disarm + Duration::from_secs(30 * 60),
+            "the explicit disarm starts a fresh window"
+        );
+        session.service_limits();
+        assert!(
+            session
+                .stop_reason
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .is_none(),
+            "a just-fired watch must not be read as a forgotten session"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A start that answers with the exit of an already-ended process arms no
+    /// watch and names none; the exit it answered already is the wake.
+    #[tokio::test]
+    async fn a_quick_exit_start_keeps_its_watch_out_of_the_answer() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let reply = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    wait: Duration::from_secs(5),
+                    watch: Some(WatchRequest {
+                        idle: Duration::from_secs(10),
+                        max_wait: Duration::from_secs(60),
+                    }),
+                    ..background("bot-1", "run-1", "owner-1", "true")
+                },
+            )
+            .await
+            .expect("a process that exits at once still starts");
+        assert!(reply.exited, "the start's answer carries the exit");
+        assert_eq!(
+            reply.watch_id, None,
+            "an ended session has no armed watch to name"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// No session event may reach the Space before the start's own answer: the
+    /// Space cannot act on a session id it has not been told.
+    #[tokio::test]
+    async fn no_event_overtakes_the_start_answer() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        let mut ticket = manager
+            .reserve_background_start("bot-1", "run-1", "owner-1", None)
+            .expect("a background slot");
+        let reply = manager
+            .start(
+                &mut ticket,
+                &runtime,
+                background(
+                    "bot-1",
+                    "run-1",
+                    "owner-1",
+                    "printf 'bye\\n'; sleep 0.05; exit 4",
+                ),
+            )
+            .await
+            .expect("the start commits");
+        assert!(!reply.exited, "the process is still running as it answers");
+        // The process ends while the start still owes its answer.
+        wait_for_background_exit(&manager, &reply.session).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), events.recv())
+                .await
+                .is_err(),
+            "an exit event must wait for the start's answer"
+        );
+        assert!(ticket.answer(false, || true), "the answer is queued");
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("the held exit event arrives")
+            .expect("the channel stays open");
+        let SessionEvent::Ended(ended) = event else {
+            panic!("the held event is the exit");
+        };
+        assert_eq!(ended.session, reply.session);
+        assert_eq!(ended.exit_code, Some(4));
+        assert!(
+            ended.snapshot.is_some(),
+            "the real snapshot follows the answer"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A reconnect sync promises the replayed exit it is about to deliver, so
+    /// the Space waits for the real snapshot instead of waking on an empty one.
+    #[tokio::test]
+    async fn a_sync_flags_the_exit_still_waiting_offline() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        // Nothing is attached: the exit waits in the offline queue.
+        let started = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 0.1; exit 5"),
+            )
+            .await
+            .expect("the session starts");
+        wait_for_background_exit(&manager, &started.session).await;
+        let synced = manager.sync_sessions();
+        assert_eq!(synced.len(), 1);
+        assert!(!synced[0].running);
+        assert!(
+            synced[0].has_pending_exit_event,
+            "the replayed exit is announced"
+        );
+        // Attaching drains the queue: a later sync must not promise it again.
+        let mut events = manager.attach_events();
+        let _ = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("the offline exit replays");
+        assert!(!manager.sync_sessions()[0].has_pending_exit_event);
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A Run-bound session ends with its Run and the channel: no next
+    /// connection can address it, so its exit must not fill the offline queue.
+    #[tokio::test]
+    async fn a_run_bound_exit_is_not_buffered_offline() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let owner = Owner {
+            bot: "bot-1",
+            run: "run-1",
+        };
+        let started = manager
+            .start_now(&runtime, request("bot-1", "run-1", "sleep 0.1; exit 2"))
+            .await
+            .expect("the session starts");
+        wait_for_run_bound_exit(&manager, owner, &started.session).await;
+        assert!(
+            manager.hub.inner.lock().unwrap().offline.is_empty(),
+            "a Run-bound exit has no next connection to wake"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A start whose answer never reached the Space rolled its session back:
+    /// the next connection must not be woken for an id nobody can address.
+    #[tokio::test]
+    async fn a_rolled_back_background_start_is_not_buffered_offline() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut ticket = manager
+            .reserve_background_start("bot-1", "run-1", "owner-1", None)
+            .expect("a background slot");
+        let reply = manager
+            .start(
+                &mut ticket,
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect("the start commits");
+        assert!(!reply.exited, "the session is running");
+        // Dropping an unanswered ticket is the rollback: the Space never
+        // learns this session's id, so its exit is not a wake to replay.
+        drop(ticket);
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+        assert!(
+            manager.hub.inner.lock().unwrap().offline.is_empty(),
+            "a session no Space learned about is not a wake"
+        );
+    }
+
+    /// A read the session refuses must leave the armed watch exactly as it
+    /// found it: validation failures have no side effects.
+    #[tokio::test]
+    async fn a_refused_read_arms_no_watch() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-1", "sleep 30"),
+            )
+            .await
+            .expect("the session starts");
+        let owner = SessionOwner::Background {
+            bot: "bot-1",
+            owner_key: "owner-1",
+        };
+        let refused = manager
+            .read(
+                owner,
+                &started.session,
+                Cursors {
+                    stdout: 9,
+                    stderr: 0,
+                },
+                Duration::ZERO,
+                false,
+                View::Stream,
+                Some(WatchUpdate::Arm(Duration::from_secs(5))),
+            )
+            .await
+            .expect_err("a cursor nobody answered is refused");
+        assert!(refused.contains("cursor"), "{refused}");
+        let session = internals(&manager, owner, &started.session);
+        assert!(
+            !session
+                .watch_armed
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "a refused read arms no watch"
+        );
+        // A screen read that waits for exit is refused before any side effect.
+        assert!(
+            manager
+                .read(
+                    owner,
+                    &started.session,
+                    Cursors::default(),
+                    Duration::ZERO,
+                    true,
+                    View::Screen,
+                    Some(WatchUpdate::Arm(Duration::from_secs(5))),
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            !session
+                .watch_armed
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "a refused screen read arms no watch"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A write whose input was delivered must answer even if the process chose
+    /// that moment to exit and no watch can be armed any more.
+    #[tokio::test]
+    async fn a_write_answered_after_the_exit_still_succeeds() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    wait: Duration::from_secs(5),
+                    ..background("bot-1", "run-1", "owner-1", "true")
+                },
+            )
+            .await
+            .expect("the session starts");
+        assert!(started.exited, "the process has already ended");
+        let reply = manager
+            .write(
+                SessionOwner::Background {
+                    bot: "bot-1",
+                    owner_key: "owner-1",
+                },
+                &started.session,
+                None,
+                Some(crate::channel::ProcessSignal::Eof),
+                Some(WatchUpdate::Arm(Duration::from_secs(5))),
+            )
+            .await
+            .expect("a delivered write whose process ended still answers");
+        assert!(reply.exited);
+        assert_eq!(reply.watch_id, None, "an ended session cannot arm a watch");
+        // The same holds for a read that reaches the ended session: it answers
+        // the tail it read instead of failing on a watch it cannot arm.
+        let read = manager
+            .read(
+                SessionOwner::Background {
+                    bot: "bot-1",
+                    owner_key: "owner-1",
+                },
+                &started.session,
+                Cursors::default(),
+                Duration::ZERO,
+                false,
+                View::Stream,
+                Some(WatchUpdate::Arm(Duration::from_secs(5))),
+            )
+            .await
+            .expect("a read that reaches an ended session still answers");
+        assert!(read.exited);
+        assert_eq!(read.watch_id, None);
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// A silent armed watch waits for its own deadline instead of re-rendering
+    /// the screen every 100 ms; a new byte makes the marker stale again.
+    #[tokio::test]
+    async fn a_silent_watch_waits_for_its_deadline_instead_of_polling() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let started = manager
+            .start_now(
+                &runtime,
+                StartRequest {
+                    watch: Some(WatchRequest {
+                        idle: Duration::from_secs(30),
+                        max_wait: Duration::from_secs(120),
+                    }),
+                    ..background("bot-1", "run-1", "owner-1", "sleep 30")
+                },
+            )
+            .await
+            .expect("the session starts");
+        let session = internals(
+            &manager,
+            SessionOwner::Background {
+                bot: "bot-1",
+                owner_key: "owner-1",
+            },
+            &started.session,
+        );
+        let deadline = session
+            .next_timer_deadline()
+            .expect("the watch still has its maximum wait");
+        assert!(
+            deadline > tokio::time::Instant::now() + Duration::from_secs(100),
+            "a silent watch waits for its own deadline, not a 100 ms render: {deadline:?}"
+        );
+        // A new byte marks the marker stale; one comparison clears it again.
+        session.push(super::Stream::Stdout, b"tick");
+        assert!(session.watch_dirty(), "a new byte makes the marker stale");
+        let compared = tokio::time::Instant::now() + Duration::from_millis(200);
+        assert!(
+            session.service_watch(compared).is_none(),
+            "one arrival is activity, not silence"
+        );
+        assert!(
+            !session.watch_dirty(),
+            "a compared marker is not rendered again"
+        );
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+
+    /// Capacity pressure reclaims the requester's own retained exits, never
+    /// another owner's: a wake still inside its retention window must survive.
+    #[tokio::test]
+    async fn capacity_pressure_keeps_another_owners_retained_exit() {
+        let (_directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut running = Vec::new();
+        for _ in 0..super::MAX_BACKGROUND_PER_OWNER_PER_BOT {
+            running.push(
+                manager
+                    .start_now(
+                        &runtime,
+                        background("bot-1", "run-1", "owner-1", "sleep 30"),
+                    )
+                    .await
+                    .expect("an owner's session starts"),
+            );
+        }
+        let mut exited = Vec::new();
+        for _ in 0..2 {
+            exited.push(
+                manager
+                    .start_now(
+                        &runtime,
+                        background("bot-1", "run-1", "owner-2", "sleep 0.1"),
+                    )
+                    .await
+                    .expect("another owner's session starts"),
+            );
+        }
+        for started in &exited {
+            wait_for_background_exit(&manager, &started.session).await;
+        }
+        assert_eq!(running.len(), super::MAX_BACKGROUND_PER_OWNER_PER_BOT);
+        // The Bot's background slots are full: four live and two retained exits.
+        let refused = manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-3", "sleep 30"),
+            )
+            .await
+            .expect_err("an unrelated owner's retained exits keep the slots");
+        assert!(refused.contains("background sessions"), "{refused}");
+        // The owner whose own process exited may start again: its own retained
+        // exit yields the slot, so its newest work is not blocked by its wake.
+        manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-2", "sleep 30"),
+            )
+            .await
+            .expect("its own retained exit yields a slot");
+        assert_eq!(manager.shutdown_and_wait().await, 0);
+    }
+    /// A reconnect that lands between recording an exit and publishing its
+    /// event must treat the exit as pending, not as a vanished session, or the
+    /// Space records an empty snapshot with the wake's deterministic id and
+    /// drops the real one.
+    #[tokio::test]
+    async fn a_sync_between_exit_and_publish_reports_a_pending_exit() {
+        let (directory, runtime) = workspace();
+        let manager = ProcessManager::new();
+        let mut events = manager.attach_events();
+        let started = manager
+            .start_now(
+                &runtime,
+                background(
+                    "bot-1",
+                    "run-1",
+                    "owner-1",
+                    "printf 'exit snapshot\\n'; while [ ! -f ready ]; do sleep 0.01; done; exit 7",
+                ),
+            )
+            .await
+            .expect("the session starts");
+        exit_publish_pause::arm(&started.session);
+        let reached = exit_publish_pause::REACHED.notified();
+        tokio::pin!(reached);
+        reached.as_mut().enable();
+        std::fs::write(directory.path().join("ready"), b"go").expect("release the command");
+        tokio::time::timeout(Duration::from_secs(10), reached)
+            .await
+            .expect("the exit paused before publishing");
+
+        let sync = manager
+            .sync_sessions()
+            .into_iter()
+            .find(|session| session.session == started.session)
+            .expect("the session syncs");
+        assert!(!sync.running, "the exit is recorded: {sync:?}");
+        assert!(
+            sync.has_pending_exit_event,
+            "the recorded exit's event is not published yet: {sync:?}"
+        );
+
+        exit_publish_pause::RELEASE.notify_waiters();
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("the exit event arrives")
+            .expect("the event channel is open");
+        let SessionEvent::Ended(ended) = event else {
+            panic!("expected a ProcessEnded event, got {event:?}");
+        };
+        assert_eq!(ended.exit_code, Some(7));
+        assert!(
+            ended
+                .snapshot
+                .as_deref()
+                .is_some_and(|snapshot| snapshot.contains("exit snapshot")),
+            "the real snapshot, not an empty one, carries the exit: {ended:?}"
+        );
+        exit_publish_pause::disarm();
         assert_eq!(manager.shutdown_and_wait().await, 0);
     }
 }

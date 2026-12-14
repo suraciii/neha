@@ -113,6 +113,12 @@ pub(super) async fn plan_approval_async(
         }
         None => false,
     };
+    // A `process_write` into a background session another Run started is a
+    // cross-Run reach: the row's anchor names the Run that started it, while a
+    // wake Run's own anchor is the same Message. Read that evidence outside
+    // the state lock; the planner below turns it into a first-use card when the
+    // Group's answer covered only the starting Run.
+    let cross_run_background = writes_another_runs_background_process(log, call).await;
     // A Pod drain that began during the query must not write a card.
     if log.pod_draining() {
         return Err(LoopError::Draining);
@@ -122,7 +128,14 @@ pub(super) async fn plan_approval_async(
             .state()
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        plan_approval_bound_with_taint(&state, log, call, None, Some(outside))?
+        plan_approval_bound_with_taint(
+            &state,
+            log,
+            call,
+            None,
+            Some(outside),
+            cross_run_background,
+        )?
     };
     // Verify every Vault secret referenced by a blind-typing action opens and
     // fits within the typing limit before writing an Approval Card: the User
@@ -167,7 +180,49 @@ pub(super) fn plan_approval_bound(
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
-    plan_approval_bound_with_taint(state, log, call, bound, None)
+    plan_approval_bound_with_taint(state, log, call, bound, None, false)
+}
+
+/// Whether a `process_write` targets a background session another Run started.
+///
+/// The durable row anchors the process to the Message its starting Run read,
+/// so a Run whose own Message is a different one is a later Run. A process
+/// wake is always a later Run: its origin is the terminal event itself, and it
+/// reads the same anchor Message only so the wake routes into its Thread.
+async fn writes_another_runs_background_process(log: &RunLog<'_>, call: &LoopCall) -> bool {
+    if call.tool != neha_loop::tools::PROCESS_WRITE {
+        return false;
+    }
+    let Some(session) = call.arguments.get("session").and_then(Value::as_str) else {
+        return false;
+    };
+    let target = {
+        let Ok(state) = log.state().read() else {
+            return false;
+        };
+        let Some(run) = state.runs.get(&log.run) else {
+            return false;
+        };
+        let Some(bot) = state.bots.get(&run.bot) else {
+            return false;
+        };
+        crate::bot::computer_access::resolve_tool_target(&state, run, bot, &call.arguments)
+            .ok()
+            .map(|computer| (run.message, run.origin, computer))
+    };
+    let Some((message, origin, computer)) = target else {
+        return false;
+    };
+    match log
+        .store()
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        Ok(Some(row)) => {
+            row.origin_message_id != message || origin == neha::record::RunOrigin::ProcessEvent
+        }
+        _ => false,
+    }
 }
 
 /// Extracts every `(entry, field)` Vault secret reference that a screen or
@@ -220,6 +275,7 @@ fn plan_approval_bound_with_taint(
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
     outside_taint: Option<bool>,
+    cross_run_background: bool,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
     // outright, so a Model cannot turn one denial into a loop of cards.
@@ -341,24 +397,29 @@ fn plan_approval_bound_with_taint(
         // A Computer older than the background frames would drop the whole
         // channel on an unknown field or silently ignore the request. Refuse
         // here so no card promises work the machine cannot accept.
+        let present = |name: &str| {
+            call.arguments
+                .get(name)
+                .is_some_and(|value| !value.is_null())
+        };
         let background_requested = call.tool == neha_loop::tools::PROCESS_START
             && (call
                 .arguments
                 .get("background")
                 .and_then(serde_json::Value::as_bool)
                 == Some(true)
-                || call.arguments.get("label").is_some()
-                || call.arguments.get("notify_on_exit").is_some()
-                || call.arguments.get("watch_idle_secs").is_some())
+                || present("label")
+                || present("notify_on_exit")
+                || present("watch_idle_secs")
+                || present("watch_max_secs"))
             || call.tool == neha_loop::tools::PROCESS_READ
                 && (call
                     .arguments
                     .get("view")
                     .and_then(serde_json::Value::as_str)
                     == Some("screen")
-                    || call.arguments.get("watch_idle_secs").is_some())
-            || call.tool == neha_loop::tools::PROCESS_WRITE
-                && call.arguments.get("watch_idle_secs").is_some();
+                    || present("watch_idle_secs"))
+            || call.tool == neha_loop::tools::PROCESS_WRITE && present("watch_idle_secs");
         if background_requested
             && let Some(reason) = crate::remote::process_background_version_refusal(version)
         {
@@ -370,6 +431,14 @@ fn plan_approval_bound_with_taint(
     // has no fence to consent to, so its own guard below decides every action.
     let local = computer_view.kind == "local";
     let ssh = computer_view.kind == "ssh";
+    // A Group's FirstUseLocal answer covers its own Run only, so it counts
+    // beside the lasting first-use allowance and never writes one. The
+    // process-write gate below uses it too: a background process outlives the
+    // Run that started it, so a later Run on the same machine may not inherit
+    // an answer that other Run received.
+    let first_use = local
+        && !state.first_use_allowed(bot.id, log.acting, computer)
+        && !state.local_run_allowed(log.run);
     // A managed session runs on a Computer this Space hosts. An SSH host has
     // no session to start or reach, and asking for approval - or recording the
     // Vault use behind one - would promise work the machine can never do.
@@ -440,6 +509,36 @@ fn plan_approval_bound_with_taint(
                 .get("input")
                 .and_then(Value::as_str)
                 .is_some_and(|input| !input.is_empty());
+        // A write into a background process another Run started reaches the
+        // same Local Computer without any first use of this Run's own. A
+        // Group's first-use answer is deliberately Run-scoped, so the later
+        // Run asks the human once before words from an untrusted terminal are
+        // typed into the machine. The human's own decision outranks the
+        // reviewer model's.
+        if writes && cross_run_background && first_use {
+            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
+                bot: bot.id,
+                computer,
+                path_style: style,
+                chat: run.chat,
+                reason: neha::record::ApprovalReason::FirstUseLocal,
+                ambiguous: false,
+                rule: None,
+                lasting_scope: None,
+                lasting_scope_display: None,
+                grant_folder: None,
+                read_grant_folder: None,
+                transfer_from: None,
+                cwd: None,
+                ssh_settings: None,
+                transfer_from_settings: None,
+                dispatched: Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                },
+            })));
+        }
         // A process wake reads a terminal snapshot or output a program wrote,
         // and that text is exactly how a prompt injection reaches a Model. A
         // write into the terminal runs on the machine the Bot already has
@@ -513,11 +612,6 @@ fn plan_approval_bound_with_taint(
             computer: (computer != home).then_some(computer),
         }));
     }
-    // A Group's FirstUseLocal answer covers its own Run only, so it counts
-    // beside the lasting first-use allowance and never writes one.
-    let first_use = local
-        && !state.first_use_allowed(bot.id, log.acting, computer)
-        && !state.local_run_allowed(log.run);
     // A Local skill's script asks before its first run for the acting User. A
     // call that names no script the Bot has cannot run at all: it fails here,
     // before a card could consume a Computer's first use or a script's.
@@ -1281,8 +1375,9 @@ mod tests {
     }
 
     impl Panel {
-        fn plan(&self, tool: &str, arguments: serde_json::Value) -> ApprovalPlan {
-            let log = RunLog {
+        /// The Run handles one plan reads through.
+        fn log(&self) -> RunLog<'_> {
+            RunLog {
                 plane: self.space.plane.as_ref(),
                 deps: self.space.deps(),
                 bot: self.bot.id,
@@ -1305,9 +1400,22 @@ mod tests {
                     runtime: self.space.plane.runtime.clone(),
                 },
                 history_cursors: Vec::new(),
-            };
+            }
+        }
+
+        fn plan(&self, tool: &str, arguments: serde_json::Value) -> ApprovalPlan {
+            let log = self.log();
             let state = self.space.state.read().expect("the Space state");
             plan_approval(&state, &log, &call(tool, arguments)).expect("the plan resolves")
+        }
+
+        /// Plans through the async entry point, which reads the record for one
+        /// cross-Run `process_write` first.
+        async fn plan_async(&self, tool: &str, arguments: serde_json::Value) -> ApprovalPlan {
+            let log = self.log();
+            super::plan_approval_async(&log, &call(tool, arguments))
+                .await
+                .expect("the plan resolves")
         }
 
         /// Adds one granted SSH Computer with the given Workspace and name.
@@ -2301,6 +2409,152 @@ mod tests {
         ) {
             ApprovalPlan::Refuse(reason) => assert!(reason.contains("wait_for_exit"), "{reason}"),
             _ => panic!("expected Refuse on v16 wait_for_exit"),
+        }
+    }
+
+    /// A write the User already denied is refused by the deterministic plan
+    /// before the async entry point could consult a reviewer model.
+    #[tokio::test]
+    async fn a_denied_process_write_is_refused_before_any_reviewer() {
+        use neha::record::RunOrigin;
+
+        let panel = panel_with("local", false, None).await;
+        let arguments = json!({"session": "bg-1", "input": "rm -rf /"});
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected")
+                .origin = RunOrigin::ProcessEvent;
+            state.run_denied_calls.insert(
+                panel.run.id,
+                vec![crate::state::DeniedCallKey {
+                    tool: neha_loop::tools::PROCESS_WRITE.to_owned(),
+                    server: None,
+                    arguments: arguments.clone(),
+                }],
+            );
+        }
+        match panel
+            .plan_async(neha_loop::tools::PROCESS_WRITE, arguments)
+            .await
+        {
+            ApprovalPlan::Refuse(reason) => {
+                assert!(reason.contains("already tried this action"), "{reason}");
+            }
+            _ => panic!("a denied write is refused, never reviewed again"),
+        }
+    }
+
+    /// An older daemon is refused for a background field even when only
+    /// `watch_max_secs` names one, while JSON `null` fields stay absent.
+    #[tokio::test]
+    async fn a_v17_computer_refuses_watch_max_secs_and_ignores_json_nulls() {
+        let local = panel_with("local", false, None).await;
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        local.space.plane.links.connect_with_version(
+            local.computer,
+            tx,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::PROCESS_CWD_WAIT_VERSION,
+            None,
+        );
+        // A tool that serializes its absent fields as `null` still starts a
+        // plain process: the v17 gate judges presence, not the key.
+        if let ApprovalPlan::Refuse(reason) = local.plan(
+            neha_loop::tools::PROCESS_START,
+            json!({
+                "command": "ls",
+                "label": null,
+                "notify_on_exit": null,
+                "watch_idle_secs": null,
+                "watch_max_secs": null,
+            }),
+        ) {
+            assert!(
+                !reason.contains("persistent background"),
+                "JSON nulls are not a background request: {reason}"
+            );
+        }
+        // The maximum watch alone still arms a watch, which the older daemon
+        // cannot represent.
+        match local.plan(
+            neha_loop::tools::PROCESS_START,
+            json!({"command": "ls", "watch_max_secs": 600}),
+        ) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("persistent background process sessions"),
+                "the refusal names the missing capability: {reason}"
+            ),
+            _ => panic!("a watch_max_secs asks for a background capability"),
+        }
+    }
+
+    /// A later Run writing into a background process another Run started on a
+    /// Local Computer asks the Group first-use question again: the earlier
+    /// answer covered only the starting Run.
+    #[tokio::test]
+    async fn a_later_run_writing_a_background_process_asks_first_use_again() {
+        use neha::record::RunOrigin;
+
+        let panel = panel_with("local", false, None).await;
+        let row = crate::store::background::BackgroundProcessRow {
+            computer_id: panel.computer,
+            session_id: "bg-1".to_owned(),
+            bot_id: panel.bot.id,
+            chat_id: panel.bot.chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: panel.bot.owner,
+            owner_key: crate::bot::process_events::owner_key(panel.bot.chat, None, panel.bot.owner),
+            label: String::new(),
+            command_summary: "sleep 30".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: false,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: crate::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+        };
+        panel
+            .space
+            .plane
+            .store
+            .insert_background_process(row)
+            .await
+            .unwrap();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected")
+                .origin = RunOrigin::ProcessEvent;
+        }
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "make install\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.reason,
+                neha::record::ApprovalReason::FirstUseLocal,
+                "the human's first-use answer is asked again for this Run"
+            ),
+            _ => panic!("expected a first-use card"),
         }
     }
 }

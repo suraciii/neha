@@ -3329,6 +3329,7 @@ pub struct RunListItem {
 
 /// The parameters of `process_session_list`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 #[ts(export_to = "surface.ts")]
 pub struct ProcessSessionList {
     /// Only this Chat's or Group's processes, when named.
@@ -3347,6 +3348,7 @@ pub struct ProcessSessionList {
 
 /// The parameters of `process_session_inspect`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 #[ts(export_to = "surface.ts")]
 pub struct ProcessSessionInspect {
     /// The Computer that runs the session.
@@ -3360,6 +3362,7 @@ pub struct ProcessSessionInspect {
 
 /// The parameters of `process_session_stop`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 #[ts(export_to = "surface.ts")]
 pub struct ProcessSessionStop {
     /// The Computer that runs the session.

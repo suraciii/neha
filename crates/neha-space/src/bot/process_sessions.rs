@@ -273,6 +273,25 @@ impl ProcessSessions {
             .cloned()
     }
 
+    /// Reclaims the exited background sessions of every in-process manager.
+    ///
+    /// A Computer this Space runs itself has no daemon maintenance loop, so a
+    /// finished session would otherwise keep its output ring and terminal
+    /// parser for the life of the process. The periodic sweep calls this; a
+    /// channel Computer's daemon reclaims its own.
+    pub(crate) fn reclaim_in_process_background(&self) {
+        let managers: Vec<Arc<ProcessManager>> = self
+            .managers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for manager in managers {
+            let _ = manager.reclaim_expired_background();
+        }
+    }
+
     /// Delivers one in-process manager's events to the Space's consumer.
     ///
     /// An in-process Computer has no channel reader, so its exits and watches
@@ -1134,10 +1153,12 @@ impl ProcessSessions {
             }
             missing
         };
-        for sync in synced
-            .iter()
-            .filter(|sync| sync.running || sync.exit_code.is_some())
-        {
+        // Every synced entry reconciles its window, including a session the
+        // Computer reports as ended by a signal (`running == false` with no
+        // exit code): the cursors still name the last byte the old connection
+        // read, and a skipped reconcile would make the next read start at a
+        // stale boundary.
+        for sync in synced {
             self.reconcile_window(
                 computer,
                 &sync.session,
@@ -1346,6 +1367,9 @@ pub(crate) fn spawn(
                 _ = stopping.recv() => break,
                 _ = sweep.tick() => {
                     sweep_finished(&plane);
+                    // An in-process Computer has no daemon loop of its own, so
+                    // this sweep also reclaims its exited background sessions.
+                    plane.process_sessions().reclaim_in_process_background();
                     // A notice can be lost only if the Computer's channel
                     // breaks, and a broken channel is corrected on disconnect;
                     // the sweep still asks every Computer that has active
@@ -2215,6 +2239,7 @@ mod tests {
                 pty: true,
                 running: true,
                 exit_code: None,
+                has_pending_exit_event: false,
                 stdout_cursor: 100,
                 stderr_cursor: 7,
             }],
@@ -2328,6 +2353,36 @@ mod tests {
             .windowed(computer, None, stopped, &scrubber)
             .expect("a stop after a sync answers");
         assert!(stopped.exited);
+    }
+
+    /// A session a signal ended reports `running == false` with no exit code.
+    /// Its cursors still reconcile: skipping it would leave the next read at a
+    /// stale boundary and manufacture a cursor gap.
+    #[test]
+    fn a_signal_ended_sync_still_reconciles_its_window() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        sessions.opened_background(computer, bot, "owner-a", "bg-killed", None);
+        sessions.sync_background(
+            computer,
+            &[neha_computer::SyncedProcessSession {
+                bot: bot.to_string(),
+                owner_key: "owner-a".to_owned(),
+                session: "bg-killed".to_owned(),
+                pty: false,
+                running: false,
+                exit_code: None,
+                has_pending_exit_event: true,
+                stdout_cursor: 40,
+                stderr_cursor: 9,
+            }],
+        );
+        assert_eq!(
+            sessions.model_cursors(computer, "bg-killed"),
+            (40, 9),
+            "a signal-ended session's window follows the Computer's cursors"
+        );
     }
 
     /// A hydrated session whose sealed launch rules cannot be read keeps no
@@ -2549,6 +2604,7 @@ mod tests {
                 pty: true,
                 running: true,
                 exit_code: None,
+                has_pending_exit_event: false,
                 stdout_cursor: 100,
                 stderr_cursor: 7,
             }],
@@ -2646,6 +2702,7 @@ mod tests {
                 pty: false,
                 running: true,
                 exit_code: None,
+                has_pending_exit_event: false,
                 stdout_cursor: half as u64,
                 stderr_cursor: 0,
             }],
@@ -2729,6 +2786,7 @@ mod tests {
                 pty: false,
                 running: true,
                 exit_code: None,
+                has_pending_exit_event: false,
                 stdout_cursor: half as u64 + 5,
                 stderr_cursor: 0,
             }],

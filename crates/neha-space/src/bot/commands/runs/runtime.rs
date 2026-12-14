@@ -1172,7 +1172,9 @@ impl RedactingRuntime<'_> {
             );
         }
         if let Some(plane) = &self.plane {
-            plane.links.notify_background_changed(computer);
+            plane
+                .links
+                .notify_background_changed(computer, Some(start.acting));
             // A short watch can fire while this answer is still in flight: the
             // row now exists, so its wake must not be lost.
             crate::bot::process_events::flush_early_watch(plane, computer, &row.session_id).await;
@@ -1318,6 +1320,14 @@ impl RedactingRuntime<'_> {
             Ok(reply) => reply,
             Err(message) => return ActionResult::failed(message),
         };
+        // The rendered screen is not part of the stream window, so it is
+        // scrubbed here, before serialization. Scrubbing the serialized JSON
+        // instead would miss a short secret whose `"`, `\`, or newline
+        // `serde_json` escapes first.
+        let mut reply = reply;
+        if let Some(screen) = reply.screen.as_mut() {
+            screen.content = scrubber.text(&screen.content);
+        }
         if owner_key.is_some() {
             // A read or write may arm or spend the one-shot silence watch; the
             // durable row carries what the next list shows and what the wake
@@ -1411,14 +1421,7 @@ impl RedactingRuntime<'_> {
     /// ones. The startup Bot token is added as a value too: a Run recovery may
     /// issue a new token, and the old one is still a secret the session holds.
     fn process_scrubber(&self, launch: &LaunchSecrets, current: &[String]) -> Scrubbed {
-        let mut values = launch.values.clone();
-        values.extend_from_slice(current);
-        if let Some(token) = &launch.token
-            && self.secret.as_deref() != Some(token.as_str())
-        {
-            values.push(token.clone());
-        }
-        self.scrubbed(&values)
+        process_scrubber(self.secret.as_deref(), launch, current)
     }
 
     /// Resolves the redaction rules a session's start pins.
@@ -1601,6 +1604,54 @@ async fn selected_vault_values(
     }
 
     Ok(selection)
+}
+
+/// Builds the scrubber one managed process answer is read through.
+///
+/// This is the one authority a `process_read`, a wake snapshot, and a client's
+/// terminal inspect share: the session's launch rules plus the Vault values
+/// the target Computer may hold. `secret` is the caller's own run token, when
+/// it has one; a client inspect has none, and the launch token is still
+/// scrubbed because it was installed in the session's environment.
+pub(crate) fn process_scrubber(
+    secret: Option<&str>,
+    launch: &LaunchSecrets,
+    current: &[String],
+) -> Scrubbed {
+    let mut values = launch.values.clone();
+    values.extend_from_slice(current);
+    if let Some(token) = &launch.token
+        && secret != Some(token.as_str())
+    {
+        values.push(token.clone());
+    }
+    Scrubbed::new(secret, &values)
+}
+
+/// Resolves the scrubber one client's read of a recorded process uses.
+///
+/// The set is the session's launch rules joined with every Vault value this
+/// Computer may hold for the acting User, current and historical. `None` means
+/// the Space cannot name every value, so the caller must withhold the output
+/// instead of answering it.
+pub(crate) async fn inspect_scrubber(
+    state: crate::state::StateRef<'_>,
+    store: &Store,
+    secrets: Option<&Secrets>,
+    acting: Id,
+    computer: Id,
+    launch: &LaunchSecrets,
+) -> Option<Scrubbed> {
+    let values = redaction_values(
+        state,
+        store,
+        secrets,
+        acting,
+        computer,
+        &VaultSelection::default(),
+    )
+    .await?;
+    Some(process_scrubber(None, launch, &values))
 }
 
 /// Returns every current and historical value one result must be scrubbed with.
@@ -5051,6 +5102,78 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "no durable row survives the failed start"
+        );
+    }
+
+    /// A short Vault value containing a JSON quote must be scrubbed on the
+    /// rendered screen before serialization: scrubbing the serialized JSON
+    /// would search for the raw quote while the answer carries `\"`.
+    #[tokio::test]
+    async fn a_short_screen_secret_with_a_quote_is_scrubbed_before_serialization() {
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        let groups = GroupLocks::default();
+        let (inner, _outgoing, _link) =
+            remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+        let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        let secret = "a\"b";
+        let launch = Arc::new(super::LaunchSecrets {
+            token: None,
+            values: vec![secret.to_owned()],
+        });
+        let scrubber = super::process_scrubber(None, &launch, &[]);
+        let reply = neha_computer::ProcessReply {
+            watch_id: None,
+            session: "bg-1".to_owned(),
+            stdout: Default::default(),
+            stderr: Default::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: true,
+            screen: Some(neha_computer::ProcessScreen {
+                columns: 80,
+                rows: 24,
+                cursor_row: 1,
+                cursor_col: 0,
+                content: format!("value {secret} done"),
+                hash: 1,
+            }),
+            written: 0,
+            note: None,
+        };
+        let call = neha_computer::ProcessCall::Read {
+            session: "bg-1".to_owned(),
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+            wait_ms: 0,
+            wait_for_exit: false,
+            view: neha_computer::ProcessReadView::Screen,
+            watch_idle_secs: None,
+        };
+        let result = neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+            serde_json::to_string(&reply).unwrap(),
+        ));
+        let answer = runtime
+            .window_process_result(
+                computer,
+                &call,
+                result,
+                &scrubber,
+                Some(launch),
+                None,
+                Some("owner-a"),
+            )
+            .await;
+        let parsed: Value = serde_json::from_str(&answer.output.text).unwrap();
+        let content = parsed["screen"]["content"].as_str().unwrap();
+        assert!(
+            content.contains("[redacted]"),
+            "the short secret is replaced: {content:?}"
+        );
+        assert!(
+            !content.contains(secret) && !answer.output.text.contains("a\\\"b"),
+            "neither the value nor its JSON-escaped form survives: {:?}",
+            answer.output.text
         );
     }
 }

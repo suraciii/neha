@@ -1493,4 +1493,105 @@ describe("ComputerPanel background processes", () => {
       "The Hosted Computer sleeps, 2 background processes end, and its files and Workspace stay saved.",
     );
   });
+
+  it("keeps the Computer stop count live while the confirmation is open", async () => {
+    let sessions = [session({ session_id: "s1" }), session({ session_id: "s2", label: "Build" })];
+    const command = vi.fn(async (name: string) => {
+      if (name === "subagent_list") return { subagents: [] };
+      if (name === "computer_capabilities") {
+        return {
+          desktops: true,
+          limit: 3,
+          used: 0,
+          space_limit: 5,
+          space_used: 0,
+          always_on: false,
+          compute_supported: true,
+          compute_rate_micro_usd_per_hour: 60_000,
+          compute_paused: false,
+        };
+      }
+      if (name === "process_session_list") return { sessions };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const commands = { command } as unknown as Commands;
+    const panel = view({ kind: "hosted", screen: true, owner: "u1", online: true }, null, bot, {
+      commands,
+    });
+
+    const stop = await waitFor(() => {
+      const found = panel.container.querySelector<HTMLButtonElement>(".computer__stop");
+      if (!found) throw new Error("no Computer stop control");
+      return found;
+    });
+    fireEvent.click(stop);
+    await waitFor(() =>
+      expect(panel.container.textContent).toContain(
+        "Stop Studio Laptop and 2 background processes?",
+      ),
+    );
+
+    // One process ends while the question waits: the wake must move the count,
+    // or the confirmation would promise a total the Computer no longer has.
+    sessions = [session({ session_id: "s1" })];
+    commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(() =>
+      expect(panel.container.textContent).toContain("Stop Studio Laptop and 1 background process?"),
+    );
+  });
+
+  it("drops an armed Computer stop when the shown Computer changes", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "subagent_list") return { subagents: [] };
+      if (name === "computer_capabilities") {
+        return {
+          desktops: true,
+          limit: 3,
+          used: 0,
+          space_limit: 5,
+          space_used: 0,
+          always_on: false,
+          compute_supported: true,
+          compute_rate_micro_usd_per_hour: 60_000,
+          compute_paused: false,
+        };
+      }
+      if (name === "process_session_list") return { sessions: [session({ session_id: "s1" })] };
+      throw new Error(`unexpected command ${name}`);
+    });
+    const commands = { command } as unknown as Commands;
+    const shownComputer = (id: string, name: string): Computer => ({
+      ...computer,
+      id,
+      name,
+      kind: "hosted",
+      screen: true,
+      owner: "u1",
+      online: true,
+    });
+    const [current, setCurrent] = createSignal(shownComputer("p1", "Work"));
+    const panel = render(() => (
+      <ComputerPanel
+        bot={bot}
+        computer={current()}
+        accountId="u1"
+        commands={commands}
+        conversationId="h1"
+        status="idle"
+        activity={null}
+        onWatch={vi.fn()}
+      />
+    ));
+
+    fireEvent.click(
+      await waitFor(() => element<HTMLButtonElement>(panel.container, ".computer__stop")),
+    );
+    await waitFor(() => expect(panel.container.querySelector(".inline-confirm")).not.toBeNull());
+
+    setCurrent(shownComputer("p2", "Other"));
+    flush();
+    // The confirmation belongs to the Computer that was on screen; another
+    // machine arrives unarmed rather than asking to stop the wrong one.
+    await waitFor(() => expect(panel.container.querySelector(".inline-confirm")).toBeNull());
+  });
 });

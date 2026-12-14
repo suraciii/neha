@@ -6,11 +6,17 @@
 
 use super::super::*;
 use super::test_support::*;
-use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
+use crate::bot::process_events::{delete_launch_secrets, store_launch_secrets};
+use crate::bot::process_sessions::LaunchSecrets;
+use crate::computer_link::{AccessCapabilities, Answer, ScreenDeclaration};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+use neha::record::{GroupMemberRef, GroupPrincipal};
 use neha::surface::{
-    CommandCall, ProcessSessionInspect, ProcessSessionList, ProcessSessionListResult,
-    ProcessSessionStop, ProcessSessionView,
+    CommandCall, MessageSend, ProcessSessionInspect, ProcessSessionList, ProcessSessionListResult,
+    ProcessSessionSnapshot, ProcessSessionStop, ProcessSessionView,
+};
+use neha_computer::{
+    ActionResult, HostFrame, ProcessChunk, ProcessReply, ProcessScreen, ToolOutput,
 };
 
 fn session() -> crate::identity::Session {
@@ -64,7 +70,7 @@ impl Fixture {
                     EventDraft::new(
                         EventKind::UserJoined,
                         Author::User(admin),
-                        json!({"display_name": "Cass", "is_admin": false}),
+                        json!({"display_name": "Cass", "is_admin": true}),
                     ),
                     EventDraft::new(
                         EventKind::ComputerCreated,
@@ -268,7 +274,7 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
     assert_eq!(listed.sessions[0].chat, Some(fixture.chat_owner));
 
     // A third member who owns nothing here sees nothing.
-    let admin = fixture.account(fixture.admin, false);
+    let admin = fixture.account(fixture.admin, true);
     let listed = execute(
         &context,
         &admin,
@@ -291,7 +297,7 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
     let computer_owner = fixture.account(fixture.member, true);
-    let admin = fixture.account(fixture.admin, false);
+    let admin = fixture.account(fixture.admin, true);
     let inspect = || {
         CommandCall::ProcessSessionInspect(ProcessSessionInspect {
             computer: fixture.computer,
@@ -398,4 +404,751 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
     .await
     .unwrap();
     assert_eq!(member_stop.result["stopped"], json!(true));
+}
+
+/// The Screen and Stream answers one fake Computer sends a peek.
+fn peek_screen(content: &str) -> ProcessReply {
+    ProcessReply {
+        watch_id: None,
+        session: "a-1".to_owned(),
+        stdout: ProcessChunk::default(),
+        stderr: ProcessChunk::default(),
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: true,
+        screen: Some(ProcessScreen {
+            columns: 80,
+            rows: 24,
+            cursor_row: 1,
+            cursor_col: 0,
+            content: content.to_owned(),
+            hash: 1,
+        }),
+        written: 0,
+        note: None,
+    }
+}
+
+fn peek_stream(stdout: &str, stderr: &str) -> ProcessReply {
+    ProcessReply {
+        watch_id: None,
+        session: "a-1".to_owned(),
+        stdout: ProcessChunk {
+            cursor: 0,
+            next_cursor: stdout.len() as u64,
+            text: stdout.to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+        },
+        stderr: ProcessChunk {
+            cursor: 0,
+            next_cursor: stderr.len() as u64,
+            text: stderr.to_owned(),
+            lost_bytes: 0,
+            at_end: false,
+        },
+        exited: false,
+        exit_code: None,
+        signal: None,
+        pty: true,
+        screen: None,
+        written: 0,
+        note: None,
+    }
+}
+
+/// Answers one peek with a JSON `ProcessReply`.
+async fn answer_peek(
+    link: std::sync::Arc<crate::computer_link::ComputerLink>,
+    outgoing: &mut tokio::sync::mpsc::Receiver<HostFrame>,
+    reply: ProcessReply,
+) {
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), outgoing.recv())
+        .await
+        .expect("the Space asks for the peek")
+        .expect("the link stays open");
+    let HostFrame::ProcessPeek { id, .. } = frame else {
+        panic!("expected a process peek, got {frame:?}");
+    };
+    let text = serde_json::to_string(&reply).unwrap();
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: ActionResult::succeeded(ToolOutput::full(text)),
+            picture: None,
+        },
+    );
+}
+
+/// Puts one launch's rules in the durable seal only, as a restarted Space
+/// finds them.
+async fn seal_launch(fixture: &Fixture, session: &str, launch: &LaunchSecrets) {
+    store_launch_secrets(
+        &fixture.space.plane.secrets,
+        fixture.computer,
+        session,
+        launch,
+    )
+    .await
+    .unwrap();
+}
+
+/// A terminal inspect loads the session's launch rules, scrubs both its
+/// screen and its streams, and withholds the output once the rules cannot be
+/// loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lost() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let long = "vault-long-secret-0123456789";
+    // A short value would be escaped by `serde_json` before a serialized
+    // scrub; the raw answer must be scrubbed first.
+    let short = "s\"x";
+    let token = "bot-token-value-abcdef";
+    let launch = LaunchSecrets {
+        token: Some(token.to_owned()),
+        values: vec![long.to_owned(), short.to_owned()],
+    };
+    seal_launch(&fixture, "a-1", &launch).await;
+    // The in-memory cache is the first authority; this registration proves a
+    // live Space scrubs from it without another unseal.
+    fixture.space.plane.process_sessions().opened_background(
+        fixture.computer,
+        fixture.bot_owner,
+        &row(
+            fixture.computer,
+            fixture.bot_owner,
+            fixture.chat_owner,
+            fixture.owner,
+            "a-1",
+            "owner build",
+        )
+        .owner_key,
+        "a-1",
+        Some(std::sync::Arc::new(launch.clone())),
+    );
+
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::PROCESS_PEEK_VERSION,
+        None,
+    );
+    let screen = format!("{long}\n{short}\n{token}\n");
+    let session_id = session();
+    let (result, ()) = tokio::join!(
+        execute(
+            &context,
+            &author,
+            &session_id,
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "a-1".to_owned(),
+                view: ProcessSessionView::Screen,
+            }),
+        ),
+        answer_peek(
+            std::sync::Arc::clone(&link),
+            &mut outgoing,
+            peek_screen(&screen),
+        ),
+    );
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(result.unwrap().result).unwrap();
+    let rendered = snapshot.screen.expect("a screen answer").content;
+    assert!(rendered.contains("[redacted]"), "{rendered}");
+    for secret in [long, short, token] {
+        assert!(
+            !rendered.contains(secret),
+            "the screen carries {secret:?}: {rendered:?}"
+        );
+    }
+
+    // A restart forgets the cache; the inspect still answers through the
+    // sealed rules. Both streams are scrubbed.
+    fixture
+        .space
+        .plane
+        .process_sessions()
+        .forget_background(fixture.computer, "a-1");
+    let stdout = format!("building with {long}\n");
+    let stderr = format!("fatal: {short} rejected\n");
+    let (result, ()) = tokio::join!(
+        execute(
+            &context,
+            &author,
+            &session_id,
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: "a-1".to_owned(),
+                view: ProcessSessionView::Stream,
+            }),
+        ),
+        answer_peek(
+            std::sync::Arc::clone(&link),
+            &mut outgoing,
+            peek_stream(&stdout, &stderr),
+        ),
+    );
+    let snapshot: ProcessSessionSnapshot = serde_json::from_value(result.unwrap().result).unwrap();
+    let stream = snapshot.stream.expect("a stream answer");
+    for secret in [long, short, token] {
+        assert!(
+            !stream.text.contains(secret),
+            "the stream carries {secret:?}: {:?}",
+            stream.text
+        );
+    }
+    assert!(
+        stream.text.contains("building with [redacted]")
+            && stream.text.contains("fatal: [redacted] rejected"),
+        "both streams are scrubbed: {:?}",
+        stream.text
+    );
+    assert!(
+        stream.text.contains("[stdout]") && stream.text.contains("[stderr]"),
+        "the answer keeps the two streams distinguishable: {:?}",
+        stream.text
+    );
+
+    // With the sealed rules gone, the Space cannot prove the output is clean:
+    // it must refuse instead of answering the raw terminal.
+    delete_launch_secrets(&fixture.space.plane.secrets, fixture.computer, "a-1").await;
+    fixture
+        .space
+        .plane
+        .process_sessions()
+        .forget_background(fixture.computer, "a-1");
+    let refused = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: "a-1".to_owned(),
+            view: ProcessSessionView::Stream,
+        }),
+    )
+    .await
+    .err()
+    .expect("a session without launch rules is withheld");
+    assert_eq!(refused.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        refused.test_message().contains("withheld"),
+        "the refusal names the withholding: {}",
+        refused.test_message()
+    );
+}
+
+/// A pipe session has no terminal: an explicit Screen read names the view that
+/// works instead of reporting an availability problem.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_inspect_of_a_pipe_session_names_the_stream_view() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let mut pipe = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        "a-pipe",
+        "piped build",
+    );
+    pipe.pty = false;
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(pipe)
+        .await
+        .unwrap();
+    let refused = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: "a-pipe".to_owned(),
+            view: ProcessSessionView::Screen,
+        }),
+    )
+    .await
+    .err()
+    .expect("a pipe session has no screen");
+    assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+    assert!(
+        refused.test_message().contains("--stream"),
+        "the refusal names the flag: {}",
+        refused.test_message()
+    );
+}
+
+/// One Group with an Owner, a Post member, and a Bot, for the cascade tests.
+struct GroupFixture {
+    space: TestSpace,
+    owner: Id,
+    member: Id,
+    bot: Id,
+    computer: Id,
+    group: Id,
+}
+
+impl GroupFixture {
+    fn account(&self, id: Id, is_admin: bool) -> Account {
+        let mut account = account(is_admin);
+        account.id = id;
+        account
+    }
+}
+
+async fn open_group() -> GroupFixture {
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let group = Id::new();
+    space
+        .record(
+            Id::new(),
+            "group-process-cascade",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Bea", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({"group": group, "owner": owner, "name": "Builders"}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "user", "id": member},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    GroupFixture {
+        space,
+        owner,
+        member,
+        bot,
+        computer,
+        group,
+    }
+}
+
+/// A background process in a Group, with its sealed launch rules.
+async fn group_process(fixture: &GroupFixture, acting: Id, session: &str) -> BackgroundProcessRow {
+    let mut process = row(
+        fixture.computer,
+        fixture.bot,
+        fixture.group,
+        acting,
+        session,
+        "group build",
+    );
+    process.owner_key = crate::bot::process_events::owner_key(fixture.group, None, acting);
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process.clone())
+        .await
+        .unwrap();
+    store_launch_secrets(
+        &fixture.space.plane.secrets,
+        fixture.computer,
+        session,
+        &LaunchSecrets::default(),
+    )
+    .await
+    .unwrap();
+    process
+}
+
+/// Removing a Group member ends that member's background processes in the
+/// Group; deleting the Group ends every remaining one. The other User's
+/// process and sealed rules survive the first step.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_removal_and_deletion_end_the_members_background_processes() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    let owner = fixture.account(fixture.owner, false);
+    let member_process = group_process(&fixture, fixture.member, "m-bg").await;
+    let owner_process = group_process(&fixture, fixture.owner, "o-bg").await;
+
+    execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::User { id: fixture.member },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, member_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_none(),
+        "the removed member's process row is gone"
+    );
+    assert!(
+        crate::bot::process_events::load_launch_secrets(
+            &fixture.space.plane.secrets,
+            fixture.computer,
+            &member_process.session_id,
+        )
+        .await
+        .is_none(),
+        "its sealed launch rules are gone"
+    );
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, owner_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_some(),
+        "another member's process keeps running"
+    );
+    assert!(
+        crate::bot::process_events::load_launch_secrets(
+            &fixture.space.plane.secrets,
+            fixture.computer,
+            &owner_process.session_id,
+        )
+        .await
+        .is_some(),
+        "and keeps its sealed launch rules"
+    );
+
+    execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::GroupDelete {
+            group: fixture.group,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, owner_process.session_id.clone())
+            .await
+            .unwrap()
+            .is_none(),
+        "deleting the Group removes the remaining process"
+    );
+    assert!(
+        crate::bot::process_events::load_launch_secrets(
+            &fixture.space.plane.secrets,
+            fixture.computer,
+            &owner_process.session_id,
+        )
+        .await
+        .is_none(),
+        "and its sealed launch rules"
+    );
+}
+
+/// Removing an explicit member Grant must not end a process when the Group's
+/// Everyone Grant still gives that User Post: the effective authority did not
+/// fall.
+#[tokio::test]
+async fn removing_an_explicit_member_keeps_a_process_under_everyone_post() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "group-everyone-post",
+            vec![EventDraft::new(
+                EventKind::GroupGrantSet,
+                Author::User(fixture.owner),
+                json!({
+                    "group": fixture.group,
+                    "principal": {"kind": "everyone"},
+                    "role": "post",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let process = group_process(&fixture, fixture.member, "m-bg-everyone").await;
+    execute(
+        &context,
+        &fixture.account(fixture.owner, false),
+        &session(),
+        Id::new(),
+        CommandCall::GroupMemberRemove {
+            group: fixture.group,
+            member: GroupMemberRef::User { id: fixture.member },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        fixture
+            .space
+            .plane
+            .store
+            .background_process(fixture.computer, process.session_id.clone())
+            .await
+            .unwrap()
+            .is_some(),
+        "Everyone Post keeps the removed explicit member's process reachable"
+    );
+}
+
+/// Revoking an explicit Board Member Grant must not end a process when the
+/// Board's Everyone Grant still gives that User Post.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_an_explicit_board_grant_keeps_a_process_under_everyone_post() {
+    let space = TestSpace::open().await;
+    let (owner, member, bot, computer, chat, board) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    space
+        .record(
+            Id::new(),
+            "board-everyone-post",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Bea", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+                EventDraft::new(
+                    EventKind::BoardCreated,
+                    Author::User(owner),
+                    json!({
+                        "board": board, "owner": owner, "name": "Work",
+                        "standalone": true, "claimants": [bot], "tags": [],
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "principal": {"kind": "everyone"},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BoardGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "board": board,
+                        "principal": {"kind": "user", "id": member},
+                        "role": "post",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let mut process = row(computer, bot, board, member, "b-bg", "board build");
+    process.owner_key = crate::bot::process_events::owner_key(board, None, member);
+    space
+        .plane
+        .store
+        .insert_background_process(process.clone())
+        .await
+        .unwrap();
+    store_launch_secrets(
+        &space.plane.secrets,
+        computer,
+        "b-bg",
+        &LaunchSecrets::default(),
+    )
+    .await
+    .unwrap();
+    let mut owner_account = account(false);
+    owner_account.id = owner;
+    execute(
+        &space.context(),
+        &owner_account,
+        &session(),
+        Id::new(),
+        CommandCall::BoardGrantRevoke {
+            board,
+            principal: GroupPrincipal::User { id: member },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        space
+            .plane
+            .store
+            .background_process(computer, "b-bg".to_owned())
+            .await
+            .unwrap()
+            .is_some(),
+        "Everyone Post keeps the revoked explicit member's process reachable"
+    );
+}
+
+/// A human Group Message that names no Bot still answers a process loop: the
+/// wake budget resets at commit time, not when a Run happens to start.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unmentioned_group_message_resets_the_wake_budget() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    let member = fixture.account(fixture.member, false);
+    let mut process = group_process(&fixture, fixture.member, "m-bg").await;
+    process.consecutive_auto_wakes = crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES;
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process.clone())
+        .await
+        .unwrap();
+    execute(
+        &context,
+        &member,
+        &session(),
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: fixture.group,
+            text: "carry on".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await
+    .unwrap();
+    let after = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, process.session_id)
+        .await
+        .unwrap()
+        .expect("the process row stays");
+    assert_eq!(
+        after.consecutive_auto_wakes, 0,
+        "the human Message starts a fresh budget"
+    );
 }

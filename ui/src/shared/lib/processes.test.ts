@@ -62,6 +62,11 @@ describe("process wording", () => {
       "bun dev --port 4000",
     );
     expect(processTitle(item({ can_inspect: false }))).toBe("Another user's process");
+    // The redaction wins before any field is read: a record an older Space
+    // left labelled must still read as another User's process.
+    expect(
+      processTitle(item({ can_inspect: false, label: "Leaked label", command: "leaked" })),
+    ).toBe("Another user's process");
     expect(commandHeadline("  npm test  ")).toBe("npm test");
   });
 

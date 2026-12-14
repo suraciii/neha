@@ -553,6 +553,22 @@ pub(crate) fn process_background_version_refusal(version: u32) -> Option<String>
     ))
 }
 
+/// Returns why a Computer of one channel version cannot serve a cursor-free
+/// terminal inspect.
+///
+/// A version 17 daemon would reject the unknown frame and close the whole
+/// channel, so the refusal happens before serialization.
+#[must_use]
+pub(crate) fn process_peek_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::channel::PROCESS_PEEK_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot inspect a background terminal without moving the Bot's read cursor; update the Computer to channel version {} and reconnect it, then try again",
+        neha_computer::channel::PROCESS_PEEK_VERSION
+    ))
+}
+
 /// Returns why a Computer of one channel version cannot blindly type a Vault
 /// secret into a Screen or desktop app.
 ///

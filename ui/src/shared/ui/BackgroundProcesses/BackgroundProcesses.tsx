@@ -20,6 +20,15 @@ import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
 import "./BackgroundProcesses.css";
 
+// What one terminal read names, captured from the row while its owner still
+// tracks: the read itself runs as an effect's side effect, where a reactive
+// field would not update anyway.
+interface InspectTarget {
+  computer: string;
+  sessionId: string;
+  pipe: boolean;
+}
+
 // A running process reports how long it has been up, so the row's words must
 // move on their own. One interval serves a whole list and only runs while a
 // process is running; an ended list has nothing to count.
@@ -159,18 +168,29 @@ function ProcessRow(props: {
 
   const title = () => processTitle(props.item);
   const cwd = () => processCwd(props.item);
+  const inspectTarget = (): InspectTarget => ({
+    computer: props.item.computer,
+    sessionId: props.item.session_id,
+    pipe: props.item.pty === false,
+  });
+  // A terminal process opens its rendered screen; a pipe has no screen, so the
+  // same control says it shows the retained output rather than a terminal.
+  const showLabel = () =>
+    props.item.pty === false ? t("chat.processes.showOutput") : t("chat.processes.show");
+  const hideLabel = () =>
+    props.item.pty === false ? t("chat.processes.hideOutput") : t("chat.processes.hide");
 
-  async function load() {
+  async function load(target: InspectTarget) {
     const current = ++request;
     setLoading(true);
     setFailed(false);
     try {
       const answer = await props.commands.command("process_session_inspect", {
-        computer: props.item.computer,
-        session_id: props.item.session_id,
+        computer: target.computer,
+        session_id: target.sessionId,
         // A pipe has no terminal screen; its retained stream is the readable
         // answer. A terminal prefers the rendered logical lines.
-        view: props.item.pty === false ? "stream" : "screen",
+        view: target.pipe ? "stream" : "screen",
       });
       if (current === request) setSnapshot(answer);
     } catch {
@@ -182,11 +202,23 @@ function ProcessRow(props: {
 
   // An open snapshot follows the session: a process that exits while its
   // terminal is open must show the final screen instead of the last frame
-  // before it ended.
+  // before it ended. Closing cancels the read it left in flight, so a late
+  // answer cannot reopen a terminal the reader folded away.
   createEffect(
-    () => (expanded() ? `${props.item.session_id}/${props.item.status}` : null),
-    (key) => {
-      if (key !== null) void load();
+    () => {
+      if (!expanded()) return null;
+      // The status is part of the dependency, not the request: a running
+      // terminal that exits is read once more for its final screen.
+      return [`${props.item.session_id}/${props.item.status}`, inspectTarget()] as const;
+    },
+    (current) => {
+      if (current === null) {
+        request += 1;
+        setLoading(false);
+        setFailed(false);
+        return;
+      }
+      void load(current[1]);
     },
   );
   onCleanup(() => {
@@ -210,7 +242,7 @@ function ProcessRow(props: {
           {title()}
         </span>
         <ProcessMeta item={props.item} now={props.now} />
-        <Show when={!props.detailed}>
+        <Show when={!props.detailed && props.item.can_stop && props.item.status === "running"}>
           <ProcessStop
             item={props.item}
             commands={props.commands}
@@ -226,7 +258,11 @@ function ProcessRow(props: {
           </span>
         )}
       </Show>
-      <Show when={props.detailed}>
+      {/* The header's quick list offers the same read-only terminal as the
+          Activity panel, so a Group or Board reader inspects a process where
+          its list already is. Its Stop stays the one press, while the Activity
+          panel arms the same control first. */}
+      <Show when={props.detailed || props.item.can_inspect}>
         <div class="process-actions">
           <Show when={props.item.can_inspect}>
             <button
@@ -236,10 +272,10 @@ function ProcessRow(props: {
               aria-controls={panelId}
               onClick={() => setExpanded((open) => !open)}
             >
-              {expanded() ? t("chat.processes.hide") : t("chat.processes.show")}
+              {expanded() ? hideLabel() : showLabel()}
             </button>
           </Show>
-          <Show when={props.item.can_stop && props.item.status === "running"}>
+          <Show when={props.detailed && props.item.can_stop && props.item.status === "running"}>
             <ProcessStop
               item={props.item}
               commands={props.commands}
@@ -249,8 +285,11 @@ function ProcessRow(props: {
           </Show>
         </div>
       </Show>
-      <Show when={props.detailed && expanded()}>
-        <div class="process-terminal" id={panelId}>
+      <Show when={expanded()}>
+        <div
+          class={`process-terminal${props.detailed ? "" : " process-terminal--preview"}`}
+          id={panelId}
+        >
           <Show when={loading()}>
             <p class="process-note" role="status">
               {t("chat.processes.loading")}
@@ -259,7 +298,7 @@ function ProcessRow(props: {
           <Show when={failed()}>
             <div class="process-error" role="alert">
               <p>{t("chat.processes.loadFailed")}</p>
-              <button class="link-btn" type="button" onClick={() => void load()}>
+              <button class="link-btn" type="button" onClick={() => void load(inspectTarget())}>
                 {t("boot.retry")}
               </button>
             </div>
@@ -276,6 +315,9 @@ function ProcessRow(props: {
                     {(stream) => (
                       <>
                         <pre class="process-screen mono">{stream().text}</pre>
+                        <Show when={stream().lost_bytes > 0}>
+                          <p class="process-note">{t("chat.processes.streamTruncated")}</p>
+                        </Show>
                         <Show when={stream().at_end}>
                           <p class="process-note">{t("chat.processes.streamEnd")}</p>
                         </Show>

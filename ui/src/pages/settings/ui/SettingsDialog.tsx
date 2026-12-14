@@ -268,6 +268,8 @@ export interface SettingsDialogActions {
   onReset: (computer: string) => Promise<boolean>;
   /** How many background processes one Computer is running, for the stop and reset confirmations. */
   onRunningProcesses: (computer: string) => Promise<number | null>;
+  /** Follows the live process wakes while a stop or reset confirmation waits. */
+  onWatchProcessChanges: (listener: (computer: string) => void) => () => void;
   /** From createSettings().addComputer. */
   onAdd: (code: string) => Promise<boolean>;
   /** From createSettings().revokeComputer. */
@@ -943,6 +945,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onShare={props.actions.onShare}
               onReset={props.actions.onReset}
               onRunningProcesses={props.actions.onRunningProcesses}
+              onWatchProcessChanges={props.actions.onWatchProcessChanges}
               onAdd={props.actions.onAdd}
               onRevoke={props.actions.onRevoke}
               onGrantBot={props.actions.onGrantBot}

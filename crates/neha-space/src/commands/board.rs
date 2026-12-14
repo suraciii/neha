@@ -1366,6 +1366,49 @@ pub(crate) async fn board_grant(
     };
     let mut outcome =
         append_board_change(command, vec![draft], json!({"board": board}), None).await?;
+    // A revoked Board Grant must not leave the affected background processes
+    // running in a Conversation their User (or Bot) can no longer act in.
+    if role.is_none()
+        && let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context)
+    {
+        // A User whose explicit Grant is revoked still posts through a
+        // Board-wide Post Grant; only a User who reaches Post solely through
+        // the removed Grant loses their background processes.
+        let everyone_post = context
+            .state
+            .read()
+            .ok()
+            .and_then(|state| state.boards.get(&board).cloned())
+            .is_some_and(|view| {
+                view.everyone
+                    .is_some_and(|role| role.includes(GroupRole::Post))
+            });
+        match principal {
+            GroupPrincipal::User { id } if !everyone_post => cleanup.chat_acting(board, id).await,
+            GroupPrincipal::User { .. } => {}
+            GroupPrincipal::Bot { id } => cleanup.chat_bot(board, id).await,
+            GroupPrincipal::Everyone => {
+                let keep = context.state.read().ok().and_then(|state| {
+                    let view = state.boards.get(&board)?;
+                    let mut keep: HashSet<Id> = view
+                        .members
+                        .iter()
+                        .filter_map(|grant| match grant.member {
+                            GroupMemberRef::User { id } if grant.role.includes(GroupRole::Post) => {
+                                Some(id)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    keep.insert(view.owner);
+                    Some(keep)
+                });
+                if let Some(keep) = keep {
+                    cleanup.chat_except(board, &keep).await;
+                }
+            }
+        }
+    }
     // A new Grant or claimant makes an already ready Task runnable. Waiting
     // for the next unrelated commit would leave it ready indefinitely, so the
     // Board is scheduled once its lock is released.

@@ -18,7 +18,7 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browserâ€
 - **Capability-driven views**: Clients read Control Plane and Space bootstrap capabilities instead of guessing deployment topology from hostnames, and never leak sibling Space metadata or host paths.
 - **Content-free push notifications**: Web Push is opt-in and sends content-free notices that open the destination without exposing work content on lock screens.
 - **Background read scope**: only the User who authorized a background process, and still reads its Conversation, sees its terminal or command. A Computer's owner sees only a resource line, and Space administration never reveals another member's terminal.
-- **Background controls stay minimal**: the terminal is a read-only snapshot. A Computer's owner can stop another member's process but cannot inspect it.
+- **Background controls stay minimal**: the terminal is a read-only snapshot. A Computer's owner can stop another member's process but cannot inspect it, and the Bot's owner can stop a process once the User who started it lost Bot access.
 
 ## Gaps
 

@@ -83,14 +83,34 @@ function commandsFor(sessions: () => Session[], onList?: (args: unknown) => void
         return [];
       case "process_session_list":
         onList?.(args);
-        return { sessions: sessions() };
+        // A fresh wire object per answer, as the Space sends one.
+        return { sessions: sessions().map((entry) => ({ ...entry })) };
+      case "process_session_inspect":
+        return {
+          session_id: args?.session_id,
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_stop: true,
+          label: "Test suite",
+          command: "bun test",
+          started_at: new Date().toISOString(),
+          screen: {
+            columns: 80,
+            rows: 24,
+            cursor_row: 1,
+            cursor_col: 0,
+            content: "$ bun test\nboard green",
+          },
+        };
       case "process_session_stop":
         return { session_id: args?.session_id, stopped: true };
       default:
         throw new Error(`unexpected command ${name}`);
     }
   });
-  return { command } as unknown as Commands;
+  return { command } as unknown as Commands & { command: ReturnType<typeof vi.fn> };
 }
 
 function view(commands: Commands) {
@@ -214,5 +234,63 @@ describe("Board background processes", () => {
       thread: "m1",
     });
     expect(screen.container.querySelector(".chat__processes-count")?.textContent).toBe("1");
+  });
+
+  it("keeps a Board process's open output in the pill across a live wake", async () => {
+    const commands = commandsFor(() => [session()]);
+    const screen = view(commands);
+    await waitFor(() => expect(screen.container.querySelector(".chat__processes")).not.toBeNull());
+    fireEvent.click(screen.container.querySelector<HTMLButtonElement>(".chat__processes")!);
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
+      if (!found) throw new Error("the process panel did not open");
+      return found;
+    });
+    fireEvent.click(panel.querySelector<HTMLButtonElement>(".process-expand")!);
+    await waitFor(() =>
+      expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
+    );
+
+    // The Board gets a live wake; the refreshed list answers new objects for
+    // the same session, and the popover must keep the terminal open.
+    commands.onBackgroundProcessesChanged?.("p1");
+    await waitFor(
+      () =>
+        expect(
+          commands.command.mock.calls.filter(([name]) => name === "process_session_list").length,
+        ).toBeGreaterThanOrEqual(2),
+      { timeout: 2000 },
+    );
+    await waitFor(() =>
+      expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
+    );
+    expect(panel.querySelector(".process-expand")?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("lets a Board Thread reader inspect a process in place", async () => {
+    const commands = commandsFor(() => [session()]);
+    const screen = thread(commands);
+    await waitFor(() =>
+      expect(screen.container.querySelector(".board-thread .chat__processes")).not.toBeNull(),
+    );
+    fireEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(".board-thread .chat__processes")!,
+    );
+    const panel = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
+      if (!found) throw new Error("the process panel did not open");
+      return found;
+    });
+    fireEvent.click(panel.querySelector<HTMLButtonElement>(".process-expand")!);
+    await waitFor(() =>
+      expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
+        computer: "p1",
+        session_id: "s1",
+        view: "screen",
+      }),
+    );
+    await waitFor(() =>
+      expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
+    );
   });
 });

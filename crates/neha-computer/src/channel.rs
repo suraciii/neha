@@ -54,10 +54,10 @@ use neha::folder::PathStyle;
 /// start, a screen read, or a watch on a version 17 Computer instead of
 /// silently dropping the request, and drops a
 /// [`HostFrame::ProcessStopScope`] it cannot send instead of closing the
-/// channel. Version 19 adds [`HostFrame::ProcessPeek`], a cursor-free read for
-/// a person watching a terminal; a Space sends it only to a version 19
-/// Computer and refuses the client inspect command on an older one.
-pub const CHANNEL_VERSION: u32 = 19;
+/// channel. Version 18 also carries [`HostFrame::ProcessPeek`], the cursor-free
+/// read a person watching a terminal uses; a Space sends it only to a version
+/// 18 Computer and refuses the client inspect command on a version 17 one.
+pub const CHANNEL_VERSION: u32 = 18;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -109,10 +109,10 @@ pub const PROCESS_BACKGROUND_VERSION: u32 = 18;
 /// The channel version that first carries [`HostFrame::ProcessPeek`].
 ///
 /// A person inspecting a terminal must not move the Bot's shared read cursor,
-/// so the peek has its own frame. A Space refuses a client inspect on a
-/// Computer that speaks an older version instead of sending a frame the daemon
-/// would reject.
-pub const PROCESS_PEEK_VERSION: u32 = 19;
+/// so the peek has its own frame. It arrived with the background channel, so
+/// the same version 17 Computer that refuses a background read also refuses
+/// this one.
+pub const PROCESS_PEEK_VERSION: u32 = 18;
 
 /// How a [`HostFrame::ProcessRead`] renders its answer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +176,14 @@ pub struct SyncedProcessSession {
     /// The exit code, when the process exited normally.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// Whether a `ProcessEnded` for this session is still waiting in the
+    /// Computer's offline queue and follows this list.
+    ///
+    /// The Space must not synthesize an empty wake from `running == false` for
+    /// such a session: the replayed exit event carries the real snapshot and
+    /// stop reason, and answering first would spend the wake on nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_pending_exit_event: bool,
     /// The first stdout byte the Space has not read.
     pub stdout_cursor: u64,
     /// The first stderr byte the Space has not read.
@@ -1085,14 +1093,14 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_nineteen_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 19);
+    fn the_channel_is_pinned_to_version_eighteen_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 18);
         assert_eq!(CANCEL_VERSION, 12);
         assert_eq!(PROCESS_VERSION, 14);
         assert_eq!(SECRET_SCREEN_VERSION, 16);
         assert_eq!(PROCESS_CWD_WAIT_VERSION, 17);
         assert_eq!(PROCESS_BACKGROUND_VERSION, 18);
-        assert_eq!(PROCESS_PEEK_VERSION, 19);
+        assert_eq!(PROCESS_PEEK_VERSION, 18);
         const { assert!(CANCEL_VERSION < CHANNEL_VERSION) };
         const { assert!(PROCESS_VERSION <= CHANNEL_VERSION) };
         const { assert!(SECRET_SCREEN_VERSION <= CHANNEL_VERSION) };
@@ -1999,6 +2007,7 @@ mod tests {
                         pty: true,
                         running: true,
                         exit_code: None,
+                        has_pending_exit_event: false,
                         stdout_cursor: 40,
                         stderr_cursor: 0,
                     }],
@@ -2032,6 +2041,35 @@ mod tests {
                 frame
             );
         }
+    }
+
+    #[test]
+    fn a_synced_session_names_a_buffered_exit_only_when_one_waits() {
+        let synced = |has_pending_exit_event| SyncedProcessSession {
+            bot: "bot-1".to_owned(),
+            owner_key: "owner-1".to_owned(),
+            session: "session-1".to_owned(),
+            pty: false,
+            running: false,
+            exit_code: Some(5),
+            has_pending_exit_event,
+            stdout_cursor: 40,
+            stderr_cursor: 0,
+        };
+        let announced = serde_json::to_value(synced(true)).unwrap();
+        assert_eq!(announced["has_pending_exit_event"], true);
+        assert_eq!(
+            serde_json::from_value::<SyncedProcessSession>(announced).unwrap(),
+            synced(true)
+        );
+        // An older Computer that never heard the flag still reads as "no
+        // buffered exit", so the Space falls back to its own reconciliation.
+        let silent = serde_json::to_value(synced(false)).unwrap();
+        assert!(silent.get("has_pending_exit_event").is_none());
+        assert_eq!(
+            serde_json::from_value::<SyncedProcessSession>(silent).unwrap(),
+            synced(false)
+        );
     }
 
     #[test]

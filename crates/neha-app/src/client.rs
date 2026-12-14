@@ -15,8 +15,8 @@ use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{
     ClientFrame, CommandCall, FileSummary, MCP_OAUTH_CLIENT_CAPABILITY,
-    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MODEL_PRICING_CAPABILITY, PROTOCOL_VERSION,
-    STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
+    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MODEL_PRICING_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
+    PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
 };
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
@@ -1496,6 +1496,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
                     MCP_OAUTH_CLIENT_CAPABILITY.to_owned(),
                     MCP_SERVER_AUTH_REQUIRED_CAPABILITY.to_owned(),
                     VAULT_SECURE_FORMS_CAPABILITY.to_owned(),
+                    PROCESS_EVENTS_CAPABILITY.to_owned(),
                 ],
                 time_zone: None,
                 release: None,

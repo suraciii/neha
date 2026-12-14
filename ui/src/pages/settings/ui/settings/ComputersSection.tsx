@@ -160,6 +160,8 @@ export default function ComputersSection(
     onReset: (computer: string) => Promise<boolean>;
     /** How many background processes one Computer is running right now. */
     onRunningProcesses: (computer: string) => Promise<number | null>;
+    /** Follows the live process wakes while a stop or reset confirmation waits. */
+    onWatchProcessChanges: (listener: (computer: string) => void) => () => void;
     onAdd: (code: string) => Promise<boolean>;
     onRevoke: (computer: string) => Promise<boolean>;
     onGrantBot: (computer: string, bot: string) => Promise<boolean>;
@@ -216,8 +218,15 @@ export default function ComputersSection(
   // machine. The map keeps the answer per Computer while the section stays open.
   const [runningProcesses, setRunningProcesses] = createSignal<Record<string, number | null>>({});
   const runningOn = (computer: string): number | null => runningProcesses()[computer] ?? null;
+  // Each Computer's reads are tagged: a slow answer for one Computer (or an
+  // older read of the same one) must not overwrite the count the confirmation
+  // on screen is showing.
+  const readGenerations = new Map<string, number>();
   async function readRunningProcesses(computer: string): Promise<void> {
+    const generation = (readGenerations.get(computer) ?? 0) + 1;
+    readGenerations.set(computer, generation);
     const count = await props.onRunningProcesses(computer);
+    if (readGenerations.get(computer) !== generation) return;
     setRunningProcesses((known) =>
       known[computer] === count ? known : { ...known, [computer]: count },
     );
@@ -234,6 +243,20 @@ export default function ComputersSection(
     setRunningProcesses((known) => ({ ...known, [computer]: null }));
     void readRunningProcesses(computer);
   }
+  // While the Section's confirmation waits, a process starting or ending on
+  // that Computer changes what the stop or reset would end; the count follows
+  // the wake instead of freezing the answer from the moment the reader armed
+  // the control.
+  createEffect(
+    () => armedDesktopStop() ?? armedReset(),
+    (computer) => {
+      if (computer === null) return;
+      return props.onWatchProcessChanges((changed) => {
+        if (changed !== "" && changed !== computer) return;
+        void readRunningProcesses(computer);
+      });
+    },
+  );
   createEffect(
     () => props.computers.some((computer) => computer.awake_since != null),
     (awake) => {

@@ -394,11 +394,10 @@ async fn handle_socket(
                 }
             }
             changed = background_changes.recv(), if wants_background_changes => {
-                let Ok(computer) = changed else { break; };
+                let Ok((computer, acting)) = changed else { break; };
                 let readable = {
                     let Ok(state) = server.state.read() else { break; };
-                    state.computers.get(&computer).is_some_and(|c| c.owner == account.id)
-                        || state.bots.values().any(|bot| bot.computer == computer && state.can_use_bot(bot.id, account.id).is_some())
+                    background_change_is_readable(&state, account.id, computer, acting)
                 };
                 if readable {
                     if !server.session_is_live_with_source(account.id, &session).await.unwrap_or(false) {
@@ -612,12 +611,8 @@ async fn handle_socket(
                         };
                         // A client that predates process wakes reads them as
                         // the ordinary unattended Run its vocabulary knows.
-                        let process_events_projection = !capabilities
-                            .contains(PROCESS_EVENTS_CAPABILITY)
-                            && matches!(
-                                &command,
-                                CommandCall::RunList(_) | CommandCall::RunTrace(_)
-                            );
+                        let process_events_projection =
+                            projects_process_event_origins(&capabilities, &command);
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
@@ -862,15 +857,59 @@ fn degrade_process_event_origins(value: &mut serde_json::Value) {
     }
 }
 
+/// Whether one connection must re-read after a background-process change.
+///
+/// A change caused by one User's process is that User's conversation with a
+/// shared Bot: only the acting User and the Computer's Owner may learn that
+/// something changed. A machine-wide change (`acting` is `None`, such as a
+/// reset or a drain) still reaches every User of a Bot on that Computer.
+fn background_change_is_readable(
+    state: &crate::state::State,
+    account: neha::id::Id,
+    computer: neha::id::Id,
+    acting: Option<neha::id::Id>,
+) -> bool {
+    let owner = state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.owner == account);
+    match acting {
+        Some(acting) => owner || acting == account,
+        None => {
+            owner
+                || state.bots.values().any(|bot| {
+                    bot.computer == computer && state.can_use_bot(bot.id, account).is_some()
+                })
+        }
+    }
+}
+
+/// Whether this command's answer carries Run origins an older client cannot
+/// decode.
+///
+/// A client that predates process wakes reads them as the ordinary unattended
+/// Run its closed vocabulary knows; the record keeps the real origin.
+fn projects_process_event_origins(capabilities: &HashSet<String>, command: &CommandCall) -> bool {
+    !capabilities.contains(PROCESS_EVENTS_CAPABILITY)
+        && matches!(
+            command,
+            CommandCall::RunShow { .. } | CommandCall::RunList(_) | CommandCall::RunTrace(_)
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame, VaultSecureFormsProjection,
-        degrade_process_event_origins, negotiate_hello, project_vault_secure_forms_response,
+        ErrorCode, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame,
+        VaultSecureFormsProjection, background_change_is_readable, degrade_process_event_origins,
+        negotiate_hello, project_vault_secure_forms_response, projects_process_event_origins,
         stopping_close,
     };
     use axum::extract::ws::Message;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha::surface::CommandCall;
     use serde_json::json;
+    use std::collections::HashSet;
 
     #[test]
     fn an_older_client_reads_a_process_wake_as_a_delivery() {
@@ -888,6 +927,118 @@ mod tests {
         assert_eq!(result["runs"][0]["origin"], json!("subagent_delivery"));
         assert_eq!(result["runs"][1]["origin"], json!("user"));
         assert_eq!(result["run"]["origin"], json!("subagent_delivery"));
+    }
+
+    #[test]
+    fn an_older_client_reads_a_process_wake_show_as_a_delivery() {
+        // `RunShow` carries the same origin field inside its Run view, so the
+        // same projection must cover it; a capable client keeps the real one.
+        let show = CommandCall::RunShow {
+            run: neha::id::Id::new(),
+        };
+        assert!(projects_process_event_origins(&HashSet::new(), &show));
+        let capable = HashSet::from([PROCESS_EVENTS_CAPABILITY.to_owned()]);
+        assert!(!projects_process_event_origins(&capable, &show));
+        assert!(projects_process_event_origins(
+            &HashSet::new(),
+            &CommandCall::RunList(Default::default())
+        ));
+        assert!(!projects_process_event_origins(
+            &HashSet::new(),
+            &CommandCall::ProcessSessionList(Default::default())
+        ));
+    }
+
+    /// A background change caused by one User's process never pings another
+    /// User of the same shared Computer or Bot; a machine-wide change still
+    /// reaches its Owner.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_background_change_reaches_only_its_author_and_the_owner() {
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let owner = neha::id::Id::new();
+        let acting = neha::id::Id::new();
+        let stranger = neha::id::Id::new();
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let chat = neha::id::Id::new();
+        space
+            .record(
+                neha::id::Id::new(),
+                "background-change-privacy",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(acting),
+                        json!({"display_name": "Acting", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(stranger),
+                        json!({"display_name": "Stranger", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/home/owner",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Shared bot",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let state = space.state.read().unwrap();
+        // The acting User and the Computer's Owner re-read their own change.
+        assert!(background_change_is_readable(
+            &state,
+            acting,
+            computer,
+            Some(acting)
+        ));
+        assert!(background_change_is_readable(
+            &state,
+            owner,
+            computer,
+            Some(acting)
+        ));
+        // Another User of the same shared machine does not.
+        assert!(!background_change_is_readable(
+            &state,
+            stranger,
+            computer,
+            Some(acting)
+        ));
+        // A machine-wide change reaches the Owner, never a stranger.
+        assert!(background_change_is_readable(&state, owner, computer, None));
+        assert!(!background_change_is_readable(
+            &state, stranger, computer, None
+        ));
     }
 
     #[test]

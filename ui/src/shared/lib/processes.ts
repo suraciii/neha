@@ -3,7 +3,14 @@
 // command map; this module owns the list's wording and the transport fan-out,
 // so the Chat header and the Activity panel cannot disagree about either.
 
-import { type Accessor, createEffect, createSignal, onCleanup } from "solid-js";
+import {
+  type Accessor,
+  createEffect,
+  createSignal,
+  createStore,
+  onCleanup,
+  reconcile,
+} from "solid-js";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { durationLabel } from "@/shared/lib/format";
@@ -60,13 +67,14 @@ export function commandHeadline(command: string): string {
 // label its starter gave or the command it ran; a Computer's owner reading
 // another User's process sees neither, so the row says whose process it is.
 export function processTitle(item: ProcessSessionItem): string {
+  // The redaction is decided before any field is read: a record that may not be
+  // inspected must not leak its label even if an older Space left one beside
+  // the cleared fields.
+  if (!item.can_inspect) return t("chat.processes.other");
   const label = item.label?.trim() ?? "";
   if (label !== "") return label;
-  if (item.can_inspect) {
-    const command = item.command?.trim() ?? "";
-    if (command !== "") return commandHeadline(command);
-  }
-  if (!item.can_inspect) return t("chat.processes.other");
+  const command = item.command?.trim() ?? "";
+  if (command !== "") return commandHeadline(command);
   return shortSession(item.session_id);
 }
 
@@ -169,6 +177,20 @@ function listArguments(filter: ProcessListFilter) {
   return filter.thread ? { chat: filter.chat, thread: filter.thread } : { chat: filter.chat };
 }
 
+// A wake asks every surface to read again. A burst of wakes — one per process
+// that starts or ends in the same batch — must cost one read, not one per
+// wake, so the first wake waits out this short window and the rest join it.
+const PROCESS_CHANGE_SETTLE_MS = 100;
+
+// Whether the Space is new enough to answer the process commands. A Space that
+// predates them rejects the frame, so a surface asks before its first read. A
+// transport that has not greeted yet is treated as current: the request waits
+// for the hello, and a stand-in in a test names only the methods it exercises.
+function offersProcesses(commands: Commands): boolean {
+  const probe = commands.supportsBackgroundProcesses;
+  return typeof probe !== "function" || probe.call(commands);
+}
+
 // The reactive read every process surface shares: a Chat header, a Board or
 // Board Thread bar, and the Activity panel all list the same rows and all
 // refresh on the one ephemeral wake. A different filter starts empty, so a
@@ -178,26 +200,50 @@ export function createProcessList(
   commands: Commands,
   filter: () => ProcessListFilter | null,
 ): ProcessList {
-  const [items, setItems] = createSignal<ProcessSessionItem[]>([]);
+  // The store holds one reactive proxy per session id. A refresh reconciles by
+  // `session_id`, so a row that survives swaps its fields in place instead of
+  // handing <For> a new object to unmount. Reading the store back into an
+  // array is what tells the list the set changed while the proxies stay put.
+  const [sessions, setSessions] = createStore<ProcessSessionItem[]>([]);
+  const items = () => sessions.map((item) => item);
   const [revision, setRevision] = createSignal(0);
   let generation = 0;
   let listed: string | null = null;
+  let pending: number | undefined;
+  function refresh() {
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      pending = undefined;
+    }
+    setRevision((value) => value + 1);
+  }
+  function scheduleRefresh() {
+    if (pending !== undefined) return;
+    pending = window.setTimeout(() => {
+      pending = undefined;
+      setRevision((value) => value + 1);
+    }, PROCESS_CHANGE_SETTLE_MS);
+  }
   createEffect(
     () => {
       const current = filter();
-      return [current === null ? null : filterKey(current), current, revision()] as const;
+      // The hello count makes a surface that mounted before the greeting
+      // read once the Space's real version is known, and only then.
+      const hello = commands.connectionRevision?.() ?? 0;
+      return [current === null ? null : filterKey(current), current, revision(), hello] as const;
     },
     ([key, current]) => {
       const answer = ++generation;
       if (key !== listed) {
         listed = key;
-        setItems([]);
+        setSessions(reconcile([], "session_id"));
       }
       if (current === null) return;
+      if (!offersProcesses(commands)) return;
       void commands
         .command("process_session_list", listArguments(current))
         .then((snapshot) => {
-          if (answer === generation) setItems(sessionsOf(snapshot));
+          if (answer === generation) setSessions(reconcile(sessionsOf(snapshot), "session_id"));
         })
         .catch(() => {
           // A failed read is not an empty Space. Keep the last list on screen;
@@ -206,14 +252,32 @@ export function createProcessList(
         });
     },
   );
-  const stop = watchProcessChanges(commands, () => setRevision((value) => value + 1));
+  const stop = watchProcessChanges(commands, (computer) => {
+    // A wake names the Computer that changed. A surface watching one Computer
+    // leaves another machine's wake alone; the empty id is the transport's
+    // reconnect wake and means every surface reads again.
+    const current = filter();
+    if (
+      current !== null &&
+      "computer" in current &&
+      computer !== "" &&
+      computer !== current.computer
+    ) {
+      return;
+    }
+    scheduleRefresh();
+  });
   onCleanup(() => {
     generation += 1;
+    if (pending !== undefined) {
+      window.clearTimeout(pending);
+      pending = undefined;
+    }
     stop();
   });
   return {
     items,
     running: () => runningProcesses(items()),
-    refresh: () => setRevision((value) => value + 1),
+    refresh,
   };
 }

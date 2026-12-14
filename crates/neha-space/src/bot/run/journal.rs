@@ -2073,11 +2073,21 @@ impl Recorder for RunRecorder<'_> {
         if self.log.pod_draining() {
             return Err(LoopError::Draining);
         }
-        // A process wake writes on the strength of text a program printed, and
-        // that text is exactly how a prompt injection reaches a Model. Auto
-        // review may judge the write against the User's own Message; every
-        // other mode asks the User with one card.
-        if call.tool == neha_loop::tools::PROCESS_WRITE && self.run_is_process_event() {
+        // The deterministic approval rules run before the Auto-review model,
+        // so a refusal the User already made, an SSH host, a draining Worker,
+        // or an older channel always wins. A process wake writes on the
+        // strength of text a program printed, and that text is exactly how a
+        // prompt injection reaches a Model: when the planner would allow the
+        // write, Auto review still judges it against the User's own Message,
+        // and every other mode asks the User with one card.
+        let mut plan = approval::plan_approval_async(&self.log, call).await?;
+        let reviewable = match &plan {
+            ApprovalPlan::Refuse(_) => false,
+            ApprovalPlan::Allow(_) => true,
+            ApprovalPlan::Wait(card) => card.reason == neha::record::ApprovalReason::Review,
+        };
+        if reviewable && call.tool == neha_loop::tools::PROCESS_WRITE && self.run_is_process_event()
+        {
             let mode = self
                 .log
                 .state()
@@ -2115,7 +2125,6 @@ impl Recorder for RunRecorder<'_> {
                 ));
             }
         }
-        let mut plan = approval::plan_approval_async(&self.log, call).await?;
         // The target may reconnect between the online check and approval: the
         // first pass then sees no FirstUseLocal claim but the planner writes
         // one. Claim now and re-plan under that claim instead of writing an
