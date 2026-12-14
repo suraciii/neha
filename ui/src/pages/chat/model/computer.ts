@@ -12,9 +12,16 @@ import {
 } from "@/shared/lib/computerControl";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { computerKind } from "@/shared/lib/computerKind";
+import { isComputerTool } from "@/shared/lib/computerTool";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 
-export { computerCanControl, computerKind, localComputerCanControl, localComputerCanWatch };
+export {
+  computerCanControl,
+  computerKind,
+  isComputerTool,
+  localComputerCanControl,
+  localComputerCanWatch,
+};
 
 // The account, host, and port the Space signs in to an SSH Computer with. The
 // settings are the owner's alone: a reader who is not the owner is told only
@@ -80,15 +87,6 @@ export function computerLabel(known: Computer, computers: readonly Computer[] = 
   if (state !== null) parts.push(state);
   else if (!known.online) parts.push(t("chat.offline"));
   return parts.join(" · ");
-}
-
-// Whether a built-in tool executes on a Computer rather than inside the Space
-// or on an external MCP server.
-const COMPUTER_TOOL =
-  /^(shell|read_file|write_file|list_files|run_skill_script|screenshot|screen_act|transfer_file|process_|app_)/;
-
-export function isComputerTool(tool: string, server?: string | null): boolean {
-  return server == null && COMPUTER_TOOL.test(tool);
 }
 
 // The desktop shell names the Computer paired to this machine. Its own screen

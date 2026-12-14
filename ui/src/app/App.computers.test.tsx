@@ -264,7 +264,7 @@ describe("App computer management", () => {
     await openBotTab(view, "computer");
     await waitFor(() =>
       expect(anyPanelText(view, "What it may do")).toContain(
-        "This Bot runs natively on this computer. The execution policy in Settings → Personal Computers decides what asks.",
+        "This Bot runs natively on this computer. The execution policy in Settings → Approvals decides what asks.",
       ),
     );
     await drain();
@@ -414,7 +414,7 @@ describe("App computer management", () => {
     expect(view.baseElement.textContent).not.toContain("Change limits");
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     // A Member reads Personal Computers, not Space Computers or its inventory.
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(
       settingsSection(view, "Personal Computers", "computers").getAttribute("aria-current"),
     ).toBe("page");
@@ -1094,6 +1094,31 @@ describe("terminal sign-in", () => {
     expect(space.asked).toContain("preference_list");
     expect(location.pathname).toBe("/");
     expect(location.search).toBe("");
+  });
+
+  it("changes a Local Computer's execution policy from Settings → Approvals and shows it in Personal Computers", async () => {
+    const view = await openSettings("Approvals", "approvals");
+    const select = view.baseElement.querySelector<HTMLSelectElement>(
+      'select[name="approval_execution_policy_p1"]',
+    );
+    if (!select) throw new Error("no execution policy control in Approvals");
+    expect(select.value).toBe("ask_first");
+
+    flush(() => fireEvent.change(select, { target: { value: "ask_every" } }));
+    await waitFor(() =>
+      expect(space.computerPolicies).toEqual([{ computer: "p1", policy: "ask_every" }]),
+    );
+    await waitFor(() => expect(select.value).toBe("ask_every"));
+
+    // The Personal Computers detail keeps its own control and reads the same
+    // confirmed value from the shared Computers state.
+    flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
+    await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toBeTruthy());
+    await openComputer(view, "p1");
+    const group = within(detail(view)).getByRole("radiogroup", { name: "Execution policy" });
+    expect(group.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.value).toBe(
+      "ask_every",
+    );
   });
 
   it("leaves Settings closed when the workspace read after approval fails", async () => {

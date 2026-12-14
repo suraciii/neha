@@ -276,6 +276,9 @@ impl EventKind {
             | Self::TaskCreated
             | Self::TaskUpdated
             | Self::TaskStateChanged => EventClass::Authority,
+            // The review Model is a Space setting: a reader that does not
+            // know the choice would show the wrong reviewer and must stop.
+            Self::SpaceReviewModel => EventClass::Authority,
             Self::GroupStateChanged => EventClass::Presentation,
             // Execution policy grants or withdraws the owner's permission to
             // run actions natively on a Local Computer. A reader that does not
@@ -495,6 +498,7 @@ impl EventKind {
             Self::InvitationChanged => EventData::InvitationChanged(decode(data)?),
             Self::SpaceUpdated => EventData::SpaceUpdated(decode(data)?),
             Self::SpaceQuotasUpdated => EventData::SpaceQuotasUpdated(decode(data)?),
+            Self::SpaceReviewModel => EventData::SpaceReviewModel(decode(data)?),
             Self::ProviderAdded => EventData::ProviderAdded(decode(data)?),
             Self::ProviderModelsUpdated => EventData::ProviderModelsUpdated(decode(data)?),
             Self::ProviderUpdated => EventData::ProviderUpdated(decode(data)?),
@@ -830,6 +834,7 @@ impl EventKind {
             | Self::InvitationChanged
             | Self::SpaceUpdated
             | Self::SpaceQuotasUpdated
+            | Self::SpaceReviewModel
             | Self::ProviderAdded
             | Self::ProviderUpdated
             | Self::ProviderModelsUpdated
@@ -1294,6 +1299,19 @@ pub struct SpaceQuotasUpdated {
     pub desktops_per_user: u32,
     /// How many Desktops the whole Space may hold.
     pub desktops_per_space: u32,
+}
+
+/// The data of `neha.space.review_model`.
+///
+/// `None` clears the Space's explicit choice, so Auto review follows the
+/// Space's default resolution again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct SpaceReviewModel {
+    /// The Model Auto review calls, or `None` to follow the default resolution.
+    #[serde(default)]
+    pub model: Option<Id>,
 }
 
 /// The data of `neha.provider.added`.

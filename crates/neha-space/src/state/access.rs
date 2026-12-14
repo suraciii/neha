@@ -1678,6 +1678,7 @@ define_state_access! {
     order computer_order { push push_computer_order; retain retain_computer_order; };
     order group_order { push push_group_order; retain retain_group_order; };
     scalar default_thinking : Option<neha::surface::ThinkingLevel> { set set_default_thinking; };
+    scalar review_model : Option<Id> { set set_review_model; };
     scalar welcome_bot_setting : Option<bool> { set set_welcome_bot_setting; };
     scalar standing_work_paused : bool { set set_standing_work_paused; };
     scalar allow_personal_providers_setting : Option<bool> { set set_allow_personal_providers_setting; };

@@ -1,25 +1,17 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ApprovalMode } from "@/shared/api";
+import { afterEach, describe, expect, it } from "vitest";
 import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/timeZone";
 import PreferencesSection from "./PreferencesSection";
 
-function renderSection(
-  onApprovalMode: (mode: ApprovalMode) => Promise<boolean>,
-  approvalMode: ApprovalMode = "never_ask",
-  autoReviewAvailable: boolean | null = null,
-) {
+function renderSection() {
   return render(() => (
     <PreferencesSection
       shown
       inFlightMode="steer"
-      approvalMode={approvalMode}
-      autoReviewAvailable={autoReviewAvailable}
       busy={false}
       onInFlightMode={async () => true}
-      onApprovalMode={onApprovalMode}
       onNote={() => {}}
     />
   ));
@@ -59,8 +51,8 @@ afterEach(() => {
 });
 
 describe("PreferencesSection", () => {
-  it("folds each synced choice to the confirmed value", () => {
-    const view = renderSection(async () => true, "standard");
+  it("folds the synced sending choice to the confirmed value", () => {
+    const view = renderSection();
 
     // The consequences are visible before the options: the row states the
     // current value and what it means, and no radio is on the page yet.
@@ -68,10 +60,6 @@ describe("PreferencesSection", () => {
     expect(sending.getAttribute("aria-expanded")).toBe("false");
     expect(sending.textContent).toContain("Join the current work");
     expect(sending.textContent).not.toContain("Joins the Run that is already working.");
-    const approvals = view.getByRole("button", { name: /Approvals/ });
-    expect(approvals.getAttribute("aria-expanded")).toBe("false");
-    expect(approvals.textContent).toContain("Standard");
-    expect(approvals.textContent).toContain("External writes and this machine ask first.");
     expect(view.queryByRole("radio")).toBeNull();
 
     choose(view, /While a Bot is working/);
@@ -79,49 +67,17 @@ describe("PreferencesSection", () => {
     expect(view.getAllByRole("radio")).toHaveLength(2);
   });
 
-  it("puts the confirmed mode back when an approval change is refused", async () => {
-    const onApprovalMode = vi.fn(async () => false);
-    const section = renderSection(onApprovalMode);
-    choose(section, /Approvals/);
-
-    const standard = section.getByRole("radio", { name: /Standard/ }) as HTMLInputElement;
-    const minimal = section.getByRole("radio", { name: /Minimal prompts/ }) as HTMLInputElement;
-    expect(standard.checked).toBe(false);
-    expect(minimal.checked).toBe(true);
-
-    fireEvent.change(standard, { target: { checked: true } });
-    await waitFor(() => expect(onApprovalMode).toHaveBeenCalledWith("standard"));
-    await waitFor(() => expect(standard.checked).toBe(false));
-    expect(minimal.checked).toBe(true);
-  });
-
-  it("names what Auto review does instead when the Space has no review model", () => {
-    const unavailable = renderSection(async () => true, "standard", false);
-    choose(unavailable, /Approvals/);
-    expect(
-      unavailable.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("no active review model configured yet; standard rules apply for now");
-    unavailable.unmount();
-
-    const available = renderSection(async () => true, "standard", true);
-    choose(available, /Approvals/);
-    expect(
-      available.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("The Space's review model judges a routine external write");
-    expect(available.queryByText(/no active review model configured yet/)).toBeNull();
-    available.unmount();
-
-    // Selecting Auto when it cannot run keeps the fallback in the folded row.
-    const selected = renderSection(async () => true, "auto", false);
-    expect(selected.getByRole("button", { name: /Approvals/ }).textContent).toContain(
-      "standard rules apply for now",
-    );
+  it("leaves approval mode in Settings → Approvals", () => {
+    const view = renderSection();
+    expect(view.container.querySelector('input[name="approval_mode"]')).toBeNull();
+    expect(view.getByRole("button", { name: /While a Bot is working/ })).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Approvals/ })).toBeNull();
   });
 
   it("groups choices by where they survive in the app and in a browser", () => {
     const restore = installDesktopBridge();
     try {
-      const desktop = renderSection(async () => true);
+      const desktop = renderSection();
       expect(desktop.getByRole("heading", { name: "This app" })).toBeTruthy();
       expect(desktop.getByText(/Saved by the app for every Space/)).toBeTruthy();
       expect(desktop.getByRole("heading", { name: "Display" })).toBeTruthy();
@@ -141,7 +97,7 @@ describe("PreferencesSection", () => {
       restore();
     }
 
-    const browser = renderSection(async () => true);
+    const browser = renderSection();
     expect(browser.getByRole("heading", { name: "This browser only" })).toBeTruthy();
     expect(browser.getByRole("heading", { name: "Synced across all devices" })).toBeTruthy();
     expect(browser.queryByRole("heading", { name: "This app" })).toBeNull();
@@ -156,7 +112,7 @@ describe("PreferencesSection", () => {
       value: { setLocale: async () => ({ ok: true }) },
     });
     try {
-      const view = renderSection(async () => true);
+      const view = renderSection();
       expect(view.getByRole("heading", { name: "This browser only" })).toBeTruthy();
       expect(view.queryByRole("heading", { name: "This app" })).toBeNull();
       expect(view.queryByRole("heading", { name: "Display" })).toBeNull();
@@ -172,7 +128,7 @@ describe("PreferencesSection", () => {
     flush(() => applyDesktopLocale(null, "zh-CN"));
     flush(() => setLocalePreference("en-US"));
 
-    const view = renderSection(async () => true);
+    const view = renderSection();
     const select = view.getByRole("combobox", { name: "Language" }) as HTMLSelectElement;
     expect(select.value).toBe("en-US");
     expect(select.options[0]?.textContent).toBe("Follow system (简体中文)");
@@ -198,7 +154,7 @@ describe("PreferencesSection", () => {
   });
 
   it("pins a time zone from the row and restores following the system", async () => {
-    const view = renderSection(async () => true);
+    const view = renderSection();
     const trigger = view.getByRole<HTMLButtonElement>("button", { name: "Time zone" });
     expect(trigger.textContent).toMatch(/^Follow system \(/);
 

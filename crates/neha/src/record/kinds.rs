@@ -91,6 +91,8 @@ event_kinds! {
         SpaceUpdated(super::SpaceUpdated) => "neha.space.updated",
         /// An Admin changed the Space's Desktop quotas.
         SpaceQuotasUpdated(super::SpaceQuotasUpdated) => "neha.space.quotas_updated",
+        /// An Admin chose the Model Auto review calls, or cleared the choice.
+        SpaceReviewModel(super::SpaceReviewModel) => "neha.space.review_model",
         /// The Admin connected a Provider.
         ProviderAdded(super::ProviderAdded) => "neha.provider.added",
         /// The Admin refreshed a Provider's Models or chose their default.

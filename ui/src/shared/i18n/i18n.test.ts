@@ -172,6 +172,7 @@ describe("i18n", () => {
       "settings.account.phone.manualPlaceholder",
       "settings.computers.add.placeholder",
       "settings.providers.addModel.placeholder",
+      "settings.approvals.source.config",
       "spaces.add.placeholder",
     ]);
     // A protocol's display name is its own proper noun, not a translation: the

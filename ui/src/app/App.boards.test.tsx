@@ -794,6 +794,22 @@ describe("a standalone Board", () => {
     );
   });
 
+  it("opens Settings → Approvals from a Board Task's Approval Card", async () => {
+    waitingBoard();
+    space.approvals = [approvalFixture({ reason: "rule", rule: "rule1" })];
+    const view = await openBoardTask();
+    await waitFor(() => expect(element(view, ".board-thread__requests .approval")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage approval settings" })));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
+    expect(space.decisions).toEqual([]);
+
+    flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy();
+  });
+
   it("offers a solo Board the lasting answer and sends it", async () => {
     waitingBoard();
     // Only the owner is human on this Board; its Bot does not make it shared.

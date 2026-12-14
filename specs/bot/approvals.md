@@ -14,7 +14,7 @@ A Bot can run commands, change files, control desktop apps, and change Space res
 
 ## Principles
 
-- **A Local mutation after external taint asks**: After external content taints a Run, a Local command or write that changes the machine MUST pass an Approval. Reads and proven read-only shell pipelines stay clean, and Auto review judges the mutation when configured.
+- **A Local mutation after external taint asks**: After external content taints a Run, a Local command or write that changes the machine MUST pass an Approval. Reads and proven read-only shell pipelines stay clean, and Auto review judges the mutation when a review model resolves.
 - **Per-machine policy governs Local execution**: Only a Local Computer's owner sets its policy: Allow, Ask first, Ask every, or Paused. A non-owner in a shared Group or Board never runs commands there silently.
 - **High-risk boundaries never auto-skip**: SSH actions, tainted cross-Computer pivots, file transfers, app control, a Local Computer's first use, and privilege Space changes never auto-skip under `Minimal prompts` or `Auto review`. The external-taint boundary and privilege changes MUST NOT bypass human approval through a lasting `Allow` rule.
 - **Conservative tie-breaking and fail-closed review**: Equal-priority `Ask` rules beat `Allow`, and ambiguous commands fail closed when an `Ask` rule exists. `Auto review` never reads untrusted tool outputs and falls back to humans whenever unavailable or uncertain.
@@ -23,7 +23,6 @@ A Bot can run commands, change files, control desktop apps, and change Space res
 
 ## Gaps
 
-- Choosing the review Model from Settings or the CLI is not yet available.
 - Canceling an open Approval without stopping its Run is not yet available.
 - Default Approval gates for payments and cross-owner Bot connections are not yet specified.
 

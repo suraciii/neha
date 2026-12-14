@@ -201,6 +201,8 @@ pub(crate) struct SpaceSettingsDto {
     #[serde(default)]
     pub(crate) default_thinking: Option<neha::surface::ThinkingLevel>,
     #[serde(default)]
+    pub(crate) review_model: Option<Id>,
+    #[serde(default)]
     pub(crate) welcome_bot_setting: Option<bool>,
     #[serde(default)]
     pub(crate) standing_work_paused: bool,

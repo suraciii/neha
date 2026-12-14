@@ -143,6 +143,7 @@ fn main() {
         neha::record::ShellOutput,
         neha::record::SpaceUpdated,
         neha::record::SpaceQuotasUpdated,
+        neha::record::SpaceReviewModel,
         neha::record::StandingDaily,
         neha::record::StandingMonthly,
         neha::record::StandingOutcome,

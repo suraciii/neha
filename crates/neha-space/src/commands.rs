@@ -576,6 +576,10 @@ async fn execute_inner(
             )
             .await
         }
+        CommandCall::SpaceReviewModelSet { model } => {
+            preferences::space_review_model_set(context, account, command_id, fingerprint, model)
+                .await
+        }
         CommandCall::UserPrimaryBotSet { bot } => {
             user_primary_bot_set(context, account, command_id, fingerprint, bot).await
         }

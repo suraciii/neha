@@ -221,7 +221,7 @@ describe("ApprovalCard", () => {
       "Allow Scout to run commands and read or write files on this computer?",
     );
     expect(element(local.container, ".approval__reason").textContent).toBe(
-      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Personal Computers.",
+      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Approvals.",
     );
 
     const other = card({ ...firstUse, reason: "rule", tool: "screenshot" });
@@ -767,5 +767,45 @@ describe("ApprovalCard", () => {
       "Allow once",
       "Deny",
     ]);
+  });
+
+  it("offers the approval settings shortcut only with a callback and an answerable card", () => {
+    let opened = 0;
+    const withLink = render(() => (
+      <ApprovalCard
+        approval={firstUse}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        onOpenApprovalsSettings={() => {
+          opened += 1;
+        }}
+      />
+    ));
+    flush(() => fireEvent.click(button(withLink.container, "Manage approval settings")));
+    expect(opened).toBe(1);
+    // The shortcut answers nothing: the waiting card keeps its actions.
+    expect(buttons(withLink.container).map((item) => item.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+    withLink.unmount();
+
+    const withoutLink = card(firstUse);
+    expect(withoutLink.container.querySelector(".approval__foot")).toBeNull();
+
+    const readOnly = render(() => (
+      <ApprovalCard
+        approval={firstUse}
+        botName="Scout"
+        pending={false}
+        readOnly
+        onDecide={() => undefined}
+        onOpenApprovalsSettings={() => {
+          throw new Error("a read-only card must not open Settings");
+        }}
+      />
+    ));
+    expect(readOnly.container.querySelector(".approval__foot")).toBeNull();
   });
 });

@@ -64,6 +64,9 @@ interface BoardThreadProps {
   onVaultChanged: () => void;
   // Opens the Bot's own Chat, where its Screen is shown.
   onOpenBotChat: (bot: string) => void;
+  // Opens Settings → Approvals from a waiting Approval Card without answering
+  // it, so the Task's Run keeps waiting.
+  onOpenApprovalsSettings?: () => void;
   // The Board's Tasks and Thread previews, for an owner's Task edit.
   tasks: TaskView[];
   titles: Record<string, string>;
@@ -776,6 +779,7 @@ export default function BoardThread(props: BoardThreadProps) {
                       allowAllOffered={false}
                       canLasting={soloBoard()}
                       computers={props.computers}
+                      onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                       homeComputer={
                         props.bots.find((bot) => bot.id === approval.bot)?.computer ?? null
                       }

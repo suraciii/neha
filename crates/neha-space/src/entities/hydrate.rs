@@ -193,6 +193,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     roster_watermark = Some(roster_watermark.map_or(seq, |cur| cur.max(seq)));
                 }
                 state.default_thinking = dto.default_thinking;
+                state.review_model = dto.review_model;
                 state.welcome_bot_setting = dto.welcome_bot_setting;
                 state.standing_work_paused = dto.standing_work_paused;
                 state.allow_personal_providers_setting = dto.allow_personal_providers_setting;
@@ -972,6 +973,7 @@ pub(crate) fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Res
         hydrated.default_thinking,
         replayed.default_thinking
     );
+    check_eq!("review_model", hydrated.review_model, replayed.review_model);
     check_eq!(
         "welcome_bot_setting",
         hydrated.welcome_bot_setting,

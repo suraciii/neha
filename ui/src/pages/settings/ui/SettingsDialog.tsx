@@ -16,6 +16,7 @@ import type {
   CreatedSpaceInvitation,
   DepartureImpact,
   DeploymentConfig,
+  EffectiveReviewModel,
   InFlightMode,
   LocalExecutionPolicy,
   MemberQuotaMode,
@@ -27,6 +28,7 @@ import type {
   ProviderProtocol,
   ProviderTestResult,
   QuotaStatusResult,
+  Rule,
   Session,
   SpaceInvitation,
   SpaceMember,
@@ -56,6 +58,7 @@ import type {
   SettingsReadStatus,
 } from "../model/store";
 import ModelWorkbench, { personalModelsAvailable } from "./ModelWorkbench";
+import ApprovalsSection from "./settings/ApprovalsSection";
 import ChannelsSection from "./settings/ChannelsSection";
 import ComputersSection from "./settings/ComputersSection";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
@@ -73,6 +76,7 @@ import "./SettingsDialog.css";
 // The glyph each section's row shows.
 const SECTION_ICON: Record<SettingsSection, IconName> = {
   preferences: "contrast",
+  approvals: "shield",
   usage: "chart",
   models: "cpu",
   "personal-models": "key",
@@ -97,6 +101,7 @@ const SETTINGS_GROUPS: { group: SettingsGroup; sections: SettingsSection[] }[] =
     group: "personal",
     sections: [
       "preferences",
+      "approvals",
       "usage",
       "notifications",
       "channels",
@@ -197,6 +202,14 @@ export interface SettingsDialogState {
   approvalMode: ApprovalMode;
   /** From SettingsState.autoReviewAvailable. */
   autoReviewAvailable: boolean | null;
+  /** From SettingsState.reviewModelConfigured. */
+  reviewModelConfigured: string | null;
+  /** From SettingsState.reviewModelEffective. */
+  reviewModelEffective: EffectiveReviewModel | null;
+  /** From SettingsState.rules. */
+  rules: Rule[];
+  /** From SettingsState.rulesStatus. */
+  rulesStatus: SettingsReadStatus;
   /** From SettingsState.managing. */
   busy: boolean;
   /** From SettingsState.manageError, localized by SettingsPage. */
@@ -237,6 +250,12 @@ export interface SettingsDialogActions {
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
   /** From createSettings().setApprovalMode. */
   onApprovalMode: (mode: ApprovalMode) => Promise<boolean>;
+  /** From createSettings().setReviewModel. */
+  onReviewModel: (model: string | null) => Promise<boolean>;
+  /** From createSettings().refreshRules. */
+  onRefreshRules: () => Promise<void>;
+  /** From createSettings().removeRule. */
+  onRemoveRule: (rule: string) => Promise<boolean>;
   /** From SettingsPage's shell route close callback. */
   onClose: () => void;
   /** From createSettings().createComputer. */
@@ -800,12 +819,31 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <PreferencesSection
               shown={shown() === "preferences"}
               inFlightMode={props.state.inFlightMode}
-              approvalMode={props.state.approvalMode}
-              autoReviewAvailable={props.state.autoReviewAvailable}
               busy={props.state.busy}
               onInFlightMode={props.actions.onInFlightMode}
-              onApprovalMode={props.actions.onApprovalMode}
               onNote={noteFor("preferences")}
+            />
+
+            <ApprovalsSection
+              shown={shown() === "approvals"}
+              account={props.state.account}
+              busy={props.state.busy}
+              approvalMode={props.state.approvalMode}
+              autoReviewAvailable={props.state.autoReviewAvailable}
+              reviewModelConfigured={props.state.reviewModelConfigured}
+              reviewModelEffective={props.state.reviewModelEffective}
+              models={props.state.models}
+              providers={props.state.providers}
+              computers={props.state.computers}
+              bots={props.state.bots}
+              users={props.state.users}
+              rules={props.state.rules}
+              rulesStatus={props.state.rulesStatus}
+              onApprovalMode={props.actions.onApprovalMode}
+              onReviewModel={props.actions.onReviewModel}
+              onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
+              onRefreshRules={props.actions.onRefreshRules}
+              onRemoveRule={props.actions.onRemoveRule}
             />
 
             <UsageSection

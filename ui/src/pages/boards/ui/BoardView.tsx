@@ -60,6 +60,8 @@ interface BoardViewProps {
   onVaultChanged: () => void;
   // Opens the Bot's own Chat, where a Control request's Screen is shown.
   onOpenBotChat: (bot: string) => void;
+  // Opens Settings → Approvals from a waiting Approval Card.
+  onOpenApprovalsSettings?: () => void;
   commands: Commands;
   // Moves when a Board, Task, Canvas, or Message event arrives.
   events: () => number;
@@ -610,6 +612,7 @@ export default function BoardView(props: BoardViewProps) {
                   vaultEntries={props.vaultEntries}
                   onVaultChanged={props.onVaultChanged}
                   onOpenBotChat={props.onOpenBotChat}
+                  onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                   files={files()}
                   tasks={tasks()}
                   titles={titles()}

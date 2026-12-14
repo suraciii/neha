@@ -32,6 +32,7 @@ pub use neha::usage::{ProviderScope, Usage};
 
 mod anthropic;
 pub mod catalog;
+pub(crate) mod deployment;
 mod discovery;
 mod loop_model;
 mod openai_chat;

@@ -1204,6 +1204,23 @@ message?: string,
 text?: string, };
 
 /**
+ * The Model Auto review uses and where that choice came from.
+ */
+export type EffectiveReviewModel = {
+/**
+ * The Model.
+ */
+id: string,
+/**
+ * The Model's name.
+ */
+name: string,
+/**
+ * Where the choice came from.
+ */
+source: ReviewModelSource, };
+
+/**
  * The subscription a `group_bot_subscribe` changed.
  */
 export type GroupBotSubscribeResult = {
@@ -2356,9 +2373,22 @@ in_flight_mode: InFlightMode,
  */
 approval_mode: ApprovalMode,
 /**
- * Whether Auto review has a provider key it can call.
+ * Whether Auto review has an effective Model whose key or runtime it can call.
  */
-auto_review_available: boolean, };
+auto_review_available: boolean,
+/**
+ * The Space's explicit review Model choice, when one was recorded.
+ *
+ * A choice whose Model no longer resolves is still reported here.
+ */
+review_model_configured: string | null,
+/**
+ * The Model Auto review selects and where that choice came from.
+ *
+ * It can be present while `auto_review_available` is false, when the
+ * selected Model's Provider key or runtime is unavailable.
+ */
+review_model_effective: EffectiveReviewModel | null, };
 
 /**
  * The preference a `preference_set` changed.
@@ -2776,6 +2806,11 @@ field_sources?: ModelFieldSources | null,
  * Resolved per-million-token pricing in micro-USD.
  */
 pricing?: ModelPricing | null, };
+
+/**
+ * Where Auto review's effective Model came from.
+ */
+export type ReviewModelSource = "space" | "config" | "default" | "personal";
 
 /**
  * One lasting rule as `rule_list` answers it, with the names behind its ids.
@@ -3396,6 +3431,16 @@ desktops_per_space: number,
  * The User who asked.
  */
 user: string, };
+
+/**
+ * What a `space_review_model_set` chose.
+ */
+export type SpaceReviewModelSetResult = {
+/**
+ * The recorded choice, or null when the Space follows the automatic
+ * resolution again.
+ */
+model: string | null, };
 
 /**
  * The Space settings a client may see.
@@ -4063,6 +4108,7 @@ export type CommandResultMap = {
   preference_list: PreferenceListResult;
   preference_set: PreferenceSetResult;
   preference_approval_mode_set: PreferenceApprovalModeSetResult;
+  space_review_model_set: SpaceReviewModelSetResult;
   user_primary_bot_set: UserPrimaryBotSetResult;
   presence_report: PresenceReportResult;
   standing_work_list: Array<StandingWorkView>;

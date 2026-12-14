@@ -79,12 +79,16 @@ use crate::schema;
 /// Computer entity, so upgraded Spaces holding version 25 or earlier rebuild
 /// once and derive the policy their recorded owner consent implies.
 ///
+/// Version 27 adds the Space's chosen review Model to `SpaceSettingsDto`, so
+/// an entities-only cold open keeps the Admin's Auto review choice. Upgraded
+/// Spaces holding version 26 or earlier rebuild once so the field exists.
+///
 /// The manifest is a writer contract, not a rollout phase: a Space starts with
 /// version 23 as soon as its schema expansion includes every additive
 /// projection table. The v38 contract phase is separate and does not gate
 /// startup. An N-1 writer that meets version 23 refuses its own append and
 /// rebuilds from seq0, so a rolling restart after `--expand` is sufficient.
-pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "26";
+pub(crate) const HOT_STATE_MANIFEST_VERSION: &str = "27";
 
 /// The greatest authority schema version understood by the v37/1 writer.
 pub(crate) const MAX_AUTHORITY_KIND_VERSION: i64 = 36;
