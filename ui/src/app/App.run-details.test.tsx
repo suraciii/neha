@@ -1,6 +1,6 @@
 // The opt-in Run details reader: quiet by default, reachable from a Bot reply,
 // an activity row, or Recent runs, and closed without losing the surface below.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Group, Message } from "@/shared/api";
@@ -407,9 +407,10 @@ describe("App Run details", () => {
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(element(view, ".chat__run-entry")).toBeTruthy());
-    const trigger = element<HTMLButtonElement>(view, ".chat__run-entry");
+    const trigger = await view.findByRole("button", { name: "Message actions" });
     flush(() => fireEvent.click(trigger));
+    const process = await screen.findByRole("menuitem", { name: "View process" });
+    flush(() => fireEvent.click(process));
     await waitFor(() => expect(element(view, '[data-run-details-subagent="r2"]')).toBeTruthy());
     const before = history.length;
     flush(() => fireEvent.click(element(view, '[data-run-details-subagent="r2"]')));

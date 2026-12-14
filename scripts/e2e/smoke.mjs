@@ -102,7 +102,7 @@ class MockModel {
     request.on("data", (chunk) => {
       body += chunk;
     });
-    request.on("end", () => {
+    request.on("end", async () => {
       let parsed;
       try {
         parsed = JSON.parse(body);
@@ -114,6 +114,7 @@ class MockModel {
       const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
       const sawToolResult = messages.some((message) => message?.role === "tool");
       const hasTools = Array.isArray(parsed.tools) && parsed.tools.length > 0;
+      if (hasTools && this.beforeReply) await this.beforeReply;
       const toolCall = !sawToolResult && hasTools
         ? {
             id: `call_${this.requests.length}`,
@@ -457,25 +458,41 @@ async function withBrowser(options, mock, home, username, password) {
     await page.getByRole("menuitem", { name: /new bot/i }).click();
     await page.locator('input[name="bot_name"]').fill("Smoke");
     await page.getByRole("button", { name: /create bot/i }).click();
+    // The previous Chat can still have a mounted composer while navigation settles.
+    await page.locator(".chat__head").getByText("Smoke", { exact: true }).waitFor();
     await page.locator('textarea[name="message"]').waitFor({ timeout: 60_000 });
     log("provider connected; the first Bot and its Chat are open");
 
     const composer = page.locator('textarea[name="message"]');
+    const desktop = page.viewportSize();
+    const phone = { width: 390, height: 800 };
+    await page.setViewportSize(phone);
+    await page.evaluate(() => document.fonts.ready);
+    const identity = page.locator(".chat__head .chat__name");
+    const idle = await identity.boundingBox();
     await composer.click();
     await composer.pressSequentially("Create smoke.txt for the release gate.", { delay: 15 });
     await page.waitForTimeout(300);
     if ((await composer.inputValue()) === "") {
       fail("the composer dropped the typed Message");
     }
+    // Hold the model response so even a fast local Run shows its working UI.
+    let release;
+    mock.beforeReply = new Promise((resolve) => { release = resolve; });
     try {
       await page.locator('button[aria-label="Send Message"]').click({ timeout: 60_000 });
-    } catch (error) {
-      fail(
-        `the Send Message button stayed disabled; draft=${JSON.stringify(await composer.inputValue())}; ` +
-          `disabled=${await page.locator('button[aria-label="Send Message"]').isDisabled()}; ` +
-          `text=${(await page.locator("body").innerText()).slice(0, 800)}`,
-      );
+      await page.locator(".chat__live .activity__title").waitFor();
+      await page.locator(".chat__stop").waitFor();
+      const working = await identity.boundingBox();
+      if (!idle || !working || Math.abs(idle.width - working.width) > 1 ||
+          Math.abs(working.x + working.width / 2 - phone.width / 2) > 1 ||
+          Math.abs(working.x - idle.x) > 1) {
+        fail(`the Bot title moved or stretched during work: ${JSON.stringify({ idle, working })}`);
+      }
+    } finally {
+      release();
     }
+    if (desktop) await page.setViewportSize(desktop);
     // The reply proves the Run finished with the file the model wrote.
     try {
       await page
@@ -490,29 +507,38 @@ async function withBrowser(options, mock, home, username, password) {
     }
     const turn = page.locator(".chat__turn", { hasText: /I wrote smoke\.txt in the workspace/i });
     const bubble = turn.locator(".chat__bubble");
-    const copy = turn.getByRole("button", { name: "Copy message" });
-    const count = turn.getByRole("button", { name: /^1 action\b/i });
     const reader = page.getByRole("dialog", { name: "Run details" });
     if (await reader.isVisible()) fail("Run details opened without a request");
-    // A narrow screen must not turn the controls into a row under the reply.
-    const desktop = page.viewportSize();
-    await page.setViewportSize({ width: 390, height: 800 });
-    await count.waitFor();
-    const box = await bubble.boundingBox();
-    for (const button of [copy, count]) {
-      const rect = await button.boundingBox();
-      if (!box || !rect || rect.x < box.x + box.width - 1 || rect.x + rect.width > 390 ||
-          Math.abs(rect.y + rect.height / 2 - box.y - box.height / 2) > 1) {
-        fail("Copy and the action count must sit beside the reply");
-      }
+    // On desktop, pointing reveals actions without moving the reply.
+    const copy = turn.getByRole("button", { name: "Copy message" });
+    const actions = turn.locator(".chat__bot-actions");
+    await composer.hover();
+    if (await actions.evaluate((el) => getComputedStyle(el).pointerEvents !== "none")) {
+      fail("the reply actions should wait for hover or keyboard focus");
     }
-    await count.click();
+    await bubble.hover();
+    await copy.click({ trial: true });
+    // On narrow screens one menu keeps the bubble wide and the text selectable.
+    await composer.hover();
+    await page.setViewportSize(phone);
+    const menu = turn.getByRole("button", { name: "Message actions" });
+    await menu.waitFor();
+    const box = await bubble.boundingBox();
+    const rect = await menu.boundingBox();
+    if (!box || !rect || rect.x < box.x + box.width - 1 || rect.x + rect.width > phone.width ||
+        rect.width < 40 || rect.height < 40 || (await copy.count()) ||
+        Math.abs(rect.y + rect.height / 2 - box.y - box.height / 2) > 1) {
+      fail("one touch menu must sit beside the reply");
+    }
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Copy message" }).waitFor();
+    await page.getByRole("menuitem", { name: /Run details.*1 action\b/i }).click();
     await reader.getByText(/smoke\.txt/i).first().waitFor();
     await reader.getByRole("button", { name: "Back" }).click();
     await reader.waitFor({ state: "hidden" });
     if (desktop) await page.setViewportSize(desktop);
     assertSmokeFile(home, "before the restart");
-    log("the action count beside the reply opened its Run details and returned to Chat");
+    log("hover revealed Copy; the phone menu opened Run details and returned to Chat");
     await page.waitForTimeout(500);
     const chatUrl = page.url();
 

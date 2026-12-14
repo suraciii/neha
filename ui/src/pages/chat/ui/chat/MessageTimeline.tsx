@@ -30,6 +30,8 @@ import type { BotModelReadiness } from "@/shared/lib/modelPresentation";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { compareSeq } from "@/shared/lib/seq";
 import { actionLabel, toolDisplayName } from "@/shared/lib/toolNames";
+import { createMediaQuery, NARROW_QUERY } from "@/shared/lib/viewport";
+import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
   ApprovalCard,
   CredentialCard,
@@ -136,41 +138,99 @@ type MessageTimelineProps = Pick<
   onTaskChanged?: () => void;
 };
 
-function CopyMessageButton(props: { text: string }) {
+// A pointer gets one-click actions on hover. A finger gets a single menu
+// target, without capturing a press on selectable Markdown, links or code.
+function MessageActions(props: {
+  compact: boolean;
+  text?: string;
+  summary?: RunSummary | null;
+  trace?: ChatViewProps["onOpenRun"];
+  onSummary: (run: string, trigger: HTMLElement) => void;
+}) {
   const copyFeedback = createCopyFeedback();
+  const feedback = createMemo(() => {
+    if (copyFeedback.state() === "copied")
+      return { icon: "check", label: t("chat.message.copied") } as const;
+    if (copyFeedback.state() === "failed")
+      return { icon: "alert", label: t("chat.message.copyFailed") } as const;
+    return null;
+  });
+  const copyLabel = () => feedback()?.label ?? t("chat.message.copy");
 
-  const label = () =>
-    copyFeedback.state() === "copied"
-      ? t("chat.message.copied")
-      : copyFeedback.state() === "failed"
-        ? t("chat.message.copyFailed")
-        : t("chat.message.copy");
+  const copy = () => {
+    if (props.text) void copyFeedback.copy(props.text);
+  };
+  const runLabel = () => t(props.trace ? "runDetails.viewProcess" : "runDetails.title");
+  const runDescription = () =>
+    props.summary && !props.trace ? `${runLabel()} · ${summaryLabel(props.summary)}` : runLabel();
+  function openRun(trigger: HTMLElement) {
+    if (props.summary) (props.trace ?? props.onSummary)(props.summary.run, trigger);
+  }
+  let menuTrigger: HTMLButtonElement;
+  const items = () => {
+    const choices: ActionMenuItem[] = [];
+    if (props.text) choices.push({ label: t("chat.message.copy"), icon: "copy", onSelect: copy });
+    if (props.summary) {
+      choices.push({
+        label: props.trace ? runLabel() : `${runLabel()} · ${actionCount(props.summary)}`,
+        ariaLabel: runDescription(),
+        icon: "clock",
+        onSelect: () => openRun(menuTrigger),
+      });
+    }
+    return choices;
+  };
 
   return (
-    <>
-      <button
-        class="chat__copy"
-        type="button"
-        data-state={copyFeedback.state()}
-        aria-label={label()}
-        title={label()}
-        onClick={() => void copyFeedback.copy(props.text)}
+    <div
+      class="chat__bot-actions"
+      data-compact={props.compact ? "true" : undefined}
+      data-state={copyFeedback.state()}
+    >
+      <Show
+        when={props.compact}
+        fallback={
+          <>
+            <Show when={props.text}>
+              <button
+                class="chat__copy"
+                type="button"
+                aria-label={copyLabel()}
+                title={copyLabel()}
+                onClick={copy}
+              >
+                <Icon name={feedback()?.icon ?? "copy"} size="sm" />
+              </button>
+            </Show>
+            <Show when={props.summary}>
+              <button
+                class={`chat__run-action ${props.trace ? "chat__run-entry" : "chat__run-summary-line"}`}
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={runDescription()}
+                title={runDescription()}
+                onClick={(event) => openRun(event.currentTarget)}
+              >
+                {runLabel()}
+              </button>
+            </Show>
+          </>
+        }
       >
-        <Icon
-          name={
-            copyFeedback.state() === "copied"
-              ? "check"
-              : copyFeedback.state() === "failed"
-                ? "alert"
-                : "copy"
-          }
-          size="sm"
+        <ActionMenu
+          label={t("chat.message.actions")}
+          actionClass="chat__message-menu"
+          triggerIcon={feedback()?.icon}
+          onTrigger={(trigger) => {
+            menuTrigger = trigger;
+          }}
+          items={items()}
         />
-      </button>
+      </Show>
       <span class="sr-only" role="status" aria-live="polite">
-        {copyFeedback.state() === "copied" || copyFeedback.state() === "failed" ? label() : ""}
+        {feedback()?.label}
       </span>
-    </>
+    </div>
   );
 }
 
@@ -343,6 +403,7 @@ function RunSummaryContent(props: {
 // activity. It owns no page state; the timeline controller owns the row and
 // scroll bookkeeping shared with the header and composer.
 export default function MessageTimeline(props: MessageTimelineProps) {
+  const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
   const { identity, status, timeline } = props;
   const unavailable = () => props.chat?.bot_usable === false;
   const canControl = () =>
@@ -938,53 +999,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             </div>
                           </Show>
                           <Show when={isBot()}>
-                            <div class="chat__bot-actions">
-                              <Show when={hasBubble()}>
-                                <CopyMessageButton text={message.text} />
-                              </Show>
-                              <Show when={summary()}>
-                                {(result) => (
-                                  <button
-                                    class={`chat__run-action ${trace() ? "chat__run-entry" : "chat__run-summary-line"}`}
-                                    type="button"
-                                    aria-haspopup="dialog"
-                                    aria-label={
-                                      trace() ? t("runDetails.viewProcess") : summaryLabel(result())
-                                    }
-                                    title={
-                                      trace() ? t("runDetails.viewProcess") : summaryLabel(result())
-                                    }
-                                    onClick={(event) => {
-                                      const open = trace();
-                                      if (open) open(result().run, event.currentTarget);
-                                      else
-                                        props.activityNavigation?.open(
-                                          {
-                                            run: result().run,
-                                            message: message.id,
-                                            thread: props.thread,
-                                          },
-                                          event.currentTarget,
-                                        );
-                                    }}
-                                  >
-                                    <Icon
-                                      name={
-                                        failedActions(result())
-                                          ? "alert"
-                                          : result().action_count
-                                            ? "wrench"
-                                            : "terminal"
-                                      }
-                                      size="sm"
-                                    />
-                                    <Show when={result().action_count > 0}>
-                                      {result().action_count}
-                                    </Show>
-                                  </button>
-                                )}
-                              </Show>
-                            </div>
+                            <MessageActions
+                              compact={compactActions()}
+                              text={hasBubble() ? message.text : undefined}
+                              summary={summary()}
+                              trace={trace()}
+                              onSummary={(run, trigger) =>
+                                props.activityNavigation?.open(
+                                  { run, message: message.id, thread: props.thread },
+                                  trigger,
+                                )
+                              }
+                            />
                           </Show>
                         </div>
                       </Show>

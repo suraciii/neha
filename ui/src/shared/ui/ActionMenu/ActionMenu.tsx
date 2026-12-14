@@ -21,6 +21,7 @@ export default function ActionMenu(props: {
   header?: JSX.Element;
   disabled?: boolean;
   actionClass?: string;
+  triggerIcon?: IconName;
   onTrigger?: (trigger: HTMLButtonElement) => void;
 }) {
   const [open, setOpen] = createSignal(false);
@@ -101,7 +102,7 @@ export default function ActionMenu(props: {
           else setOpen(true);
         }}
       >
-        <Icon name="more" size="sm" />
+        <Icon name={props.triggerIcon ?? "more"} size="sm" />
       </button>
       <Popover
         anchor={trigger}

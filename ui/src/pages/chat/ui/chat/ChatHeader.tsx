@@ -455,6 +455,14 @@ export default function ChatHeader(props: ChatHeaderProps) {
     status.takeover() !== null;
   const projection = (): ChatStatus =>
     status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
+  // Idle and working share a centred title; requests and failures need room
+  // for their own controls.
+  const quiet = () =>
+    !props.group &&
+    background().length === 0 &&
+    runningProcessesHere().length === 0 &&
+    !status.failed() &&
+    !pending();
   const state = () =>
     botStateOf({
       status: projection(),
@@ -489,15 +497,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
     <header
       class={`chat__head${props.group ? " chat__head--group" : ""}${
         props.canStop ? " chat__head--stoppable" : ""
-      }${
-        !props.group &&
-        !props.canStop &&
-        background().length === 0 &&
-        runningProcessesHere().length === 0 &&
-        projection() === "idle"
-          ? " chat__head--quiet"
-          : ""
-      }`}
+      }${quiet() ? " chat__head--quiet" : ""}`}
     >
       <button class="chat__back" type="button" onClick={props.onBack} aria-label={t("chat.back")}>
         <Icon name="chevron-left" size="sm" />
@@ -773,35 +773,38 @@ export default function ChatHeader(props: ChatHeaderProps) {
             <Icon name="gear" size="sm" />
           </button>
         </Show>
-      </div>
-      <Show when={available() && state().tone === "running"}>
-        <span
-          class="chat__state"
-          role="status"
-          aria-label={t("chat.working")}
-          title={t("chat.working")}
-        >
-          <Icon name="clock" size="sm" />
-          <span class="chat__state-long">{t("chat.working")}</span>
-        </span>
-      </Show>
-      <Show when={available() && props.canStop}>
-        <button
-          class="chat__stop"
-          type="button"
-          aria-label={t("chat.stop.aria", { name: status.title() })}
-          title={t("chat.stop")}
-          disabled={props.stopping}
-          onClick={props.onStop}
-        >
-          <Show when={props.stopping} fallback={<Icon name="stop" size="sm" />}>
+        <Show when={available() && state().tone === "running"}>
+          <span
+            class="chat__state"
+            role="status"
+            aria-label={t("chat.working")}
+            title={t("chat.working")}
+          >
             <Icon name="clock" size="sm" />
-          </Show>
-          <span class="chat__stop-label">
-            {props.stopping ? t("chat.stopping") : t("chat.stop")}
+            <span class="chat__state-long">{t("chat.working")}</span>
           </span>
-        </button>
-      </Show>
+        </Show>
+        <Show when={available() && props.canStop}>
+          <button
+            class="chat__stop"
+            type="button"
+            aria-label={t("chat.stop.aria", { name: status.title() })}
+            title={t("chat.stop")}
+            disabled={props.stopping}
+            onClick={props.onStop}
+          >
+            <Show
+              when={props.stopping}
+              fallback={<Icon name="stop" size="sm" class="chat__stop-icon" />}
+            >
+              <Icon name="clock" size="sm" />
+            </Show>
+            <span class="chat__stop-label">
+              {props.stopping ? t("chat.stopping") : t("chat.stop")}
+            </span>
+          </button>
+        </Show>
+      </div>
       <Show when={available() && status.failed()}>
         <span
           class="chat__state chat__state--failed"

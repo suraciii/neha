@@ -4,7 +4,7 @@
 
 - `setup-owner`: First-run Owner registration through the one-time `#token` setup URL printed by `neha serve`.
 - `provider-connect`: Connecting a catalog or custom OpenAI-compatible Provider, diagnosing a missing `/v1` suffix, and selecting Models.
-- `first-bot-chat`: Creating the first Bot, sending a Chat Message, executing a tool call (`write_file`), and rendering the folded Run activity summary.
+- `first-bot-chat`: Creating the first Bot, sending a Chat Message, executing a tool call (`write_file`), and opening the Run summary beside the reply.
 - `bot-overview`: The Chat title toggles Activity and Library. The gear opens Bot settings separately.
 - `chat-persistence`: Restarting `neha serve` and confirming Chat history and workspace files survive.
 
@@ -29,13 +29,13 @@ node .agents/skills/verify-neha/control-neha.mjs launch --state "$STATE" --with-
 # HTTP + UI bundle + Owner session + restart/restore baseline proof
 node .agents/skills/verify-neha/control-neha.mjs smoke --state "$STATE" --evidence-dir "$EVIDENCE" --server-only
 
-# Full Playwright browser onboarding + /v1 probe + tool call + folded summary + restart + restore
+# Full Playwright browser onboarding + /v1 probe + tool call + reply menu + restart + restore
 just smoke-browser
 
 node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
 ```
 
-Observed success: `proof.json` reports `checks.ownerSession.status === 200`, `checks.bundledUi.status === 200`, and `checks.mockModel.models` contains `smoke-model`. For browser runs, `control-neha.mjs smoke --browser` captures an HTTP-OK entry-page screenshot (`browser-entry.png`) with zero page errors, while `just smoke-browser` (`scripts/e2e/smoke.mjs`) exercises the full walkthrough asserting `.chat__run-summary-line` (`aria-expanded="false"`) and `smoke.txt` on disk.
+Observed success: `proof.json` reports `checks.ownerSession.status === 200`, `checks.bundledUi.status === 200`, and `checks.mockModel.models` contains `smoke-model`. For browser runs, `control-neha.mjs smoke --browser` captures an HTTP-OK entry-page screenshot (`browser-entry.png`) with zero page errors. `just smoke-browser` (`scripts/e2e/smoke.mjs`) exercises the full walkthrough: hover reveals **Copy message**, the phone's **Message actions** menu opens **Run details**, and `smoke.txt` survives a restart and restore on disk.
 
 ## Gotchas
 

@@ -8,7 +8,7 @@ Playwright:
 1. register the Owner on a fresh deployment;
 2. show a clear error for a base URL without `/v1`, then connect;
 3. create the first Bot and finish a Chat whose model writes `smoke.txt`;
-4. on a narrow screen, check that Copy and the action count sit beside the reply, then open the Run summary and return to Chat;
+4. reveal Copy on hover, then on a narrow screen open the menu beside the reply, read its Run summary, and return to Chat;
 5. restart `neha serve` and assert the Chat survived;
 6. run `neha deployment backup`, `verify`, and `restore`, then sign in again and
    assert the restored Chat.

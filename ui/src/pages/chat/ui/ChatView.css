@@ -881,6 +881,12 @@
     height: 14px;
   }
 
+  /* A hollow square reads as an unassigned mark; the Stop glyph is solid so
+     the one control that ends work is named at a glance. */
+  .chat__stop-icon {
+    fill: currentColor;
+  }
+
   .chat__stop-label {
     display: inline;
   }
@@ -962,11 +968,14 @@
     display: none;
   }
 
-  /* The identity stays at the centre of the conversation, independent of
-     which tools are available. A live Run gives that space back to controls. */
+  /* Starting an ordinary Run changes only the controls at the right edge. */
   .chat__head--quiet {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(max-content, 1fr);
+  }
+
+  .chat__head--quiet.chat__head--stoppable .chat__state {
+    display: none;
   }
 
   .chat__head--quiet .chat__identity {
@@ -977,12 +986,19 @@
 
   .chat__head--quiet .chat__tools {
     display: flex;
+    grid-column: 3;
+    align-items: center;
     justify-content: flex-end;
     gap: var(--sp-2);
     margin: 0;
   }
 
   @media (min-width: 901px) {
+    .chat__head--quiet .chat__stop {
+      height: var(--h-ctl-md);
+      border-color: var(--line);
+    }
+
     .chat__head--quiet .chat__name {
       gap: var(--sp-2);
       min-height: var(--h-ctl-lg);
@@ -1389,11 +1405,8 @@
     justify-content: flex-end;
   }
 
-  /* Quiet action strip for Bot turns (Copy + opt-in Run details): one row of
-   small icons immediately after the bubble, vertically centred on it. The
-   strip reveals with opacity only, so hover or focus never shifts row
-   geometry, and it never drops below the bubble. A narrow column or a screen
-   without hover keeps the same row and gives the targets a finger's size. */
+  /* Reserve the same space while pointing, reading and tabbing. On touch
+     only the menu trigger is visible; the bubble keeps its native gestures. */
 
   .chat__bot-actions {
     flex: none;
@@ -1415,12 +1428,14 @@
     justify-content: flex-end;
   }
 
-  .chat__turn:hover .chat__bot-actions,
-  .chat__turn:focus-within .chat__bot-actions {
+  .chat__bot-actions[data-compact],
+  .chat__bubble-row:hover .chat__bot-actions,
+  .chat__bot-actions:has(:focus-visible) {
     opacity: 1;
     pointer-events: auto;
   }
 
+  .chat__message-menu,
   .chat__copy,
   .chat__run-action {
     display: grid;
@@ -1439,17 +1454,27 @@
       transform 140ms var(--ease-soft);
   }
 
+  .chat__message-menu {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: var(--ink-4);
+  }
+
+  .chat__message-menu .icon {
+    width: 18px;
+    height: 18px;
+  }
+
   .chat__run-action {
-    display: inline-flex;
-    justify-content: center;
-    gap: 3px;
-    min-width: var(--h-pill-bar);
     width: auto;
     padding-inline: var(--sp-1);
     font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
+  .chat__message-menu[aria-expanded="true"],
+  .chat__message-menu:hover,
   .chat__copy:hover:not(:disabled),
   .chat__run-action:hover {
     background: var(--ink-hover-soft);
@@ -1461,13 +1486,11 @@
     transform: translateY(1px);
   }
 
-  .chat__copy[data-state="copied"],
-  .chat__copy[data-state="copied"]:hover:not(:disabled) {
+  .chat__bot-actions[data-state="copied"] :is(.chat__copy, .chat__message-menu) .icon {
     color: var(--success);
   }
 
-  .chat__copy[data-state="failed"],
-  .chat__copy[data-state="failed"]:hover:not(:disabled) {
+  .chat__bot-actions[data-state="failed"] :is(.chat__copy, .chat__message-menu) .icon {
     color: var(--danger);
   }
 
@@ -1613,21 +1636,10 @@
     }
   }
 
-  /* Without a hover the strip cannot be discovered by pointing, so it stays
-     visible beside the bubble and takes the finger's 40px target floor. The
-     same floor covers the Group's reply bar at the author line's end. */
-
   @media (hover: none) {
-    .chat__bot-actions,
     .chat__turn-actions {
       opacity: 1;
       pointer-events: auto;
-    }
-
-    .chat__copy,
-    .chat__run-action {
-      min-width: 40px;
-      height: 40px;
     }
 
     .chat__turn-action {
@@ -1826,9 +1838,8 @@
     margin: 0;
   }
 
-  /* The field wrapper exists for the phone's one pill; above the narrow
-   breakpoint it generates no box, and the wide composer keeps one pill around
-   the attach control and the field. */
+  /* Attach, the draft, and Send share a single floating surface at every width.
+     Keep the radius fixed as the draft grows to several lines. */
 
   .composer__field {
     display: contents;
@@ -1839,13 +1850,14 @@
     align-items: flex-end;
     gap: 6px;
     min-height: var(--h-composer);
-    padding: var(--sp-2);
-    border: 1px solid var(--control-line);
-    border-radius: calc(var(--h-composer) / 2 + var(--sp-1));
+    padding: var(--sp-1);
+    border-radius: calc(var(--h-composer) / 2);
     background: var(--raised);
+    box-shadow:
+      0 0 0 1px var(--line),
+      var(--shadow-composer);
     transition:
       background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
       box-shadow 140ms var(--ease-soft);
   }
 
@@ -1894,18 +1906,27 @@
     font-size: var(--text-sm);
   }
 
-  /* The pill's border and ring carry the field's focus indicator without
-   drawing a second rectangle inside the rounded capsule. */
-
-  .composer__pill:focus-within {
-    border-color: var(--ink);
-    outline: 2px solid var(--ink);
-    outline-offset: -1px;
+  /* The field gains depth rather than a black outline. Buttons inside it
+     keep their own keyboard feedback, without also focusing the whole pill. */
+  .composer__pill:has(.composer__input:focus) {
+    box-shadow:
+      0 0 0 1px var(--line-strong),
+      var(--shadow-card);
   }
 
   .composer--dragging .composer__pill {
-    border-color: var(--ink);
+    outline: 1px dashed var(--ink-3);
     background: var(--accent-wash);
+  }
+
+  @media (forced-colors: active) {
+    .composer__pill {
+      outline: 1px solid CanvasText;
+    }
+
+    .composer__pill:has(.composer__input:focus) {
+      outline: 2px solid Highlight;
+    }
   }
 
   .composer__input {
@@ -1933,13 +1954,28 @@
     outline: none;
   }
 
+  /* A keyboard stop follows the shape of its control instead of drawing a
+     second, larger frame around it. Forced colors keep the native outline. */
+  @media (forced-colors: none) {
+    :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible,
+    .activity__head:focus-visible,
+    .activity-page .page__back:focus-visible,
+    .run-details__back:focus-visible {
+      outline: none;
+      box-shadow:
+        0 0 0 1px var(--control-line),
+        0 0 0 3px var(--ink-hover);
+    }
+  }
+
   .composer__attach {
     display: grid;
     place-items: center;
     flex: none;
     width: var(--h-ctl-md);
     height: var(--h-ctl-md);
-    background: var(--accent-wash);
+    padding: 3px;
+    background: var(--accent-wash) content-box;
     border-radius: 50%;
     color: var(--ink);
     transition:
@@ -1965,7 +2001,7 @@
 
   .composer__attach:hover:not(:disabled),
   .composer__mention:hover:not(:disabled) {
-    background: var(--sunken);
+    background-color: var(--sunken);
   }
 
   .composer__attach .icon,
@@ -2264,17 +2300,6 @@
       display: none;
     }
 
-    .chat__bot-actions {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .chat__copy,
-    .chat__run-action {
-      min-width: 40px;
-      height: 40px;
-    }
-
     .chat__name--static {
       display: flex;
       flex: 1;
@@ -2487,91 +2512,43 @@
       padding-block: 10px;
     }
 
-    /* The composer floats at the foot: the `+` circle beside the pill input and
-     the ink send circle inside it. The 560px band below folds both into one
-     pill. */
+    /* Touch targets stay inside the same pill on tablets and phones. */
     .composer {
-      margin-bottom: 10px;
+      margin-bottom: var(--sp-3);
     }
 
     .composer__pill {
-      align-items: flex-end;
-      gap: 8px;
-      min-height: 0;
-      padding: 0;
-      border: 0;
-      border-radius: 0;
-      background: transparent;
-    }
-
-    .composer__pill:focus-within {
-      outline: none;
-    }
-
-    .composer--dragging .composer__pill {
-      background: transparent;
+      gap: var(--sp-1);
     }
 
     .composer__field {
       display: flex;
-      align-items: center;
-      gap: 6px;
+      align-items: flex-end;
+      gap: var(--sp-1);
       flex: 1;
       min-width: 0;
-      min-height: 44px;
-      padding: 2px 4px 2px 16px;
-      border: 1px solid var(--control-line);
-      border-radius: 999px;
-      background: var(--raised);
-    }
-
-    .composer__field:focus-within {
-      border-color: var(--ink);
-      outline: 2px solid var(--ink);
-      outline-offset: -1px;
-    }
-
-    .composer--dragging .composer__field {
-      border-color: var(--ink);
-      background: var(--accent-wash);
     }
 
     .composer__input {
-      padding: 9px 2px;
+      padding: 8px 2px;
       /* The component stylesheet loads after the global floor, so the composer
        restates the phone's 16px itself or its 14px base would win. */
       font-size: 16px;
     }
 
-    .composer__attach {
-      width: 44px;
-      height: 44px;
-      margin-bottom: 2px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
-
+    .composer__attach,
     .composer__mention {
-      width: 44px;
-      height: 44px;
-      margin-bottom: 2px;
-      border: 1px solid var(--line);
-      border-radius: 50%;
-      background: var(--raised);
-      color: var(--ink);
-    }
-
-    .composer__attach:hover:not(:disabled),
-    .composer__mention:hover:not(:disabled) {
-      background: var(--sunken);
+      width: 40px;
+      height: 40px;
+      margin: 0;
     }
 
     .btn.composer__send {
       width: 40px;
       height: 40px;
       min-height: 40px;
+      padding: 1px;
+      background-clip: content-box;
     }
 
     .attachment {
@@ -2712,81 +2689,6 @@
       font-weight: 500;
       line-height: 1;
       font-variant-numeric: tabular-nums;
-    }
-
-    /* One pill like the reference's composer: the + and the send circle live
-     inside it, and the field carries no second edge. */
-    .composer__pill {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      min-height: var(--h-composer);
-      padding: 4px 4px 4px 6px;
-      border: 1px solid var(--control-line);
-      border-radius: var(--r-pill);
-      background: var(--raised);
-    }
-
-    .composer__pill:focus-within {
-      border-color: var(--accent-2);
-      outline: 2px solid var(--ink);
-      outline-offset: -1px;
-    }
-
-    .composer--dragging .composer__pill {
-      border-color: var(--ink);
-      background: var(--accent-wash);
-    }
-
-    .composer__field:focus-within {
-      outline: none;
-    }
-
-    .composer--dragging .composer__field {
-      background: transparent;
-    }
-
-    .composer__field {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex: 1;
-      min-width: 0;
-      min-height: 0;
-      padding: 0;
-      border: 0;
-      background: transparent;
-    }
-
-    .composer__input {
-      padding: 8px 2px;
-    }
-
-    /* The + keeps a 40px hit area; it has no visible surface, so the icon and
-     the pill keep the mock's compact look. */
-    .composer__attach {
-      width: 40px;
-      height: 40px;
-      margin: 0;
-      border: 0;
-      background: transparent;
-    }
-
-    .composer__mention {
-      width: 40px;
-      height: 40px;
-      margin: 0;
-      border: 0;
-      background: transparent;
-    }
-
-    /* A 38px visible circle inside the 40px touch target. */
-    .btn.composer__send {
-      width: 40px;
-      height: 40px;
-      min-height: 40px;
-      padding: 1px;
-      background-clip: content-box;
     }
 
     .chat__head--group .chat__identity {
@@ -2950,18 +2852,6 @@
 
   .composer--blocked .composer__pill {
     background: var(--sunken);
-    border-color: var(--line);
-  }
-
-  @media (560px < width <= 900px) {
-    .composer--blocked .composer__pill {
-      background: transparent;
-    }
-
-    .composer--blocked .composer__field {
-      background: var(--sunken);
-      border-color: var(--line);
-    }
   }
 
   .composer--blocked .composer__input::placeholder {
