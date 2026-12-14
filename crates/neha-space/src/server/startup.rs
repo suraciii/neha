@@ -81,7 +81,7 @@ pub(super) fn migrate_legacy_hosted_workspaces(
         .filter(|computer| computer.kind == "hosted")
         .map(|computer| {
             let workspace = if worker_backed {
-                PathBuf::from(crate::workers::workspace_path(space_id, computer.id))
+                PathBuf::from(crate::space::workers::workspace_path(space_id, computer.id))
             } else {
                 home.workspace_dir(computer.id)
             };

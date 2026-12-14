@@ -303,7 +303,7 @@ impl WorkerRuntime {
         })
     }
 
-    pub(super) fn tracked_reset_computers(&self) -> Vec<Id> {
+    pub(crate) fn tracked_reset_computers(&self) -> Vec<Id> {
         self.resets
             .lock()
             .ok()

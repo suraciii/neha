@@ -1861,7 +1861,7 @@ pub mod test_support {
 
     /// Returns the Supervisor Workspace path for one Computer.
     pub fn workspace_path_for_test(space_id: Option<&str>, computer: neha::id::Id) -> String {
-        crate::workers::workspace_path(space_id, computer)
+        crate::space::workers::workspace_path(space_id, computer)
     }
 
     /// Adds one active queued Run to Hot state without waking a pump.

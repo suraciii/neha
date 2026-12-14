@@ -18,12 +18,14 @@ use serde_json::{Value, json};
 
 use super::reset::{ResetError, ResetPoll, ResetPostOutcome, ResetStatusError};
 use super::{
-    CreateOutcome, ManagerSpawn, ManagerState, ManagerTask, ResetTracking, START_RETRY_BACKOFF,
-    SupervisorClient, WorkerConfig, WorkerPhase, WorkerRuntime, build_http_client, computer_active,
-    snapshot, stop_space_workers, workspace_path,
+    CreateOutcome, ResetTracking, START_RETRY_BACKOFF, SupervisorClient, WorkerConfig, WorkerPhase,
+    WorkerRuntime, build_http_client, stop_space_workers,
 };
 use crate::computer_link::ComputerLinks;
 use crate::screens::Screens;
+use crate::space::workers::{
+    ManagerSpawn, ManagerState, ManagerTask, computer_active, snapshot, workspace_path,
+};
 use crate::state::SharedRuntime;
 use crate::state::State;
 
@@ -100,7 +102,7 @@ fn a_manager_drain_reason_never_carries_owner_amounts() {
         resets_at: neha::time::Timestamp::now(),
         for_owner: true,
     };
-    let reason = super::compute_drain_reason(&refusal);
+    let reason = crate::space::workers::compute_drain_reason(&refusal);
     assert!(
         !reason.contains('$') && !reason.contains("12,345") && !reason.contains("12.34"),
         "a manager drain reason leaked owner amounts: {reason}"
@@ -2627,15 +2629,15 @@ async fn a_failed_supervisor_start_records_start_failure_backs_off_and_resets_on
         "interval retry must wait out the error backoff"
     );
     assert_eq!(
-        super::error_backoff_delay(Duration::from_secs(1), 1),
+        crate::space::workers::error_backoff_delay(Duration::from_secs(1), 1),
         Duration::from_secs(1)
     );
     assert_eq!(
-        super::error_backoff_delay(Duration::from_secs(1), 2),
+        crate::space::workers::error_backoff_delay(Duration::from_secs(1), 2),
         Duration::from_secs(2)
     );
     assert_eq!(
-        super::error_backoff_delay(Duration::from_secs(1), 6),
+        crate::space::workers::error_backoff_delay(Duration::from_secs(1), 6),
         super::ERROR_BACKOFF_MAX
     );
 

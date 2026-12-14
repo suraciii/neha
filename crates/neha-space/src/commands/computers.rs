@@ -835,7 +835,7 @@ fn derived_hosted_workspace(
     computer: Id,
 ) -> Result<PathBuf, ApiError> {
     if context.hosted.is_worker() {
-        Ok(PathBuf::from(crate::workers::workspace_path(
+        Ok(PathBuf::from(crate::space::workers::workspace_path(
             Some(context.space_id),
             computer,
         )))
