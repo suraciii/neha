@@ -36,6 +36,17 @@ export default function RosterNewMenu(props: {
     if (reported) props.onOpenChange?.(false);
   });
 
+  // The New action row can disappear while its menu is open: the form starts
+  // naming, or the available actions change. The trigger unmounts with the
+  // wrapper, so close the menu and report it instead of leaving the roster's
+  // resident-menu count raised.
+  createEffect(
+    () => hasActions() && !props.naming,
+    (visible) => {
+      if (!visible) setOpen(false);
+    },
+  );
+
   function close() {
     setOpen(false);
     trigger?.focus();

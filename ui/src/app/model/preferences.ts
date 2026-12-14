@@ -106,12 +106,8 @@ export function createPreferences(deps: PreferenceDeps) {
 
   return {
     updateSettings,
-    beginInFlightMode,
-    settleInFlightMode,
     readInFlightMode,
     writeInFlightMode,
-    beginApprovalMode,
-    settleApprovalMode,
     readApprovalMode,
     writeApprovalMode,
   };
