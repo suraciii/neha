@@ -21,7 +21,7 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        178,
+        179,
         "CommandCall's variant count"
     );
 }
