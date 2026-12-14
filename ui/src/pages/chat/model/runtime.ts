@@ -84,6 +84,7 @@ import {
   vendorConnectArguments,
 } from "@/shared/ui/ProviderConnectForm";
 import { appContextFor, appContextKey } from "./appContext";
+import { createBackgroundProjection } from "./backgroundProjection";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { isRequestAnswered, vaultRequested } from "./credentials";
@@ -140,7 +141,6 @@ import {
   expireRequest,
   forgetAttention,
   forgetRunAttention,
-  holdRun,
   markUnread,
   mergeFiles,
   decideQuestion as recordQuestion,
@@ -652,6 +652,26 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     forgetSubagent: forgetSubagentRun,
   } = registry;
 
+  const background = createBackgroundProjection({
+    chat: chatState,
+    setChatState,
+    updateChat,
+    registry,
+    accountId: () => account()?.id ?? null,
+    applyGroupActivity: (run, update) => applyGroupActivity(run, update),
+  });
+  const {
+    seedBackground,
+    backgroundNamesRun,
+    isBackgroundRun,
+    updateBackground,
+    backgroundRank,
+    applyBackground,
+    setBackgroundStatus,
+    updateGroupActivity,
+    holdChatRun,
+  } = background;
+
   const takeover = createTakeoverRuntime({
     commands,
     epochs,
@@ -805,15 +825,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Takes a Conversation snapshot's background list for the page's own record:
   // every Run it names is a Subagent, and a Run the page held for that
   // Conversation which the snapshot no longer lists has ended.
-  function seedBackground(conversation: string, background: BackgroundItem[] | undefined) {
-    if (!background) return;
-    const listed = new Set(background.map((item) => item.run));
-    for (const item of background) noteSubagentRun(item.run, conversation, item.title);
-    for (const run of registry.subagents()) {
-      if (registry.chatOf(run) === conversation && !listed.has(run)) forgetSubagentRun(run);
-    }
-  }
-
   function seedChats(chats: Chat[]) {
     for (const chat of chats) seedBackground(chat.id, chat.background);
   }
@@ -825,153 +836,21 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Whether a Conversation's background line still names this Run. The line is
   // the page's last word that the Run is a Subagent: a Run whose start the page
   // missed is still recognized by its end or its card.
-  function backgroundNamesRun(run: string): boolean {
-    const lists = [
-      chatState.activeChat?.background,
-      chatState.activeGroup?.background,
-      ...chatState.chats.map((chat) => chat.background),
-      ...chatState.groups.map((group) => group.background),
-    ];
-    return lists.some((items) => (items ?? []).some((item) => item.run === run));
-  }
-
-  function isBackgroundRun(run: string | null | undefined): boolean {
-    return isSubagentRun(run) || (run !== null && run !== undefined && backgroundNamesRun(run));
-  }
-
   // Keeps one Conversation's Subagent line current wherever the page holds it:
   // the roster's copy, the open Conversation, and the Group list read the same
   // projection, so a header and its roster row never disagree.
-  function updateBackground(
-    conversation: string,
-    update: (items: BackgroundItem[]) => BackgroundItem[],
-  ) {
-    const patch = <T extends { background?: BackgroundItem[] }>(item: T): T | null => {
-      const items = item.background ?? [];
-      const next = update(items);
-      return next === items ? null : { ...item, background: next };
-    };
-    const chat = chatState.chats.find((known) => known.id === conversation);
-    const group = chatState.groups.find((known) => known.id === conversation);
-    const activeChat = chatState.activeChat?.id === conversation ? chatState.activeChat : null;
-    const activeGroup = chatState.activeGroup?.id === conversation ? chatState.activeGroup : null;
-    const chatsNext = chat ? patch(chat) : null;
-    const groupsNext = group ? patch(group) : null;
-    const chatNext = activeChat ? patch(activeChat) : null;
-    const groupNext = activeGroup ? patch(activeGroup) : null;
-    if (!chatsNext && !groupsNext && !chatNext && !groupNext) return;
-    updateChat({
-      ...(chatsNext
-        ? { chats: chatState.chats.map((known) => (known.id === conversation ? chatsNext : known)) }
-        : {}),
-      ...(groupsNext
-        ? {
-            groups: chatState.groups.map((known) =>
-              known.id === conversation ? groupsNext : known,
-            ),
-          }
-        : {}),
-      ...(chatNext ? { activeChat: chatNext } : {}),
-      ...(groupNext ? { activeGroup: groupNext } : {}),
-    });
-  }
-
   // Whether one background state outranks another: a Run waiting for an answer
   // keeps the line while a newer turn queues behind it, and a working Run
   // outranks a queued one.
-  function backgroundRank(status: string): number {
-    if (status === "waiting") return 2;
-    return status === "running" ? 1 : 0;
-  }
-
   // A Subagent Run changes a Conversation's read-only background line without a
   // roster read. It touches nothing else: no Chat state machine path sees this
   // Run, so a child's start, wait, or failure never moves the Chat's own
   // status, Stop, Activity card, or Composer.
-  function applyBackground(
-    event: RecordEvent,
-    data: Record<string, unknown>,
-    chat: string | null,
-    run: string | null,
-  ) {
-    if (!chat || !run) return;
-    if (event.kind === "neha.run.finished") {
-      updateBackground(chat, (items) => {
-        const next = items.filter((item) => item.run !== run);
-        return next.length === items.length ? items : next;
-      });
-      return;
-    }
-    const subagent = typeof data.subagent === "string" ? data.subagent : null;
-    if (!subagent) return;
-    const title =
-      typeof data.subagent_title === "string" && data.subagent_title.length > 0
-        ? data.subagent_title
-        : null;
-    const incoming: "running" | "queued" = event.kind === "neha.run.started" ? "running" : "queued";
-    updateBackground(chat, (items) => {
-      const existing = items.find((item) => item.subagent === subagent);
-      // A started event carries no title: keep the one its queued event or the
-      // snapshot gave it instead of falling back to a bare "Subagent".
-      const kept = title ?? existing?.title ?? registry.titleOf(run) ?? t("chat.subagent.label");
-      const viewer = account()?.id;
-      const canStop =
-        existing?.can_stop ?? (viewer !== undefined && event.acting === viewer ? true : undefined);
-      // A newer queued turn waits behind the Run the line already names: it
-      // neither downgrades the state nor takes the line over.
-      const keeps =
-        existing !== undefined && backgroundRank(existing.status) > backgroundRank(incoming);
-      const status = keeps && existing !== undefined ? existing.status : incoming;
-      const named = keeps && existing !== undefined ? existing.run : run;
-      if (
-        existing !== undefined &&
-        existing.title === kept &&
-        existing.status === status &&
-        existing.run === named &&
-        existing.can_stop === canStop
-      ) {
-        return items;
-      }
-      return [
-        ...items.filter((item) => item.subagent !== subagent),
-        {
-          subagent,
-          title: kept,
-          status,
-          run: named,
-          ...(canStop !== undefined ? { can_stop: canStop } : {}),
-        },
-      ];
-    });
-  }
-
-  function setBackgroundStatus(run: string, status: "running" | "waiting") {
-    const conversation = registry.chatOf(run);
-    if (conversation === undefined) return;
-    updateBackground(conversation, (items) => {
-      if (!items.some((item) => item.run === run)) return items;
-      return items.map((item) => (item.run === run ? { ...item, status } : item));
-    });
-  }
-
   // A Subagent Run's card belongs to no Group activity row: the Conversation
   // shows it only in the background line.
-  function updateGroupActivity(
-    run: string,
-    update: (current: RunActivity | null) => RunActivity | null,
-  ) {
-    if (isSubagentRun(run)) return;
-    applyGroupActivity(run, update);
-  }
-
   // Holds one Run in the Conversation's own projection. A Subagent Run never
   // enters it: the header, the roster badge, Stop, and the Composer read the
   // main lane alone.
-  function holdChatRun(chat: string, run: string, step: RunStep) {
-    if (isSubagentRun(run)) return;
-    holdRun(setChatState, chat, run, step);
-  }
-
   function noteThreads(messages: Message[]) {
     for (const message of messages) {
       const thread = message.thread_id ?? message.id;
