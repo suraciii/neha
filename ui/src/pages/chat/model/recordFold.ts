@@ -592,7 +592,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (!run) return;
     // A Subagent's end retires its background line and nothing else. The
     // caller already removed the line; the title and ownership it kept must
-    // not outlive the Run, and no Chat state may host.run.settle from a child's end.
+    // not outlive the Run, and no Chat state may settle from a child's end.
     if (host.registry.isSubagent(run)) {
       host.run.settle(run);
       // A Subagent's end takes the waits it asked for with it: its Card and
