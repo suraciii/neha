@@ -585,7 +585,8 @@ export type DeploymentConfig = { initialized: boolean, ux_mode: UxMode, address_
 /**
  * Whether this Deployment offers direct (named-recipient) Space
  * invitations. Optional on the wire so an N-1 client still decodes; a
- * server that predates the field sends none, which clients read as true.
+ * server that predates the field sends none, which clients read as false
+ * and keep the shareable-link-only form.
  */
 direct_invitations?: boolean, registration_mode: RegistrationMode, default_space_quota: number,
 /**
