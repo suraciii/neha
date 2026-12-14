@@ -4238,6 +4238,14 @@ async fn connect_worker_with_screen(
     computer: Id,
     supports_screen: Option<bool>,
 ) -> Socket {
+    // A strictly lazy Space asks its Supervisor for a Worker only for demand.
+    // This fixture stands in for the demand a screen or Run would create, then
+    // releases it once the channel is up: the test observes the same Worker
+    // with no demand as before.
+    let server = neha_space::test_support::server::server_for_test(running);
+    let worker =
+        neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
+    worker.wake(computer).await.unwrap();
     let mut token = None;
     for _ in 0..500 {
         token = tokens
@@ -4276,6 +4284,7 @@ async fn connect_worker_with_screen(
     )
     .await;
 
+    worker.clear_hold(computer);
     socket
 }
 

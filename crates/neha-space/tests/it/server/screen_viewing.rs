@@ -517,14 +517,18 @@ async fn a_cached_pull_failure_does_not_end_a_new_watch() {
         worker_running_with_supervisor(url, tokens, task).await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (bot, _chat, computer) = hosted_bot(&mut socket).await;
+    // A strictly lazy Space retries a Worker create only for demand: this is
+    // the demand the watch will supply once it opens, taken early so the pull
+    // failure is cached before the watch.
+    let server = neha_space::test_support::server::server_for_test(&running);
+    let worker =
+        neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
+    worker.wake(computer).await.unwrap();
     wait_for_worker_requests(&tokens, computer, 1).await;
 
     // Wait for the failed attempt's record to be cached before opening the
     // watch without taking the lifecycle lock, which the fast-cadence retry
     // may already hold on `create_held`.
-    let server = neha_space::test_support::server::server_for_test(&running);
-    let worker =
-        neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
     tokio::time::timeout(Duration::from_secs(5), async {
         while !worker.has_pull_failure_for_test(computer) {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -534,6 +538,8 @@ async fn a_cached_pull_failure_does_not_end_a_new_watch() {
     .expect("the first pull failure was recorded before the watch");
 
     let mut viewer = open_viewer(&running, bot, &owner).await;
+    // The open watch is the real demand now; the fixture's hold ends.
+    worker.clear_hold(computer);
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
             .await

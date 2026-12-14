@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 use super::reset::{ResetError, ResetPoll, ResetPostOutcome, ResetStatusError};
 use super::{
-    CreateOutcome, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase, WorkerRuntime,
-    build_http_client, stop_space_workers,
+    CreateOutcome, DemandKind, ResetTracking, SupervisorClient, WorkerConfig, WorkerPhase,
+    WorkerRuntime, build_http_client, stop_space_workers,
 };
 use crate::computer_link::ComputerLinks;
 use crate::screens::Screens;
@@ -659,6 +659,10 @@ async fn an_idle_stop_keeps_a_manual_hold_but_an_explicit_stop_ends_it() {
     runtime.hold(computer);
     runtime.stop_worker(computer).await.unwrap();
     assert!(runtime.held(computer), "an idle stop ended a manual hold");
+    assert!(
+        !runtime.was_interactive_since_boot(computer),
+        "a stopped Worker kept its interactive idle mark"
+    );
     assert!(
         runtime.reconcile_pending(computer),
         "a stop marks the Worker for reconciliation"
@@ -1524,9 +1528,14 @@ async fn a_failed_delete_keeps_reset_tracking() {
         },
     );
     let process = SharedRuntime::default();
+    runtime.mark_interactive(computer);
 
     assert!(runtime.delete(computer, &process).await.is_err());
     assert!(runtime.resets.lock().unwrap().contains_key(&op_id));
+    assert!(
+        runtime.was_interactive_since_boot(computer),
+        "a failed delete cleared the interactive mark"
+    );
 }
 
 #[tokio::test]
@@ -1566,11 +1575,17 @@ async fn a_successful_delete_clears_reset_tracking_and_mark() {
     );
     let process = SharedRuntime::default();
     process.lock().unwrap().begin_reset(computer);
+    runtime.mark_interactive(computer);
 
     runtime.delete(computer, &process).await.unwrap();
 
     assert!(runtime.resets.lock().unwrap().is_empty());
     assert!(!process.lock().unwrap().is_resetting(computer));
+    assert!(
+        !runtime.was_interactive_since_boot(computer),
+        "a successful delete kept the interactive mark of a removed Computer"
+    );
+    assert_eq!(runtime.last_interactive_activity(computer), None);
 }
 
 #[tokio::test]
@@ -2063,5 +2078,551 @@ fn phase_and_start_failure_notify_clients_without_waking_channel_changes() {
     assert!(
         channels.try_recv().is_err(),
         "view-only phase and failure changes must never trigger channel_changes"
+    );
+}
+
+/// A quiet Watcher check registers Watcher demand before it binds. The bind's
+/// ordinary interactive acquire for the same Run must merge into that entry
+/// without upgrading the idle window.
+#[test]
+fn a_watcher_demand_is_not_upgraded_by_its_bind() {
+    let worker = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    let run = Id::new();
+    let acting = Id::new();
+
+    let watcher = worker.acquire_run_demand_of_kind(computer, run, acting, DemandKind::Watcher);
+    // The quiet check's RemoteRuntime binds and acquires the ordinary demand
+    // for the same Run.
+    let bind = worker.acquire_run_demand(computer, run, acting);
+    assert!(
+        !worker.was_interactive_since_boot(computer),
+        "the Watcher check's own bind upgraded it to interactive"
+    );
+    assert!(worker.has_run_demand(computer));
+    drop(bind);
+    assert!(worker.has_run_demand(computer));
+    drop(watcher);
+    assert!(!worker.has_run_demand(computer));
+
+    // An interactive Run's first acquisition still upgrades the window.
+    drop(worker.acquire_run_demand(computer, Id::new(), acting));
+    assert!(worker.was_interactive_since_boot(computer));
+}
+
+/// A Supervisor that lost the Worker answers `404`; stopping an already-gone
+/// Worker is the state the caller asked for.
+#[tokio::test]
+async fn stopping_a_worker_the_supervisor_never_provisioned_is_success() {
+    let app = Router::new().route(
+        "/v1/workers/{computer}/stop",
+        post(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error": "the Worker does not exist"})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    runtime.mark_interactive(computer);
+
+    runtime.stop(computer).await.unwrap();
+
+    assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
+    assert!(!runtime.was_interactive_since_boot(computer));
+}
+
+/// The K8s Supervisor answers `404` to both reset reads and posts for a
+/// Computer it never provisioned: the reset has nothing to clear and must
+/// still register a confirmed tracking entry instead of polling a Job.
+#[tokio::test]
+async fn an_empty_machine_reset_is_confirmed_without_polling() {
+    let computer = Id::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let posts = Arc::new(AtomicUsize::new(0));
+    let read_count = Arc::clone(&reads);
+    let post_count = Arc::clone(&posts);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(move || {
+            let read_count = Arc::clone(&read_count);
+            async move {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }
+        })
+        .post(move || {
+            let post_count = Arc::clone(&post_count);
+            async move {
+                post_count.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let command = Id::new();
+
+    let lease = runtime
+        .reset(
+            computer,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            command,
+            serde_json::json!({"computer": computer}),
+        )
+        .await
+        .expect("an empty machine's reset is complete");
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "the reset was polled");
+    assert_eq!(posts.load(Ordering::SeqCst), 1, "the reset was re-posted");
+
+    // Handing the confirmed entry to recovery keeps it tracked, so a failed
+    // settlement replays rather than re-clearing or polling.
+    lease.handoff();
+    assert_eq!(runtime.tracked_reset_computers(), vec![computer]);
+}
+
+/// The confirmed empty-machine tracking settles through background recovery
+/// without asking the Supervisor for a reset Job that does not exist.
+#[tokio::test]
+async fn an_empty_machine_reset_settles_through_recovery() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let read_count = Arc::clone(&reads);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(move || {
+            let read_count = Arc::clone(&read_count);
+            async move {
+                read_count.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(json!({"error": "the Worker does not exist"})),
+                )
+            }
+        })
+        .post(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error": "the Worker does not exist"})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let directory = tempfile::tempdir().unwrap();
+    let home = crate::home::Home::open(directory.path()).unwrap();
+    let server = Arc::new(crate::server::SpaceServer::open(home).await.unwrap());
+    let computer = Id::new();
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let command = Id::new();
+    assert!(
+        server
+            .store
+            .claim_command(command, "reset")
+            .await
+            .unwrap()
+            .is_none(),
+        "the fixture claims a fresh command row"
+    );
+
+    let lease = runtime
+        .reset(
+            computer,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            command,
+            serde_json::json!({"computer": computer}),
+        )
+        .await
+        .expect("an empty machine's reset is complete");
+    // The foreground task dies before settling the row: recovery owns the
+    // confirmed entry.
+    drop(lease);
+    assert_eq!(runtime.tracked_reset_computers(), vec![computer]);
+    let reads_before = reads.load(Ordering::SeqCst);
+
+    runtime.reconcile_reset(&server, computer).await;
+
+    assert!(
+        runtime.tracked_reset_computers().is_empty(),
+        "recovery did not release the confirmed reset"
+    );
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        reads_before,
+        "recovery polled a reset Job that does not exist"
+    );
+    server.store.drain().await;
+    server.store.checkpoint().await.unwrap();
+}
+
+/// A `404` reset read names a missing Worker instead of an unreadable
+/// Supervisor, so the caller can skip polling a Job that does not exist.
+#[tokio::test]
+async fn a_missing_worker_is_a_distinct_reset_status() {
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error": "the Worker does not exist"})),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let config = WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    );
+    let client = SupervisorClient::new(&config).unwrap();
+
+    assert!(matches!(
+        client.reset_status(Id::new()).await,
+        Err(ResetStatusError::NotFound)
+    ));
+}
+
+/// The Watcher idle window defaults to one minute and can never exceed the
+/// interactive window it is a shorter form of.
+#[test]
+fn a_watcher_idle_defaults_to_one_minute_and_clamps_to_the_idle_window() {
+    let config = WorkerConfig::from_supervisor_url_lookup("http://127.0.0.1:9".into(), |name| {
+        (name == "NEHA_WORKER_SUPERVISOR_TOKEN").then(|| "secret".into())
+    });
+    assert_eq!(config.watcher_idle, Duration::from_secs(60));
+    assert_eq!(config.idle, Duration::from_secs(600));
+
+    // A configured Watcher window longer than the interactive one is clamped:
+    // a silent check may never keep a Worker up longer than real work would.
+    let config =
+        WorkerConfig::from_supervisor_url_lookup("http://127.0.0.1:9".into(), |name| match name {
+            "NEHA_WORKER_IDLE_SECONDS" => Some("30".into()),
+            "NEHA_WORKER_WATCHER_IDLE_SECONDS" => Some("900".into()),
+            _ => None,
+        });
+    assert_eq!(config.idle, Duration::from_secs(30));
+    assert_eq!(config.watcher_idle, Duration::from_secs(30));
+
+    // A shorter Watcher window is kept as configured.
+    let config = WorkerConfig::from_supervisor_url_lookup("http://127.0.0.1:9".into(), |name| {
+        (name == "NEHA_WORKER_WATCHER_IDLE_SECONDS").then(|| "15".into())
+    });
+    assert_eq!(config.watcher_idle, Duration::from_secs(15));
+}
+
+/// A Wake, viewer, Run, or background process that marks the Computer while
+/// its stop is in flight keeps its mark and activity: the stop clears only the
+/// state it observed.
+#[tokio::test]
+async fn a_stop_does_not_clear_interactive_work_marked_while_it_was_in_flight() {
+    let received = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler_received = Arc::clone(&received);
+    let handler_release = Arc::clone(&release);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/stop",
+        post(move || {
+            let handler_received = Arc::clone(&handler_received);
+            let handler_release = Arc::clone(&handler_release);
+            async move {
+                handler_received.notify_one();
+                handler_release.notified().await;
+                axum::http::StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    runtime.mark_interactive(computer);
+    let stopping = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.stop_worker(computer).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), received.notified())
+        .await
+        .expect("the stop reached the Supervisor");
+    // New interactive work lands while the Supervisor has not answered.
+    runtime.mark_interactive(computer);
+    release.notify_one();
+    stopping.await.unwrap().unwrap();
+
+    assert!(
+        runtime.was_interactive_since_boot(computer),
+        "a stop cleared interactive work marked while it was in flight"
+    );
+    assert!(runtime.last_interactive_activity(computer).is_some());
+}
+
+/// A manual Wake's hold marks the interactive window without recording work
+/// time; real interactive work (a Run's demand) records its own time.
+#[test]
+fn a_wake_window_marks_interactive_without_recording_work_time() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+
+    runtime.hold(computer);
+    assert!(runtime.was_interactive_since_boot(computer));
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "a Wake's hold recorded work time"
+    );
+    assert!(
+        runtime.interactive_generation(computer) > 0,
+        "a Wake's hold did not advance the interactive generation"
+    );
+
+    // A real interactive action (a Run's first demand) records its own time.
+    drop(runtime.acquire_run_demand(computer, Id::new(), Id::new()));
+    assert!(
+        runtime.last_interactive_activity(computer).is_some(),
+        "real interactive work recorded no time"
+    );
+    assert!(runtime.was_interactive_since_boot(computer));
+    assert!(
+        runtime.interactive_generation(computer) > 0,
+        "real interactive work lost the interactive generation"
+    );
+}
+
+/// The interactive generation and activity time are produced inside one
+/// critical section, so concurrent marks cannot land out of order.
+#[test]
+fn interactive_marks_take_generation_and_time_inside_one_lock() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+    let mut previous_generation = 0;
+    for mark in 0..32 {
+        if mark % 2 == 0 {
+            runtime.mark_interactive_window(computer);
+        } else {
+            runtime.mark_interactive(computer);
+        }
+        let generation = runtime.interactive_generation(computer);
+        assert!(
+            generation > previous_generation,
+            "an interactive mark did not advance the generation"
+        );
+        previous_generation = generation;
+    }
+    // A window mark never erases the last activity time, and a later activity
+    // mark never records an older time than the one it replaces.
+    let activity = runtime
+        .last_interactive_activity(computer)
+        .expect("an activity mark recorded its time");
+    runtime.mark_interactive_window(computer);
+    assert_eq!(runtime.last_interactive_activity(computer), Some(activity));
+    runtime.mark_interactive(computer);
+    assert!(
+        runtime
+            .last_interactive_activity(computer)
+            .is_some_and(|latest| latest >= activity),
+        "an activity mark moved the work time backwards"
+    );
+
+    // Concurrent marks: the final generation is exactly the number of marks,
+    // and the stored time is one taken inside the last writer's critical
+    // section. Allocating either outside the lock can leave an older mark last.
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    const THREADS: usize = 8;
+    const MARKS: usize = 50;
+    let before = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            let runtime = Arc::clone(&runtime);
+            scope.spawn(move || {
+                for _ in 0..MARKS {
+                    runtime.mark_interactive(computer);
+                }
+            });
+        }
+    });
+    let after = Instant::now();
+    assert_eq!(
+        runtime.interactive_generation(computer),
+        u64::try_from(THREADS * MARKS).unwrap(),
+        "concurrent marks lost or reordered their generations"
+    );
+    let activity = runtime
+        .last_interactive_activity(computer)
+        .expect("a concurrent mark recorded no time");
+    assert!(
+        before <= activity && activity <= after,
+        "the recorded activity time was not taken inside a mark"
+    );
+}
+
+/// A hold records when the Wake began, a natural expiry is consumed once, and
+/// an early `clear_hold` leaves nothing for the manager to consume.
+#[test]
+fn a_hold_tracks_its_start_and_only_a_natural_expiry_is_consumed() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+
+    // A live hold reports its start and is not consumed early.
+    runtime.hold(computer);
+    let started = runtime
+        .hold_started(computer)
+        .expect("a hold records when its Wake began");
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now()),
+        None,
+        "a live hold was consumed before it expired"
+    );
+    assert!(runtime.held(computer));
+    runtime.clear_hold(computer);
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now() + Duration::from_secs(3600)),
+        None,
+        "an early-cleared hold was returned as a natural expiry"
+    );
+
+    // A naturally expired hold returns its start exactly once.
+    let past_started = Instant::now() - Duration::from_secs(600);
+    let past_until = Instant::now() - Duration::from_secs(1);
+    runtime.set_hold_for_test(computer, past_started, past_until);
+    assert_eq!(runtime.hold_started(computer), Some(past_started));
+    assert!(!runtime.held(computer));
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now()),
+        Some(past_started)
+    );
+    assert_eq!(
+        runtime.take_expired_hold(computer, Instant::now()),
+        None,
+        "an expired hold was consumed twice"
+    );
+    assert_eq!(runtime.hold_started(computer), None);
+    assert!(started <= Instant::now());
+}
+
+/// Concurrent Wakes cannot shorten a newer hold: each start and window is
+/// taken and written inside the hold's one lock, so the surviving hold is a
+/// full window from the latest Wake rather than an older reordered one.
+#[test]
+fn concurrent_wakes_keep_the_newest_hold_window() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+
+    // Sequential Wakes only ever move the start forward.
+    runtime.hold(computer);
+    let first = runtime
+        .hold_started(computer)
+        .expect("a Wake recorded no start");
+    runtime.hold(computer);
+    let second = runtime
+        .hold_started(computer)
+        .expect("a Wake recorded no start");
+    assert!(
+        second >= first,
+        "a newer Wake moved the hold start backwards"
+    );
+
+    // Concurrent Wakes: the surviving start is one taken inside the hold's
+    // critical section, and its window is still live. Forcing the scheduler to
+    // interleave an older time across the lock is not deterministic here; the
+    // assertion pins the lock-interval invariant the fix guarantees.
+    const THREADS: usize = 8;
+    const HOLDS: usize = 50;
+    let before = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            let runtime = Arc::clone(&runtime);
+            scope.spawn(move || {
+                for _ in 0..HOLDS {
+                    runtime.hold(computer);
+                }
+            });
+        }
+    });
+    let after = Instant::now();
+    let started = runtime
+        .hold_started(computer)
+        .expect("a concurrent Wake recorded no start");
+    assert!(
+        before <= started && started <= after,
+        "a Wake's start was taken outside the hold's critical section"
+    );
+    assert!(
+        runtime.held(computer),
+        "the newest Wake's hold window was lost"
     );
 }

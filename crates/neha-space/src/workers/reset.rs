@@ -29,6 +29,8 @@ pub(super) struct ResetStatus {
 
 #[derive(Debug)]
 pub(super) enum ResetStatusError {
+    /// The Supervisor has no Worker (and no Workspace) for this Computer.
+    NotFound,
     Unavailable,
     Invalid,
 }
@@ -63,6 +65,8 @@ pub(super) struct ResetTracking {
 pub(super) enum ResetPostOutcome {
     Accepted(u64),
     Rejected(ResetError),
+    /// The Supervisor has no Worker to reset.
+    NotFound,
     Unknown,
 }
 
@@ -165,6 +169,10 @@ impl WorkerRuntime {
     ) -> Result<WorkerResetLease<'_>, ResetError> {
         let before = match self.client.reset_status(computer).await {
             Ok(status) => status.generation,
+            // The Supervisor holds no Worker for this Computer. An empty
+            // machine has nothing to clear, so the reset may complete without
+            // a generation; the POST below confirms that before it settles.
+            Err(ResetStatusError::NotFound) => 0,
             Err(_) => {
                 return Err(ResetError::Definitive(
                     "cannot read the Supervisor reset generation; reset again".to_owned(),
@@ -222,6 +230,11 @@ impl WorkerRuntime {
                 self.set_reset_target(op_id, target);
                 self.client.wait_for_reset(computer, &mut tracking).await
             }
+            // The Supervisor confirmed it has no Worker and no Workspace: the
+            // reset is already complete. Register the confirmed tracking
+            // entry instead of polling a reset Job that does not exist, so a
+            // failed or cancelled settlement still replays below.
+            ResetPostOutcome::NotFound => Ok(()),
             ResetPostOutcome::Rejected(error) => Err(error),
             ResetPostOutcome::Unknown => Err(ResetError::Unknown(
                 "the Supervisor reset request was not confirmed".to_owned(),

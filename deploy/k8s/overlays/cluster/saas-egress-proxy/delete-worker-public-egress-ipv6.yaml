@@ -1,0 +1,7 @@
+# Removes the Workers' direct IPv6 internet egress; see the IPv4 patch.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-public-ipv6
+  namespace: neha-workers
+$patch: delete

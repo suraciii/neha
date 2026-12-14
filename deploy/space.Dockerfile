@@ -87,6 +87,7 @@ RUN apt-get update \
         file \
         git \
         jq \
+        libatomic1 \
         locales \
         nftables \
         poppler-utils \
@@ -133,12 +134,69 @@ RUN set -eu; \
     install -m 0755 "/tmp/uv-${uv_arch}/uvx" /usr/local/bin/uvx; \
     rm -rf /tmp/uv.tar.gz "/tmp/uv-${uv_arch}"
 
-# A Bot's Python environment lives in its Workspace: the root filesystem is
-# read-only and `/tmp` cannot execute anything.
+# A Bot's JavaScript toolchain is the Node.js LTS the image pins, installed
+# under `/usr/local` so the read-only root filesystem never needs writing.
+# Verify the release archive before anything is unpacked; the two
+# architectures are the ones the Worker image is published for.
+ARG NODE_VERSION=26.15.0
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "${arch}" in \
+        amd64) node_arch=linux-x64; node_sha=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0 ;; \
+        arm64) node_arch=linux-arm64; node_sha=7fee839b2ac4e5f1ed4cf56c2e484b317e9ca8e06b7829fa10ba465a98251e67 ;; \
+        *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/node.tar.gz \
+        "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-${node_arch}.tar.gz"; \
+    echo "${node_sha}  /tmp/node.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
+        --exclude=CHANGELOG.md --exclude=README.md; \
+    rm -f /tmp/node.tar.gz; \
+    node --version; \
+    npm --version
+
+# pnpm is installed as its standalone executable, not through `corepack
+# prepare`: corepack writes the package manager into `/workspace`, which the
+# Worker's PVC mounts over at run time, and it would fetch the package at run
+# time under an egress policy that allows no such download. The pinned release
+# archive is verified before the executable is installed.
+ARG PNPM_VERSION=12.29.0
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "${arch}" in \
+        amd64) pnpm_arch=linux-x64; pnpm_sha=a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf ;; \
+        arm64) pnpm_arch=linux-arm64; pnpm_sha=62da1af9a1f23233c9871b5501cfc5ba380d985f9e584018871314d7359780e2 ;; \
+        *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/pnpm.tar.gz \
+        "https://github.com/pnpm/pnpm/releases/download/v${PNPM_VERSION}/pnpm-${pnpm_arch}.tar.gz"; \
+    echo "${pnpm_sha}  /tmp/pnpm.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/pnpm.tar.gz -C /tmp; \
+    install -m 0755 /tmp/pnpm /usr/local/bin/pnpm; \
+    rm -rf /tmp/pnpm.tar.gz /tmp/pnpm /tmp/dist; \
+    pnpm --version
+
+# A Bot's tools write only under its Workspace: the root filesystem is
+# read-only and `/tmp` cannot execute anything. The Worker process carries
+# these values, and its shell inherits exactly this list
+# (`crates/neha-computer/src/local/shell.rs`), so `uv tool install`,
+# `npm install -g`, and `pnpm add -g` put their CLIs in one directory on the
+# mounted Workspace: `/workspace/.local/bin`.
+#
+# pnpm 12 puts global CLIs in `$PNPM_HOME/bin`, so `PNPM_HOME` is the parent
+# directory and not the bin directory itself. `npm_config_store_dir` is the
+# npm-side setting; pnpm 12 reads its own `pnpm_config_store_dir`, and both
+# point the caches at the persistent Workspace.
 ENV LANG=C.UTF-8 \
     UV_CACHE_DIR=/workspace/.cache/uv \
     UV_TOOL_DIR=/workspace/.local/share/uv/tools \
-    UV_PYTHON_INSTALL_DIR=/workspace/.local/share/uv/python
+    UV_PYTHON_INSTALL_DIR=/workspace/.local/share/uv/python \
+    UV_TOOL_BIN_DIR=/workspace/.local/bin \
+    NPM_CONFIG_PREFIX=/workspace/.local \
+    npm_config_cache=/workspace/.cache/npm \
+    PNPM_HOME=/workspace/.local \
+    npm_config_store_dir=/workspace/.cache/pnpm \
+    pnpm_config_store_dir=/workspace/.cache/pnpm
 
 # The Bot's shell keeps the `neha` command name: the Worker binary is a
 # multicall that serves `file get`, `chat send --file`, and `page save`.

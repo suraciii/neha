@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - namespaces.yaml
+  - limit-range.yaml
   - rbac.yaml
   - supervisor.yaml
   - space.yaml

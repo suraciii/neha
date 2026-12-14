@@ -1619,7 +1619,10 @@ for document in documents:
                     entry["value"] = "standard"
                 elif entry["name"] == "NEHA_WORKER_RUNTIME_CLASS":
                     entry["value"] = ""
-                elif entry["name"] == "NEHA_WORKER_IDLE_SECONDS":
+                elif entry["name"] in {
+                    "NEHA_WORKER_IDLE_SECONDS",
+                    "NEHA_WORKER_WATCHER_IDLE_SECONDS",
+                }:
                     entry["value"] = "3600"
             for probe_name in ("startupProbe", "readinessProbe", "livenessProbe"):
                 probe = container.get(probe_name, {}).get("httpGet", {})

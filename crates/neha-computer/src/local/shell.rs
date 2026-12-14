@@ -90,6 +90,39 @@ const SANDBOX_TMPDIR: &str = "/tmp";
 const HOSTED_CLI_DIR: &str = "/opt/neha-cli";
 /// The one writable folder in a Hosted sandbox: the runtime's workspace.
 const HOSTED_WORKSPACE: &str = "/workspace";
+/// The directory the Worker image installs `uv tool` and global npm CLIs in.
+///
+/// `UV_TOOL_BIN_DIR` and `NPM_CONFIG_PREFIX=/workspace/.local` both point at
+/// this directory (`deploy/space.Dockerfile`), and pnpm's `$PNPM_HOME/bin` is
+/// the same directory. A Bot's shell searches it, so a CLI installed during an
+/// earlier run stays reachable after the container restarts.
+#[cfg(not(windows))]
+const CONTAINER_TOOL_BIN_DIR: &str = "/workspace/.local/bin";
+/// The container-level runtime variables a Worker's shell inherits.
+///
+/// The Worker image sets each one (`deploy/space.Dockerfile`), and each
+/// changes where a language tool writes: without them `uv`, `npm`, and `pnpm`
+/// would target the read-only root filesystem instead of the mounted
+/// Workspace. The list is exact, so a shell inherits no other Worker process
+/// variable, in particular no `NEHA_*` daemon configuration or credential.
+/// `npm_config_store_dir` and `pnpm_config_store_dir` name pnpm's cache under
+/// the two environment conventions the image records.
+#[cfg(not(windows))]
+const CONTAINER_SHELL_ENV: [&str; 10] = [
+    "LC_ALL",
+    "UV_CACHE_DIR",
+    "UV_TOOL_DIR",
+    "UV_PYTHON_INSTALL_DIR",
+    "UV_TOOL_BIN_DIR",
+    "npm_config_cache",
+    "NPM_CONFIG_PREFIX",
+    "PNPM_HOME",
+    "npm_config_store_dir",
+    "pnpm_config_store_dir",
+];
+/// The locale a Worker's shell gets when the image sets none.
+#[cfg(not(windows))]
+const CONTAINER_LANG: &str = "C.UTF-8";
 
 impl LocalRuntime {
     /// Kills the running shell and every process below it, if one is.
@@ -1214,6 +1247,23 @@ impl LocalRuntime {
                 .env("PATH", path)
                 .env("HOME", home)
                 .env("TMPDIR", temporary);
+            if self.container {
+                // The container is the fence, so its shell still needs the
+                // image's locale and package-manager layout: `uv`, `npm`,
+                // and `pnpm` write their caches and global CLIs under the
+                // mounted Workspace, and a restart keeps them. Copy only the
+                // exact list below; no daemon variable and no `NEHA_*`
+                // secret follows the Worker process into a Bot's shell.
+                let lang = std::env::var_os("LANG")
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| OsString::from(CONTAINER_LANG));
+                process.env("LANG", lang);
+                for key in CONTAINER_SHELL_ENV {
+                    if let Some(value) = std::env::var_os(key).filter(|value| !value.is_empty()) {
+                        process.env(key, value);
+                    }
+                }
+            }
         }
         process.envs(environment.iter().cloned()).kill_on_drop(true);
         process
@@ -1291,6 +1341,9 @@ impl LocalRuntime {
     /// The `PATH` a Unix shell or managed process session searches.
     ///
     /// A Hosted sandbox sees only its fixed CLI directory and system defaults.
+    /// A Worker container also searches [`CONTAINER_TOOL_BIN_DIR`], where
+    /// `uv tool install` and `npm install -g` put the CLIs they add under the
+    /// mounted Workspace.
     /// A granted shell keeps the host's `PATH` entries inside its read
     /// allowlist, plus the system defaults and discovered toolchain `bin`
     /// directories. A full-access or non-isolated shell keeps the host's `PATH`
@@ -1336,6 +1389,16 @@ impl LocalRuntime {
             };
             Self::unrestricted_shell_path(inherited, &toolchain_roots)
         };
+        if self.container {
+            // A Worker's shell runs inside its container, where the mounted
+            // Workspace is `/workspace`: searching the shared tool directory
+            // keeps a CLI `uv tool install` or `npm install -g` added during
+            // an earlier run reachable after the container restarts. The
+            // shell's own CLI directory still wins below.
+            let tool_bin = PathBuf::from(CONTAINER_TOOL_BIN_DIR);
+            directories.retain(|existing| existing != &tool_bin);
+            directories.insert(0, tool_bin);
+        }
         if let Some(directory) = &self.cli_dir {
             directories.retain(|existing| existing != directory);
             directories.insert(0, directory.clone());
@@ -6166,5 +6229,137 @@ mod path_tests {
             host_root_msg.contains("must stay inside this Hosted Computer's workspace"),
             "hosted mode must refuse raw host self.root path: {host_root_msg}"
         );
+    }
+}
+
+/// A Worker container's shell inherits the image's runtime variables, and
+/// nothing else, from the Worker process.
+#[cfg(all(test, unix))]
+mod container_shell_tests {
+    use std::ffi::{OsStr, OsString};
+    use std::path::PathBuf;
+
+    use tokio::process::Command;
+
+    use super::LocalRuntime;
+
+    /// Every variable the Worker image sets for its tools
+    /// (`deploy/space.Dockerfile`).
+    const INHERITED: [(&str, &str); 11] = [
+        ("LANG", "en_US.UTF-8"),
+        ("LC_ALL", "de_DE.UTF-8"),
+        ("UV_CACHE_DIR", "/workspace/.cache/uv"),
+        ("UV_TOOL_DIR", "/workspace/.local/share/uv/tools"),
+        ("UV_PYTHON_INSTALL_DIR", "/workspace/.local/share/uv/python"),
+        ("UV_TOOL_BIN_DIR", "/workspace/.local/bin"),
+        ("npm_config_cache", "/workspace/.cache/npm"),
+        ("NPM_CONFIG_PREFIX", "/workspace/.local"),
+        ("PNPM_HOME", "/workspace/.local"),
+        ("npm_config_store_dir", "/workspace/.cache/pnpm"),
+        ("pnpm_config_store_dir", "/workspace/.cache/pnpm"),
+    ];
+    /// A daemon configuration or credential that must never reach a shell.
+    const SECRET: &str = "NEHA_MASTER_KEY_CONTAINER_SHELL_TEST";
+    /// The same, spelled the way a lower-case environment would carry it.
+    const LOWER_SECRET: &str = "neha_provider_key_container_shell_test";
+    /// A process variable outside the allowlist.
+    const HOST_ONLY: &str = "HTTPS_PROXY_CONTAINER_SHELL_TEST";
+
+    fn environment(runtime: &LocalRuntime) -> Vec<(OsString, Option<OsString>)> {
+        runtime
+            .configure_shell_command(Command::new("/bin/sh"), &[])
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect()
+    }
+
+    fn value_of<'a>(
+        environment: &'a [(OsString, Option<OsString>)],
+        name: &str,
+    ) -> Option<&'a OsStr> {
+        environment
+            .iter()
+            .find(|(key, _)| key.as_os_str() == OsStr::new(name))
+            .and_then(|(_, value)| value.as_deref())
+    }
+
+    #[test]
+    fn container_shell_inherits_the_worker_environment_and_no_neha_variables() {
+        let mut touched: Vec<&str> = INHERITED.iter().map(|(key, _)| *key).collect();
+        touched.push(SECRET);
+        touched.push(LOWER_SECRET);
+        touched.push(HOST_ONLY);
+        let restore: Vec<(&str, Option<OsString>)> = touched
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+
+        // SAFETY: nextest runs each test in its own process, and every
+        // variable set here is restored before the test returns.
+        unsafe {
+            for (key, value) in INHERITED {
+                std::env::set_var(key, value);
+            }
+            std::env::set_var(SECRET, "daemon-master-secret");
+            std::env::set_var(LOWER_SECRET, "daemon-lower-secret");
+            std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
+        }
+        let fixture = tempfile::tempdir().expect("a temporary workspace");
+        let runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
+        let shell = environment(&runtime);
+
+        for (key, value) in INHERITED {
+            assert_eq!(
+                value_of(&shell, key),
+                Some(OsStr::new(value)),
+                "{key} must reach the container shell"
+            );
+        }
+        let path = value_of(&shell, "PATH").expect("the shell has a PATH");
+        let directories: Vec<PathBuf> = std::env::split_paths(path).collect();
+        assert!(
+            directories.contains(&PathBuf::from("/workspace/.local/bin")),
+            "installed CLIs must stay discoverable: {directories:?}"
+        );
+        for (key, _) in &shell {
+            assert!(
+                !super::is_neha_env_key(key),
+                "{key:?} leaked a daemon variable into the shell environment"
+            );
+        }
+        assert_eq!(
+            value_of(&shell, HOST_ONLY),
+            None,
+            "only the allowlist reaches the shell"
+        );
+
+        // The image always sets LANG, but a Worker started without it still
+        // gets a UTF-8 locale instead of the daemon's C locale.
+        for missing in [None, Some("")] {
+            // SAFETY: as above; the value is restored with the rest.
+            unsafe {
+                match missing {
+                    Some(value) => std::env::set_var("LANG", value),
+                    None => std::env::remove_var("LANG"),
+                }
+            }
+            let shell = environment(&runtime);
+            assert_eq!(
+                value_of(&shell, "LANG"),
+                Some(OsStr::new("C.UTF-8")),
+                "a missing or empty LANG must fall back to C.UTF-8"
+            );
+        }
+
+        // SAFETY: restores the process variables this test changed.
+        unsafe {
+            for (key, value) in restore {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
     }
 }

@@ -247,6 +247,9 @@ async fn attach_viewer(
     // sleeping Computer without waiting out its idle reconcile interval. A
     // Local Computer runs no worker, so its watch asks no worker to wake.
     if !is_local && let Some(workers) = &server.worker_runtime {
+        // A person is looking at this Desktop: the watch earns the interactive
+        // idle window, not the short one a silent check gets.
+        workers.mark_interactive(computer);
         workers.notify_demand();
     }
     drop(_assignment);

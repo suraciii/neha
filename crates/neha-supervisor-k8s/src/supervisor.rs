@@ -35,8 +35,8 @@ use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     Capabilities, ConfigMap, Container, EmptyDirVolumeSource, EnvVar, EnvVarSource,
     PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, Pod,
-    PodSecurityContext, PodSpec, PodTemplateSpec, SeccompProfile, Secret, SecretKeySelector,
-    SecurityContext, Volume, VolumeMount, VolumeResourceRequirements,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, SeccompProfile, Secret,
+    SecretKeySelector, SecurityContext, Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -51,7 +51,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
-use crate::config::{APISERVER_REQUEST_TIMEOUT_SECS, Config, INTENT_WINDOW_MARGIN_SECS};
+use crate::config::{
+    APISERVER_REQUEST_TIMEOUT_SECS, Config, INTENT_WINDOW_MARGIN_SECS, WORKER_ORPHAN_DISCONNECT_ENV,
+};
 use crate::error::Error;
 
 const EPOCH_ANNOTATION: &str = "neha.epoch";
@@ -354,10 +356,20 @@ impl Supervisor {
         let pvc = match self.prepare_worker(computer, space_id, epoch).await {
             Ok(pvc) => pvc,
             Err(Error::NotFound(_)) => {
-                if let Some(space_id) = space_id
-                    && self.space_is_purged(space_id).await?
-                {
-                    return Ok(());
+                // A stop for a Worker that was never provisioned still passes
+                // the tombstone and epoch fences before the missing Worker
+                // becomes a 404. The epoch check is read-only: it must never
+                // create the Space's epoch ConfigMap.
+                if let Some(space_id) = space_id {
+                    // Stopping a purged Space is an idempotent success like
+                    // deleting it; its tombstone keeps a higher epoch than a
+                    // delayed stop, so fencing first would turn a harmless
+                    // retry into a conflict.
+                    if self.space_is_purged(space_id).await? {
+                        return Ok(());
+                    }
+                    self.reject_purged_worker(computer, Some(space_id)).await?;
+                    self.check_space_epoch_if_present(space_id, epoch).await?;
                 }
                 return Err(Error::NotFound("the Worker does not exist".to_owned()));
             }
@@ -415,6 +427,9 @@ impl Supervisor {
         let request_started = tokio::time::Instant::now();
         let _guard = self.lock_space(space_id).await;
         self.reject_purged_worker(computer, space_id).await?;
+        if let Some(space_id) = space_id {
+            self.check_space_epoch_if_present(space_id, epoch).await?;
+        }
         let pvc = self.prepare_worker(computer, space_id, epoch).await?;
         let actual_space = pvc_space(&pvc);
         let pod = self
@@ -1399,6 +1414,25 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Rejects a stale epoch only when the Space's epoch ConfigMap exists.
+    ///
+    /// A Space that never provisioned a Worker has no epoch ConfigMap, and the
+    /// lifecycle checks every stop and reset against it. This must stay
+    /// read-only: creating the ConfigMap here would leave a zombie tombstone
+    /// behind every passivation that later blocks reusing the Space id.
+    async fn check_space_epoch_if_present(&self, space_id: &str, epoch: u64) -> Result<(), Error> {
+        let Some(config_map) = self
+            .config_maps
+            .get_opt(&config_map_name(space_id))
+            .await
+            .map_err(backend_error)?
+        else {
+            return Ok(());
+        };
+        validate_space_config_map(&config_map, space_id)?;
+        ensure_epoch_not_regressed(config_map_epoch(&config_map)?, epoch)
+    }
+
     async fn space_is_purged(&self, space_id: &str) -> Result<bool, Error> {
         let Some(config_map) = self
             .config_maps
@@ -2358,7 +2392,7 @@ impl Supervisor {
                 resources: Some(VolumeResourceRequirements {
                     requests: Some(BTreeMap::from([(
                         "storage".to_owned(),
-                        Quantity("10Gi".to_owned()),
+                        Quantity(self.config.worker_storage_size().to_owned()),
                     )])),
                     ..VolumeResourceRequirements::default()
                 }),
@@ -2414,7 +2448,9 @@ impl Supervisor {
                         computer,
                         public_host,
                         self.config.space_url(),
+                        self.config.worker_orphan_disconnect_seconds(),
                     )),
+                    resources: Some(worker_resource_requirements(&self.config)),
                     security_context: Some(container_security_context()),
                     volume_mounts: Some(vec![
                         VolumeMount {
@@ -2505,6 +2541,7 @@ impl Supervisor {
                                 "find /workspace -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +"
                                     .to_owned(),
                             ]),
+                            resources: Some(cleanup_resource_requirements()),
                             security_context: Some(container_security_context()),
                             volume_mounts: Some(vec![VolumeMount {
                                 name: "workspace".to_owned(),
@@ -2535,8 +2572,76 @@ impl Supervisor {
     }
 }
 
-fn worker_environment(computer: &str, public_host: &str, space_url: &str) -> Vec<EnvVar> {
-    vec![
+/// The Worker Pod resource boundary.
+///
+/// Requests keep every Worker in the `Burstable` QoS class instead of
+/// `BestEffort`, and limits cap CPU, memory, and ephemeral storage so one
+/// tenant cannot exhaust a node. The memory-backed `/tmp` and `/dev/shm`
+/// emptyDirs count inside the memory limit. Every resource carries an
+/// explicit request and limit, so the namespace LimitRange's `defaultRequest`
+/// never fills a managed Pod and can never push a request above its limit.
+fn worker_resource_requirements(config: &Config) -> ResourceRequirements {
+    ResourceRequirements {
+        claims: None,
+        requests: Some(BTreeMap::from([
+            (
+                "cpu".to_owned(),
+                Quantity(config.worker_cpu_request().to_owned()),
+            ),
+            (
+                "memory".to_owned(),
+                Quantity(config.worker_memory_request().to_owned()),
+            ),
+            (
+                "ephemeral-storage".to_owned(),
+                Quantity(config.worker_ephemeral_storage_limit().to_owned()),
+            ),
+        ])),
+        limits: Some(BTreeMap::from([
+            (
+                "cpu".to_owned(),
+                Quantity(config.worker_cpu_limit().to_owned()),
+            ),
+            (
+                "memory".to_owned(),
+                Quantity(config.worker_memory_limit().to_owned()),
+            ),
+            (
+                "ephemeral-storage".to_owned(),
+                Quantity(config.worker_ephemeral_storage_limit().to_owned()),
+            ),
+        ])),
+    }
+}
+
+/// The cleanup Job resource boundary.
+///
+/// A reset only deletes entries under `/workspace`, so its Job must not
+/// reserve a Worker-sized scheduling slot. It also sets every request and
+/// limit explicitly so the LimitRange defaults never participate.
+fn cleanup_resource_requirements() -> ResourceRequirements {
+    ResourceRequirements {
+        claims: None,
+        requests: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity("50m".to_owned())),
+            ("memory".to_owned(), Quantity("64Mi".to_owned())),
+            ("ephemeral-storage".to_owned(), Quantity("128Mi".to_owned())),
+        ])),
+        limits: Some(BTreeMap::from([
+            ("cpu".to_owned(), Quantity("200m".to_owned())),
+            ("memory".to_owned(), Quantity("128Mi".to_owned())),
+            ("ephemeral-storage".to_owned(), Quantity("128Mi".to_owned())),
+        ])),
+    }
+}
+
+fn worker_environment(
+    computer: &str,
+    public_host: &str,
+    space_url: &str,
+    orphan_disconnect_seconds: Option<u64>,
+) -> Vec<EnvVar> {
+    let mut environment = vec![
         EnvVar {
             name: "NEHA_WORKER_SPACE_URL".to_owned(),
             value: Some(space_url.to_owned()),
@@ -2579,7 +2684,15 @@ fn worker_environment(computer: &str, public_host: &str, space_url: &str) -> Vec
             value: Some("/workspace".to_owned()),
             ..EnvVar::default()
         },
-    ]
+    ];
+    if let Some(seconds) = orphan_disconnect_seconds {
+        environment.push(EnvVar {
+            name: WORKER_ORPHAN_DISCONNECT_ENV.to_owned(),
+            value: Some(seconds.to_string()),
+            ..EnvVar::default()
+        });
+    }
+    environment
 }
 
 fn container_security_context() -> SecurityContext {
@@ -3257,4 +3370,86 @@ where
         }
     }
     Err(epoch_did_not_converge())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn resource(resources: &ResourceRequirements, section: &str, name: &str) -> String {
+        let map = match section {
+            "requests" => resources.requests.as_ref(),
+            "limits" => resources.limits.as_ref(),
+            other => panic!("unknown resource section {other}"),
+        };
+        map.and_then(|map| map.get(name))
+            .map(|quantity| quantity.0.clone())
+            .unwrap_or_else(|| panic!("{section}.{name} is missing"))
+    }
+
+    fn assert_managed_resources(resources: &ResourceRequirements, label: &str) {
+        for (section, map) in [
+            ("requests", resources.requests.as_ref()),
+            ("limits", resources.limits.as_ref()),
+        ] {
+            let map = map.unwrap_or_else(|| panic!("{label} has no {section}"));
+            let keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
+            assert_eq!(
+                keys,
+                BTreeSet::from(["cpu", "ephemeral-storage", "memory"]),
+                "{label} must set exactly the three managed resources in {section}"
+            );
+        }
+        for name in ["cpu", "memory", "ephemeral-storage"] {
+            let request = resource(resources, "requests", name);
+            let limit = resource(resources, "limits", name);
+            let request_value =
+                crate::config::quantity_value(&request).expect("a valid request quantity");
+            let limit_value =
+                crate::config::quantity_value(&limit).expect("a valid limit quantity");
+            assert!(
+                request_value <= limit_value,
+                "{label}: request {request} exceeds limit {limit} for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn managed_containers_set_explicit_requests_and_limits_for_every_resource() {
+        let config = Config::new("neha-workers", "token");
+        let worker = worker_resource_requirements(&config);
+        assert_eq!(resource(&worker, "requests", "cpu"), "250m");
+        assert_eq!(resource(&worker, "limits", "cpu"), "2");
+        assert_eq!(resource(&worker, "requests", "memory"), "512Mi");
+        assert_eq!(resource(&worker, "limits", "memory"), "2Gi");
+        assert_eq!(resource(&worker, "requests", "ephemeral-storage"), "1Gi");
+        assert_eq!(resource(&worker, "limits", "ephemeral-storage"), "1Gi");
+        assert_managed_resources(&worker, "worker");
+
+        let cleanup = cleanup_resource_requirements();
+        assert_eq!(resource(&cleanup, "requests", "cpu"), "50m");
+        assert_eq!(resource(&cleanup, "requests", "memory"), "64Mi");
+        assert_eq!(resource(&cleanup, "requests", "ephemeral-storage"), "128Mi");
+        assert_eq!(resource(&cleanup, "limits", "cpu"), "200m");
+        assert_eq!(resource(&cleanup, "limits", "memory"), "128Mi");
+        assert_eq!(resource(&cleanup, "limits", "ephemeral-storage"), "128Mi");
+        assert_managed_resources(&cleanup, "cleanup");
+    }
+
+    #[test]
+    fn worker_ephemeral_storage_request_follows_any_configured_limit() {
+        for ephemeral in ["64Mi", "128Mi", "4Gi"] {
+            let config =
+                Config::new("neha-workers", "token").with_worker_ephemeral_storage_limit(ephemeral);
+            let worker = worker_resource_requirements(&config);
+            assert_eq!(
+                resource(&worker, "requests", "ephemeral-storage"),
+                ephemeral
+            );
+            assert_eq!(resource(&worker, "limits", "ephemeral-storage"), ephemeral);
+            assert_managed_resources(&worker, "worker");
+        }
+    }
 }

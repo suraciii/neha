@@ -1631,6 +1631,7 @@ where
                 "the screen's guard holds the claim it planned on"
             );
             notify_control_change(&server.links, &server.state, &change);
+            mark_screen_interactive(server, held_computer);
             drop(ordering);
             ClaimOutcome::Claimed
         }
@@ -1663,9 +1664,20 @@ where
                     held_bot,
                 );
             }
+            mark_screen_interactive(server, held_computer);
             drop(ordering);
             ClaimOutcome::AlreadyHeld
         }
+    }
+}
+
+/// Marks the Desktop interactive because a viewer now holds its screen.
+///
+/// Screen control is work a person drives, so the Worker keeps the interactive
+/// idle window after it instead of the short one a silent check gets.
+fn mark_screen_interactive(server: &SpaceServer, computer: Id) {
+    if let Some(workers) = &server.worker_runtime {
+        workers.mark_interactive(computer);
     }
 }
 

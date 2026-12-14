@@ -61,6 +61,9 @@ heartbeat, before the database lease expires.
   Worker PVCs, or another StorageClass name set in `NEHA_WORKER_STORAGE_CLASS`.
 - A sandboxed Worker `RuntimeClass` such as Kata Containers or gVisor. The
   baseline names it `kata`; set `NEHA_WORKER_RUNTIME_CLASS` to the installed name.
+- Worker nodes whose kubelet sets `podPidsLimit: 2048`. See
+  [Worker resource boundaries](#worker-resource-boundaries) for the production
+  baseline and the Supervisor's resource knobs.
 
 Create these PostgreSQL roles before the first migration Job. Replace every
 password with a secret from your secret manager.
@@ -139,6 +142,72 @@ spec:
           port: 443
 ```
 
+## Worker resource boundaries
+
+The Supervisor sets a hard resource boundary on every Worker and cleanup Job.
+The values are environment variables on the `neha-supervisor` Deployment, so
+they stay deployment configuration and never become Worker input.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `NEHA_WORKER_STORAGE_SIZE` | `5Gi` | Capacity of each new Worker PVC |
+| `NEHA_WORKER_CPU_REQUEST` | `250m` | Worker CPU request |
+| `NEHA_WORKER_CPU_LIMIT` | `2` | Worker CPU limit |
+| `NEHA_WORKER_MEMORY_REQUEST` | `512Mi` | Worker memory request |
+| `NEHA_WORKER_MEMORY_LIMIT` | `2Gi` | Worker memory limit |
+| `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | `1Gi` | Worker ephemeral-storage limit |
+
+The Supervisor refuses to start when a value is not a positive Kubernetes
+quantity, when a request exceeds its own limit, or when a value is outside the
+exactly comparable range (at most 15 significant decimal digits and at most
+`2^53` base units: CPU cores, bytes, or ephemeral bytes). A missing variable
+keeps the default, so a deployment that sets none still starts. What it sees
+differ from the previous release: Worker Pods now carry explicit requests and
+limits, cleanup Jobs a light quota, and `neha-workers` a LimitRange; each new
+Worker PVC defaults to `5Gi` instead of `10Gi`. The Supervisor never resizes an
+existing PVC. The production StorageClass must allow volume expansion
+(`allowVolumeExpansion: true`) to grow a workspace later.
+
+Every managed Pod writes all three resources as explicit requests and limits,
+so the namespace LimitRange defaults never fill one:
+
+| Container | requests | limits |
+| --- | --- | --- |
+| Worker | cpu `NEHA_WORKER_CPU_REQUEST`, memory `NEHA_WORKER_MEMORY_REQUEST`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | cpu `NEHA_WORKER_CPU_LIMIT`, memory `NEHA_WORKER_MEMORY_LIMIT`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` |
+| reset cleanup Job | cpu 50m, memory 64Mi, ephemeral-storage 128Mi | cpu 200m, memory 128Mi, ephemeral-storage 128Mi |
+
+The Worker's ephemeral-storage request equals its limit, so any valid
+`NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` keeps request ≤ limit; CPU and memory
+requests below their limits keep Worker Pods in the `Burstable` QoS class
+instead of `BestEffort`. Limits cap CPU, memory, and ephemeral storage. The
+memory-backed `/tmp` and `/dev/shm` emptyDir volumes (256Mi each) count inside
+the Worker memory limit. The reset Job gets its own lightweight quota so it
+does not reserve a Worker-sized scheduling slot.
+
+`deploy/k8s/base/limit-range.yaml` installs the `neha-worker-limits` LimitRange
+in `neha-workers`. Its `Container` `default` (limits) matches the Worker table
+above, its `defaultRequest` is cpu 250m, memory 512Mi, and ephemeral-storage
+128Mi, and its `max` is the hard ceiling for one container. The Supervisor's
+managed Pods always set requests and limits themselves; `default` and
+`defaultRequest` apply only to external or temporary Pods an operator schedules
+in `neha-workers`. An external Pod whose limit is below `defaultRequest` while
+its matching request is omitted is rejected at admission, so set both
+explicitly for such a Pod. Raising a `NEHA_WORKER_*_LIMIT` above `max` makes
+Worker Pod creation fail, so raise the LimitRange in the same change. Set each
+Worker node's kubelet `podPidsLimit` to `2048`: it bounds forks inside one
+Worker while leaving room for a browser and a toolchain.
+
+`deploy/k8s/tests/audit.py` checks that the Supervisor variables are valid
+Kubernetes quantities and stay within the LimitRange ceiling, and simulates
+LimitRanger admission for both the Worker Pod and the cleanup Job shapes.
+
+These boundaries apply to Worker Pods created after the upgrade. A Worker that
+is already running keeps its previous resource shape until it stops; the
+Supervisor rebuilds a stopped Worker whose resources differ on its next wake,
+so no existing Workspace is lost and no running Worker is replaced under a
+Bot. Stop a long-lived `always_on` Worker once after the upgrade if it must
+pick up the new limits.
+
 ## Deploy
 
 1. Build the Server image. The Cluster Dockerfile includes the PostgreSQL and
@@ -178,6 +247,57 @@ spec:
 Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
+
+## SaaS egress hardening (optional)
+
+The default Cluster overlay gives Workers public IPv4 and IPv6 egress plus DNS
+and the Gateway. A public SaaS that must stop abuse from Worker network traffic
+can compose the optional
+[`saas-egress-proxy`](../deploy/k8s/overlays/cluster/saas-egress-proxy/)
+component instead:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deploy/k8s/overlays/cluster
+components:
+  - deploy/k8s/overlays/cluster/saas-egress-proxy
+```
+
+The component deletes `allow-public-ipv4` and `allow-public-ipv6` and adds
+`allow-egress-proxy`, leaving Workers with DNS (TCP/UDP 53), the Gateway (TCP
+7337), and one Egress Proxy on TCP 3128. The proxy is operator-provided; the
+component ships only the NetworkPolicy. Reverting is removing the `components:`
+entry and re-applying the Cluster overlay.
+
+A NetworkPolicy sees addresses and ports, never SMTP or HTTP, so the Egress
+Proxy or NAT Gateway enforces the anti-abuse policy: block SMTP submission
+ports TCP 25, 465, and 587; apply per-tenant connection-count and bandwidth
+limits; give hosted Workers egress IPs distinct from the business main site;
+and log each connection with the `neha.computer` Pod label.
+
+The Worker egress allowlist is fixed: DNS 53, Gateway TCP 7337, and the Egress
+Proxy on TCP 3128. `deploy/k8s/tests/audit.py` validates every Worker egress
+rule fail-closed: an empty or omitted destination or port list, a wildcard
+selector, a non-TCP protocol (except DNS), a port range or `endPort`, any other
+port, or any other destination rejects the render. An `ipBlock` peer is
+accepted only as the Egress Proxy hop on TCP 3128 and must name a specific
+network; catch-all ranges fail. For a NAT Gateway or proxy VM instead of a Pod
+proxy, replace the peer in `worker-egress-proxy-policy.yaml` with the gateway's
+specific `ipBlock` and keep TCP 3128; every other `ipBlock` egress is rejected.
+The audit also fails closed on `neha-system` ingress rules, so the Gateway and
+Space allowances (including `allow-workers`) cannot be widened.
+
+Both `neha-workers` and `neha-system` must keep a `default-deny` NetworkPolicy
+that selects every Pod (`podSelector: {}`), lists both `Ingress` and `Egress`
+in `policyTypes`, and carries no allow rules. `NetworkPolicy` is additive
+allow, so removing either policy or either direction would silently open
+everything the allowlists do not mention, and the audit rejects that render.
+
+`deploy/k8s/tests/audit.py` renders the composed overlay and asserts that
+Workers keep only those three destinations and that no rule permits a direct
+internet `ipBlock` or an SMTP port.
 
 ## External sign-in
 

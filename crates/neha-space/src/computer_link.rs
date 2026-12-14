@@ -205,6 +205,20 @@ pub enum Answer {
     Gone(String),
 }
 
+/// How an authorized request ended.
+///
+/// A frame that never entered the writer's queue cannot have run anything, so
+/// the caller may bind a replacement channel and send the same request again.
+/// A frame that entered the queue may still run on the Computer, so its
+/// request is never sent twice.
+#[derive(Debug)]
+pub(crate) enum RequestAttempt {
+    /// The frame entered the writer's queue; the request ended with this.
+    Answered(Answer),
+    /// The channel closed before the frame entered the queue, so nothing ran.
+    NotSentClosed,
+}
+
 /// Resolves one waiting request.
 type Pending = oneshot::Sender<Answer>;
 
@@ -458,19 +472,78 @@ impl ComputerLink {
     ) -> Answer {
         self.request(
             id,
-            HostFrame::Action {
+            Self::action_frame(
                 id,
-                bot: bot.to_string(),
-                action: action.into(),
-                working_dir: working_dir.map(ToOwned::to_owned),
-                access: access.clone(),
-                env: env.to_vec(),
-                secret_files: secret_files.to_vec(),
-                traceparent: crate::diagnostics::current_traceparent(),
+                bot,
+                action,
+                working_dir,
+                access,
+                env,
+                secret_files,
                 screen_generation,
-            },
+            ),
         )
         .await
+    }
+
+    /// Sends one action and reports whether its frame left before the channel
+    /// closed.
+    ///
+    /// A frame that never entered the writer's queue ran nothing, so a caller
+    /// holding a binder may bind a replacement channel and send the same
+    /// action once more.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn act_screen_attempt(
+        &self,
+        id: u64,
+        bot: Id,
+        action: Action,
+        working_dir: Option<&str>,
+        access: &neha_computer::channel::AccessFrame,
+        env: &[(String, String)],
+        secret_files: &[(String, String)],
+        screen_generation: Option<u64>,
+    ) -> RequestAttempt {
+        self.request_authorized(
+            id,
+            Self::action_frame(
+                id,
+                bot,
+                action,
+                working_dir,
+                access,
+                env,
+                secret_files,
+                screen_generation,
+            ),
+            || None,
+        )
+        .await
+    }
+
+    /// Builds the frame that runs one action.
+    #[allow(clippy::too_many_arguments)]
+    fn action_frame(
+        id: u64,
+        bot: Id,
+        action: Action,
+        working_dir: Option<&str>,
+        access: &neha_computer::channel::AccessFrame,
+        env: &[(String, String)],
+        secret_files: &[(String, String)],
+        screen_generation: Option<u64>,
+    ) -> HostFrame {
+        HostFrame::Action {
+            id,
+            bot: bot.to_string(),
+            action: action.into(),
+            working_dir: working_dir.map(ToOwned::to_owned),
+            access: access.clone(),
+            env: env.to_vec(),
+            secret_files: secret_files.to_vec(),
+            traceparent: crate::diagnostics::current_traceparent(),
+            screen_generation,
+        }
     }
 
     /// Reads a File's bytes from the Computer and waits for them.
@@ -530,7 +603,13 @@ impl ComputerLink {
     /// request on the Computer too, so a timed-out action or a stopped Run
     /// does not hold the Computer's serial action queue behind it.
     pub(crate) async fn request(&self, id: u64, frame: HostFrame) -> Answer {
-        self.request_authorized(id, frame, || None).await
+        match self.request_authorized(id, frame, || None).await {
+            RequestAttempt::Answered(answer) => answer,
+            // A caller that cannot bind another channel treats a frame that
+            // never left as the channel's loss, exactly as it treats an
+            // answer that went out and never came back.
+            RequestAttempt::NotSentClosed => Answer::Gone(OFFLINE.to_owned()),
+        }
     }
 
     /// Sends one request once `authorize` has had its last word, and waits
@@ -542,6 +621,11 @@ impl ComputerLink {
     /// the queue, and the frame enters at once or not at all: a refusal that
     /// lands after the wait queues nothing.
     ///
+    /// A channel that closes, or whose writer goes away, before the frame
+    /// enters the queue answers [`RequestAttempt::NotSentClosed`]: nothing
+    /// ran, so a caller that can bind a replacement channel may send the same
+    /// request once more.
+    ///
     /// Dropping this future after the frame has been queued cancels the
     /// request on the Computer too, as [`request`](Self::request) does.
     pub(crate) async fn request_authorized(
@@ -549,7 +633,7 @@ impl ComputerLink {
         id: u64,
         frame: HostFrame,
         authorize: impl FnOnce() -> Option<String>,
-    ) -> Answer {
+    ) -> RequestAttempt {
         struct RequestGuard<'a> {
             link: &'a ComputerLink,
             id: u64,
@@ -579,10 +663,12 @@ impl ComputerLink {
         {
             let mut pending = self.pending.lock().expect("computer link lock");
             if self.is_closed() {
-                return Answer::Gone(OFFLINE.to_owned());
+                return RequestAttempt::NotSentClosed;
             }
             if pending.insert(id, sender).is_some() {
-                return Answer::Failed(format!("request {id} is already pending"));
+                return RequestAttempt::Answered(Answer::Failed(format!(
+                    "request {id} is already pending"
+                )));
             }
         }
         let mut guard = RequestGuard {
@@ -594,24 +680,47 @@ impl ComputerLink {
         // `close` may run between the insert and this check: it drains the map,
         // so a request that lost the race is answered here or by that drain.
         if self.is_closed() {
-            return Answer::Gone(OFFLINE.to_owned());
+            return RequestAttempt::NotSentClosed;
         }
         // The writer's queue is bounded: a Computer that stops reading must
         // not grow the Space's memory. Room that cannot be had in time fails
         // this request and closes the channel, so its run ends instead of
-        // waiting forever.
+        // waiting forever. A writer that went away while the frame waited is
+        // not the same loss: the receiver is dropped, nothing entered the
+        // queue, and the request may be sent again over a replacement channel.
         let room = tokio::time::timeout(FRAME_TIMEOUT, self.frames.clone().reserve_owned()).await;
-        let Ok(Ok(room)) = room else {
-            guard.armed = false;
-            self.close();
-            return Answer::Gone(OFFLINE.to_owned());
+        let room = match room {
+            Ok(Ok(room)) => room,
+            // The writer dropped its receiving half, so no frame can leave
+            // this channel any more. Nothing was queued; the guard stays armed
+            // so its drop forgets the pending request, and the channel closes
+            // now rather than when the reader notices, so a rebind cannot
+            // treat this dead channel as live.
+            Ok(Err(_)) => {
+                self.close();
+                return RequestAttempt::NotSentClosed;
+            }
+            // The queue stayed full for the whole deadline: the Computer is
+            // wedged, and the request's outcome cannot be known.
+            Err(_) => {
+                guard.armed = false;
+                self.close();
+                return RequestAttempt::Answered(Answer::Gone(OFFLINE.to_owned()));
+            }
         };
+        // The channel may close while the frame waited for room. Nothing has
+        // left, so say so: the caller can bind a replacement channel and send
+        // the request again, while an answer for a frame that did leave never
+        // allows a replay.
+        if self.is_closed() {
+            return RequestAttempt::NotSentClosed;
+        }
         // The last word before the frame leaves. Nothing awaits between it
         // and the queue below, so whatever it refuses cannot execute.
         if let Some(reason) = authorize() {
             // Nothing was queued; the guard forgets the request on its way
             // out.
-            return Answer::Failed(reason);
+            return RequestAttempt::Answered(Answer::Failed(reason));
         }
         room.send(frame);
         guard.sent = true;
@@ -620,7 +729,7 @@ impl ComputerLink {
             Err(_) => Answer::Gone(OFFLINE.to_owned()),
         };
         guard.armed = false;
-        answer
+        RequestAttempt::Answered(answer)
     }
 
     /// Forgets a request whose caller stopped waiting and tells the Computer
@@ -1357,7 +1466,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE, ScreenDeclaration, answer,
+        Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE, RequestAttempt,
+        ScreenDeclaration, answer,
     };
 
     fn connected() -> (
@@ -1853,7 +1963,10 @@ mod tests {
             .expect("the request is refused once it has room")
             .unwrap();
         assert!(
-            matches!(answer, Answer::Failed(ref message) if message == "revoked"),
+            matches!(
+                answer,
+                RequestAttempt::Answered(Answer::Failed(ref message)) if message == "revoked"
+            ),
             "the frame did not leave: {answer:?}"
         );
         // The refused frame never entered the queue: only the pings remain.
@@ -1869,5 +1982,90 @@ mod tests {
             "the refused request is forgotten"
         );
         assert!(!link.is_closed(), "a refusal is not a broken channel");
+    }
+
+    #[tokio::test]
+    async fn a_request_refused_before_its_frame_left_reports_it_never_sent() {
+        let (_links, _computer, link, mut outgoing) = connected();
+        link.close();
+        let attempt = link
+            .request_authorized(6, super::HostFrame::Ping, || Some("revoked".to_owned()))
+            .await;
+        assert!(
+            matches!(attempt, RequestAttempt::NotSentClosed),
+            "a closed channel refuses before anything is queued: {attempt:?}"
+        );
+        assert!(outgoing.try_recv().is_err(), "nothing entered the queue");
+        assert_eq!(link.pending_actions(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_request_closed_while_it_waited_for_room_reports_it_never_sent() {
+        let (_links, _computer, link, mut outgoing) = connected();
+        // Nobody drains the queue, so it is full before the request.
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        let request = tokio::spawn({
+            let link = Arc::clone(&link);
+            async move {
+                link.request_authorized(7, super::HostFrame::Ping, || None)
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(link.pending_actions(), 1, "the request waits for room");
+        // The channel closes while the frame still has no room.
+        link.close();
+        // One place opens, and the frame that never left does not take it.
+        assert!(matches!(outgoing.recv().await, Some(HostFrame::Ping)));
+        let attempt = tokio::time::timeout(std::time::Duration::from_secs(5), request)
+            .await
+            .expect("a closed channel ends the wait")
+            .unwrap();
+        assert!(
+            matches!(attempt, RequestAttempt::NotSentClosed),
+            "the waiting frame never entered the queue: {attempt:?}"
+        );
+        let mut queued = 0;
+        while outgoing.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(queued, FRAME_QUEUE - 1, "the closed channel took no frame");
+        assert_eq!(link.pending_actions(), 0, "the request is forgotten");
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_writer_went_away_reports_it_never_sent() {
+        let (_links, _computer, link, outgoing) = connected();
+        // Nobody drains the queue, so it is full before the request.
+        for _ in 0..FRAME_QUEUE {
+            assert!(link.notify(super::HostFrame::Ping), "the queue has room");
+        }
+        let request = tokio::spawn({
+            let link = Arc::clone(&link);
+            async move {
+                link.request_authorized(8, super::HostFrame::Ping, || None)
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(link.pending_actions(), 1, "the request waits for room");
+        // The socket writer ends and drops its receiving half, which is how a
+        // real disconnect wakes a reservation that never got room.
+        drop(outgoing);
+        let attempt = tokio::time::timeout(std::time::Duration::from_secs(5), request)
+            .await
+            .expect("a writer that went away ends the wait")
+            .unwrap();
+        assert!(
+            matches!(attempt, RequestAttempt::NotSentClosed),
+            "the frame never entered a queue: {attempt:?}"
+        );
+        assert!(
+            link.is_closed(),
+            "a channel whose writer went away is closed, so no rebind reuses it"
+        );
+        assert_eq!(link.pending_actions(), 0, "the request is forgotten");
     }
 }
