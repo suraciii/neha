@@ -10,10 +10,11 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browserâ€
 - **No client-side second Record**: Reading all persistent Space state from the Space's Record and projections prevents split-brain sync bugs; only personal UI preferences live locally in the browser.
 - **Calm, progressive surface**: Everyday Chat opens immediately; Boards, Plugins, Automations, Settings, and tool execution traces stay folded out of sight until asked for. Background processes appear only while they exist or run.
 - **One responsive client across desktop and phone**: Wide screens pair roster, conversation, and optional Computer panel. Narrow screens show one surface at a time with predictable Back unwinding.
-- **Console and Space client are separate surfaces**: One browser build serves both. The Console owns account, security, received invitations, and the accessible-Space directory; a Space client owns one Space's work and administration.
+- **Console and Space client are separate surfaces**: One browser build serves both. The Console is the Control Plane's browser surface; a Space client owns one Space's work and administration.
+- **Multi-Space Console**: In a multi-Space Deployment every Account has a Console for Your Spaces, account and security, received invitations, and the accessible-Space directory.
 - **Link, do not duplicate**: The Console links to a Space's administration instead of duplicating it.
-- **Administration is a capability**: Every Account has a Console; only an Operator sees Deployment Administration. The server MUST still authorize every administrative command.
-- **Multi-Space and single-Space differ**: A multi-Space Console lists Your Spaces. A single-Space Deployment opens its default Space directly and does not show Your Spaces.
+- **Administration is a capability**: In the Console, only an Operator sees Deployment Administration; a Member sees none. The server MUST still authorize every administrative command.
+- **Single-Space exception**: A single-Space Deployment opens its default Space directly. Its account settings remain in Settings, and it shows no Your Spaces.
 
 ## Principles
 
@@ -27,7 +28,7 @@ Neha serves one Space-hosted web client over HTTP and WebSocket so any browserâ€
 ## Gaps
 
 - Remote keyboard/mouse control is available only on worker-backed Hosted Computers; composed IME text input does not yet reach controlled Screens.
-- A general Console entry from the Space account menu is not implemented; single-Space deployments keep account settings in Settings.
+- A general Console entry for every Deployment is not implemented; single-Space deployments keep account settings in Settings and show no Your Spaces.
 
 ## User stories
 
