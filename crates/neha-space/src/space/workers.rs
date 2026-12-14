@@ -233,7 +233,7 @@ async fn drain(tasks: &mut tokio::task::JoinSet<ManagerTask>) {
 }
 
 /// One in-flight manager task's result.
-pub(crate) enum ManagerTask {
+enum ManagerTask {
     /// A Computer's lifecycle decision.
     Computer(ComputerTickOutcome),
     /// A reset reconciliation, whose effects and logs are its own.
@@ -253,48 +253,48 @@ enum PassTrigger {
 }
 
 /// The Space handles one Computer's manager task needs.
-pub(crate) struct ManagerSpawn<'a> {
-    pub(crate) server: &'a Arc<SpaceServer>,
-    pub(crate) runtime: &'a Arc<WorkerRuntime>,
-    pub(crate) config: &'a WorkerConfig,
+struct ManagerSpawn<'a> {
+    server: &'a Arc<SpaceServer>,
+    runtime: &'a Arc<WorkerRuntime>,
+    config: &'a WorkerConfig,
 }
 
 /// The manager's per-Space state, changed only by the manager loop.
 #[derive(Default)]
-pub(crate) struct ManagerState {
-    pub(crate) provisioned: HashSet<Id>,
-    pub(crate) running: HashSet<Id>,
-    pub(crate) stopped: HashSet<Id>,
-    pub(crate) last_active: HashMap<Id, Instant>,
+struct ManagerState {
+    provisioned: HashSet<Id>,
+    running: HashSet<Id>,
+    stopped: HashSet<Id>,
+    last_active: HashMap<Id, Instant>,
     /// When the manager last asked the Supervisor to start each Worker, so a
     /// Worker that is still connecting is not asked to start every pass.
-    pub(crate) last_start: HashMap<Id, Instant>,
+    last_start: HashMap<Id, Instant>,
     /// Last warning emitted per Computer and when it was emitted, so sustained
     /// errors do not spam logs yet still re-surface on error change, recovery,
     /// or after [`WARN_REPEAT_INTERVAL`].
-    pub(crate) warned: HashMap<Id, (String, Instant)>,
+    warned: HashMap<Id, (String, Instant)>,
     /// Per-Computer exponential backoff for repeated background interval
     /// failures. Explicit demand/link events bypass this hold-off so a fresh
     /// Wake or Run retries immediately.
-    pub(crate) error_backoff: HashMap<Id, ErrorBackoff>,
+    error_backoff: HashMap<Id, ErrorBackoff>,
     /// Computers with a manager task in flight: one task per Computer.
-    pub(crate) in_flight: HashSet<Id>,
+    in_flight: HashSet<Id>,
     /// The Computer each in-flight task is deciding, so a panic or a drained
     /// task still releases it.
-    pub(crate) task_computers: HashMap<tokio::task::Id, Id>,
+    task_computers: HashMap<tokio::task::Id, Id>,
     /// Computers a demand-triggered pass could not serve because a task was
     /// still in flight; their completion runs the pass they were owed.
-    pub(crate) pending_pass: HashSet<Id>,
+    pending_pass: HashSet<Id>,
     /// Computers that received an explicit backoff reset while a task was in
     /// flight, so their follow-up pass runs immediately even if the in-flight
     /// task finished with an error.
-    pub(crate) pending_backoff_reset: HashSet<Id>,
+    pending_backoff_reset: HashSet<Id>,
 }
 
 impl ManagerState {
     /// Clears error backoff for explicit Space-wide or per-Computer demand
     /// triggers, remembering resets for Computers currently in flight.
-    pub(crate) fn clear_error_backoff(&mut self, all: bool, computers: &HashSet<Id>) {
+    fn clear_error_backoff(&mut self, all: bool, computers: &HashSet<Id>) {
         if all {
             self.error_backoff.clear();
             for computer in &self.in_flight {
@@ -309,7 +309,7 @@ impl ManagerState {
 
     /// Clears error backoff for one Computer, deferring to its follow-up pass
     /// if a task is already in flight.
-    pub(crate) fn clear_error_backoff_for(&mut self, computer: Id) {
+    fn clear_error_backoff_for(&mut self, computer: Id) {
         self.error_backoff.remove(&computer);
         if self.in_flight.contains(&computer) {
             self.pending_backoff_reset.insert(computer);
@@ -376,7 +376,7 @@ impl ManagerState {
     ///
     /// Returns false when the Computer is already in flight or backing off an
     /// interval retry; an event pass then records the follow-up pass it is owed.
-    pub(crate) fn spawn_computer(
+    fn spawn_computer(
         &mut self,
         manager: &ManagerSpawn<'_>,
         tasks: &mut tokio::task::JoinSet<ManagerTask>,
@@ -512,7 +512,7 @@ impl ManagerState {
     ///
     /// Returns false when a task is still in flight; an event-triggered pass
     /// then records that the Computer is owed a follow-up pass.
-    pub(crate) fn begin_computer(&mut self, computer: Id, event: bool) -> bool {
+    fn begin_computer(&mut self, computer: Id, event: bool) -> bool {
         if self.in_flight.contains(&computer) {
             if event {
                 self.pending_pass.insert(computer);
@@ -528,13 +528,13 @@ impl ManagerState {
     ///
     /// Returns the Computer when demand arrived while its task was in flight, so
     /// the caller spawns exactly that Computer's follow-up pass.
-    pub(crate) fn finish_task(&mut self, task: tokio::task::Id) -> Option<Id> {
+    fn finish_task(&mut self, task: tokio::task::Id) -> Option<Id> {
         let computer = self.task_computers.remove(&task)?;
         self.release_computer(computer)
     }
 
     /// Releases one Computer and reports it when it was owed a follow-up pass.
-    pub(crate) fn release_computer(&mut self, computer: Id) -> Option<Id> {
+    fn release_computer(&mut self, computer: Id) -> Option<Id> {
         self.in_flight.remove(&computer);
         self.pending_pass.remove(&computer).then_some(computer)
     }
@@ -556,12 +556,7 @@ impl ManagerState {
     ///
     /// The phase is not applied here: the task publishes it under the
     /// lifecycle lock, before a command that changed this Computer could run.
-    pub(crate) fn apply(
-        &mut self,
-        server: &SpaceServer,
-        config: &WorkerConfig,
-        outcome: ComputerTickOutcome,
-    ) {
+    fn apply(&mut self, server: &SpaceServer, config: &WorkerConfig, outcome: ComputerTickOutcome) {
         let computer = outcome.computer;
         if outcome.skipped {
             // A reset owns the Computer and wakes demand when it ends: this
@@ -619,14 +614,14 @@ impl ManagerState {
 
 /// Consecutive background tick failure state for one Computer.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ErrorBackoff {
+struct ErrorBackoff {
     consecutive: u32,
     retry_after: Instant,
 }
 
 /// Computes exponential backoff (`base * 2^(failures - 1)`) capped at
 /// [`ERROR_BACKOFF_MAX`] (or `base` if `base` exceeds the cap).
-pub(crate) fn error_backoff_delay(base: Duration, consecutive_failures: u32) -> Duration {
+fn error_backoff_delay(base: Duration, consecutive_failures: u32) -> Duration {
     let base = base.max(Duration::from_millis(1));
     let cap = ERROR_BACKOFF_MAX.max(base);
     let shift = consecutive_failures.saturating_sub(1).min(16);
@@ -634,45 +629,45 @@ pub(crate) fn error_backoff_delay(base: Duration, consecutive_failures: u32) -> 
 }
 
 /// One Computer's manager state when a reconcile tick starts.
-pub(crate) struct ComputerTick {
-    pub(crate) computer: Id,
-    pub(crate) workspace: String,
-    pub(crate) provisioned: bool,
-    pub(crate) running: bool,
-    pub(crate) stopped: bool,
-    pub(crate) last_active: Instant,
-    pub(crate) reconcile_pending: bool,
-    pub(crate) held: bool,
-    pub(crate) active: bool,
-    pub(crate) last_start: Option<Instant>,
-    pub(crate) now: Instant,
-    pub(crate) always_on: bool,
-    pub(crate) idle: Duration,
+struct ComputerTick {
+    computer: Id,
+    workspace: String,
+    provisioned: bool,
+    running: bool,
+    stopped: bool,
+    last_active: Instant,
+    reconcile_pending: bool,
+    held: bool,
+    active: bool,
+    last_start: Option<Instant>,
+    now: Instant,
+    always_on: bool,
+    idle: Duration,
 }
 
 /// What one Computer's reconcile tick decided, applied by the manager loop.
-pub(crate) struct ComputerTickOutcome {
-    pub(crate) computer: Id,
-    pub(crate) provisioned: bool,
-    pub(crate) running: bool,
-    pub(crate) stopped: bool,
-    pub(crate) last_active: Instant,
+struct ComputerTickOutcome {
+    computer: Id,
+    provisioned: bool,
+    running: bool,
+    stopped: bool,
+    last_active: Instant,
     /// The phase this tick decided.
     ///
     /// The task publishes it while it still holds the lifecycle lock and
     /// clears it before returning the outcome, so `apply` cannot overwrite a
     /// phase a later command published.
-    pub(crate) phase: Option<WorkerPhase>,
+    phase: Option<WorkerPhase>,
     /// When this tick asked the Supervisor to start the Worker.
-    pub(crate) start_attempted: Option<Instant>,
+    start_attempted: Option<Instant>,
     /// A failure to warn about once for this Computer.
-    pub(crate) error: Option<String>,
+    error: Option<String>,
     /// The record no longer holds this Computer, so its manager state is
     /// pruned and no Supervisor call was made.
-    pub(crate) gone: bool,
+    gone: bool,
     /// A reset owns this Computer, so this task made no Supervisor call and
     /// the manager must apply nothing.
-    pub(crate) skipped: bool,
+    skipped: bool,
 }
 
 impl ComputerTickOutcome {
@@ -1596,3 +1591,9 @@ fn warn_rate_limited(
         warned.insert(computer, (scrubbed, now));
     }
 }
+
+#[cfg(test)]
+mod test_support;
+
+#[cfg(test)]
+mod tests;
