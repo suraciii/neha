@@ -24,7 +24,6 @@ import type {
   MessageRoute,
   Model,
   PlanRead,
-  Preview,
   Provider,
   QuestionView,
   RecordEvent,
@@ -90,6 +89,7 @@ import { isPageEvent } from "./pages";
 import { createPaneHandoff } from "./paneHandoff";
 import type { FrozenChat } from "./panes";
 import { createPresenceReporter } from "./presence";
+import { createPreviewLoader } from "./previewLoader";
 import { mergeQuestions, questionDecision, questionRequested } from "./questions";
 import { createRefreshScheduler } from "./refreshScheduler";
 import { createLiveRetention } from "./retention";
@@ -533,7 +533,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     },
   );
   let computerChangeGeneration = 0;
-  let previewLoad = 0;
 
   // The Run this page follows: the newest one it submitted, or the one its Chat
   // was already running when it opened. It only moves forward, queued → running,
@@ -663,6 +662,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     muted: (scope) => notifications.muted(scope),
   });
   const { notify: notifyDesktop } = desktop;
+
+  const previews = createPreviewLoader({ commands, chat: chatState, updateChat, setChatState });
+  const { loadPreviews } = previews;
 
   const takeover = createTakeoverRuntime({
     commands,
@@ -3124,38 +3126,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the shell selects is a step of its own, so the history gets an entry for
   // it: the system Back then leaves the library for the surface before it
   // rather than skipping it.
-  async function loadPreviews(conversations: Conversation[]) {
-    const generation = ++previewLoad;
-    if (conversations.length === 0) {
-      if (generation === previewLoad) updateChat({ previews: {} });
-      return;
-    }
-    const before = new Map(
-      conversations.map((conversation) => [conversation.id, chatState.previews[conversation.id]]),
-    );
-    const previews: Record<string, Preview> = {};
-    for (const chat of conversations) {
-      try {
-        const messages = isGroup(chat)
-          ? await commands.command("conversation_read", { conversation: chat.id })
-          : await commands.command("chat_read", { chat: chat.id });
-        const last = messages.at(-1);
-        previews[chat.id] = last ? previewOf(last) : null;
-      } catch {
-        previews[chat.id] = { error: true };
-      }
-    }
-    if (generation !== previewLoad) return;
-    setChatState((draft) => {
-      for (const chat of conversations) {
-        // A live event may have written a newer preview while this read ran.
-        const next = previews[chat.id];
-        if (next !== undefined && draft.previews[chat.id] === before.get(chat.id)) {
-          draft.previews[chat.id] = next;
-        }
-      }
-    });
-  }
 
   // Opens the Chat a Bot names. A Bot's Chat exists for as long as the Bot
   // does, so a Chat this page has not read yet still opens by the identifier
