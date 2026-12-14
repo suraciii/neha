@@ -3,7 +3,6 @@ import { createEffect, createSignal } from "solid-js";
 import type {
   Account,
   Approval,
-  ApprovalAudienceView,
   ApprovalMode,
   AttentionListResult,
   Bot,
@@ -27,7 +26,6 @@ import type {
   PlanRead,
   Preview,
   Provider,
-  QuestionDecision,
   QuestionView,
   RecordEvent,
   ResponseMode,
@@ -75,7 +73,6 @@ import {
   showNativeNotification,
   windowIsWatched,
 } from "@/shared/lib/push";
-import { isOlderSeq } from "@/shared/lib/seq";
 import { hasUsage, usageFrom } from "@/shared/lib/usage";
 import {
   type CustomProviderInput,
@@ -84,6 +81,7 @@ import {
   vendorConnectArguments,
 } from "@/shared/ui/ProviderConnectForm";
 import { appContextFor, appContextKey } from "./appContext";
+import { createAttentionRuntime } from "./attentionRuntime";
 import { createBackgroundProjection } from "./backgroundProjection";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
@@ -96,13 +94,7 @@ import { isPageEvent } from "./pages";
 import { createPaneHandoff } from "./paneHandoff";
 import type { FrozenChat } from "./panes";
 import { createPresenceReporter } from "./presence";
-import {
-  applyQuestionEvent,
-  mergeQuestions,
-  type QuestionEvent,
-  questionDecision,
-  questionRequested,
-} from "./questions";
+import { mergeQuestions, questionDecision, questionRequested } from "./questions";
 import { createRefreshScheduler } from "./refreshScheduler";
 import { createLiveRetention } from "./retention";
 import { createRunActivity } from "./runActivity";
@@ -135,7 +127,6 @@ import { createStandingWorkRuntime } from "./standingRuntime";
 import type { AttentionIdentities, ChatState } from "./store";
 import {
   adoptChatCredentials,
-  answerApproval,
   expireApproval,
   expireQuestion,
   expireRequest,
@@ -622,10 +613,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Quiet Watcher checks named by RunQueued or RunView. Their later started,
   // Message, and finished events stay out of Chat state and unread marks.
   const quietRuns = new Set<string>();
-  // Terminal events can arrive before their Card's list read. Keep the event
-  // until the Card appears, then apply it over any older pending projection.
-  const questionEvents = new Map<string, QuestionEvent>();
-  const approvalEvents = new Map<string, { seq: string; decided?: boolean; expired?: boolean }>();
   // A Message in a Conversation this page has not read yet may be a Group's:
   // the record's snapshot can arrive before the Group list. A User Message
   // from someone else in such a Conversation defers its unread mark until the
@@ -725,6 +712,29 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     grantCredential,
     declineCredential,
   } = vault;
+
+  const attention = createAttentionRuntime({
+    commands,
+    epochs,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    updateShell,
+    isGroupConversation: (id) => isGroupConversation(id),
+    answerGroupApproval: (approval, allowed) => answerGroupApproval(approval, allowed),
+    isFollowing: (run) => isFollowing(run),
+    resumeRun: (run) => resumeRun(run),
+  });
+  const {
+    readQuestions,
+    applyDecision,
+    applyQuestionEvents,
+    adoptQuestions,
+    applyApprovalEvents,
+    decideApproval,
+    decideQuestion,
+    allowAllApprovals,
+  } = attention;
 
   // The Space owns counting; this ledger only decides which authoritative
   // whole-Run total is newest and preserves it for duplicate cancelled reads.
@@ -2666,7 +2676,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       forgetAnswerable("questions", id);
-      questionEvents.set(id, { seq: event.seq, decision });
+      attention.noteQuestionEvent(id, { seq: event.seq, decision });
       recordQuestion(setChatState, id, decision, event.seq);
       applyQuestionEvents();
       setBackgroundStatus(run, "running");
@@ -2682,7 +2692,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         setBoardContentEvents((count) => count + 1);
       }
       forgetAnswerable("questions", id);
-      questionEvents.set(id, { seq: event.seq, expired: true });
+      attention.noteQuestionEvent(id, { seq: event.seq, expired: true });
       expireQuestion(setChatState, id, event.seq);
       applyQuestionEvents();
       if (isSubagentRun(run)) setBackgroundStatus(run, "running");
@@ -2697,7 +2707,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           : null;
       if (!id) return;
       forgetAnswerable("approvals", id);
-      approvalEvents.set(id, { seq: event.seq, expired: true });
+      attention.noteApprovalEvent(id, { seq: event.seq, expired: true });
       expireApproval(setChatState, id, event.seq);
       applyApprovalEvents();
       forgetAttention(setChatState, id);
@@ -2809,7 +2819,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const conversation =
         audience && typeof audience.conversation === "string" ? audience.conversation : null;
       if (approval && audience && typeof audience.decided === "boolean") {
-        approvalEvents.set(approval, { seq: event.seq, decided: audience.decided });
+        attention.noteApprovalEvent(approval, { seq: event.seq, decided: audience.decided });
         applyApprovalEvents();
       }
       if (approval && conversation && typeof audience?.decided === "boolean") {
@@ -3097,95 +3107,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // Applies a decision the page heard about. Either answer lets the Run work
   // again: a deny rejects the waiting action alone, and the Run continues.
-  function applyDecision(approval: string, run: string, allowed: boolean, seq?: string) {
-    answerApproval(setChatState, approval, allowed, seq);
-    answerGroupApproval(approval, allowed);
-    if (!isFollowing(run)) return;
-    resumeRun(run);
-  }
-
-  function applyQuestionEvents() {
-    if (questionEvents.size === 0) return;
-    setChatState((draft) => {
-      for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
-    });
-  }
-
-  function adoptQuestions(questions: QuestionView[]) {
-    setChatState((draft) => {
-      draft.questions = mergeQuestions(questions, draft.questions);
-      for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
-    });
-  }
-
-  function applyApprovalEvents() {
-    if (approvalEvents.size === 0) return;
-    setChatState((draft) => {
-      for (const [id, event] of approvalEvents) {
-        const apply = (card: Approval) => {
-          if (isOlderSeq(event.seq, card.seq)) return;
-          if (event.decided !== undefined) card.decided = event.decided;
-          if (event.expired) card.expired = true;
-          card.seq = event.seq;
-        };
-        for (const card of draft.approvals) if (card.approval === id) apply(card);
-        for (const cards of Object.values(draft.groupApprovals))
-          for (const card of cards)
-            if (card.approval === id) {
-              if ("run" in card) apply(card);
-              else if (event.expired) card.expired = true;
-            }
-        const pending = draft.pending[id];
-        if (pending) apply(pending);
-      }
-    });
-  }
-
   // Answers one approval. The card waits for the Space and keeps the verdict.
-  async function decideApproval(
-    approval: Approval | ApprovalAudienceView,
-    allow: boolean,
-    lasting: boolean,
-  ) {
-    if (chatState.deciding) return;
-    const generation = epochs.run();
-    updateChat({ deciding: approval.approval });
-    updateShell({ error: null });
-    try {
-      const decision = await commands.command("approval_decide", {
-        approval: approval.approval,
-        allow,
-        lasting: isGroupConversation(approvalConversation(approval)) ? false : lasting,
-      });
-      if (generation !== epochs.run()) return;
-      if (decision.status === "expired") forgetAttention(setChatState, decision.approval);
-      else applyDecision(decision.approval, decision.run, decision.status === "allowed");
-    } catch (reason) {
-      if (generation === epochs.run()) updateShell({ error: reason });
-    } finally {
-      if (generation === epochs.run()) updateChat({ deciding: null });
-    }
-  }
-
   // Sends one Question answer. The Record's decision event updates the Card;
   // the page does not invent an answer while the command is in flight.
-  async function decideQuestion(question: QuestionView, decision: QuestionDecision) {
-    if (chatState.decidingQuestion) return;
-    const generation = epochs.run();
-    updateChat({ decidingQuestion: question.question });
-    updateShell({ error: null });
-    try {
-      await commands.command("question_decide", {
-        question: question.question,
-        decision,
-      });
-    } catch (reason) {
-      if (generation === epochs.run()) updateShell({ error: reason });
-    } finally {
-      if (generation === epochs.run()) updateChat({ decidingQuestion: null });
-    }
-  }
-
   // The Run Stop ends: the followed work, or the predecessor still working
   // while the page follows a newly queued Run.
   function stopTarget(): string | null {
@@ -3247,14 +3171,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // verdict outlives the visit that gave it. A failed read answers null.
   // Every Question in one Conversation, including its recorded outcome. An old
   // Space has no such read, so its live Question events remain the only source.
-  async function readQuestions(conversation: string): Promise<QuestionView[] | null> {
-    try {
-      return await commands.command("question_list", { conversation });
-    } catch {
-      return null;
-    }
-  }
-
   // Takes the Space's word about the Vault: the entries, and the credential
   // requests that still wait. The read says nothing about a request this page
   // already watched being answered, so that one stays away; the Cards of the
@@ -3274,16 +3190,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Declines one credential request; the Run resumes with the refusal.
   // Answers every card that still waits, one answer after another: the page
   // sends one decision at a time, and each card takes its own outcome.
-  async function allowAllApprovals(cards: Approval[]) {
-    for (const approval of cards) {
-      // A cross-Computer pivot is a one-time consent by design; a bulk answer
-      // must not carry it, so its card stays for the User.
-      if (approval.reason !== "cross_computer_pivot") {
-        await decideApproval(approval, true, false);
-      }
-    }
-  }
-
   // Applies the state a takeover answer leaves. The answer may have been
   // stale, so the page reads the wait the Space returns instead of applying
   // the button the User pressed.
