@@ -432,10 +432,9 @@ invitation columns from the SQLite Host database to their PostgreSQL targets.
 | --- | --- | --- |
 | Fresh baseline | 14 | 14 |
 | Existing Host schema 13 baseline | 13 | 13 |
-| Existing Host schema 12 baseline with schema 13 objects | 12 | 12 |
-| Existing Host schema 11 baseline with schema 12 and 13 objects | 11 | 11 |
+| Existing Host schema 12 baseline with schema 13 and 14 objects | 12 | 12 |
 
-Expand accepts Space versions 38 through 40 and Host versions 11 through 14. It
+Expand accepts Space versions 38 through 40 and Host versions 12 through 14. It
 changes no physical version, global minimum reader version, or per-Space
 `meta.min_reader_version`.
 
@@ -460,8 +459,8 @@ whose runtime role can still mutate `events`.
 
 An N Pod also refuses an unexpanded Host schema 13 database and a Host schema
 12 database without its schema 13 and 14 objects. After expand, the Host
-13/min13, Host 12/min12, or Host 11/min11 rows stay unchanged through repeated
-N Pod startups until the contract Job advances them to 14/14.
+13/min13 or Host 12/min12 rows stay unchanged through repeated N Pod startups
+until the contract Job advances them to 14/14.
 
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
@@ -770,8 +769,8 @@ is also accepted. Other version matrices are refused before any row moves. The
 per-Space `meta.min_reader_version` follows the target Space matrix.
 
 A source Host with a confirmed Authenticator requires a fresh Host 14/14
-target. Dry-run, migration, and resume refuse expanded Host 11/11, 12/12, or
-13/13 before any target write; otherwise an older Host binary could serve the copied
+target. Dry-run, migration, and resume refuse expanded Host 12/12 or 13/13
+before any target write; otherwise an older Host binary could serve the copied
 seed with password-only sign-in.
 
 `neha migrate-db` accepts a Space source at schema 39 or 40 and refuses schema

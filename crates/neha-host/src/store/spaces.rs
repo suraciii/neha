@@ -2040,7 +2040,7 @@ impl HostStore {
                 .bind(invitation_id)
                 .push(" AND space_id = ")
                 .bind(space_id)
-                .push(" AND used_at IS NULL AND revoked_at IS NULL");
+                .push(" AND used_at IS NULL AND revoked_at IS NULL AND declined_at IS NULL");
             if exec.execute(update).await? != 0 {
                 return Ok(true);
             }

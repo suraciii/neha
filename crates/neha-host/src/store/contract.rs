@@ -3475,6 +3475,19 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
     assert_eq!(declined_summary.status, SpaceInvitationStatus::Declined);
     assert_eq!(declined_summary.kind, SpaceInvitationKind::Direct);
     assert!(declined_summary.declined_at.is_some());
+    assert!(matches!(
+        host.revoke_space_invitation(space.id, declined.id).await,
+        Err(HostError::InvitationNotPending)
+    ));
+    let still_declined = host
+        .list_space_invitations(space.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|summary| summary.id == declined.id)
+        .expect("the declined invitation");
+    assert_eq!(still_declined.status, SpaceInvitationStatus::Declined);
+    assert!(still_declined.revoked_at.is_none());
     let used_summary = summaries
         .iter()
         .find(|summary| summary.id == invitation.id)
