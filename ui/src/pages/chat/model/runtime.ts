@@ -12,15 +12,12 @@ import type {
   Conversation,
   Group,
   InFlightMode,
-  McpServer,
   Message,
   Model,
   Provider,
   RecordEvent,
   ResponseMode,
-  Rule,
   RunStatus,
-  Skill,
   StandingWorkView,
   VaultEntry,
   SubagentListItem as WireSubagentListItem,
@@ -35,6 +32,7 @@ import { createAttentionRuntime } from "./attentionRuntime";
 import { createBackgroundProjection } from "./backgroundProjection";
 import { createBotActions } from "./botActions";
 import { createBotPage } from "./botPage";
+import { createBotPageDeps } from "./botPageWiring";
 import { createCalibrationRuntime } from "./calibrationRuntime";
 import { createComposer } from "./composer";
 import { createComputerInventory } from "./computerInventory";
@@ -331,49 +329,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // cleared by whichever read finishes; the form must not depend on it alone.
   const [providerWriting, setProviderWriting] = createSignal(false);
   let vendorsRead = false;
-  const botPage = createBotPage({
-    commands: {
-      // The Bot's own answer names its owner, and that decides the reads below.
-      async read(id) {
-        const shown = await commands.command("bot_show", { bot: id });
-        const owner = shown.bot.owner === account()?.id;
-        const [computers, models, rules, memories, users, skills, mcps] = await Promise.all([
-          owner ? commands.command("computer_list") : Promise.resolve([] as Computer[]),
-          owner ? commands.command("model_list") : Promise.resolve([] as Model[]),
-          owner ? commands.command("rule_list", { bot: id }) : Promise.resolve([] as Rule[]),
-          commands.command("memory_list", { bot: id }),
-          commands.command("user_list"),
-          owner ? commands.command("skill_list", {}) : Promise.resolve([] as Skill[]),
-          owner ? commands.command("mcp_list") : Promise.resolve([] as McpServer[]),
-        ]);
-        return {
-          page: {
-            pageBot: shown.bot,
-            pageComputer: shown.computer,
-            computers,
-            models,
-            rules,
-            pageUsers: users,
-            pageSkills: skills,
-            pageMcps: mcps,
-          },
-          memories,
-        };
-      },
-      readMemories: (id) => commands.command("memory_list", { bot: id }),
-      readRules: (id) => commands.command("rule_list", { bot: id }),
-      // The page model narrows both halves of its write from the same
-      // generated union; the transport's tuple overload cannot prove a generic
-      // pair, so the adapter re-enters the checked surface with that pair.
-      write: (name, args) => commands.commandWith(name, args),
-    },
-    pageBot: () => chatState.pageBot,
-    viewer: () => account()?.id ?? null,
-    updateChat,
-    updateSettings,
-    updateShell,
-    refreshBots: () => refreshBots(),
-  });
+  const botPage = createBotPage(
+    createBotPageDeps({
+      commands,
+      accountId: () => account()?.id ?? null,
+      pageBot: () => chatState.pageBot,
+      updateChat,
+      updateSettings,
+      updateShell,
+      refreshBots: () => refreshBots(),
+    }),
+  );
   const { pageBotId } = botPage;
   // How many Page changes the record reported. A Page Card and an open Page
   // viewer re-read the Page they show when this moves, so another client's
