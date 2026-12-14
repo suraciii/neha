@@ -13,6 +13,7 @@ import { createChatShell } from "@/app/chat/shell";
 import ConnectRoute from "@/app/entry/ConnectRoute";
 import DeviceRoute from "@/app/entry/DeviceRoute";
 import SignedOutRoutes from "@/app/entry/SignedOutRoutes";
+import { createPreferences } from "@/app/model/preferences";
 import { createRecordFeed } from "@/app/model/record";
 import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
@@ -53,7 +54,6 @@ import { SetupPage } from "@/pages/setup";
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
   ApiError,
-  type ApprovalMode,
   adminConsoleUrl,
   api,
   type Bot,
@@ -64,7 +64,6 @@ import {
   type DeploymentConfig,
   deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
-  type InFlightMode,
   isLocalDeployment,
   type ProviderPreviewResult,
   type ProviderProtocol,
@@ -99,22 +98,10 @@ export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
   const [settingsState, setSettingsState] = createStore<SettingsState>(emptySettingsState());
   const [shellState, setShellState] = createStore<ShellState>(emptyShellState());
-  // Moves whenever the recorded sending preference changes, so a read that
-  // started before the change cannot put its older answer back.
-  let inFlightModeVersion = 0;
-  // The same guard for the recorded approval mode.
-  let approvalModeVersion = 0;
   // Writes one slice's fields. Solid 2's store setter takes an updater, so a
   // patch is assigned into the draft; the page slice owns the shape.
   function updateChat(patch: Partial<ChatState>) {
     setChatState((draft) => {
-      Object.assign(draft, patch);
-    });
-  }
-  function updateSettings(patch: Partial<SettingsState>) {
-    if (patch.inFlightMode !== undefined) inFlightModeVersion += 1;
-    if (patch.approvalMode !== undefined) approvalModeVersion += 1;
-    setSettingsState((draft) => {
       Object.assign(draft, patch);
     });
   }
@@ -128,6 +115,17 @@ export default function App() {
   const errorText = () => (shellState.error ? messageFor(shellState.error) : null);
 
   const commands = new Commands();
+  const {
+    updateSettings,
+    readInFlightMode,
+    writeInFlightMode,
+    readApprovalMode,
+    writeApprovalMode,
+  } = createPreferences({
+    commands,
+    settings: () => settingsState,
+    setSettings: setSettingsState,
+  });
 
   // Every Computer read shares one generation. The newest answer is the only
   // one applied to the Chat store; an older caller learns that it was replaced
@@ -149,82 +147,6 @@ export default function App() {
     }
   }
 
-  // One arbiter for every read and write of the signed-in User's sending
-  // preference. A command's answer is applied only when no newer change (a
-  // streamed event, another command, or a local save) landed while it ran.
-  function beginInFlightMode(): { version: number; before: InFlightMode } {
-    return {
-      version: ++inFlightModeVersion,
-      before: untrack(() => settingsState.inFlightMode),
-    };
-  }
-  function settleInFlightMode(
-    token: { version: number; before: InFlightMode },
-    mode: InFlightMode,
-  ) {
-    if (
-      token.version !== inFlightModeVersion ||
-      untrack(() => settingsState.inFlightMode) !== token.before
-    ) {
-      return;
-    }
-    updateSettings({ inFlightMode: mode });
-  }
-  // The startup read and the Sending section share this reader, so a delayed
-  // answer from either cannot restore a preference a streamed change replaced.
-  async function readInFlightMode(): Promise<void> {
-    const token = beginInFlightMode();
-    const answer = await commands.command("preference_list");
-    settleInFlightMode(token, answer.in_flight_mode);
-  }
-  // A write's answer is arbitrated the same way: a change recorded elsewhere
-  // after the write was sent is newer than the write's own snapshot.
-  async function writeInFlightMode(mode: InFlightMode): Promise<void> {
-    const token = beginInFlightMode();
-    const answer = await commands.command("preference_set", {
-      in_flight_mode: mode,
-    });
-    settleInFlightMode(token, answer.in_flight_mode);
-  }
-  function beginApprovalMode(): { version: number; before: ApprovalMode } {
-    return {
-      version: ++approvalModeVersion,
-      before: untrack(() => settingsState.approvalMode),
-    };
-  }
-  function settleApprovalMode(
-    token: { version: number; before: ApprovalMode },
-    mode: ApprovalMode,
-    autoReviewAvailable: boolean | null,
-  ) {
-    if (
-      token.version !== approvalModeVersion ||
-      untrack(() => settingsState.approvalMode) !== token.before
-    ) {
-      return;
-    }
-    updateSettings({ approvalMode: mode, autoReviewAvailable });
-  }
-  // Settings reads the whole preference pair; each half settles under its own
-  // version so one preference's change cannot restore the other's older value.
-  async function readApprovalMode(): Promise<void> {
-    const token = beginApprovalMode();
-    const answer = await commands.command("preference_list");
-    settleApprovalMode(
-      token,
-      answer.approval_mode ?? "standard",
-      answer.auto_review_available ?? null,
-    );
-  }
-  async function writeApprovalMode(mode: ApprovalMode): Promise<void> {
-    const token = beginApprovalMode();
-    const answer = await commands.command("preference_approval_mode_set", { approval_mode: mode });
-    settleApprovalMode(
-      token,
-      answer.approval_mode ?? mode,
-      untrack(() => settingsState.autoReviewAvailable),
-    );
-  }
   // The Hosted Space reads its own identity once per signed-in Account. The
   // name is decoration: a refused read leaves the roster without a Space chip
   // and the title on the host, rather than holding the client on Boot.
