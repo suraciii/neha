@@ -968,6 +968,10 @@ async fn run_computer_tick(
         if last_work_active.is_none_or(|last| last < started) {
             last_work_active = None;
             expired_hold_started = Some(started);
+            // Persist the reset: the old activity must not be absorbed again
+            // on the next pass, or a failed stop would wait for the old
+            // activity's idle window before retrying.
+            runtime.clear_interactive_activity_before(computer, started);
         }
     }
     let mut created_now = false;

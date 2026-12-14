@@ -1055,6 +1055,24 @@ impl WorkerRuntime {
         }
     }
 
+    /// Drops an activity time recorded before `started`, keeping the
+    /// interactive window mark.
+    ///
+    /// A manual Wake's hold that expired with no work during it resets the
+    /// work clock; the activity from before that Wake must not come back on
+    /// the next manager pass and delay the stop retry. A time at or after
+    /// `started` is real work during the Wake and stays.
+    pub(crate) fn clear_interactive_activity_before(&self, computer: Id, started: Instant) -> bool {
+        if let Ok(mut interactive) = self.interactive.lock()
+            && let Some(state) = interactive.get_mut(&computer)
+            && state.last_activity.is_some_and(|at| at < started)
+        {
+            state.last_activity = None;
+            return true;
+        }
+        false
+    }
+
     /// Clears the interactive mark only when it is still `generation`.
     ///
     /// A Wake, viewer, Run, or background process that marked the Computer
@@ -1783,8 +1801,11 @@ impl WorkerRuntime {
 
     /// Holds this Desktop awake for ten minutes without work.
     pub fn hold(&self, computer: Id) {
-        let now = Instant::now();
         if let Ok(mut held) = self.held_until.lock() {
+            // The time is taken inside the hold's lock, so two concurrent
+            // Wakes cannot reorder: the last writer always carries the newer
+            // start and a window no shorter than the one it replaces.
+            let now = Instant::now();
             held.insert(
                 computer,
                 Hold {

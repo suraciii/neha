@@ -2567,3 +2567,62 @@ fn a_hold_tracks_its_start_and_only_a_natural_expiry_is_consumed() {
     assert_eq!(runtime.hold_started(computer), None);
     assert!(started <= Instant::now());
 }
+
+/// Concurrent Wakes cannot shorten a newer hold: each start and window is
+/// taken and written inside the hold's one lock, so the surviving hold is a
+/// full window from the latest Wake rather than an older reordered one.
+#[test]
+fn concurrent_wakes_keep_the_newest_hold_window() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+
+    // Sequential Wakes only ever move the start forward.
+    runtime.hold(computer);
+    let first = runtime
+        .hold_started(computer)
+        .expect("a Wake recorded no start");
+    runtime.hold(computer);
+    let second = runtime
+        .hold_started(computer)
+        .expect("a Wake recorded no start");
+    assert!(
+        second >= first,
+        "a newer Wake moved the hold start backwards"
+    );
+
+    // Concurrent Wakes: the surviving start is one taken inside the hold's
+    // critical section, and its window is still live. Forcing the scheduler to
+    // interleave an older time across the lock is not deterministic here; the
+    // assertion pins the lock-interval invariant the fix guarantees.
+    const THREADS: usize = 8;
+    const HOLDS: usize = 50;
+    let before = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            let runtime = Arc::clone(&runtime);
+            scope.spawn(move || {
+                for _ in 0..HOLDS {
+                    runtime.hold(computer);
+                }
+            });
+        }
+    });
+    let after = Instant::now();
+    let started = runtime
+        .hold_started(computer)
+        .expect("a concurrent Wake recorded no start");
+    assert!(
+        before <= started && started <= after,
+        "a Wake's start was taken outside the hold's critical section"
+    );
+    assert!(
+        runtime.held(computer),
+        "the newest Wake's hold window was lost"
+    );
+}

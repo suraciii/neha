@@ -224,7 +224,8 @@ async fn a_naturally_expired_wake_hold_stops_even_with_an_older_work_clock() {
     let started = Instant::now() - Duration::from_secs(600);
     let until = Instant::now() - Duration::from_secs(1);
     runtime.set_hold_for_test(computer, started, until);
-    runtime.mark_interactive_window(computer);
+    // Old runtime activity from before the Wake, and the Wake's window mark.
+    runtime.set_interactive_activity_for_test(computer, started - Duration::from_secs(300));
     assert!(!runtime.held(computer));
     assert_eq!(runtime.hold_started(computer), Some(started));
 
@@ -241,6 +242,15 @@ async fn a_naturally_expired_wake_hold_stops_even_with_an_older_work_clock() {
         runtime.hold_started(computer),
         None,
         "the expired hold was not consumed"
+    );
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "activity from before the Wake survived the clock reset"
+    );
+    assert!(
+        !runtime.was_interactive_since_boot(computer),
+        "a successful stop kept the Wake's interactive window"
     );
     supervisor_task.abort();
     close_space(&server).await;
@@ -277,6 +287,11 @@ async fn a_naturally_expired_wake_hold_with_work_uses_the_normal_idle_window() {
         "work during the hold was ignored at the hold's natural expiry"
     );
     assert_eq!(state.last_work_active.get(&computer), Some(&Some(worked)));
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        Some(worked),
+        "work during the Wake was dropped with the expired hold"
+    );
 
     // The full interactive idle window still applies from the work.
     let expired = Instant::now() - Duration::from_secs(3601);
@@ -284,6 +299,79 @@ async fn a_naturally_expired_wake_hold_with_work_uses_the_normal_idle_window() {
     runtime.set_interactive_activity_for_test(computer, expired);
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A stop that failed after a naturally expired Wake hold retries immediately
+/// on the next pass: the reset survives in the runtime, so activity from before
+/// the Wake cannot re-arm the old idle window.
+#[tokio::test]
+async fn a_naturally_expired_wake_hold_retries_its_stop_after_a_failure() {
+    let stops = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&stops);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/stop",
+        post(move || {
+            let counted = Arc::clone(&counted);
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "the Supervisor is booting"})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let supervisor_task = tokio::spawn(axum::serve(listener, app).into_future());
+    let (_directory, server, runtime, config, computer) =
+        manager_space(format!("http://{address}")).await;
+    // The idle window is longer than the hold, so an old work clock would keep
+    // the Worker up for thousands of seconds past the Wake's hold.
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    let started = Instant::now() - Duration::from_secs(600);
+    let until = Instant::now() - Duration::from_secs(1);
+    // Old work before the Wake, in both the manager's state and the runtime;
+    // the Wake's hold then ran out with no work during it.
+    state
+        .last_work_active
+        .insert(computer, Some(started - Duration::from_secs(100)));
+    runtime.set_interactive_activity_for_test(computer, started - Duration::from_secs(300));
+    runtime.set_hold_for_test(computer, started, until);
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "the expired Wake hold did not try to stop the Worker"
+    );
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "the old activity survived the clock reset"
+    );
+    assert!(
+        runtime.was_interactive_since_boot(computer),
+        "the Wake's window was cleared with its old activity"
+    );
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        2,
+        "the failed stop waited out the old activity's idle window before retrying"
+    );
     supervisor_task.abort();
     close_space(&server).await;
 }
