@@ -10,6 +10,7 @@ import {
   untrack,
 } from "solid-js";
 import { createChatShell } from "@/app/chat/shell";
+import { createChatSurfaces } from "@/app/chat/surfaces";
 import ConnectRoute from "@/app/entry/ConnectRoute";
 import DeviceRoute from "@/app/entry/DeviceRoute";
 import SignedOutRoutes from "@/app/entry/SignedOutRoutes";
@@ -42,7 +43,6 @@ import {
   DeleteBotDialog,
   emptyChatState,
   RunDetailsView,
-  WorkspaceFailure,
 } from "@/pages/chat";
 import { LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
@@ -52,7 +52,6 @@ import {
   SettingsPage,
   type SettingsState,
 } from "@/pages/settings";
-import { SetupPage } from "@/pages/setup";
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
   ApiError,
@@ -305,7 +304,6 @@ export default function App() {
   });
   const {
     isMobile,
-    isWide,
     view,
     pluginsTab,
     setView,
@@ -326,7 +324,6 @@ export default function App() {
     openBoardTask,
     closeBoard,
     closeBoardTask,
-    threadRequest,
     openGroupThread,
     peopleEvents,
     providerEvents,
@@ -502,7 +499,6 @@ export default function App() {
     createGroup,
     dropGrant,
     dropReadGrant,
-    focus,
     grantFolder,
     grantReadFolder,
     groupProgress,
@@ -1369,66 +1365,62 @@ export default function App() {
     previewProvider,
     testProvider: testProviderDraft,
   };
-  const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => ({
-    session: { account },
-    workspace: {
-      state: () => shellState.workspace,
-      readFailed: () => shellState.readFailed,
+  // A new Bot opens where the reader asked for it; a Board Task opens the
+  // Board and then its Task.
+  function openCreatedBot(bot: Bot, destination: "chat" | "settings") {
+    if (destination === "settings") void openBotDetails(bot);
+    else void openBotChat(bot);
+  }
+  function openBoardTaskFromChat(board: string, task: string) {
+    openBoard(board);
+    openBoardTask(task);
+  }
+
+  const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
+    const surfaces = createChatSurfaces({
+      account,
+      vendors,
+      providerBusy,
       error: errorText,
-      retry: () => void retryWorkspace(),
-      models: () => shellState.models,
-      providers: () => shellState.providers,
-    },
-    frame: { chatView, showChat, chatSurface, needsSetup },
-    viewport: { isMobile: route.isMobile, isWide: route.isWide },
-    overview: {
-      open: () => view() === "bot-overview",
-      onOpen: route.openBotOverview,
-      onClose: route.closeBotOverview,
-    },
-    surfaces: {
-      setup: (
-        <SetupPage
-          account={account()}
-          vendors={vendors()}
-          busy={providerBusy()}
-          error={errorText()}
-          readFailed={shellState.readFailed}
-          onRetryWorkspace={() => void retryWorkspace()}
-          onConnectVendor={(input) => connectVendor(input)}
-          onProvider={(input) => connectProvider(input)}
-          onPreviewCatalog={previewCatalog}
-          onPreviewProvider={previewProvider}
-          onTestProvider={testProviderDraft}
-        />
-      ),
-      failure: <WorkspaceFailure busy={shellState.busy} onRetry={() => void retryWorkspace()} />,
-      resizer: () => (
-        <PaneResizer
-          side="panel"
-          layout={paneWidths}
-          controls="bot-overview"
-          label={t("pane.overview")}
-          hint={t("pane.hint")}
-        />
-      ),
-    },
-    navigate: {
-      openBotPanel,
-      onCreatedBot: (bot, destination) => {
-        if (destination === "settings") void openBotDetails(bot);
-        else void openBotChat(bot);
+      readFailed: () => shellState.readFailed,
+      shellBusy: () => shellState.busy,
+      retryWorkspace: () => void retryWorkspace(),
+      connectVendor,
+      connectProvider,
+      previewCatalog,
+      previewProvider,
+      testProvider: testProviderDraft,
+      paneWidths,
+    });
+    return {
+      session: { account },
+      workspace: {
+        state: () => shellState.workspace,
+        readFailed: () => shellState.readFailed,
+        error: errorText,
+        retry: () => void retryWorkspace(),
+        models: () => shellState.models,
+        providers: () => shellState.providers,
       },
-      onCreateBoard: () => setNewBoardOpen(true),
-      onOpenBoardTask: (boardId, taskId) => {
-        openBoard(boardId);
-        openBoardTask(taskId);
+      frame: { chatView, showChat, chatSurface, needsSetup },
+      viewport: { isMobile: route.isMobile, isWide: route.isWide },
+      overview: {
+        open: () => view() === "bot-overview",
+        onOpen: route.openBotOverview,
+        onClose: route.closeBotOverview,
       },
-      onOpenRun: runDetails.open,
-      onOpenPlugins: () => openPluginsTab("added"),
-      onOpenModelsSettings: openModelsSettings,
-    },
-  });
+      surfaces,
+      navigate: {
+        openBotPanel,
+        onCreatedBot: openCreatedBot,
+        onCreateBoard: () => setNewBoardOpen(true),
+        onOpenBoardTask: openBoardTaskFromChat,
+        onOpenRun: runDetails.open,
+        onOpenPlugins: () => openPluginsTab("added"),
+        onOpenModelsSettings: openModelsSettings,
+      },
+    };
+  };
 
   // The signed-in Chat surface: the shell object is built once per account, so
   // the composed surfaces (Setup, the workspace failure) mount once.
