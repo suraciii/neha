@@ -21,21 +21,17 @@ import type {
   Message,
   MessageRoute,
   Model,
-  PlanRead,
   Provider,
   QuestionView,
   RecordEvent,
   ResponseMode,
   Rule,
-  RunActivity,
   RunStatus,
-  RunView,
   RunWait,
   SendOutcome,
   Skill,
   StandingWorkView,
   ThinkingLevel,
-  Usage,
   VaultEntry,
   VaultList,
   VaultRequest,
@@ -64,7 +60,7 @@ import {
 } from "@/shared/lib/approvals";
 import { compareBotIds, orderBots } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
-import { hasUsage, usageFrom } from "@/shared/lib/usage";
+import { usageFrom } from "@/shared/lib/usage";
 import {
   type CustomProviderInput,
   customProviderArguments,
@@ -81,7 +77,7 @@ import { createDesktopNotifications } from "./desktopNotifications";
 import type { GroupEventHost } from "./groupEvents";
 import { applyGroupBoardEvent } from "./groupEvents";
 import { createGroupRuntime } from "./groupRuntime";
-import { preserveMessages, previewOf, readAutomation, readHandoff } from "./messages";
+import { previewOf, readAutomation, readHandoff } from "./messages";
 import { createNotificationMutes } from "./notifications";
 import { isPageEvent } from "./pages";
 import { createPaneHandoff } from "./paneHandoff";
@@ -93,31 +89,19 @@ import { createRefreshScheduler } from "./refreshScheduler";
 import { createLiveRetention } from "./retention";
 import { createRunActivity } from "./runActivity";
 import { createRunRegistry } from "./runRegistry";
-import type { RunOutcome, RunStep } from "./runs";
+import { createRunRuntime } from "./runRuntime";
 import {
   actionOf,
   actionStatusOf,
-  ended,
-  failActivity,
   outcomeFrom,
-  outcomeOf,
   planEntriesOf,
-  rank,
   serverOf,
   stepOf,
-  stopActivity,
   toolOf,
 } from "./runs";
 import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
-import {
-  createChatSelectors,
-  historyRun,
-  isUnfinished,
-  newestRequestRun,
-  ownGroupRun,
-  projectRuns,
-} from "./selectors";
+import { createChatSelectors, newestRequestRun } from "./selectors";
 import { createStandingWorkRuntime } from "./standingRuntime";
 import type { AttentionIdentities, ChatState } from "./store";
 import {
@@ -144,7 +128,6 @@ import {
 } from "./store";
 import { createTakeoverRuntime } from "./takeoverRuntime";
 import { uploadFailure } from "./uploads";
-import type { UsageAdoption } from "./usage";
 import { createVaultRuntime } from "./vaultRuntime";
 
 // The answer a full-access switch carries: the version of the risk the owner
@@ -533,80 +516,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   );
   let computerChangeGeneration = 0;
 
-  // The Run this page follows: the newest one it submitted, or the one its Chat
-  // was already running when it opened. It only moves forward, queued → running,
-  // and back to running once an approval it waited for is granted.
-  let followed: { run: string; step: RunStep } | null = null;
-  // The Run the page expects to follow, from the last word it has about the
-  // Chat: the Space's, or a live event's. It is set before a read is sent, so a
-  // read that is still on its way can tell that the page moved on.
-  let expectedRun: string | null = null;
-  // How many times the Run the page expects to follow changed. A read that is
-  // still on its way carries the version it was sent with, and an answer that
-  // arrives after the page moved on is dropped.
-  let followVersion = 0;
-  // Runs the record already reported finished: a late command result or answer
-  // must not revive them.
-  const settledRuns = new Set<string>();
-  // One authoritative read per Run at a time. Startup calibration can name the
-  // same Run while the Conversation's first read is still in flight; a later
-  // calibration may name another Run and must be able to start immediately.
-  const runReads = new Map<
-    string,
-    {
-      promise: Promise<RunView>;
-      planRead: PlanRead;
-      owner: "restore" | "reconcile";
-    }
-  >();
-  const runChangeListeners = new Set<() => void>();
-  function readRun(key: string, run: string, owner: "restore" | "reconcile") {
-    const existing = runReads.get(key);
-    if (existing) return owner === "restore" ? existing : null;
-    const planRead = beginPlanRead(run);
-    const promise = commands.command("run_show", { run }, 10_000);
-    const entry = { promise, planRead, owner };
-    runReads.set(key, entry);
-    // Remove the settled read before its awaiters continue. A terminal
-    // restoreRun may immediately refresh the Chat, whose reconciliation must
-    // be free to start a fresh read rather than await its own completed one.
-    void promise.then(
-      () => {
-        if (runReads.get(key) === entry) runReads.delete(key);
-      },
-      () => {
-        if (runReads.get(key) === entry) runReads.delete(key);
-      },
-    );
-    return entry;
-  }
-
-  async function settleCurrentRun(generation: number) {
-    while (true) {
-      const current = activeConversation();
-      if (!current || !isCurrentChat(current, generation)) return;
-      const run = expectedRun;
-      if (run === null) return;
-      const version = followVersion;
-      const pending = runReads.get(`${generation}:${version}:${run}`);
-      if (!pending) return;
-      let supersede!: () => void;
-      const changed = new Promise<"superseded">((resolve) => {
-        supersede = () => resolve("superseded");
-      });
-      const listener = () => supersede();
-      runChangeListeners.add(listener);
-      try {
-        await Promise.race([pending.promise.catch(() => undefined), changed]);
-      } finally {
-        runChangeListeners.delete(listener);
-      }
-      if (expectedRun === run && followVersion === version) return;
-    }
-  }
-  // Quiet Watcher checks named by RunQueued or RunView. Their later started,
-  // Message, and finished events stay out of Chat state and unread marks.
-  const quietRuns = new Set<string>();
   // A Message in a Conversation this page has not read yet may be a Group's:
   // the record's snapshot can arrive before the Group list. A User Message
   // from someone else in such a Conversation defers its unread mark until the
@@ -643,10 +552,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   });
   const {
     seedBackground,
-    backgroundNamesRun,
     isBackgroundRun,
-    updateBackground,
-    backgroundRank,
     applyBackground,
     setBackgroundStatus,
     updateGroupActivity,
@@ -701,10 +607,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateSettings,
     adoptEntries: adoptVaultEntries,
     chatOf: registry.chatOf,
-    isSettled: (run) => settledRuns.has(run),
+    isSettled: (run) => runRuntime.isSettled(run),
     isFollowing: (run) => isFollowing(run),
     holdChatRun,
-    resumeRun,
+    resumeRun: (run) => resumeRun(run),
   });
   const {
     readChatVault,
@@ -781,6 +687,63 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     adoptUsage,
   });
   const { queueRunUsage, acceptedUsage } = runUsage;
+
+  const runRuntime = createRunRuntime({
+    commands,
+    epochs,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    updateShell,
+    activeId,
+    activeConversation,
+    accountId: () => account()?.id ?? null,
+    registry,
+    isSubagentRun,
+    forgetSubagentRun,
+    planOf,
+    beginPlanRead,
+    applyPlanRead,
+    forgetPlan,
+    setActivity,
+    setStoppedActivity,
+    activity,
+    stoppedActivity,
+    plans,
+    groupActivities,
+    setGroupActivities,
+    updateGroupActivity: applyGroupActivity,
+    holdChatRun,
+    acceptedUsage,
+    queueRefresh: () => scheduler.queueRefresh(),
+    queueCalibrate: () => record().queueCalibrate(),
+    retention,
+    readChatVault,
+    applyRequestEvents: () => applyRequestEvents(),
+    noteThreads: (messages) => noteThreads(messages),
+    runUsage,
+    isBackgroundRun,
+  });
+  const {
+    settleCurrentRun,
+    isFollowing,
+    workingPredecessor,
+    keepsRun,
+    initialActivity,
+    followRun,
+    advanceRun,
+    resumeRun,
+    clearFollowed,
+    followNamed,
+    finishFollowing,
+    settleChat,
+    stopRun,
+    refreshRunPlace,
+    restoreRun,
+    refreshActive,
+    isCurrentChat,
+    settleRacedWait,
+  } = runRuntime;
 
   const groups = createGroupRuntime({
     commands,
@@ -871,8 +834,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       chatState.activeChat !== null && hasApp(chatState.messages) ? leavingValues() : null,
   });
 
-  // One line of a Conversation's background projection.
-  type BackgroundItem = NonNullable<Chat["background"]>[number];
 
   // Registers one Subagent Run. Its title is the one its parent gave it, kept
   // for the background line and for an Approval card that names the source
@@ -961,7 +922,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     for (const run of runs) {
       registry.forgetRun(run);
-      settledRuns.delete(run);
+      runRuntime.unsettle(run);
       forgetPlan(run);
     }
   }
@@ -998,57 +959,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // between the Bot's yield check and the record of its wait, and the Space
   // resumes the Run without writing another wait event; the next word about
   // the Run settles what the page kept.
-  function settleRacedWait(run: string) {
-    if (isSubagentRun(run)) return;
-    if (chatState.waits[run] === undefined) return;
-    setWait(setChatState, run, null);
-    const owner = registry.chatOf(run) ?? null;
-    if (owner === null) return;
-    if (followed?.run === run && followed.step === "waiting") {
-      resumeRun(run);
-      return;
-    }
-    holdChatRun(owner, run, "running");
-  }
 
   // A Run the page heard about ended. The Chat keeps whatever else holds it:
   // a Run still waiting or working outranks one that ended.
-  function endRun(chat: string | undefined, run: string, outcome: RunOutcome) {
-    if (!chat) return;
-    if (isSubagentRun(run)) {
-      forgetSubagentRun(run);
-      return;
-    }
-    setWait(setChatState, run, null);
-    setChatState((draft) => {
-      const runs = draft.runs[chat] ?? { active: {}, last: null };
-      draft.runs[chat] = runs;
-      delete runs.active[run];
-      runs.last = outcome.failed ? "failed" : outcome.stopped ? "stopped" : "succeeded";
-      for (const question of Object.values(draft.questions)) {
-        if (question.run === run && !question.decision && !question.expired) question.closed = true;
-      }
-    });
-    updateGroupActivity(run, () => null);
-    // A snapshot names one Run for a Chat. Now that it ended, the Space's word
-    // is read once more before the page decides the Chat has nothing left. The
-    // write above is staged, not committed, so the page reads the projection
-    // with this Run already taken out of it.
-    const held = Object.keys(chatState.runs[chat]?.active ?? {}).some((id) => id !== run);
-    if (registry.isSeeded(chat) && !held) {
-      registry.unseed(chat);
-      record().queueCalibrate();
-    }
-  }
 
   // Whether the Chat on screen still belongs to this piece of work.
-  function isCurrentChat(chat: Conversation, generation: number): boolean {
-    return generation === epochs.run() && activeId() === chat.id;
-  }
-
-  function isFollowing(run: string): boolean {
-    return followed?.run === run;
-  }
 
   // The Run the Chat on screen still works or waits in while the page follows a
   // newer queued Run. A working Run outranks one that only waits: the waiting
@@ -1057,119 +972,23 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the Run ahead ends and the next one starts — moves the target without a
   // pointer to maintain. A Group projection holds other members' Runs, which
   // this page must not stop, so only a Chat's queue names a predecessor.
-  function workingPredecessor(): string | null {
-    const run = followed?.run;
-    const chat = activeId();
-    if (!run || !chat || chatState.activeGroup) return null;
-    if (isSubagentRun(run)) return null;
-    const active = chatState.runs[chat]?.active;
-    if (!active) return null;
-    if (active[run] !== "queued") return null;
-    let waiting: string | null = null;
-    for (const [candidate, step] of Object.entries(active)) {
-      if (candidate === run) continue;
-      if (isSubagentRun(candidate)) continue;
-      if (step === "running") return candidate;
-      if (step === "waiting" && waiting === null) waiting = candidate;
-    }
-    return waiting;
-  }
 
   // Whether the page keeps this Run's work on screen: the followed Run, a Run
   // in the Group it reads, or the Run a queued follow waits behind.
-  function keepsRun(run: string): boolean {
-    if (isSubagentRun(run)) return false;
-    if (isFollowing(run)) return true;
-    if (chatState.activeGroup !== null && registry.chatOf(run) === activeId()) return true;
-    return run === workingPredecessor();
-  }
 
   // What the page shows for a Run it knows nothing else about yet.
-  function initialActivity(run: string): RunActivity {
-    return {
-      run,
-      bot: registry.botOf(run) ?? null,
-      step: 0,
-      actions: [],
-      plan: planOf(run),
-      files: [],
-      error: null,
-      usage: acceptedUsage(run),
-    };
-  }
 
   // Follows one Run and shows the furthest state the page knows for it.
-  function followRun(run: string, step: RunStep, position?: number) {
-    if (isSubagentRun(run)) return;
-    if (settledRuns.has(run)) return;
-    expectRun(run);
-    followed = { run, step };
-    setChatState((draft) => {
-      draft.queue = step === "queued" ? { status: "queued", position } : null;
-    });
-    // The Chat works on this Run now, whatever else it holds.
-    const chat = activeConversation();
-    if (chat) holdChatRun(chat.id, run, step);
-    // A plan the page already heard about belongs to the card from its first
-    // render, so reopening a Run on screen does not flash an empty plan.
-    const initial = initialActivity(run);
-    setActivity((current) => (current?.run === run ? current : initial));
-    updateGroupActivity(run, (current) => current ?? initial);
-    // The Chat's working Run is what the queued Run waits behind: keep its card
-    // from the first render, so it shows before its next action lands.
-    if (step === "queued") {
-      const predecessor = workingPredecessor();
-      if (predecessor) {
-        updateGroupActivity(predecessor, (current) => current ?? initialActivity(predecessor));
-      }
-    }
-  }
 
   // Moves the followed Run forward: queued, then running, then waiting. An
   // answer older than the record cannot move it back, and a better place for
   // the same wait still shows.
-  function advanceRun(run: string, step: RunStep, position?: number) {
-    if (isSubagentRun(run)) return;
-    if (settledRuns.has(run)) return;
-    const current = followed;
-    if (!current) {
-      followRun(run, step, position);
-      return;
-    }
-    if (current.run !== run || rank(current.step) > rank(step)) return;
-    if (current.step === step) {
-      // The same wait, a better place.
-      if (step === "queued") updateChat({ queue: { status: "queued", position } });
-      return;
-    }
-    followRun(run, step, position);
-  }
 
   // Lets a waiting Run work again once its approval was granted. Only a
   // decision does this; a late answer about the record cannot.
-  function resumeRun(run: string) {
-    if (isSubagentRun(run)) return;
-    if (settledRuns.has(run) || followed?.run !== run || followed.step !== "waiting") return;
-    followRun(run, "running");
-  }
-
-  function clearFollowed() {
-    const previous = followed?.run;
-    followed = null;
-    expectRun(null);
-    setActivity(null);
-    if (previous) updateGroupActivity(previous, () => null);
-    updateChat({ queue: null });
-  }
 
   // The Run the page expects to follow changed. Every change counts, so a read
   // that is still on its way can tell from its answer that the page moved on.
-  function expectRun(run: string | null) {
-    if (expectedRun === run) return;
-    expectedRun = run;
-    followVersion += 1;
-    for (const listener of runChangeListeners) listener();
-  }
 
   // The Space names a Run other than the one the page follows: the page follows
   // the one it names. The old follow goes, and with it the card that showed its
@@ -1178,162 +997,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // until it ends or the Space says the Chat is idle. A Chat the Space names no
   // Run for keeps whatever it holds: the page reads its history, and its status
   // is the Space's word.
-  function followNamed(run: string | null | undefined) {
-    const named = run ?? null;
-    if (!named || expectedRun === named) return;
-    if (isSubagentRun(named)) return;
-    expectRun(named);
-    followed = null;
-    updateChat({ queue: null });
-    setActivity(null);
-  }
 
   // A Group's bounded Cards name no Run, so a Run's end cannot match them by
   // id. Only the Space's attention answer can say whether one closed; both the
   // ordinary and the Subagent end paths ask for that read.
   // The record says this Run ended. Only the Run still followed may settle the
   // Chat: a late answer about an earlier Run must not drop a newer one.
-  function finishFollowing(
-    run: string,
-    outcome: RunOutcome = { failed: false, stopped: false, error: null },
-    usage: Usage | null = null,
-  ) {
-    settledRuns.add(run);
-    const wasFollowing = isFollowing(run);
-    if (wasFollowing) {
-      followed = null;
-      // The Run the page expected is over, so it expects none.
-      expectRun(null);
-    }
-    const chat = activeConversation();
-    endRun(chat?.id, run, outcome);
-    forgetRunAttention(setChatState, run);
-    // The plan belongs to the Run and goes with it. A failed card keeps the copy
-    // it already showed, so the page reads the map's last word before forgetting
-    // the entry.
-    const plan = planOf(run);
-    forgetPlan(run);
-    if (!wasFollowing) return;
-    if (chatState.activeGroup && !outcome.failed) {
-      setGroupActivities((current) => {
-        if (!(run in current)) return current;
-        const next = { ...current };
-        delete next[run];
-        return next;
-      });
-    }
-    const current = activity()?.run === run ? activity() : (groupActivities()[run] ?? activity());
-    updateChat({ queue: null });
-    // A failed Run keeps one line in the stream, with its reason behind it; a
-    // stopped Run keeps a quiet line that says so; a Run that answered leaves
-    // its reply Message in place.
-    if (outcome.failed) {
-      setActivity(failActivity(current, run, outcome.error, plan, usage));
-      updateGroupActivity(run, (known) => failActivity(known, run, outcome.error, plan, usage));
-    } else if (outcome.stopped) {
-      setStoppedActivity(stopActivity(current, run, plan, usage));
-      setActivity(null);
-    } else {
-      setActivity(null);
-    }
-  }
 
   // Applies one record answer about the followed Run. The caller always asks
   // about that Run, so a finished answer settles the Chat.
-  function applyRunView(view: RunView, sent?: PlanRead) {
-    if (isBackgroundRun(view.id) || view.subagent) {
-      if (expectedRun === view.id) expectRun(null);
-      forgetPlan(view.id);
-      return;
-    }
-    if (view.quiet) {
-      quietRuns.add(view.id);
-      if (expectedRun === view.id) expectRun(null);
-      forgetPlan(view.id);
-      return;
-    }
-    const adopted = runUsage.adopt(view.id, view.usage_seq, view.usage);
-    if (view.status === "queued") advanceRun(view.id, "queued", view.position);
-    else if (view.status === "running") advanceRun(view.id, "running");
-    else if (view.status === "waiting") advanceRun(view.id, "waiting");
-    else finishFollowing(view.id, outcomeOf(view.status, view.error), adopted.usage);
-    // A reopened Chat shows what the Run already did: its recorded steps and
-    // actions, which the events of a Run the page never saw cannot tell. A Run
-    // that answered leaves its reply in the stream instead.
-    if (view.status !== "succeeded")
-      restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, sent, adopted);
-  }
 
   // Puts the recorded steps, actions, and plan of one Run into its activity card.
-  function restoreActivity(
-    view: RunView,
-    error: string | null = null,
-    sent?: PlanRead,
-    adopted: UsageAdoption = runUsage.adopt(view.id, view.usage_seq, view.usage),
-  ) {
-    if (isBackgroundRun(view.id) || view.subagent) return;
-    const steps = view.steps ?? [];
-    const usage = adopted.usage;
-    const actions = (view.actions ?? []).map((action) => ({
-      action: action.id,
-      step: action.step,
-      tool: action.tool,
-      server: action.server ?? null,
-      computer: action.computer ?? null,
-      status: actionStatusOf(action.status),
-      error: action.error ?? null,
-      image: action.image ?? null,
-    }));
-    // An unfinished Run's plan also fills the Chat list badge, so its read
-    // adopts the list unless a newer word or read landed in the meantime. A
-    // finished Run's card reads this answer itself.
-    if (sent && isUnfinished(view.status)) applyPlanRead(view.plan ?? [], sent);
-    const plan = plans()[view.id] ?? view.plan ?? [];
-    // A Run that failed before its first step has no steps and no actions to
-    // restore, but it still has its plan and its reason to show. A stopped Run
-    // shows its row even when it did nothing at all.
-    const stopped = view.status === "cancelled";
-    if (
-      steps.length === 0 &&
-      actions.length === 0 &&
-      !error &&
-      plan.length === 0 &&
-      !stopped &&
-      !hasUsage(usage)
-    ) {
-      return;
-    }
-    const restore = (current: RunActivity | null): RunActivity => {
-      const mine = current?.run === view.id ? current : null;
-      // Each action keeps its own place in the card, so a newer word about one
-      // replaces it there: the card names an action once.
-      const merged = mine ? mine.actions.map((entry) => ({ ...entry })) : [];
-      for (const action of actions) {
-        const known = merged.find((entry) => entry.action === action.action);
-        // A newer word about an action wins, but only a finished one: a Run the
-        // Space compacted can name an action unknown, and an answer that reads
-        // older than the record must not put a finished action back to work.
-        if (!known) merged.push(action);
-        else if (ended(action.status)) merged[merged.indexOf(known)] = action;
-      }
-      return {
-        run: view.id,
-        bot: view.bot,
-        step: steps.reduce((highest, step) => Math.max(highest, step.index), mine?.step ?? 0),
-        actions: merged,
-        plan: plan.map((entry) => ({ ...entry })),
-        files: mine ? mine.files : [],
-        error: error ?? mine?.error ?? null,
-        usage: runUsage.restore(adopted, mine?.usage ?? null),
-        stopped,
-      };
-    };
-    if (stopped) setStoppedActivity(restore(null));
-    else {
-      setActivity(restore);
-      updateGroupActivity(view.id, (current) => restore(current));
-    }
-  }
 
   // The Chat list owns roster order and the availability mark. Publishing it
   // also updates the open Chat, whose Bot may have left the usable Bot list.
@@ -1438,7 +1112,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // an answer about the record as it was does not unmake the User's news.
       for (const chat of chats) {
         const run = chat.active_run;
-        if (!run || settledRuns.has(run)) continue;
+        if (!run || runRuntime.isSettled(run)) continue;
         noteRun(run, chat.id);
         // The Space's answer about a screen wait is the authority for a Chat
         // the page has not read: it names the Run and why it waits, and a Run
@@ -1453,7 +1127,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // aggregate state without becoming readable or stoppable here.
       for (const group of groups) {
         for (const summary of group.active_runs) {
-          if (settledRuns.has(summary.run)) continue;
+          if (runRuntime.isSettled(summary.run)) continue;
           noteRun(summary.run, group.id, summary.bot);
           seedRun(
             setChatState,
@@ -1546,7 +1220,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (item.question) listedQuestions.push(item.question);
         if (item.request) listedRequests.push(item.request);
         if (item.wait) {
-          if (settledRuns.has(item.run)) continue;
+          if (runRuntime.isSettled(item.run)) continue;
           // A Run confirmed or withdrawn while this answer was in flight keeps
           // that newer projection; an older answer may not revive its wait.
           if (takeoverChanged(item.run)) continue;
@@ -1558,7 +1232,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           setWait(setChatState, item.run, item.wait);
           continue;
         }
-        if (settledRuns.has(item.run)) continue;
+        if (runRuntime.isSettled(item.run)) continue;
         noteRun(item.run, item.conversation, item.bot);
         // A Subagent's wait belongs to its background line, not to the Chat's
         // own state: the snapshot's background list already registered it.
@@ -2085,7 +1759,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (isLibraryEvent(event.kind)) setLibraryEvents((count) => count + 1);
     const run = retiredField("run", isString);
     if (event.kind === "neha.message.added" && chat) {
-      if (retiredField("quiet", isBoolean) === true || (run !== null && quietRuns.has(run))) return;
+      if (retiredField("quiet", isBoolean) === true || (run !== null && runRuntime.isQuiet(run)))
+        return;
       const text = typeof event.data.text === "string" ? event.data.text : "";
       const carried = typeof event.data.file === "string" ? event.data.file : null;
       // A tool's Card arrives with the Message that carries it; keep it for the
@@ -2231,7 +1906,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
     if (event.kind === "neha.run.queued") {
       if (event.data.quiet === true) {
-        if (run) quietRuns.add(run);
+        if (run) runRuntime.noteQuiet(run);
         return;
       }
       if (run && chat) {
@@ -2250,7 +1925,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (event.kind === "neha.run.started") {
-      if (retiredField("quiet", isBoolean) === true || (run !== null && quietRuns.has(run))) return;
+      if (retiredField("quiet", isBoolean) === true || (run !== null && runRuntime.isQuiet(run)))
+        return;
       if (!run || !chat) return;
       const bot = typeof event.data.bot === "string" ? event.data.bot : null;
       const subagentTitle = retiredField("subagent_title", isString);
@@ -2270,9 +1946,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       if (isFollowing(run)) {
         advanceRun(run, "running");
-      } else if (followed) {
+      } else if (runRuntime.followed()) {
         // Another Run of this Bot left the queue; read the place we hold now.
-        if (followed.step === "queued") void refreshRunPlace(followed.run);
+        if (runRuntime.followed()?.step === "queued")
+          void refreshRunPlace(runRuntime.followed()!.run);
       } else {
         // Another client started this Run; follow it from the record.
         followRun(run, "running");
@@ -2302,7 +1979,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // reads it from the Run that Chat works on.
       if (!run) return;
       if (isSubagentRun(run)) return;
-      if (quietRuns.has(run)) return;
+      if (runRuntime.isQuiet(run)) return;
       const entries = planEntriesOf(event.data);
       if (!entries) return;
       notePlan(run, entries);
@@ -2350,7 +2027,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // caller already removed the line; the title and ownership it kept must
       // not outlive the Run, and no Chat state may settle from a child's end.
       if (isSubagentRun(run)) {
-        settledRuns.add(run);
+        runRuntime.settle(run);
         // A Subagent's end takes the waits it asked for with it: its Card and
         // its identity leave before the background line does.
         forgetRunAttention(setChatState, run);
@@ -2373,8 +2050,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           void standingWork.loadHistory(work, true);
         }
       }
-      if (retiredField("quiet", isBoolean) === true || quietRuns.has(run)) {
-        quietRuns.delete(run);
+      if (retiredField("quiet", isBoolean) === true || runRuntime.isQuiet(run)) {
+        runRuntime.unquiet(run);
         forgetPlan(run);
         return;
       }
@@ -2392,14 +2069,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A stop's answer may settle a predecessor before the record's end event
       // arrives; that event must not rebuild the stopped row from the followed
       // sibling's card. A Run the page already settled keeps its row.
-      if (!settledRuns.has(run)) {
-        settledRuns.add(run);
+      if (!runRuntime.isSettled(run)) {
+        runRuntime.settle(run);
         settleChat(registry.chatOf(run), run, outcome, usage);
         // The Run's plan belongs to it and does not outlive it.
         forgetPlan(run);
       }
       // A Run of this Bot ahead of ours may have ended and left a better place.
-      if (followed?.step === "queued") void refreshRunPlace(followed.run);
+      if (runRuntime.followed()?.step === "queued")
+        void refreshRunPlace(runRuntime.followed()!.run);
       else if (
         run ===
         newestRequestRun(
@@ -2444,7 +2122,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (isSubagentRun(question.run)) return;
       if (activeId() !== question.chat) return;
       if (isFollowing(question.run)) advanceRun(question.run, "waiting");
-      else if (!followed) followRun(question.run, "waiting");
+      else if (!runRuntime.followed()) followRun(question.run, "waiting");
       return;
     }
     if (event.kind === "neha.question.decided") {
@@ -2569,7 +2247,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       setBackgroundStatus(approval.run, "waiting");
       // A quiet Watcher check still shows an Approval the User must answer, but
       // it does not put the Chat into Working or Waiting state.
-      if (!quietRuns.has(approval.run) && !isSubagentRun(approval.run)) {
+      if (!runRuntime.isQuiet(approval.run) && !isSubagentRun(approval.run)) {
         holdChatRun(approval.chat, approval.run, "waiting");
       }
       // Every approval that waits is its own entry, wherever it runs.
@@ -2586,10 +2264,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (!isGroupConversation(approval.chat)) showApproval(setChatState, approval);
       applyApprovalEvents();
       // The Run stops here until the User answers, and no longer holds a place.
-      if (!quietRuns.has(approval.run) && !isSubagentRun(approval.run)) {
+      if (!runRuntime.isQuiet(approval.run) && !isSubagentRun(approval.run)) {
         if (isFollowing(approval.run)) advanceRun(approval.run, "waiting");
-        else if (!followed) followRun(approval.run, "waiting");
-        else if (followed.step === "queued") void refreshRunPlace(followed.run);
+        else if (!runRuntime.followed()) followRun(approval.run, "waiting");
+        else if (runRuntime.followed()?.step === "queued")
+          void refreshRunPlace(runRuntime.followed()!.run);
       }
     }
     if (event.kind === "neha.approval.decided") {
@@ -2628,7 +2307,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // approval no longer waits either way.
       if (run) {
         const owner = registry.chatOf(run);
-        if (owner && !quietRuns.has(run) && !isSubagentRun(run)) {
+        if (owner && !runRuntime.isQuiet(run) && !isSubagentRun(run)) {
           holdChatRun(owner, run, "running");
         }
       }
@@ -2705,8 +2384,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         }
         // A followed Run that stands aside moves to its wait; a page that
         // followed nothing starts following the Run that stopped.
-        if (followed?.run === run) advanceRun(run, "waiting");
-        else if (!followed) followRun(run, "waiting");
+        if (runRuntime.followed()?.run === run) advanceRun(run, "waiting");
+        else if (!runRuntime.followed()) followRun(run, "waiting");
       }
       return;
     }
@@ -2760,8 +2439,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       applyRequestEvents();
       // The Run stops here until the User answers, and no longer holds a place.
       if (isFollowing(request.run)) advanceRun(request.run, "waiting");
-      else if (!followed) followRun(request.run, "waiting");
-      else if (followed.step === "queued") void refreshRunPlace(followed.run);
+      else if (!runRuntime.followed()) followRun(request.run, "waiting");
+      else if (runRuntime.followed()?.step === "queued")
+        void refreshRunPlace(runRuntime.followed()!.run);
       return;
     }
     if (event.kind === "neha.vault.saved") {
@@ -2851,39 +2531,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // A Run the page heard about ended: its Chat keeps whatever else holds it,
   // and the approvals it waited for no longer need attention.
-  function settleChat(
-    chat: string | undefined,
-    run: string,
-    outcome: RunOutcome,
-    usage: Usage | null = null,
-  ) {
-    if (!chat) return;
-    if (isSubagentRun(run)) return;
-    const previous = groupActivities()[run] ?? null;
-    endRun(chat, run, outcome);
-    forgetRunAttention(setChatState, run);
-    // A Chat on screen keeps a stopped Run's quiet row even when the page
-    // follows a newer queued Run: a stop's end may arrive after the send's
-    // answer, and the end is the only trace of the work.
-    if (activeId() !== chat) return;
-    if (outcome.stopped) {
-      const source =
-        activity()?.run === run
-          ? activity()
-          : (previous ?? (stoppedActivity()?.run === run ? stoppedActivity() : activity()));
-      setStoppedActivity(stopActivity(source, run, planOf(run), usage));
-      return;
-    }
-    // A failure stays in the header and as one line in the stream, but only
-    // once nothing else holds the Chat: a sibling Run that still works
-    // outranks the one that ended.
-    if (!followed && outcome.failed && projectRuns(chatState, chat, isSubagentRun) === "failed") {
-      setActivity((current) => failActivity(current, run, outcome.error, planOf(run), usage));
-      updateGroupActivity(run, (current) =>
-        failActivity(current, run, outcome.error, planOf(run), usage),
-      );
-    }
-  }
 
   // Applies a decision the page heard about. Either answer lets the Run work
   // again: a deny rejects the waiting action alone, and the Run continues.
@@ -2892,57 +2539,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the page does not invent an answer while the command is in flight.
   // The Run Stop ends: the followed work, or the predecessor still working
   // while the page follows a newly queued Run.
-  function stopTarget(): string | null {
-    if (!followed || isSubagentRun(followed.run)) return null;
-    const currentChat = activeId();
-    const step = currentChat ? chatState.runs[currentChat]?.active[followed.run] : undefined;
-    if (step === "running" || step === "waiting") return followed.run;
-    return workingPredecessor();
-  }
 
   // Stops the target Run. The record ends it as cancelled; a stop is never an
   // approval answer, so it goes through its own command.
-  async function stopRun() {
-    const run = stopTarget();
-    if (!run || chatState.stopping) return;
-    const generation = epochs.run();
-    updateChat({ stopping: true });
-    updateShell({ error: null });
-    try {
-      await commands.command("run_stop", { run });
-      if (generation !== epochs.run() || settledRuns.has(run)) return;
-      const usage = acceptedUsage(run);
-      // The event that carries the end may land after this answer; settling the
-      // Run here keeps the row visible either way. A followed Run still holds
-      // the live card; a predecessor the queued Run waits behind is settled on
-      // the non-followed path, while the card that holds its work is still
-      // here, so the stopped row keeps what it did.
-      if (isFollowing(run)) {
-        finishFollowing(run, { failed: false, stopped: true, error: null }, usage);
-      } else {
-        settledRuns.add(run);
-        settleChat(
-          registry.chatOf(run) ?? activeId() ?? undefined,
-          run,
-          {
-            failed: false,
-            stopped: true,
-            error: null,
-          },
-          usage,
-        );
-        forgetPlan(run);
-      }
-      scheduler.queueRefresh();
-    } catch (reason) {
-      if (generation === epochs.run()) {
-        updateShell({ error: reason });
-        scheduler.queueRefresh();
-      }
-    } finally {
-      if (generation === epochs.run()) updateChat({ stopping: false });
-    }
-  }
 
   // Reads the caller's Vault: the entries the Settings section lists and the
   // credential requests that still wait for the reader. A failed read answers
@@ -2981,19 +2580,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // that identity or the daemon's grant changes, cancel an acceptance that can
   // no longer reach the Screen instead of leaving its Run waiting.
   // Reads the place of the Run this page follows, once, from the record.
-  async function refreshRunPlace(run: string) {
-    if (!isFollowing(run) || settledRuns.has(run)) return;
-    const generation = epochs.run();
-    const sent = beginPlanRead(run);
-    try {
-      const view = await commands.command("run_show", { run }, 10_000);
-      if (generation !== epochs.run() || !isFollowing(run)) return;
-      applyRunView(view, sent);
-      if (view.status !== "queued" && view.status !== "running") scheduler.queueRefresh();
-    } catch {
-      // A Run that is gone leaves the finish event to settle the Chat.
-    }
-  }
 
   // Opens a view from the roster or a library's own Back. On a phone a surface
   // the shell selects is a step of its own, so the history gets an entry for
@@ -3069,7 +2655,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const generation = epochs.run();
     epochs.bumpNavigation();
     const computerGeneration = computerChangeGeneration;
-    followed = null;
+    runRuntime.dropFollowed();
     reset();
     runUsage.clear();
     // The reader left the Chat that was open: no read of it is on its way, so
@@ -3291,185 +2877,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return selectConversation(group, focus, message);
   }
 
-  async function restoreRun(chat: Conversation, messages: Message[], generation: number) {
-    // The Run the Chat works on, in the Space's words. The page never guesses
-    // which Run is the newest: a Chat that waits follows the Run that waits,
-    // even when a later Run already works.
-    const named = isGroup(chat)
-      ? ownGroupRun(chatState, chat, messages, () => account()?.id, isBackgroundRun)
-      : chat.active_run;
-    // A Chat the Space names no Run for keeps the state it was given: a failed
-    // Chat stays failed. The Run the page reads there is history, and it only
-    // fills that Chat's card. A Space that names no Run at all, an older one,
-    // leaves the page to the newest request in the record.
-    const run =
-      named ??
-      (!isGroup(chat) && named === null
-        ? historyRun(
-            messages,
-            chat.status === "failed",
-            () => account()?.id,
-            () => chatState.activeGroup !== null,
-          )
-        : !isGroup(chat)
-          ? newestRequestRun(
-              messages,
-              () => account()?.id,
-              () => chatState.activeGroup !== null,
-            )
-          : null);
-    if (!run || !isCurrentChat(chat, generation)) return true;
-    // Only a Run the Space named may write the Chat's state back.
-    const holds = named !== null;
-    // The page expects the Run it is about to read, so an answer about a Run
-    // the Space no longer names is dropped: a Run the page only reads for its
-    // history still fills its card, and a late answer about a Run the page
-    // moved on from does not.
-    expectRun(run);
-    const sent = followVersion;
-    const read = readRun(`${generation}:${sent}:${run}`, run, "restore");
-    if (!read) return false;
-    const { promise, planRead } = read;
-    let supersede!: () => void;
-    const changed = new Promise<"superseded">((resolve) => {
-      supersede = () => resolve("superseded");
-    });
-    const listener = () => supersede();
-    runChangeListeners.add(listener);
-    try {
-      const answer = await Promise.race([
-        promise.then((view) => ({ kind: "view" as const, view })),
-        changed.then(() => ({ kind: "superseded" as const })),
-      ]);
-      if (answer.kind === "superseded") return false;
-      const view = answer.view;
-      if (!isCurrentChat(chat, generation)) return false;
-      // The page moved on to another Run while the answer was on its way.
-      if (followVersion !== sent) return false;
-      if (expectedRun !== run) return false;
-      if (followed && followed.run !== run) return false;
-      if (view.quiet) {
-        quietRuns.add(run);
-        if (expectedRun === run) expectRun(null);
-        forgetPlan(run);
-        return true;
-      }
-      if (holds) applyRunView(view, planRead);
-      else restoreActivity(view, view.status === "failed" ? (view.error ?? null) : null, planRead);
-      // A Run that answered is over: the Chat reads the record again for the
-      // reply and the Files it produced.
-      if (!isUnfinished(view.status)) await refreshActive(chat, generation);
-      return true;
-    } catch {
-      // A Run that is already gone leaves the recorded Messages in place.
-      return true;
-    } finally {
-      runChangeListeners.delete(listener);
-    }
-  }
-
-  async function reconcileRun(chat: Conversation, messages: Message[], generation: number) {
-    if (!isCurrentChat(chat, generation)) return;
-    // The followed Run owns the Conversation. A Chat that follows none takes
-    // the Run the Space names for it; a Group only reads the viewer's own Runs.
-    const named = isGroup(chat)
-      ? ownGroupRun(chatState, chat, messages, () => account()?.id, isBackgroundRun)
-      : chat.active_run;
-    const run =
-      followed?.run ??
-      (isGroup(chat)
-        ? named
-        : named === null
-          ? null
-          : (named ??
-            newestRequestRun(
-              messages,
-              () => account()?.id,
-              () => chatState.activeGroup !== null,
-            )));
-    if (!run || settledRuns.has(run)) return;
-    // The page expects the Run it is about to read.
-    expectRun(run);
-    const sent = followVersion;
-    const read = readRun(`${generation}:${sent}:${run}`, run, "reconcile");
-    if (!read) return;
-    const { promise, planRead } = read;
-    try {
-      const view = await promise;
-      if (!isCurrentChat(chat, generation)) return;
-      // The page moved on to another Run while the answer was on its way.
-      if (followVersion !== sent) return;
-      if (expectedRun !== run) return;
-      if (followed && followed.run !== run) return;
-      applyRunView(view, planRead);
-    } catch {
-      // A late answer for a Chat the reader left must not touch the new one.
-      if (!isCurrentChat(chat, generation)) return;
-      if (isFollowing(run)) clearFollowed();
-    }
-  }
-
-  async function refreshActive(chat: Conversation, generation: number) {
-    if (!isCurrentChat(chat, generation)) return;
-    try {
-      let messages: Message[];
-      let approvals: GroupApproval[];
-      let files: FileSummary[] = [];
-      let vault: VaultList | null = null;
-      if (isGroup(chat)) {
-        [messages, approvals, files, vault] = await Promise.all([
-          commands.command("conversation_read", { conversation: chat.id }),
-          commands.command("approval_list", { chat: chat.id }),
-          commands.command("file_list", { chat: chat.id }),
-          readChatVault(chat.id),
-        ]);
-      } else {
-        [messages, files, approvals, vault] = await Promise.all([
-          commands.command("chat_read", { chat: chat.id }),
-          commands.command("file_list", { chat: chat.id }),
-          commands.command("approval_list", { chat: chat.id }),
-          readChatVault(chat.id),
-        ]);
-      }
-      if (!isCurrentChat(chat, generation)) return;
-      if (vault) {
-        adoptChatCredentials(setChatState, vault.requests);
-        applyRequestEvents();
-      }
-      const shown = retention.withCards(chat.id, messages);
-      if (isGroup(chat)) noteThreads(shown);
-      // A refresh that answers with the same record must not remount its rows:
-      // the rows keep their identity, and an open app's frame keeps its state.
-      updateChat({
-        messages: preserveMessages(chatState.messages, shown),
-        approvals: !isGroup(chat)
-          ? mergeApprovals(
-              approvals.filter((card): card is Approval => !isAudienceApproval(card)),
-              chatState.approvals,
-            )
-          : [],
-      });
-      rememberApprovalSeqs(
-        setChatState,
-        approvals.filter((card): card is Approval => !isAudienceApproval(card)),
-      );
-      if (isGroup(chat)) {
-        setChatState((draft) => {
-          draft.groupApprovals[chat.id] = mergeGroupApprovals(
-            approvals,
-            draft.groupApprovals[chat.id] ?? [],
-          );
-        });
-      }
-      mergeFiles(setChatState, files);
-      const last = shown.at(-1);
-      if (last) setPreview(setChatState, chat.id, previewOf(last));
-      await reconcileRun(chat, shown, generation);
-    } catch (reason) {
-      if (isCurrentChat(chat, generation)) updateShell({ error: reason });
-    }
-  }
-
   // What a send left behind, so the composer knows whether to take its Message
   // back. A refusal, an upload that failed, and a reader who moved on before the
   // Message left are all definite: nothing was sent. A lost acknowledgement is
@@ -3558,7 +2965,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       for (const target of result.targets) {
         // A receipt can arrive after the Run's end. That Run must not come back
         // into the active projection, and a projected step must not regress.
-        if (settledRuns.has(target.run)) continue;
+        if (runRuntime.isSettled(target.run)) continue;
         noteRun(target.run, chat.id, target.bot);
         if (isGroup(chat)) registry.setThread(target.run, threadId ?? result.message);
         // A steered Message joined a Run that was already working; it starts
@@ -3568,7 +2975,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         seedRun(setChatState, chat.id, target.run, "queued");
         if (isFollowing(target.run)) {
           advanceRun(target.run, "queued", position);
-        } else if (!followed || (!isGroup(chat) && result.targets.length === 1)) {
+        } else if (!runRuntime.followed() || (!isGroup(chat) && result.targets.length === 1)) {
           const projected = chatState.runs[chat.id]?.active[target.run];
           followRun(target.run, projected ?? "queued", position);
         }
@@ -3828,7 +3235,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // shell view or counting as the reader's navigation.
     paneHandoff.handOffChat(null);
     epochs.bumpRun();
-    followed = null;
+    runRuntime.dropFollowed();
     reset();
     if (chatState.activeChat) retention.forgetChat(chatState.activeChat.id);
     updateChat({
@@ -4335,7 +3742,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     activeId,
     activity,
     chatState,
-    followed: () => followed,
+    followed: () => runRuntime.followed(),
     groupActivities,
     isSubagentRun,
     plans,
@@ -4361,11 +3768,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     epochs.bumpRun();
     vault.reset();
     takeover.reset();
-    followed = null;
-    expectedRun = null;
-    followVersion = 0;
-    runReads.clear();
-    runChangeListeners.clear();
+    runRuntime.resetSession();
     vendorsRead = false;
     setVendors([]);
   }
@@ -4383,8 +3786,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function dispose(): void {
     presence.stop();
     vault.reset();
-    runReads.clear();
-    runChangeListeners.clear();
+    runRuntime.dispose();
     commands.onConnectionChange = null;
     commands.onComputerChanged = null;
     computersRefreshGeneration += 1;
