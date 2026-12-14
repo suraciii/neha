@@ -61,6 +61,7 @@ import { createBackgroundProjection } from "./backgroundProjection";
 import { createBotPage } from "./botPage";
 import { readCard } from "./cards";
 import { createComposer } from "./composer";
+import { createBotActions } from "./botActions";
 import { createConversationRuntime } from "./conversationRuntime";
 import { isRequestAnswered, vaultRequested } from "./credentials";
 import { createDesktopNotifications } from "./desktopNotifications";
@@ -456,7 +457,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat,
     updateSettings,
     updateShell,
-    refreshBots,
+    refreshBots: () => refreshBots(),
   });
   const { pageBotId } = botPage;
   // How many Page changes the record reported. A Page Card and an open Page
@@ -755,6 +756,48 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive,
   });
   const { sendMessage } = composer;
+
+  const bots = createBotActions({
+    commands,
+    epochs,
+    chat: chatState,
+    setChatState,
+    updateChat,
+    updateShell,
+    accountId: () => account()?.id ?? null,
+    providers,
+    bumpBotsGeneration: () => setBotsGeneration((count) => count + 1),
+    publishChatList,
+    restoreActiveBot,
+    seedChats,
+    loadPreviews,
+    setView,
+    remember,
+    selectChat: (chat) => selectChat(chat),
+    isMobile,
+    view,
+    settingsOpen,
+    searchOpen,
+    pageBotId,
+    updateBot: (patch, options) => botPage.updateBot(patch, options),
+    closeBotPage: () => closeBotPage(),
+    reloadPageBot: (bot) => botPage.reloadPageBot(bot),
+    refreshGroups: () => refreshGroups(),
+    setPageEvents,
+    setBoardEvents,
+    backToList: () => backToList(),
+    openBotChat: (bot) => openBotChat(bot),
+    retireActiveChat: () => retireActiveChat(),
+    setScreenOpen: (open) => takeover.setScreenOpen(open),
+  });
+  const {
+    createBot,
+    refreshBots,
+    applyBotDeleted,
+    deleteBot,
+    saveBotInstructions,
+    saveBotModel,
+  } = bots;
 
   const conversation = createConversationRuntime({
     commands,
@@ -2772,86 +2815,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // that fails is never a reason to make another one. It answers what the Space
   // said when it made no Bot, so the form that asked can say it in its own
   // words, and nothing when the Bot is there.
-  async function createBot(
-    name: string,
-    computer?: string,
-    picture?: BotPicture,
-    instructions?: string,
-  ): Promise<string | null> {
-    // A Space with no Provider has no Model for a Bot to work with, so the
-    // client makes none.
-    if (providers().length === 0) return t("bots.new.noProvider");
-    updateShell({ busy: true, error: null });
-    let created: BotCreateResult;
-    try {
-      created = await commands.command("bot_create", {
-        name,
-        ...(computer === undefined ? {} : { computer }),
-        ...(picture === undefined ? {} : { picture }),
-        ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),
-      });
-    } catch (reason) {
-      // The Space never confirmed the Bot, so the form may ask again.
-      const said =
-        reason !== null &&
-        typeof reason === "object" &&
-        "code" in reason &&
-        (reason as { code?: unknown }).code === "invalid_argument"
-          ? t("bots.new.invalid")
-          : messageFor(reason);
-      updateShell({ busy: false, error: said });
-      return said;
-    }
-    // The answer names the Chat by identity: the Space had not projected it
-    // yet, so all the page holds of it is its name, and the Bot's own answer —
-    // read when the Chat opens — and the events the create appended are what
-    // project it.
-    const opened = created.chat as Chat;
-    seedChats([opened]);
-    // The Bot is there from here on, and the create's own answer carries it and
-    // its Chat, so the page reads them from the answer rather than from the
-    // lists: a list that cannot be read leaves the Bot on the screen.
-    const createdBot: Bot = {
-      ...created.bot,
-      read_grants: created.bot.read_grants ?? [],
-      // The create answer predates the map: its top-level access is the entry
-      // for the Bot's home Computer, the only one it may use until granted others.
-      computer_access: {
-        [created.bot.computer]: {
-          full_access: created.bot.full_access,
-          grants: created.bot.grants,
-          read_grants: created.bot.read_grants ?? [],
-        },
-      },
-      created: new Date().toISOString(),
-      skills: [],
-      mcps: [],
-    };
-    updateChat({
-      bots: orderBots([...chatState.bots, createdBot]),
-      chats: [...chatState.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
-    });
-    updateShell({ busy: false });
-    await loadPreviews([opened]);
-    // The Chat the Space opened with the Bot is the one that opens, the way the
-    // first run's own create leaves the User in it, from wherever the create was
-    // asked for.
-    setView("chats");
-    // Opening that Chat is a step of its own the way choosing it is, so the
-    // phone's history records the screen it lands on: a reload after a create
-    // stays in the new Bot's Chat, and Back returns to the list it was made
-    // from rather than to an entry that still names that list.
-    remember({
-      chat: opened.id,
-      view: "chats",
-      settings: false,
-      search: false,
-      section: null,
-      bot: null,
-    });
-    await selectChat(opened);
-    return null;
-  }
 
 
 
@@ -2859,168 +2822,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // Reads the Bot and Chat lists again, so a rename, move, or sharing change
   // shows in the roster and in the Chat already open.
-  async function refreshBots(options: { retireMissing?: boolean } = {}): Promise<boolean> {
-    try {
-      const [botRead, chatRead] = await Promise.allSettled([
-        commands.command("bot_list"),
-        commands.command("chat_list"),
-      ]);
-      if (botRead.status === "rejected") return false;
-      const bots = botRead.value;
-      const chats = chatRead.status === "fulfilled" ? chatRead.value : null;
-      const listed = orderBots(bots);
-      const page = chatState.pageBot;
-      const refreshedPage =
-        page === null ? null : (listed.find((bot) => bot.id === page.id) ?? page);
-      // The open Chat reads its Bot from activeBot, which this read also keeps
-      // current: another client's Model change, or this client's own write,
-      // must reach the composer rather than waiting for a reload.
-      const active = chatState.activeBot;
-      const refreshedActive =
-        active === null ? null : (listed.find((bot) => bot.id === active.id) ?? active);
-      updateChat({
-        bots: listed,
-        ...(refreshedActive === active ? {} : { activeBot: refreshedActive }),
-        ...(refreshedPage === page ? {} : { pageBot: refreshedPage }),
-      });
-      setBotsGeneration((count) => count + 1);
-      const reading = chatState.activeChat;
-      const refreshedReading = chats === null ? undefined : publishChatList(chats);
-      if (refreshedReading?.bot_usable === false) {
-        if (reading !== null && pageBotId() === reading.bot) {
-          setView("chats");
-          closeBotPage();
-        }
-      } else if (
-        reading !== null &&
-        refreshedReading !== undefined &&
-        chatState.activeBot === null
-      ) {
-        await restoreActiveBot(refreshedReading);
-      }
-      if (
-        reading !== null &&
-        chats !== null &&
-        refreshedReading === undefined &&
-        !bots.some((bot) => bot.id === reading.bot) &&
-        options.retireMissing !== false
-      ) {
-        // The Bot and its Chat both left the record, so no retained row remains.
-        setScreenOpen(false);
-        backToList();
-      }
-      // Another client may have moved the Bot whose Chat is open: the Chat's
-      // Computer follows the Bot, so its screen panel ends instead of showing
-      // the desktop the Bot left. The panel closes on the Computer's id, so a
-      // Computer this page has not read yet still ends the old watch.
-      const open = chatState.activeChat?.bot ?? null;
-      const moved = open === null ? null : (bots.find((bot) => bot.id === open) ?? null);
-      if (moved !== null && moved.computer !== chatState.activeComputer?.id) {
-        setScreenOpen(false);
-        const computer = chatState.computers.find((known) => known.id === moved.computer) ?? null;
-        if (computer !== null) updateChat({ activeComputer: computer });
-      }
-      return true;
-    } catch {
-      // A failed read keeps the list the page already shows.
-      return false;
-    }
-  }
 
-  // A deleted Bot leaves no details or private Chat. Its Group Messages stay;
-  // the refreshed Group projection carries the name tombstone that renders them.
-  let deletedBotCleanup: { bot: string; promise: Promise<void> } | null = null;
-  const deletedBotLandings = new Map<string, Promise<void>>();
-  const landedDeletedBots = new Set<string>();
-  async function cleanupBotDeleted(bot: string): Promise<void> {
-    if (deletedBotCleanup?.bot === bot) return deletedBotCleanup.promise;
-    const promise = (async () => {
-      const chats = chatState.chats.filter((chat) => chat.bot === bot).map((chat) => chat.id);
-      updateChat({
-        bots: chatState.bots.filter((known) => known.id !== bot),
-        chats: chatState.chats.filter((chat) => chat.bot !== bot),
-        ...(chatState.activeBot?.id === bot ? { activeBot: null, activeComputer: null } : {}),
-      });
-      setChatState((draft) => {
-        for (const id of chats) {
-          delete draft.previews[id];
-          delete draft.unread[id];
-          delete draft.drafts[id];
-          delete draft.draftEdits[id];
-        }
-        for (const [id, approval] of Object.entries(draft.pending)) {
-          if (approval.bot === bot) delete draft.pending[id];
-        }
-        for (const [conversation, cards] of Object.entries(draft.groupApprovals)) {
-          draft.groupApprovals[conversation] = cards.filter(
-            (card) => card.bot !== bot || !isWaitingApproval(card),
-          );
-        }
-      });
-      if (pageBotId() === bot || chatState.pageBot?.id === bot) {
-        closeBotPage();
-      }
-      if (chatState.activeChat?.bot === bot) {
-        setScreenOpen(false);
-        retireActiveChat();
-      }
-      // Pages authored by the Bot are gone. Every open Card and viewer re-reads
-      // through its access-checked route and settles on the private/closed state.
-      setPageEvents((count) => count + 1);
-      // Open standalone Boards refresh to pick up the deleted-Bot tombstone
-      // even when the Bot's Board Grant had already been revoked earlier.
-      setBoardEvents((count) => count + 1);
-      // A surviving page may still be reading its Bot. Start its guarded reload
-      // now so an older answer cannot publish a stale Primary flag after the list.
-      const opened = pageBotId() ?? chatState.pageBot?.id ?? null;
-      const reloadedPage =
-        opened === null || opened === bot ? Promise.resolve() : botPage.reloadPageBot(opened);
-      await Promise.all([refreshBots({ retireMissing: false }), refreshGroups(), reloadedPage]);
-    })();
-    deletedBotCleanup = { bot, promise };
-    try {
-      await promise;
-    } finally {
-      if (deletedBotCleanup?.promise === promise) deletedBotCleanup = null;
-    }
-  }
 
-  async function landBotDeleted(bot: string): Promise<void> {
-    if (landedDeletedBots.has(bot)) return;
-    const landed = deletedBotLandings.get(bot);
-    if (landed) return landed;
-    const promise = (async () => {
-      setView("chats");
-      if (isMobile()) {
-        backToList();
-        return;
-      }
-      const next = chatState.bots.find((known) => known.primary === true) ?? chatState.bots[0];
-      if (next) await openBotChat(next);
-      else backToList();
-    })();
-    deletedBotLandings.set(bot, promise);
-    try {
-      await promise;
-      landedDeletedBots.add(bot);
-    } finally {
-      if (deletedBotLandings.get(bot) === promise) deletedBotLandings.delete(bot);
-    }
-  }
 
-  async function applyBotDeleted(bot: string, confirmed = false): Promise<void> {
-    const chatOpen = chatState.activeChat?.bot === bot;
-    const panelOpen = pageBotId() === bot || chatState.pageBot?.id === bot;
-    const navigation = epochs.navigation();
-    await cleanupBotDeleted(bot);
-    const chatsVisible = view() === "chats" && !settingsOpen() && !searchOpen();
-    if (
-      confirmed ||
-      ((chatOpen || panelOpen) && navigation === epochs.navigation() && chatsVisible)
-    ) {
-      await landBotDeleted(bot);
-    }
-  }
 
   // Edit is a Chat request, never a form in the panel. The draft names the
   // Standing Work by its display name so the Bot can find it without an id.
@@ -3055,32 +2859,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return botPage.updateBot({ name });
   }
 
-  async function saveBotInstructions(text: string): Promise<boolean> {
-    const trimmed = text.trim();
-    return botPage.updateBot(
-      trimmed === "" ? { clear_instructions: true } : { instructions: trimmed },
-    );
-  }
 
   async function saveBotPicture(picture: BotPicture): Promise<boolean> {
     return botPage.updateBot({ picture }, { surfaceError: false });
   }
 
-  async function deleteBot(bot: string): Promise<string | null> {
-    const known =
-      chatState.bots.find((candidate) => candidate.id === bot) ??
-      (pageBotId() === bot ? chatState.pageBot : null) ??
-      (chatState.activeBot?.id === bot ? chatState.activeBot : null);
-    if (!known || known.owner !== account()?.id) return t("error.generic");
-    updateShell({ error: null });
-    try {
-      await commands.command("bot_delete", { bot: known.id });
-      await applyBotDeleted(known.id, true);
-      return null;
-    } catch (reason) {
-      return messageFor(reason);
-    }
-  }
 
   async function setResponseMode(mode: ResponseMode): Promise<boolean> {
     return botPage.updateBot({ response_mode: mode });
@@ -3094,19 +2877,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Space's default, and an absent field leaves the Bot's own choice alone.
   // Going back to the default is a field of its own, because an absent Model or
   // level leaves the choice alone.
-  async function saveBotModel(model: string | null, thinking: ThinkingLevel | null) {
-    const patch: Record<string, unknown> = {};
-    if (model !== (chatState.pageBot?.model ?? null)) {
-      if (model === null) patch.reset_model = true;
-      else patch.model = model;
-    }
-    if (thinking !== (chatState.pageBot?.thinking ?? null)) {
-      if (thinking === null) patch.reset_thinking = true;
-      else patch.thinking = thinking;
-    }
-    if (Object.keys(patch).length === 0) return true;
-    return botPage.updateBot(patch);
-  }
 
   async function grantFolder(path: string) {
     await botPage.updateBot({ grant_add: path });
