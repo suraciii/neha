@@ -921,6 +921,7 @@ mod tests {
                 background: None,
             }),
             bot: BotView {
+                description: None,
                 id: bot,
                 owner: user,
                 access: neha::record::BotAccess::OwnerOnly,

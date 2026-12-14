@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::record::EventKind;
@@ -17,13 +18,15 @@ use neha_loop::model::ReasoningCapture;
 use neha_loop::run::Runtime;
 use neha_loop::tools::TransferFileCall;
 use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
 use crate::bot::process_sessions::LaunchSecrets;
+use crate::bot::run::journal::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 use crate::bot::run::{
     ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog, RunRuntime,
 };
+use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
@@ -3506,7 +3509,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed("the Group run is gone".to_owned()));
                     };
-                    match log.handoff_to_bot(self.groups, &to, text).await {
+                    match handoff_to_bot(log, self.groups, &to, text).await {
                         Ok((target, value)) => {
                             if let Some(deps) = self.deps {
                                 deps.plane.runs.enqueue_deps(deps, target);
@@ -3816,6 +3819,82 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
             .ok()
             .and_then(|mut aside| aside.take())
     }
+}
+
+/// Records a Handoff from this Run to another Bot in the same Thread.
+///
+/// The target resolves from the Group's Bot members, so the Model names
+/// either a Bot id or its exact Group Bot name. A target that does not
+/// resolve refuses the call as a tool result and records no Message.
+///
+/// Returns the resolved target with the tool result the Model reads.
+async fn handoff_to_bot(
+    log: &RunLog<'_>,
+    groups: &GroupLocks,
+    to: &str,
+    text: String,
+) -> Result<(Id, Value), LoopError> {
+    let target = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let members = group_bot_members(&state, log.chat)?;
+        resolve_handoff_target(&members, log.bot, to).map_err(LoopError::Record)?
+    };
+    // A Handoff writes a Message, so it admits like every other write.
+    // The dispatched action already checked the acting Member.
+    let context = log.plane.context(Id::new());
+    crate::commands::admit_write_gate(&context, log.acting, true, false)
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))?;
+    let runtime = log.plane.runtime.clone();
+    let token = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let mut runtime = runtime
+            .lock()
+            .map_err(|_| LoopError::Record("the runtime state is locked".to_owned()))?;
+        let token = crate::state::BotToken {
+            bot: log.bot,
+            chat: log.chat,
+            run: log.run,
+            acting: log.acting,
+            subagent: None,
+            expires: Instant::now() + Duration::from_secs(60),
+        };
+        runtime
+            .issue_run_token(&state, token.clone())
+            .ok_or_else(|| LoopError::Record("the run is no longer active".to_owned()))?;
+        token
+    };
+    crate::commands::bot_handoff_message(
+        crate::commands::HandoffDeps {
+            store: log.store(),
+            state: log.state(),
+            runtime: &runtime,
+            groups,
+            runs: log.runs(),
+        },
+        crate::commands::HandoffRequest {
+            token: &token,
+            chat: log.chat,
+            to: target,
+            text,
+            file: None,
+        },
+        Id::new(),
+        log.standing().limits.max_thread_handoffs,
+    )
+    .await
+    .map(|outcome| {
+        let mut result = outcome.result;
+        result["note"] = json!(HANDOFF_NOTE);
+        (target, result)
+    })
+    .map_err(|error| LoopError::Record(error.to_string()))
 }
 
 impl RunActionRuntime for RedactingRuntime<'_> {
@@ -4312,7 +4391,7 @@ mod tests {
                 acting: panel.owner,
                 skills: String::new(),
                 unavailable_mcps: Vec::new(),
-                prerequisite_previews: HashMap::new(),
+                prerequisite_evidence: HashMap::new(),
                 runtime: panel.space.plane.runtime.clone(),
             },
             history_cursors: Vec::new(),
@@ -4593,7 +4672,7 @@ mod tests {
                 acting: owner,
                 skills: String::new(),
                 unavailable_mcps: Vec::new(),
-                prerequisite_previews: HashMap::new(),
+                prerequisite_evidence: HashMap::new(),
                 runtime: space.plane.runtime.clone(),
             },
             history_cursors: Vec::new(),

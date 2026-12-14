@@ -42,6 +42,58 @@ pub struct GroupCreated {
     pub owner: Id,
     /// The Group's name.
     pub name: String,
+    /// A one-line description of what the Group is for; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
+impl GroupCreated {
+    /// Checks the name and description a creation carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_group_name(&self.name)?;
+        crate::record::validate_description(self.description.as_deref(), false)
+    }
+}
+
+/// The data of `neha.group.updated`.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct GroupUpdated {
+    /// The Group.
+    pub group: Id,
+    /// Its new name; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    /// Its new one-line description; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    /// Whether the description goes back to none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_description: bool,
+}
+
+impl GroupUpdated {
+    /// Checks the name and description an update sets or clears.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if let Some(name) = &self.name {
+            validate_group_name(name)?;
+        }
+        crate::record::validate_description(self.description.as_deref(), self.clear_description)
+    }
+}
+
+/// Checks the one authority on a Group name.
+fn validate_group_name(name: &str) -> Result<(), EventDataError> {
+    if name.is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
+        return Err(EventDataError::Data(
+            "a Group needs a bounded name without control characters".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// The data of `neha.group.member_added`.

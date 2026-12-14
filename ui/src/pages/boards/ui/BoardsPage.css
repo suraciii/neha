@@ -96,6 +96,18 @@
     font-size: var(--text-sm);
   }
 
+  /* A Board's one-line description sits under its name. A Board without one
+   keeps the row at its usual height. */
+
+  .boards-page__row-description {
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .boards-page__row-tags {
     display: flex;
     flex-wrap: wrap;
@@ -105,6 +117,13 @@
 
   /* The open Board: a single-line management head, quiet metadata, tabs, and
      the one body the chosen tab owns. */
+  .board-view__description {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .board-view__actions {
     display: flex;
     flex-wrap: nowrap;

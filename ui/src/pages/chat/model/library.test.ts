@@ -118,6 +118,34 @@ describe("the Library's groups", () => {
     expect(groups.map((group) => group.id)).toEqual(["today", "older"]);
   });
 
+  it("draws the day and week boundaries in the named zone", () => {
+    // 2026-01-04T16:30Z is Monday 00:30 in Shanghai and Sunday 11:30 in New
+    // York, so the two zones disagree about what Today and This week mean.
+    const now = new Date("2026-01-04T16:30:00.000Z");
+    const items = libraryItems(
+      [
+        page("sunday", { updated: "2026-01-04T12:00:00.000Z" }),
+        page("monday", { updated: "2025-12-29T12:00:00.000Z" }),
+        page("justAfterMidnight", { updated: "2026-01-04T16:20:00.000Z" }),
+        page("unreadable", { updated: "not a time" }),
+      ],
+      [],
+    );
+
+    const shanghai = groupLibrary(items, new Set(), now, "Asia/Shanghai");
+    expect(shanghai.map((group) => group.items.map(itemKey))).toEqual([
+      ["page:justAfterMidnight"],
+      ["page:sunday", "page:monday", "page:unreadable"],
+    ]);
+
+    const newYork = groupLibrary(items, new Set(), now, "America/New_York");
+    expect(newYork.map((group) => group.items.map(itemKey))).toEqual([
+      ["page:justAfterMidnight", "page:sunday"],
+      ["page:monday"],
+      ["page:unreadable"],
+    ]);
+  });
+
   it("sorts an unreadable time as the oldest", () => {
     expect(
       itemTime({ kind: "page", id: "bad", page: page("bad", { updated: "not a time" }) }),

@@ -50,8 +50,12 @@ const CHANNELS = Object.freeze({
   // The shell asks the Local Space page to open its Connect phone dialog.
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
 
-  // The shell's language preference, synced from trusted and Space pages.
+  // The shell's language and time-zone preferences, shared by the trusted
+  // pages and every Space page; a broadcast tells open pages that they changed.
+  getPreferences: "desktop:get-preferences",
   setLocale: "desktop:set-locale",
+  setTimeZone: "desktop:set-time-zone",
+  preferencesChanged: "desktop:preferences-changed",
 
   // The shell's updater.
   updaterState: "updater:state",

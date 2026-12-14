@@ -252,6 +252,54 @@ describe("App bots", () => {
     });
   });
 
+  it("creates a Bot with a one-line description", async () => {
+    const view = await openBotsList();
+    await openNewBot(view);
+    type(view, "bot_description", " Drafts launch notes. ");
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nova",
+      description: "Drafts launch notes.",
+    });
+    expect(space.creates[0]).toMatchObject({
+      name: "Nova",
+      description: "Drafts launch notes.",
+    });
+  });
+
+  it("saves and clears a Bot's description from its settings", async () => {
+    const view = await openBotsList();
+    await openBotPanel(view);
+    const input = element<HTMLInputElement>(view, '[name="bot_description"]');
+    flush(() => fireEvent.input(input, { target: { value: "Keeps the launch notes." } }));
+    flush(() => fireEvent.blur(input));
+    await waitFor(() =>
+      expect(space.updates.at(-1)).toMatchObject({ description: "Keeps the launch notes." }),
+    );
+    expect(space.bot.description).toBe("Keeps the launch notes.");
+    await waitFor(() =>
+      expect(element<HTMLInputElement>(view, '[name="bot_description"]').value).toBe(
+        "Keeps the launch notes.",
+      ),
+    );
+
+    // An empty field clears the description the same way it clears nothing
+    // else: the write names the clear rather than an empty string.
+    await waitFor(() =>
+      expect(element<HTMLInputElement>(view, '[name="bot_description"]').disabled).toBe(false),
+    );
+    const emptied = element<HTMLInputElement>(view, '[name="bot_description"]');
+    flush(() => fireEvent.input(emptied, { target: { value: "" } }));
+    flush(() => fireEvent.blur(emptied));
+    await waitFor(() => expect(space.updates.at(-1)).toMatchObject({ clear_description: true }));
+    expect(space.bot.description).toBeNull();
+    await waitFor(() =>
+      expect(element<HTMLInputElement>(view, '[name="bot_description"]').value).toBe(""),
+    );
+  });
+
   it("gives a new Bot a Local Computer the User picks", async () => {
     // A Bot may work on a Computer the User already paired, which is the one
     // they choose instead of the Space Computer.

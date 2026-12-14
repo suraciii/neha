@@ -15,7 +15,7 @@ import {
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
-import TabBar from "@/shared/ui/TabBar";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import VaultFieldForm, { VaultSecretInput } from "@/shared/ui/VaultFieldForm";
 
 interface CredentialCardProps {
@@ -293,26 +293,18 @@ export function CredentialDialog(props: CredentialDialogProps) {
         </p>
       </Show>
       <Show when={!ephemeralOnly() && candidates().length > 0}>
-        <TabBar class="credential__modes" label={t("chat.credential.choose")}>
-          <button
-            class="tab-pill"
-            type="button"
-            role="tab"
-            aria-selected={activeMode() === "new" ? "true" : "false"}
-            onClick={() => setMode("new")}
-          >
-            {t("chat.credential.tab.new")}
-          </button>
-          <button
-            class="tab-pill"
-            type="button"
-            role="tab"
-            aria-selected={activeMode() === "existing" ? "true" : "false"}
-            onClick={() => setMode("existing")}
-          >
-            {t("chat.credential.tab.existing")}
-          </button>
-        </TabBar>
+        {/* One credential form, two ways to fill it: a peer choice, not a
+            pair of panels the Reader navigates between. */}
+        <SegmentedControl<CredentialMode>
+          class="credential__modes"
+          label={t("chat.credential.choose")}
+          value={activeMode()}
+          items={[
+            { value: "new", label: t("chat.credential.tab.new") },
+            { value: "existing", label: t("chat.credential.tab.existing") },
+          ]}
+          onChange={setMode}
+        />
       </Show>
       <Show when={activeMode() === "new"}>
         <Show when={replacing()}>

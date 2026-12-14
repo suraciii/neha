@@ -62,6 +62,7 @@ where
             mcps: Vec::new(),
             picture: data.picture,
             response_mode: data.response_mode,
+            description: data.description,
             usage: Default::default(),
         },
     );
@@ -188,6 +189,11 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
         bot.instructions = None;
     } else if let Some(instructions) = data.instructions {
         bot.instructions = Some(instructions);
+    }
+    if data.clear_description {
+        bot.description = None;
+    } else if let Some(description) = data.description {
+        bot.description = Some(description);
     }
     Ok(())
 }

@@ -21,12 +21,16 @@ The CLI below names the same operations for scripts and terminal work.
 ## Create a Board
 
 ```sh
-neha board create --name Launch --bot Scout --claimant Scout
+neha board create --name Launch --description "Release coordination" --bot Scout --claimant Scout
 neha board list
 neha board show "$BOARD"
+neha board update "$BOARD" --description "Release coordination and rollout"
+neha board update "$BOARD" --clear-description
 ```
 
 `--bot Scout` lets Scout participate. `--claimant Scout` also makes it a candidate for ready Tasks. A worker needs both. Repeat either option for more Bots. Use `--tag ops` to schedule only unassigned Tasks with a matching label; an assigned Task runs only on its assignee. Without tag filters, every label matches.
+
+`--description` is a one-line statement of what the Board is for, and `neha board list` and `neha board show` print it. `neha board update --clear-description` removes it; the Space refuses an empty description.
 
 ## Share a Board
 
@@ -67,6 +71,18 @@ neha question list --board "$BOARD"
 ```
 
 A Task stays claimed while its Bot or its Subagents are working. A Question or Approval can block the Task until someone answers. `neha task cancel "$TASK"` stops the work, including active Subagents. `neha task reopen "$TASK"` returns a completed or failed Task to ready.
+
+Inside a Bot's shell the same record is pullable with the Bot's run token, without a sign-in:
+
+```sh
+neha board read                     # the Board's metadata, Canvas, and Library summary
+neha board read --no-canvas --json
+neha task list                      # open Tasks first, then the latest results
+neha task get "$TASK" --tail 20     # the Task and the tail of its Thread
+neha thread read "$THREAD" --tail 20
+```
+
+These commands read the Board or Group the run token is bound to and nothing else: another Board's Task, a Thread of another Container, or a private Chat answers `not found`. `--json` prints the same answer for a script.
 
 ## Canvas and Library
 

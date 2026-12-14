@@ -1,5 +1,7 @@
+import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import type { RecordEvent, StandingWorkView } from "@/shared/api";
+import { setTimeZonePreference } from "@/shared/lib/timeZone";
 import { applyStandingWorkEvent, standingNext, standingRelative, standingWhen } from "./standing";
 
 function work(overrides: Partial<StandingWorkView> = {}): StandingWorkView {
@@ -83,6 +85,18 @@ describe("Standing Work formatting", () => {
     const text = standingNext("2026-01-08T02:00:00.000Z", "UTC", "en-US", now);
     expect(text).toContain("in 2 hours");
     expect(text).toContain("02:00");
+  });
+
+  it("falls back to the reader's display zone when a saved zone is unknown", () => {
+    flush(() => setTimeZonePreference("Asia/Tokyo"));
+    try {
+      // 2026-01-05T14:30Z is 23:30 in the reader's zone (UTC+9).
+      expect(
+        standingWhen({ kind: "schedule", at: "2026-01-05T14:30:00.000Z" }, "Not/A_Zone", "en-US"),
+      ).toContain("23:30");
+    } finally {
+      flush(() => setTimeZonePreference("system"));
+    }
   });
 });
 

@@ -6,6 +6,7 @@
 // shared ctx.
 
 const { CHANNELS } = require("./ipc-channels");
+const { messages: desktopMessages } = require("./i18n");
 
 /**
  * The shared shell every domain module reads and writes: configuration, live
@@ -1229,20 +1230,15 @@ async function connectLocalComputer(key) {
   };
   controller.pairingRequest = request;
   const workspace = controller.workspace;
+  const copy = desktopMessages(ctx.effectiveLocale());
   const answer = await ctx.showMessageDialog({
     type: "question",
-    buttons: ["Cancel", "Connect this computer"],
+    buttons: [copy.cancel, copy.pairConnect],
     defaultId: 0,
     cancelId: 0,
     noLink: true,
-    message: "Connect this computer to this Space?",
-    detail: [
-      `Space: ${origin}`,
-      `Workspace: ${workspace}`,
-      "",
-      "Neha will run a Local Computer here. Bots in this Space can use this machine only when you allow them.",
-      "You can stop it at any time from the Local Computer menu or the menu bar.",
-    ].join("\n"),
+    message: copy.pairMessage,
+    detail: copy.pairDetail(origin, workspace),
   });
   if (!ctx.requestIsLive(request)) {
     if (controller.pairingRequest === request) controller.pairingRequest = null;
@@ -1488,12 +1484,13 @@ function startLocalComputerFromMenu(key) {
 function connectLocalComputerFromMenu() {
   const active = ctx.activeComputerState();
   if (!active || !active.canConnect) return;
+  const copy = desktopMessages(ctx.effectiveLocale());
   void ctx.connectLocalComputer(active.key).then((result) => {
     if (!result.ok) {
       if (!result.cancelled) {
         dialog.showErrorBox(
-          "Neha could not connect this computer",
-          logs.redactText(result.message || "The pairing did not start."),
+          copy.connectFailedTitle,
+          logs.redactText(result.message || copy.pairingDidNotStart),
         );
       }
       return;
@@ -1504,7 +1501,7 @@ function connectLocalComputerFromMenu() {
     }
   }).catch((error) => {
     dialog.showErrorBox(
-      "Neha could not connect this computer",
+      copy.connectFailedTitle,
       logs.redactText(error?.message || String(error)),
     );
   });
@@ -1531,14 +1528,15 @@ function showLocalStartFailure(error) {
   // A taken Remote Access port already showed its own actionable dialog,
   // which points at the setting that fixes it.
   if (error?.portConflict === true) return;
+  const copy = desktopMessages(ctx.effectiveLocale());
   const tail = logs.tail(app);
   dialog.showErrorBox(
-    "Neha could not start",
+    copy.startFailureTitle,
     logs.redactText(
       [
         error?.message || String(error),
         "",
-        `Logs: ${logs.logFile(app)}`,
+        copy.logsLabel(logs.logFile(app)),
         tail ? `\n${tail}` : "",
       ]
         .filter(Boolean)

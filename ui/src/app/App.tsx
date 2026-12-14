@@ -23,6 +23,7 @@ import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import FaultBoundary from "@/app/shell/FaultBoundary";
+import GroupSettingsSheet from "@/app/shell/GroupSettingsSheet";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import PaneResizer from "@/app/shell/PaneResizer";
@@ -65,6 +66,7 @@ import {
   type DeploymentConfig,
   deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
+  type Group,
   isLocalDeployment,
   type ProviderPreviewResult,
   type ProviderProtocol,
@@ -355,6 +357,9 @@ export default function App() {
     taskEvents,
   });
   const [newBoardOpen, setNewBoardOpen] = createSignal(false);
+  // The Group whose settings sheet is open, read once when the row menu opens
+  // it so the sheet's fields start from that Group.
+  const [groupSettings, setGroupSettings] = createSignal<Group | null>(null);
   const allBoards = () => [...boards.active(), ...boards.archived()];
   const boardSummaries = () => {
     const summaries: Record<string, { working: boolean; openCount: number }> = {};
@@ -497,6 +502,7 @@ export default function App() {
     createBot,
     deleteBot,
     createGroup,
+    updateGroupDetails,
     dropGrant,
     dropReadGrant,
     grantFolder,
@@ -521,6 +527,7 @@ export default function App() {
     removeMemory,
     removeRule,
     renameBot,
+    saveBotDescription,
     saveBotInstructions,
     saveBotPicture,
     updateBotAccess,
@@ -1535,8 +1542,8 @@ export default function App() {
                           providers={shellState.providers}
                           canCreateBot={canCreateBot()}
                           mobile={isMobile()}
-                          onCreateBot={(name, computer, picture, instructions) =>
-                            createBot(name, computer, picture, instructions)
+                          onCreateBot={(name, computer, picture, instructions, description) =>
+                            createBot(name, computer, picture, instructions, description)
                           }
                           onPrimaryBot={(bot) => setPrimaryBot(bot)}
                           onDetails={(bot) => void openBotDetails(bot)}
@@ -1575,9 +1582,10 @@ export default function App() {
                               waiting && waiting.kind !== "takeover" ? attentionId(waiting) : null,
                             );
                           }}
-                          onCreateGroup={(name, users, bots, isPublic) =>
-                            createGroup(name, users, bots, isPublic)
+                          onCreateGroup={(name, users, bots, isPublic, description) =>
+                            createGroup(name, users, bots, isPublic, description)
                           }
+                          onGroupSettings={(group) => setGroupSettings(group)}
                           onStart={(bot) => void openBotChat(bot)}
                           onNameBot={() => void refreshComputers()}
                           onSearch={() => openSearch()}
@@ -1687,6 +1695,7 @@ export default function App() {
                                 error={manageErrorText()}
                                 onClose={closeBotPanel}
                                 onRename={(name) => renameBot(name)}
+                                onDescription={saveBotDescription}
                                 onInstructions={saveBotInstructions}
                                 onPicture={saveBotPicture}
                                 onAccess={(access) => updateBotAccess(access)}
@@ -1858,6 +1867,18 @@ export default function App() {
                             void boards.refresh().then(() => openBoard(createdBoard));
                           }}
                         />
+                      </Show>
+                      <Show keyed when={groupSettings()}>
+                        {(group) => (
+                          <GroupSettingsSheet
+                            group={group}
+                            onSave={(name, description) =>
+                              updateGroupDetails(group.id, name, description)
+                            }
+                            onSaved={() => setGroupSettings(null)}
+                            onClose={() => setGroupSettings(null)}
+                          />
+                        )}
                       </Show>
                       {/* The dialog reads the Bot it was opened with, never the
                       signal that closes it: a keyed Show hands it the value,

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { firstFocusable, holdFocusIn } from "./focusTrap";
+import { firstFocusable, holdFocusIn, moveFocusFrom } from "./focusTrap";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -134,5 +134,32 @@ describe("holdFocusIn", () => {
     } finally {
       releaseSurface();
     }
+  });
+});
+
+describe("moveFocusFrom", () => {
+  it("walks forward and backward from the control that was focused", () => {
+    document.body.innerHTML = `
+      <button id="before">Before</button>
+      <button id="trigger">Trigger</button>
+      <button id="after">After</button>`;
+    const trigger = document.getElementById("trigger") as HTMLButtonElement;
+
+    moveFocusFrom(trigger);
+    expect(document.activeElement?.id).toBe("after");
+    moveFocusFrom(trigger, true);
+    expect(document.activeElement?.id).toBe("before");
+  });
+
+  it("enters a radio group where the browser would, not at its first input", () => {
+    document.body.innerHTML = `
+      <button id="trigger">Trigger</button>
+      <input type="radio" name="mode" id="first">
+      <input type="radio" name="mode" id="chosen" checked>
+      <button id="after">After</button>`;
+    const trigger = document.getElementById("trigger") as HTMLButtonElement;
+
+    moveFocusFrom(trigger);
+    expect(document.activeElement?.id).toBe("chosen");
   });
 });

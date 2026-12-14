@@ -6,6 +6,18 @@
 // also open its deployment's Your Spaces page. The two shapes never meet in one
 // window, so `window.nehaDesktop` is one of them and a page narrows it with `in`.
 
+import type { Locale } from "@/shared/i18n";
+
+// What the desktop shell remembers about the reader's language and time zone.
+// `null` means "follow the device": the shell omits the save, and the page
+// falls back to the system value the shell reports beside it.
+export interface DesktopPreferences {
+  locale: Locale | null;
+  timeZone: string | null;
+  systemLocale: Locale;
+  systemTimeZone: string | null;
+}
+
 // One Space as the picker and the launcher list it.
 export interface SpaceEntry {
   // What a Space is called to the shell: a remote Space's origin, or "local".
@@ -131,7 +143,14 @@ export interface LauncherBridge {
   onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
   // Syncs the chosen interface language with the desktop shell's native menus
   // and tray. An older shell omits the method.
-  setLocale?(locale: string, options?: { initial?: boolean }): Promise<unknown> | void;
+  setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;
+  // The shell's saved preference, plus the system values it resolved. An older
+  // shell omits all three methods; a page then keeps using its own storage.
+  getPreferences?(): Promise<DesktopPreferences | null>;
+  setTimeZone?(timeZone: string | null): Promise<unknown> | void;
+  // The shell pushes the new preference to every open trusted page and Space
+  // view, so a change made in one window reaches the others without a reload.
+  onPreferencesChanged?(callback: (preferences: DesktopPreferences) => void): () => void;
   platform: string;
 }
 
@@ -202,7 +221,14 @@ export interface SpacePageBridge {
   onOpenPhoneConnect?(callback: () => void): () => void;
   // Syncs the chosen interface language with the desktop shell's native menus
   // and tray. An older shell omits the method.
-  setLocale?(locale: string, options?: { initial?: boolean }): Promise<unknown> | void;
+  setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;
+  // The shell's saved preference, plus the system values it resolved. An older
+  // shell omits all three methods; a page then keeps using its own storage.
+  getPreferences?(): Promise<DesktopPreferences | null>;
+  setTimeZone?(timeZone: string | null): Promise<unknown> | void;
+  // The shell pushes the new preference to every open trusted page and Space
+  // view, so a change made in one window reaches the others without a reload.
+  onPreferencesChanged?(callback: (preferences: DesktopPreferences) => void): () => void;
 }
 
 export interface LocalComputerPairResult {

@@ -3793,7 +3793,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             acting: owner,
             skills: String::new(),
             unavailable_mcps: Vec::new(),
-            prerequisite_previews: HashMap::new(),
+            prerequisite_evidence: HashMap::new(),
             runtime: space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),
@@ -6053,6 +6053,7 @@ mod read_details {
                 state.bots.insert(
                     bot,
                     BotView {
+                        description: None,
                         id: bot,
                         owner: owner.id,
                         ..bot_view()
@@ -6331,6 +6332,7 @@ mod read_details {
         details.space.plane.state.write().unwrap().groups.insert(
             group,
             GroupView {
+                description: None,
                 id: group,
                 owner: outsider.id,
                 name: "Team".to_owned(),
@@ -6964,6 +6966,7 @@ mod read_details {
             state.groups.insert(
                 group,
                 GroupView {
+                    description: None,
                     id: group,
                     owner: outsider.id,
                     name: "Team".to_owned(),
@@ -7374,6 +7377,7 @@ mod read_details {
         details.space.plane.state.write().unwrap().bots.insert(
             created,
             BotView {
+                description: None,
                 id: created,
                 owner: details.owner.id,
                 ..bot_view()

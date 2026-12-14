@@ -444,6 +444,7 @@ mod tests {
             access: BotAccess::OwnerOnly,
             manage_bots: false,
             name: "ada".to_owned(),
+            description: None,
             instructions: None,
             computer: Id::new(),
             chat: Id::new(),

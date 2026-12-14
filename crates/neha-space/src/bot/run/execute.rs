@@ -311,7 +311,7 @@ pub(crate) async fn compact_history(
         &snapshot,
         &state,
         Some(pending.message),
-        &log.parts.prerequisite_previews,
+        &log.parts.prerequisite_evidence,
     );
     let history_cursors =
         crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(pending.message));

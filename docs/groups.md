@@ -11,12 +11,16 @@ In the browser, choose **New Group** below the Chats in the roster. Name the Gro
 From the CLI, create a Group with the same members:
 
 ```bash
-target/debug/neha group create "Project room" --user Grace --bot "$BOT_ID"
+target/debug/neha group create "Project room" --description "Release planning" --user Grace --bot "$BOT_ID"
 target/debug/neha group list
 target/debug/neha group show "$GROUP_ID"
+target/debug/neha group edit "$GROUP_ID" --description "Release planning and rollout"
+target/debug/neha group edit "$GROUP_ID" --name "Launch room"
 ```
 
 Set `GROUP_ID` to the created Group's id. The creator becomes the Group Owner. A Group holds at most ten Bots.
+
+`--description` is a one-line statement of what the Group is for, shown by `neha group list` and `neha group show`. `neha group edit` changes the name or description later; `--clear-description` removes the description, and the Space refuses an empty one.
 
 Every User member must be allowed to use every Bot member. Share a Bot with those Users before adding it. Adding a User or Bot is refused when it would leave a User without access to a Bot, and the refusal names the missing access.
 
@@ -69,6 +73,8 @@ Search also matches Group names. Open the Group from a result to read the comple
 target/debug/neha group read "$GROUP_ID"
 target/debug/neha group read "$GROUP_ID" --thread "$THREAD_ID" --limit 20
 ```
+
+A Bot in the Group pulls the same record with its run token, without a sign-in: `neha board read` prints the Group's metadata, Canvas, and Library summary, `neha task list` and `neha task get <task> --tail <n>` read its Tasks and their Threads, and `neha thread read <thread> --tail <n>` reads one Thread. Each command only reads the Container the token is bound to; adding `--json` prints the answer for a script.
 
 ## Shared Canvas
 

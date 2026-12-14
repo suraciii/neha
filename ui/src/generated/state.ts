@@ -337,6 +337,10 @@ owner: string,
  */
 name: string,
 /**
+ * A one-line description of what the Board is for; absent means none.
+ */
+description?: string | null,
+/**
  * The Bots that may claim its Tasks.
  */
 claimants: Array<string>,
@@ -453,6 +457,10 @@ manage_bots: boolean,
  * Its name.
  */
 name: string,
+/**
+ * A one-line description of what it does; absent means none.
+ */
+description?: string | null,
 /**
  * The lasting instructions its owner gave it; absent means none.
  */
@@ -888,6 +896,10 @@ owner: string,
  * The Group's name.
  */
 name: string,
+/**
+ * A one-line description of what the Group is for; absent means none.
+ */
+description?: string | null,
 /**
  * When the record created it.
  */

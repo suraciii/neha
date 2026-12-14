@@ -50,6 +50,7 @@ function renderPanel() {
       error={null}
       onClose={() => {}}
       onRename={answer}
+      onDescription={answer}
       onInstructions={answer}
       onPicture={answer}
       onPrimaryBot={answer}

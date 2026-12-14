@@ -701,6 +701,7 @@ pub(crate) fn bot_view() -> BotView {
         access: neha::record::BotAccess::OwnerOnly,
         manage_bots: false,
         name: "Scout".to_owned(),
+        description: None,
         instructions: None,
         computer: Id::new(),
         chat: Id::new(),

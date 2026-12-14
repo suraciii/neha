@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
 
 import { pageRelease } from "@/shared/lib/pwa";
+import { effectiveSessionTimeZone, subscribeEffectiveTimeZone } from "@/shared/lib/timeZone";
 import { uuidv7 } from "@/shared/lib/uuid";
 import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
@@ -166,6 +167,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "bot_show",
   "chat_open",
   "group_create",
+  "group_update",
   "group_show",
   "group_grant_set",
   "group_grant_revoke",
@@ -415,6 +417,19 @@ export class Commands {
   // The Space refused this client's protocol. The page cannot talk to it again
   // until it loads another build, so no reconnect, command, or probe follows.
   private outdated: ProtocolError | null = null;
+  // The zone this session's hello named. A change to the reader's zone only
+  // matters once it differs from this.
+  private lastSentTimeZone: string | null = null;
+  // Whether the reader's zone changed after the hello. The refresh itself waits
+  // for an idle connection, so no in-flight command is lost.
+  private timeZoneDirty = false;
+  // A refresh's replacement socket reconnects at once instead of backing off.
+  private immediateReconnect = false;
+  // Coalesces the checks one change and each settled command request into a
+  // single macrotask, so a command dispatched this tick is already pending.
+  private timeZoneRefreshTimer: number | null = null;
+  // The lazily registered listener, held only while this session is open.
+  private unsubscribeTimeZone: (() => void) | null = null;
 
   /**
    * Runs when the Space refuses this client's session, so the page can leave
@@ -496,6 +511,15 @@ export class Commands {
     this.reconnectAttempt = 0;
     this.clearReconnectTimer();
     this.reconnecting = false;
+    this.unsubscribeTimeZone?.();
+    this.unsubscribeTimeZone = null;
+    if (this.timeZoneRefreshTimer !== null) {
+      window.clearTimeout(this.timeZoneRefreshTimer);
+      this.timeZoneRefreshTimer = null;
+    }
+    this.timeZoneDirty = false;
+    this.immediateReconnect = false;
+    this.lastSentTimeZone = null;
     // A command waiting for a hello must not wait for a socket that is going.
     this.rejectHello(new ProtocolError("closed", "The Space connection is closed."));
     this.socket?.close();
@@ -600,6 +624,9 @@ export class Commands {
         reject(
           new ProtocolError("timeout", "The Space did not answer in time.", entry?.sentOn === null),
         );
+        if (this.timeZoneDirty && this.pending.size === 0) {
+          this.scheduleTimeZoneRefreshCheck();
+        }
       }, timeoutMs);
       this.pending.set(id, {
         resolve,
@@ -634,6 +661,9 @@ export class Commands {
         reject(
           new ProtocolError("timeout", "The Space did not answer in time.", entry?.sentOn === null),
         );
+        if (this.timeZoneDirty && this.pending.size === 0) {
+          this.scheduleTimeZoneRefreshCheck();
+        }
       }, timeoutMs);
       this.pending.set(id, {
         resolve,
@@ -696,6 +726,11 @@ export class Commands {
     if (this.authLost) {
       throw new ProtocolError("unauthorized", "The Space ended this session.");
     }
+    if (this.unsubscribeTimeZone === null) {
+      this.unsubscribeTimeZone = subscribeEffectiveTimeZone((next) =>
+        this.handleTimeZoneChanged(next),
+      );
+    }
     if (this.socket?.readyState === WebSocket.OPEN) {
       // OPEN is not connected: the Space has not answered hello yet, and a
       // command sent now would race the greeting. Await it; the closing socket
@@ -733,8 +768,12 @@ export class Commands {
         settled = true;
         window.clearTimeout(timer);
         this.reconnecting = false;
+        this.immediateReconnect = false;
         this.setConnected(true);
         resolve();
+        // A zone change that arrived while this socket was greeting is now
+        // reportable over an idle connection.
+        if (this.timeZoneDirty) this.scheduleTimeZoneRefreshCheck();
       };
       const fail = (error: Error) => {
         if (settled) return;
@@ -783,6 +822,7 @@ export class Commands {
             "bot_response",
             "bot_management",
             "bot_instructions",
+            "entity_description",
             "vault",
             "vault_update",
             "vault_structured",
@@ -810,8 +850,9 @@ export class Commands {
         };
         const release = pageRelease();
         if (release !== null) hello.release = release;
-        const timeZone = browserTimeZone();
+        const timeZone = effectiveSessionTimeZone();
         if (timeZone !== null) hello.time_zone = timeZone;
+        this.lastSentTimeZone = timeZone;
         socket.send(JSON.stringify(hello));
         let rejectHello: (error: Error) => void = () => {};
         this.hello = new Promise<void>((helloResolve, helloReject) => {
@@ -965,6 +1006,9 @@ export class Commands {
             pending.reject(
               new ProtocolError(frame.code ?? "error", frame.message ?? "The command failed."),
             );
+          if (this.timeZoneDirty && this.pending.size === 0) {
+            this.scheduleTimeZoneRefreshCheck();
+          }
           return;
         }
         if (frame.type === "protocol_error") {
@@ -1108,6 +1152,49 @@ export class Commands {
     this.reconnectProbe = false;
   }
 
+  // The reader's zone changed. Once a socket is open, a difference from the
+  // zone this session greeted with makes the session stale and queues a check.
+  private handleTimeZoneChanged(timeZone: string | null): void {
+    if (this.closed || this.authLost || this.outdated !== null) return;
+    if (this.socket === null) return;
+    if (timeZone === this.lastSentTimeZone) return;
+    this.timeZoneDirty = true;
+    this.scheduleTimeZoneRefreshCheck();
+  }
+
+  // One check per tick, as a macrotask: a command awaiting `ensureConnected`
+  // or hello has already entered `pending` by the time it runs, so a refresh
+  // can never close the socket under it.
+  private scheduleTimeZoneRefreshCheck(): void {
+    if (this.timeZoneRefreshTimer !== null) return;
+    this.timeZoneRefreshTimer = window.setTimeout(() => {
+      this.timeZoneRefreshTimer = null;
+      this.maybeRefreshForTimeZone();
+    }, 0);
+  }
+
+  // Closes a greeted, idle connection so its replacement greets the Space with
+  // the new zone. A connection with a command in flight keeps serving it; the
+  // command's settlement asks for this check again.
+  private maybeRefreshForTimeZone(): void {
+    if (!this.timeZoneDirty) return;
+    if (this.closed || this.authLost || this.outdated !== null) return;
+    const timeZone = effectiveSessionTimeZone();
+    if (timeZone === this.lastSentTimeZone) {
+      this.timeZoneDirty = false;
+      return;
+    }
+    if (!this.connected) return;
+    if (this.socket === null || this.socket.readyState !== WebSocket.OPEN) return;
+    if (this.connecting !== null) return;
+    if (this.pending.size > 0) return;
+    this.timeZoneDirty = false;
+    // A follower reconnects at once, so the refresh never reaches the
+    // reconnect notice's delay. Without one, the next command opens the socket.
+    if (this.following !== null) this.immediateReconnect = true;
+    this.socket.close();
+  }
+
   // Schedules the one connection attempt the client keeps. A socket that never
   // greeted is ambiguous — a lost connection or a refused session — so that
   // attempt asks the authenticated route first. Probing there instead of on
@@ -1115,10 +1202,12 @@ export class Commands {
   private scheduleReconnect(probe: boolean): void {
     if (this.closed || this.authLost || this.outdated !== null) {
       this.reconnecting = false;
+      this.immediateReconnect = false;
       return;
     }
     if (!this.following && !this.hasResendable()) {
       this.reconnecting = false;
+      this.immediateReconnect = false;
       return;
     }
     this.reconnecting = true;
@@ -1126,6 +1215,7 @@ export class Commands {
       // The attempt already scheduled keeps its delay; it only learns that the
       // session is ambiguous too.
       if (probe) this.reconnectProbe = true;
+      this.immediateReconnect = false;
       return;
     }
     const delay = this.nextReconnectDelay();
@@ -1136,10 +1226,12 @@ export class Commands {
       this.reconnectProbe = false;
       if (this.closed || this.authLost || this.outdated !== null) {
         this.reconnecting = false;
+        this.immediateReconnect = false;
         return;
       }
       if (!this.following && !this.hasResendable()) {
         this.reconnecting = false;
+        this.immediateReconnect = false;
         return;
       }
       const connect = () => {
@@ -1157,10 +1249,12 @@ export class Commands {
       void this.probeRefusedSession().then((refused) => {
         if (this.closed || this.authLost || this.outdated !== null) {
           this.reconnecting = false;
+          this.immediateReconnect = false;
           return;
         }
         if (!this.following && !this.hasResendable()) {
           this.reconnecting = false;
+          this.immediateReconnect = false;
           return;
         }
         if (refused) this.refuseSession();
@@ -1173,6 +1267,10 @@ export class Commands {
   // growing later ones, each fully jittered so clients that lost the same
   // deployment do not reconnect in lockstep. The last one is capped.
   private nextReconnectDelay(): number {
+    if (this.immediateReconnect) {
+      this.immediateReconnect = false;
+      return 0;
+    }
     const attempt = this.reconnectAttempt;
     this.reconnectAttempt += 1;
     const base = attempt === 0 ? 500 : Math.min(1_000 * 2 ** (attempt - 1), 30_000);
@@ -1239,16 +1337,6 @@ export class Commands {
       window.clearTimeout(pending.timer);
       pending.reject(makeError(pending.sentOn === null));
     }
-  }
-}
-
-// The session's IANA time zone. A browser that cannot name one omits the field;
-// the Space then keeps no zone for this session.
-function browserTimeZone(): string | null {
-  try {
-    return new Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-  } catch {
-    return null;
   }
 }
 

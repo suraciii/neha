@@ -254,7 +254,7 @@ pub(crate) async fn finish_quiet_run(
             acting: pending.acting,
             skills: String::new(),
             unavailable_mcps: Vec::new(),
-            prerequisite_previews: HashMap::new(),
+            prerequisite_evidence: HashMap::new(),
             runtime: deps.plane.runtime.clone(),
         },
         // A quiet check runs one recorded command and never enters the model
@@ -643,12 +643,12 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let links: &ComputerLinks = &plane.links;
 
-    let prerequisite_previews =
-        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
+    let prerequisite_evidence =
+        crate::bot::run::load_prerequisite_evidence(store, state, pending.run).await;
     let (history_snapshot, history) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
         let history =
-            build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_previews);
+            build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_evidence);
         (snapshot, history)
     };
     let history_cursors =
@@ -692,7 +692,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             acting: pending.acting,
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
-            prerequisite_previews,
+            prerequisite_evidence,
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -967,8 +967,8 @@ pub(crate) async fn finish_run_with(
             }
         }
     };
-    let prerequisite_previews =
-        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
+    let prerequisite_evidence =
+        crate::bot::run::load_prerequisite_evidence(store, state, pending.run).await;
     let log = RunLog {
         plane: plane.as_ref(),
         deps,
@@ -988,7 +988,7 @@ pub(crate) async fn finish_run_with(
             acting: pending.acting,
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
-            prerequisite_previews,
+            prerequisite_evidence,
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,

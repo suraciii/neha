@@ -292,6 +292,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             &server,
             &local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                description: None,
                 name: "Frozen".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
                 thinking: None,
@@ -334,6 +335,7 @@ async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
             &server,
             &local,
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Frozen group".to_owned(),
                 users: vec![owner.id],
                 bots: vec![bot],

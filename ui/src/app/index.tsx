@@ -2,6 +2,7 @@
 import "@/shared/styles/base.css";
 import "./styles.css";
 import { render } from "@solidjs/web";
+import { hydrateDesktopPreferences } from "@/shared/desktop";
 import { useCatalogs } from "@/shared/i18n";
 import { installPreloadReload, registerServiceWorker, restoreShellRoute } from "@/shared/lib/pwa";
 import App from "./App";
@@ -64,13 +65,20 @@ function startWhenReady(): void {
   void styles.then(start, start);
 }
 
-void useCatalogs(
-  "core",
-  "app",
-  "host",
-  "botGrants",
-  "chatActions",
-  "chatGrants",
-  "chatTarget",
-  "settingsGrants",
-).then(startWhenReady, startWhenReady);
+// The desktop shell's saved language and time zone are read before the first
+// catalog loads, so a Local Space on a fresh random port opens in the language
+// the reader chose rather than the device default. A browser resolves at once.
+void hydrateDesktopPreferences()
+  .then(() =>
+    useCatalogs(
+      "core",
+      "app",
+      "host",
+      "botGrants",
+      "chatActions",
+      "chatGrants",
+      "chatTarget",
+      "settingsGrants",
+    ),
+  )
+  .then(startWhenReady, startWhenReady);

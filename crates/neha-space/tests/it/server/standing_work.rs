@@ -1702,6 +1702,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
             &mut fixture.local.socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Race".to_owned(),
                 users: vec![creator],
                 bots: vec![fixture.local.bot],
@@ -2246,6 +2247,7 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
             &mut creator_socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Visibility".to_owned(),
                 users: vec![member_id],
                 bots: vec![fixture.local.bot],
@@ -2385,6 +2387,7 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
             &mut fixture.local.socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Team".to_owned(),
                 users: vec![other],
                 bots: vec![fixture.local.bot],
@@ -2506,6 +2509,7 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
             &mut fixture.local.socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Team".to_owned(),
                 users: vec![creator, read_only],
                 bots: vec![fixture.local.bot],
@@ -3158,6 +3162,8 @@ async fn enable_management(local: &mut LocalBot) {
         &mut local.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot: local.bot,
             name: None,

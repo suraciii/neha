@@ -5,6 +5,84 @@
 
 const SUPPORTED_LOCALES = Object.freeze(["en-US", "zh-CN"]);
 
+// Allowed 0-2 slashes: `UTC`, `GMT`, `CET`, and `EST5EDT` are single-segment
+// IANA names, and `Region/City` / `Region/Subregion/City` are the nested forms.
+// The first character must be a letter, so pure offsets (`+08:00`, `-05:00`)
+// that V8 accepts but the Space's Rust time-zone lookup rejects never pass.
+const IANA_TIME_ZONE_PATTERN = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,2}$/;
+const MAX_TIME_ZONE_LENGTH = 64;
+// IANA names that V8's `Intl.supportedValuesOf("timeZone")` leaves out but the
+// Space accepts under their modern spelling.
+const MODERN_IANA_ALIASES = ["UTC", "Asia/Kolkata", "Europe/Kyiv", "America/Ciudad_Juarez"];
+
+/** The canonical spelling of each supported IANA name, lowercased, or null. */
+let canonicalTimeZoneMap = null;
+
+function getCanonicalTimeZoneMap() {
+  if (canonicalTimeZoneMap !== null) return canonicalTimeZoneMap;
+  const map = new Map();
+  const supported =
+    typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+  for (const zone of [...supported, ...MODERN_IANA_ALIASES]) {
+    map.set(zone.toLowerCase(), zone);
+  }
+  canonicalTimeZoneMap = map;
+  return map;
+}
+
+/**
+ * Validates one IANA time-zone name and returns its canonical spelling.
+ *
+ * A name the Space could not resolve must never reach the saved list, so this
+ * rejects anything outside the IANA shape (including pure offsets), the
+ * `SystemV/` names the Space refuses, and names `Intl` does not know. Case is
+ * normalized to the canonical IANA spelling, and `Etc/UTC`/`utc` become `UTC`.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function validTimeZone(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_TIME_ZONE_LENGTH ||
+    !IANA_TIME_ZONE_PATTERN.test(trimmed) ||
+    // ICU keeps these legacy names; the Space's Rust lookup rejects them.
+    /^SystemV\//i.test(trimmed)
+  ) {
+    return null;
+  }
+  let resolved;
+  try {
+    resolved = new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === "utc" || lower === "etc/utc") return "UTC";
+  const canonical = getCanonicalTimeZoneMap().get(lower);
+  if (canonical !== undefined) return canonical;
+  // A single-segment name or an alias such as `est5edt`: keep the spelling
+  // `Intl` resolves when it differs from the input only by case, never
+  // downgrading a modern alias to its deprecated name.
+  if (typeof resolved === "string" && resolved.toLowerCase() === lower) return resolved;
+  return trimmed;
+}
+
+/**
+ * The operating system's IANA time zone, or null when `Intl` cannot report it.
+ *
+ * @returns {string | null}
+ */
+function detectSystemTimeZone() {
+  try {
+    return validTimeZone(new Intl.DateTimeFormat().resolvedOptions().timeZone);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Returns the canonical supported locale when `value` is allowlisted, else null.
  *
@@ -28,15 +106,65 @@ function normalizeLocale(value) {
 }
 
 /**
+ * Matches any BCP-47 tag whose primary language is Chinese or English.
+ *
+ * @param {unknown} value
+ * @returns {"en-US" | "zh-CN" | null}
+ */
+function matchSupportedLocale(value) {
+  if (typeof value !== "string") return null;
+  const lower = value.trim().toLowerCase();
+  if (lower === "zh" || lower.startsWith("zh-") || lower.startsWith("zh_")) return "zh-CN";
+  if (lower === "en" || lower.startsWith("en-") || lower.startsWith("en_")) return "en-US";
+  return null;
+}
+
+/**
+ * Picks the operating-system locale, in the user's own preference order.
+ *
+ * Electron's `app.getPreferredSystemLanguages()` is authoritative on macOS,
+ * where `app.getLocale()` reflects the bundle's own localizations instead of
+ * the user's language list. Every entry is matched in order; an unsupported
+ * list falls back to `app.getLocale()` and then English.
+ *
+ * @param {unknown} preferredLanguages
+ * @param {unknown} fallbackLocale
+ * @returns {"en-US" | "zh-CN"}
+ */
+function resolveSystemLocale(preferredLanguages, fallbackLocale) {
+  if (Array.isArray(preferredLanguages)) {
+    for (const tag of preferredLanguages) {
+      const matched = matchSupportedLocale(tag);
+      if (matched !== null) return matched;
+    }
+  }
+  return matchSupportedLocale(fallbackLocale) ?? "en-US";
+}
+
+/**
  * Picks the active desktop shell locale: explicit user choice first, then the
  * operating system locale, falling back to English.
  *
+ * The second argument may be either the ordered system language list (with
+ * `fallbackLocale` beside it) or a single system locale, so older two-argument
+ * callers keep their behavior.
+ *
  * @param {unknown} savedLocale
- * @param {unknown} systemLocale
+ * @param {unknown} preferredLanguagesOrSystemLocale
+ * @param {unknown} [fallbackLocale]
  * @returns {"en-US" | "zh-CN"}
  */
-function resolveLocale(savedLocale, systemLocale) {
-  return validLocale(savedLocale) ?? normalizeLocale(systemLocale);
+function resolveLocale(savedLocale, preferredLanguagesOrSystemLocale, fallbackLocale) {
+  const saved = validLocale(savedLocale);
+  if (saved !== null) return saved;
+  if (Array.isArray(preferredLanguagesOrSystemLocale)) {
+    return resolveSystemLocale(preferredLanguagesOrSystemLocale, fallbackLocale);
+  }
+  if (typeof preferredLanguagesOrSystemLocale === "string") {
+    // The two-argument callers hand over one system locale, not a list.
+    return normalizeLocale(preferredLanguagesOrSystemLocale);
+  }
+  return resolveSystemLocale(undefined, fallbackLocale);
 }
 
 /**
@@ -125,6 +253,74 @@ const MESSAGES = Object.freeze({
     updateRestart: (version) => `Restart to Update to v${version}`,
     updateReleaseNotes: "Release Notes",
     updateNotNow: "Not now",
+    // Native dialogs the shell shows itself: archiving old data, updates, quit,
+    // Remote Access port collisions, Local Computer pairing, and app links.
+    cancel: "Cancel",
+    ok: "OK",
+    open: "Open",
+    continueLabel: "Continue",
+    archiveTitle: "Old local data was not archived",
+    archiveMessage: (location, reason) =>
+      `The old local data at ${location} could not be archived: ${reason}. Neha will continue, but the Local Computer may need to be paired again.`,
+    updateFailedTitle: "Neha update failed",
+    releaseNotesFailedTitle: "Release notes could not be opened",
+    updateUpToDate: "Neha is up to date.",
+    updateViewReleases: "View Releases",
+    updateUnsupportedDetail: "Official Neha releases are available on GitHub.",
+    updateUnsupportedMessage: (reason, fallback) => {
+      if (reason === "development") {
+        return "This is a development build. Automatic updates are unavailable.";
+      }
+      if (reason === "unsupported") return "This build does not support automatic updates.";
+      if (reason === "nightly") {
+        return "This is a test build. Automatic updates are unavailable.";
+      }
+      return fallback ?? "";
+    },
+    updateBetaAvailable: (version) => `Neha v${version} is available (Beta).`,
+    updateBetaDetail:
+      "Beta builds download only after you choose. Back up the data first: neha deployment backup.",
+    updateDownloadNow: "Download Update",
+    updateRestartConfirm: (version) => `Restart Neha to install v${version}?`,
+    updateRestartAction: "Restart to Update",
+    updateStopDetail: "The Local Space and Local Computer will stop temporarily.",
+    updateStopDetailRemote:
+      "The Local Space and Local Computer will stop temporarily. The current remote viewing or control session will disconnect.",
+    quitFailedTitle: "Neha did not quit",
+    quitFailedMessage:
+      "Neha could not stop the Local Space or Local Computer. Quit again to retry, or stop them from the menu.",
+    portInUseWarning: (port) =>
+      `Port ${port} is already in use. Choose another port or stop the program using it, then try again.`,
+    portConflictMessage: (port) =>
+      `Port ${port} is already in use. Remote Access needs this port.`,
+    portConflictDetail:
+      "Another program is listening on this port. Stop it, choose a different port in Remote Access settings, or turn Remote Access off. Neha will not switch ports on its own.",
+    portConflictOpenSettings: "Open Remote Access settings",
+    portConflictDismiss: "Not now",
+    pairConnect: "Connect this computer",
+    pairMessage: "Connect this computer to this Space?",
+    pairDetail: (origin, workspace) =>
+      [
+        `Space: ${origin}`,
+        `Workspace: ${workspace}`,
+        "",
+        "Neha will run a Local Computer here. Bots in this Space can use this machine only when you allow them.",
+        "You can stop it at any time from the Local Computer menu or the menu bar.",
+      ].join("\n"),
+    connectFailedTitle: "Neha could not connect this computer",
+    pairingDidNotStart: "The pairing did not start.",
+    startFailureTitle: "Neha could not start",
+    startFailureDefault: "The Local Space could not start. Try again.",
+    logsLabel: (file) => `Logs: ${file}`,
+    windowRootTitle: "Your Spaces — Neha",
+    linkConfirmTitle: "Open invitation in Neha",
+    linkConfirmMessage: "Open this invitation in Neha?",
+    linkConfirmDetail: (origin) =>
+      `From ${origin}. The desktop app will use the account signed in there.`,
+    linkFailedTitle: "Invitation could not open",
+    linkFailedMessage: "This invitation could not open",
+    linkFailedDetail: (origin) =>
+      `The link from ${origin} may have expired. Return to the invitation page and try again.`,
   }),
   "zh-CN": Object.freeze({
     openNeha: "打开 Neha",
@@ -176,6 +372,67 @@ const MESSAGES = Object.freeze({
     updateRestart: (version) => `重启并更新到 v${version}`,
     updateReleaseNotes: "更新日志",
     updateNotNow: "暂不更新",
+    cancel: "取消",
+    ok: "好",
+    open: "打开",
+    continueLabel: "继续",
+    archiveTitle: "旧本地数据未能归档",
+    archiveMessage: (location, reason) =>
+      `位于 ${location} 的旧本地数据无法归档：${reason}。Neha 会继续运行，但本地计算机可能需要重新配对。`,
+    updateFailedTitle: "Neha 更新失败",
+    releaseNotesFailedTitle: "无法打开更新日志",
+    updateUpToDate: "Neha 已是最新版本。",
+    updateViewReleases: "查看发布页",
+    updateUnsupportedDetail: "Neha 的正式版本发布在 GitHub 上。",
+    updateUnsupportedMessage: (reason, fallback) => {
+      if (reason === "development") return "这是开发版，无法使用自动更新。";
+      if (reason === "unsupported") return "此版本不支持自动更新。";
+      if (reason === "nightly") return "这是测试版，无法使用自动更新。";
+      return fallback ?? "";
+    },
+    updateBetaAvailable: (version) => `Neha v${version} 已可用（Beta）。`,
+    updateBetaDetail:
+      "Beta 版本只会在你选择后下载。请先备份数据：neha deployment backup。",
+    updateDownloadNow: "下载更新",
+    updateRestartConfirm: (version) => `重启 Neha 以安装 v${version}？`,
+    updateRestartAction: "重启并更新",
+    updateStopDetail: "本地 Space 和本地计算机将临时停止。",
+    updateStopDetailRemote:
+      "本地 Space 和本地计算机将临时停止。当前的远程查看或控制会话将断开。",
+    quitFailedTitle: "Neha 没有退出",
+    quitFailedMessage:
+      "Neha 无法停止本地 Space 或本地计算机。请再次退出以重试，或从菜单中停止它们。",
+    portInUseWarning: (port) =>
+      `端口 ${port} 已被占用。请选择其他端口或停止占用该端口的程序，然后重试。`,
+    portConflictMessage: (port) => `端口 ${port} 已被占用。远程访问需要这个端口。`,
+    portConflictDetail:
+      "另一个程序正在监听这个端口。请停止该程序、在远程访问设置中选择其他端口，或关闭远程访问。Neha 不会自行切换端口。",
+    portConflictOpenSettings: "打开远程访问设置",
+    portConflictDismiss: "暂不",
+    pairConnect: "连接这台计算机",
+    pairMessage: "将这台计算机连接到这个 Space？",
+    pairDetail: (origin, workspace) =>
+      [
+        `Space: ${origin}`,
+        `工作区：${workspace}`,
+        "",
+        "Neha 将在此运行本地计算机。只有在你允许时，这个 Space 中的 Bot 才能使用这台计算机。",
+        "你可以随时从本地计算机菜单或菜单栏停止它。",
+      ].join("\n"),
+    connectFailedTitle: "Neha 无法连接这台计算机",
+    pairingDidNotStart: "配对没有开始。",
+    startFailureTitle: "Neha 无法启动",
+    startFailureDefault: "本地 Space 无法启动。请重试。",
+    logsLabel: (file) => `日志：${file}`,
+    windowRootTitle: "我的 Spaces — Neha",
+    linkConfirmTitle: "在 Neha 中打开邀请",
+    linkConfirmMessage: "在 Neha 中打开这个邀请？",
+    linkConfirmDetail: (origin) =>
+      `来自 ${origin}。桌面端会使用该部署中已登录的账号。`,
+    linkFailedTitle: "无法打开邀请",
+    linkFailedMessage: "无法打开这个邀请",
+    linkFailedDetail: (origin) =>
+      `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`,
   }),
 });
 
@@ -190,9 +447,13 @@ function messages(locale) {
 
 module.exports = {
   SUPPORTED_LOCALES,
+  detectSystemTimeZone,
   formatComputerStatus,
+  matchSupportedLocale,
   messages,
   normalizeLocale,
   resolveLocale,
+  resolveSystemLocale,
   validLocale,
+  validTimeZone,
 };

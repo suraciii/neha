@@ -10,7 +10,6 @@ import type {
   BotCreateResult,
   BotPicture,
   BotResult,
-  Card,
   CatalogVendor,
   Chat,
   ChatOpenResult,
@@ -119,7 +118,8 @@ import {
   questionDecision,
   questionRequested,
 } from "./questions";
-import { LIVE_CARD_LIMIT, LIVE_CHAT_LIMIT, LIVE_MESSAGE_LIMIT, liveRetained } from "./reads";
+import { createRefreshScheduler } from "./refreshScheduler";
+import { createLiveRetention } from "./retention";
 import { createRunActivity } from "./runActivity";
 import type { RunOutcome, RunStep } from "./runs";
 import {
@@ -136,6 +136,7 @@ import {
   stopActivity,
   toolOf,
 } from "./runs";
+import { createRuntimeEpochs } from "./runtimeEpochs";
 import {
   createChatSelectors,
   historyRun,
@@ -392,8 +393,37 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     view,
   } = deps;
 
+  const epochs = createRuntimeEpochs();
+
   const activeConversation = (): Conversation | null =>
     chatState.activeGroup ?? chatState.activeChat;
+
+  // Authoritative reads are debounced; refreshActive and the record feed are
+  // defined later, so the scheduler calls them through closures.
+  const scheduler = createRefreshScheduler({
+    epochs,
+    activeConversation,
+    refreshActive: (chat, generation) => refreshActive(chat, generation),
+    queueCalibrate: () => record().queueCalibrate(),
+  });
+
+  // The Space's authoritative identity for one request: calibration writes the
+  // whole table, a record event adds the one request the Space just sent, and
+  // an answer or expiry takes it away. Ordinary projection reads never touch it.
+  function rememberAnswerable(kind: keyof AttentionIdentities, id: string, conversation: string) {
+    if (kind === "takeovers") takeoverRevisions.set(id, ++takeoverRevision);
+    setChatState((draft) => {
+      draft.attention[kind][id] = conversation;
+    });
+  }
+  function forgetAnswerable(kind: keyof AttentionIdentities, id: string | null) {
+    if (!id) return;
+    if (kind === "takeovers") takeoverRevisions.set(id, ++takeoverRevision);
+    setChatState((draft) => {
+      delete draft.attention[kind][id];
+    });
+  }
+
   const activeId = (): string | null => activeConversation()?.id ?? null;
   const isGroupConversation = (id: string) =>
     chatState.activeGroup?.id === id || chatState.groups.some((group) => group.id === id);
@@ -562,21 +592,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     initialOpenReady = null;
     callback?.();
   }
-  let runGeneration = 0;
-  // Moves when the signed-in session ends. A calibration that reads across a
-  // sign-out must not write its answer into the next session.
-  let sessionGeneration = 0;
-  let navigationGeneration = 0;
   createEffect(
     () => `${view()}|${settingsOpen()}|${searchOpen()}`,
     (next, previous) => {
       if (previous === undefined || next === previous) return;
-      navigationGeneration += 1;
+      epochs.bumpNavigation();
     },
   );
   let computerChangeGeneration = 0;
-  let refreshTimer: number | null = null;
-  let refreshAgain = false;
   let previewLoad = 0;
 
   // The Run this page follows: the newest one it submitted, or the one its Chat
@@ -711,17 +734,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // an event during a read requests exactly one follow-up after it settles.
   const usageRefreshes = new Map<string, { generation: number; again: boolean }>();
   const usageRefreshScheduled = new Map<string, number>();
-  // The Cards the record named as it added Messages, by Message id, with the
-  // Chat each belongs to. A read of the Chat may answer with a record older
-  // than an event already heard, so a Card the page was told about survives
-  // that answer.
-  const liveCards = new Map<string, { chat: string; card: Card }>();
-  // The Messages the record added live, by Message id. A read sent before the
-  // record wrote one may answer without it, so the page keeps the Message whole
-  // rather than only annotating the rows a read happens to return. Only the
-  // open Chat's Messages are kept: no read of another Chat is on its way, and a
-  // Message the page can never show again must not hold memory.
-  const liveMessages = new Map<string, Message>();
+  const retention = createLiveRetention();
   // The Chats whose Runs the page learned from a snapshot rather than from an
   // event. When such a Run ends, the Space's word is read once more.
   const seeded = new Set<string>();
@@ -1014,63 +1027,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
 
   // Counts what the live maps still keep, for the test hook below.
-  function noteLiveRetention() {
-    liveRetained.messages = liveMessages.size;
-    liveRetained.chats = new Set([...liveMessages.values()].map((message) => message.chat)).size;
-  }
-
-  // Keeps the live maps within a bound: a read that never answers must not grow
-  // them forever. The oldest event goes first, and an old Chat's Messages go
-  // with it, because only the newest events can still be missing from a read
-  // that is on its way.
-  function trimLive() {
-    while (liveMessages.size > LIVE_MESSAGE_LIMIT) {
-      const oldest = liveMessages.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      liveMessages.delete(oldest);
-      liveCards.delete(oldest);
-    }
-    while (liveCards.size > LIVE_CARD_LIMIT) {
-      const oldest = liveCards.keys().next().value as string | undefined;
-      if (oldest === undefined) break;
-      liveCards.delete(oldest);
-    }
-    const chats = new Set([...liveMessages.values()].map((message) => message.chat));
-    if (chats.size > LIVE_CHAT_LIMIT) {
-      const [oldestChat] = chats;
-      for (const [id, message] of liveMessages) {
-        if (message.chat === oldestChat) liveMessages.delete(id);
-      }
-      for (const [id, entry] of liveCards) {
-        if (entry.chat === oldestChat) liveCards.delete(id);
-      }
-    }
-    noteLiveRetention();
-  }
-
-  // Keeps one Message a read may still be missing.
-  function keepLiveMessage(message: Message) {
-    liveMessages.set(message.id, message);
-    trimLive();
-  }
-
-  // Keeps one Card a read may still be missing for a Message it already has.
-  function keepLiveCard(id: string, chat: string, card: Card) {
-    liveCards.set(id, { chat, card });
-    trimLive();
-  }
-
-  // The reader left a Chat, so no read of it is on its way: what the page kept
-  // live for it retires with it.
-  function forgetLiveChat(chat: string) {
-    for (const [id, message] of liveMessages) {
-      if (message.chat === chat) liveMessages.delete(id);
-    }
-    for (const [id, entry] of liveCards) {
-      if (entry.chat === chat) liveCards.delete(id);
-    }
-    noteLiveRetention();
-  }
 
   function forgetGroup(group: string) {
     pendingUnknownUnread.delete(group);
@@ -1079,7 +1035,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       ...[...runChats].filter(([, conversation]) => conversation === group).map(([run]) => run),
     ]);
     clearGroupActivities(runs);
-    forgetLiveChat(group);
+    retention.forgetChat(group);
     setChatState((draft) => {
       draft.groups = draft.groups.filter((known) => known.id !== group);
       delete draft.groupApprovals[group];
@@ -1122,31 +1078,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     }
   }
 
-  // Takes the Messages a read answered with, attaches the Cards the record
-  // named, and appends the live Messages the answer predates. A stale read
-  // therefore hides neither a Card nor a Message the page was already told
-  // about: both arrive through the same live merge. A Message the answer now
-  // carries needs no live copy, so that copy retires with this read.
-  function withCards(chat: string, messages: Message[]): Message[] {
-    const rows = new Map(messages.map((message) => [message.id, message]));
-    const live = [...liveMessages.values()].filter(
-      (message) => message.chat === chat && !rows.has(message.id),
-    );
-    const shown = live.length === 0 ? messages : [...messages, ...live];
-    for (const id of rows.keys()) {
-      liveMessages.delete(id);
-      // A read that already names the Card no longer needs the event's copy.
-      if (rows.get(id)?.card) liveCards.delete(id);
-    }
-    noteLiveRetention();
-    if (liveCards.size === 0) return shown;
-    return shown.map((message) => {
-      if (message.card) return message;
-      const kept = liveCards.get(message.id);
-      return kept ? { ...message, card: kept.card } : message;
-    });
-  }
-
   // The Space is the only Usage authority. The client never adds step or reply
   // counters: RunView.usage is the whole-Run ledger total, and a null total on
   // an old record means Usage is unknown rather than zero. A snapshot adopts
@@ -1158,22 +1089,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (usageRefreshScheduled.has(run)) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     usageRefreshScheduled.set(run, generation);
     queueMicrotask(() => {
       if (usageRefreshScheduled.get(run) !== generation) return;
       usageRefreshScheduled.delete(run);
-      if (generation === runGeneration) void refreshRunUsage(run);
+      if (generation === epochs.run()) void refreshRunUsage(run);
     });
   }
 
   async function refreshRunUsage(run: string) {
-    const generation = runGeneration;
+    const generation = epochs.run();
     const refresh = { generation, again: false };
     usageRefreshes.set(run, refresh);
     try {
       const view = await commands.command("run_show", { run }, 10_000);
-      if (generation !== runGeneration) return;
+      if (generation !== epochs.run()) return;
       const adopted = usageLedger.adopt(run, view.usage_seq, view.usage);
       if (!adopted.accepted) return;
       adoptUsage(run, adopted.usage);
@@ -1182,7 +1113,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     } finally {
       if (usageRefreshes.get(run) === refresh) {
         usageRefreshes.delete(run);
-        if (refresh.again && refresh.generation === runGeneration) void refreshRunUsage(run);
+        if (refresh.again && refresh.generation === epochs.run()) void refreshRunUsage(run);
       }
     }
   }
@@ -1264,7 +1195,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   // Whether the Chat on screen still belongs to this piece of work.
   function isCurrentChat(chat: Conversation, generation: number): boolean {
-    return generation === runGeneration && activeId() === chat.id;
+    return generation === epochs.run() && activeId() === chat.id;
   }
 
   function isFollowing(run: string): boolean {
@@ -1419,7 +1350,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       chatState.groups.some((group) => group.id === owner) &&
       (chatState.groupApprovals[owner] ?? []).some(isAudienceApproval)
     ) {
-      queueAttentionRefresh();
+      scheduler.queueAttentionRefresh();
     }
   }
 
@@ -1591,11 +1522,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the authorized BotShow path; until that answer lands the carried identity
   // keeps the header readable.
   async function restoreActiveBot(chat: Chat) {
-    const generation = runGeneration;
+    const generation = epochs.run();
     try {
       const shown = await commands.command("bot_show", { bot: chat.bot });
       if (
-        generation !== runGeneration ||
+        generation !== epochs.run() ||
         chatState.activeChat?.id !== chat.id ||
         chatState.activeChat?.bot_usable === false
       ) {
@@ -1617,7 +1548,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the whole attention list, not only the Chat on screen, because the events a
   // page missed can leave an answer waiting in any Chat.
   async function calibrate() {
-    const session = sessionGeneration;
+    const session = epochs.session();
     try {
       let chats: Chat[];
       try {
@@ -1626,7 +1557,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         // A read that failed leaves the replayed events as the answer.
         return;
       }
-      if (session !== sessionGeneration) return;
+      if (session !== epochs.session()) return;
       const refreshed = publishChatList(chats);
       if (
         refreshed !== undefined &&
@@ -1634,13 +1565,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         chatState.activeBot === null
       ) {
         await restoreActiveBot(refreshed);
-        if (session !== sessionGeneration) return;
+        if (session !== epochs.session()) return;
       }
       let groups: Group[] = [];
       let groupsRead = false;
       try {
         groups = await commands.command("group_list");
-        if (session !== sessionGeneration) return;
+        if (session !== epochs.session()) return;
         seedGroups(groups);
         updateChat({ groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)) });
         groupsRead = true;
@@ -1662,7 +1593,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // A reset closes the socket and rejects its waiters; issuing the next
       // read here would reconnect the signed-out page before the stale-write
       // check below could stop it.
-      if (session !== sessionGeneration) return;
+      if (session !== epochs.session()) return;
       // The Space's word about each Chat becomes part of the page's own
       // projection of Runs, so a Run the page never saw an event for still
       // counts: its Chat waits while it waits, and its end lands on the Chat it
@@ -1731,7 +1662,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const sentRequestRevisions = new Map(
         Object.keys(chatState.requests).map((id) => [id, vaultRequestRevisions.get(id) ?? 0]),
       );
-      if (attentionUnsupported) {
+      if (scheduler.attentionUnsupported()) {
         await calibrateLegacy(groups, session);
         return;
       }
@@ -1744,18 +1675,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           certainOnFrameError: true,
         });
       } catch (reason) {
-        if (session !== sessionGeneration) return;
+        if (session !== epochs.session()) return;
         if (isUnsupportedAttention(reason)) {
-          attentionUnsupported = true;
+          scheduler.markAttentionUnsupported();
           await calibrateLegacy(groups, session);
           return;
         }
         // A transient failure keeps the Runs hydrated above and the page's
         // event state; only an answer from the Space may retire them.
-        if (activeConversation()) await refreshActive(activeConversation()!, runGeneration);
+        if (activeConversation()) await refreshActive(activeConversation()!, epochs.run());
         return;
       }
-      if (session !== sessionGeneration) return;
+      if (session !== epochs.session()) return;
       const items = attention.items;
       // The one authoritative list hydrates every projection the attention
       // entries, the waiting-Bot count, and the title read. Each item also
@@ -1952,10 +1883,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           clearFollowed();
           releaseRuns(setChatState, answered.id);
         }
-        if (session !== sessionGeneration) return;
+        if (session !== epochs.session()) return;
         if (isGroup(answered)) updateChat({ activeGroup: answered });
         else updateChat({ activeChat: answered });
-        await refreshActive(answered, runGeneration);
+        await refreshActive(answered, epochs.run());
       }
     } catch {
       // A failed read leaves the replayed events as the answer.
@@ -1975,7 +1906,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     } catch {
       // The read failed: the events and the last answer remain the page's word.
     }
-    if (session !== sessionGeneration) return;
+    if (session !== epochs.session()) return;
     const fullCards =
       approvals?.filter((card): card is Approval => !isAudienceApproval(card)) ?? [];
     const groupCards = new Map<string, GroupApproval[]>();
@@ -1991,7 +1922,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       Object.keys(chatState.requests).map((id) => [id, vaultRequestRevisions.get(id) ?? 0]),
     );
     const vault = await readVault();
-    if (session !== sessionGeneration) return;
+    if (session !== epochs.session()) return;
     const waitingRequests =
       vault?.requests.filter(
         (request) => !isRequestAnswered(request) && !answeredRequests.has(request.request),
@@ -2029,7 +1960,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       );
       applyRequestEvents();
     }
-    if (activeConversation()) await refreshActive(activeConversation()!, runGeneration);
+    if (activeConversation()) await refreshActive(activeConversation()!, epochs.run());
   }
 
   async function refreshGroups() {
@@ -2329,7 +2260,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         event.kind === "neha.board.archived" ||
         event.kind === "neha.board.deleted"
       ) {
-        queueAttentionRefresh();
+        scheduler.queueAttentionRefresh();
       }
       return;
     }
@@ -2453,7 +2384,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // the header, empty state, open details, and roster the same way.
       // A Bot's sharing change can take away (or grant) the right to answer
       // what waits for it, even while a Run keeps working.
-      if (event.kind === "neha.bot.access.changed") queueAttentionRefresh();
+      if (event.kind === "neha.bot.access.changed") scheduler.queueAttentionRefresh();
       const name = retiredField("name", isString);
       const bot = retiredField("bot", isString);
       const patch: Partial<Bot> = {};
@@ -2475,7 +2406,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (event.kind === "neha.bot.deleted") {
       // A deleted Bot takes every wait it asked for with it; the authoritative
       // list retires what the page still derives.
-      queueAttentionRefresh();
+      scheduler.queueAttentionRefresh();
       const bot = typeof event.data.bot === "string" ? event.data.bot : null;
       if (bot) void applyBotDeleted(bot);
       return;
@@ -2606,11 +2537,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         replied?.thread_id ??
         replied?.id ??
         runThread;
-      if (shown && card && id && !known?.card) keepLiveCard(id, chat, card);
+      if (shown && card && id && !known?.card) retention.keepCard(id, chat, card);
       // The read that follows may predate the record's write of this Message,
       // so the live event keeps the whole Message, not only its Card.
       if (shown && id && !known) {
-        keepLiveMessage({
+        retention.keepMessage({
           id,
           chat,
           author: event.author,
@@ -2673,7 +2604,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // of the record answers with the new mark; the summary the event carries
       // is the Model's, never the stream's. The open Chat reads its record
       // again, and a read that lands after the reader moved on is dropped.
-      if (chat && chatState.activeChat?.id === chat) queueRefresh();
+      if (chat && chatState.activeChat?.id === chat) scheduler.queueRefresh();
       return;
     }
     if (event.kind === "neha.run.queued") {
@@ -2833,7 +2764,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       const usage = adopted.usage;
       if (isFollowing(run)) {
         finishFollowing(run, outcome, usage);
-        queueRefresh();
+        scheduler.queueRefresh();
         return;
       }
       // A stop's answer may settle a predecessor before the record's end event
@@ -2855,7 +2786,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           () => chatState.activeGroup !== null,
         )
       )
-        queueRefresh();
+        scheduler.queueRefresh();
       return;
     }
     if (event.kind === "neha.question.requested") {
@@ -2870,7 +2801,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // Run or derives a Group role rule.
       if (question.acting !== account()?.id) {
         showQuestion(setChatState, question);
-        queueAttentionRefresh();
+        scheduler.queueAttentionRefresh();
         return;
       }
       // The acting User's own request is answerable now. Only a Group or Board
@@ -2878,7 +2809,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       // private Chat request would spend three reads to confirm what the event said.
       rememberAnswerable("questions", question.question, question.chat);
       if (isGroupConversation(question.chat) || isBoardConversation(question.chat)) {
-        queueAttentionRefresh();
+        scheduler.queueAttentionRefresh();
       }
       if (!isSubagentRun(question.run) && isBackgroundRun(question.run)) {
         subagentRuns.add(question.run);
@@ -2953,7 +2884,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (group) {
         expireGroupApproval(id, group);
         void refreshGroups();
-        if (activeId() === group) queueRefresh();
+        if (activeId() === group) scheduler.queueRefresh();
       } else if (board) {
         expireGroupApproval(id, board);
         setBoardContentEvents((count) => count + 1);
@@ -2998,7 +2929,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           // it again so the roster, the header, and the Thread summaries follow
           // the audience Card without the acting User's private read.
           void refreshGroups();
-          if (activeId() === audience.conversation) queueRefresh();
+          if (activeId() === audience.conversation) scheduler.queueRefresh();
         }
         return;
       }
@@ -3026,7 +2957,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         showGroupApproval(approval);
         // Refresh the Group's approval list so the Space attaches the Thread
         // anchor (`approval.thread`) to the Acting User's complete Card.
-        if (activeId() === approval.chat) queueRefresh();
+        if (activeId() === approval.chat) scheduler.queueRefresh();
       }
       applyApprovalEvents();
       if (activeId() !== approval.chat) return;
@@ -3055,7 +2986,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           setBoardContentEvents((count) => count + 1);
         } else {
           void refreshGroups();
-          if (activeId() === conversation) queueRefresh();
+          if (activeId() === conversation) scheduler.queueRefresh();
         }
         return;
       }
@@ -3142,7 +3073,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       if (reason === "takeover") rememberAnswerable("takeovers", run, owner);
       else forgetAnswerable("takeovers", run);
       if (reason === "takeover" && (isGroupConversation(owner) || isBoardConversation(owner))) {
-        queueAttentionRefresh();
+        scheduler.queueAttentionRefresh();
       }
       holdChatRun(owner, run, "waiting");
       if (activeId() === owner) {
@@ -3289,7 +3220,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     if (chat && activeId() === chat) {
-      queueRefresh();
+      scheduler.queueRefresh();
     }
   }
 
@@ -3404,7 +3335,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     lasting: boolean,
   ) {
     if (chatState.deciding) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     updateChat({ deciding: approval.approval });
     updateShell({ error: null });
     try {
@@ -3413,13 +3344,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         allow,
         lasting: isGroupConversation(approvalConversation(approval)) ? false : lasting,
       });
-      if (generation !== runGeneration) return;
+      if (generation !== epochs.run()) return;
       if (decision.status === "expired") forgetAttention(setChatState, decision.approval);
       else applyDecision(decision.approval, decision.run, decision.status === "allowed");
     } catch (reason) {
-      if (generation === runGeneration) updateShell({ error: reason });
+      if (generation === epochs.run()) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) updateChat({ deciding: null });
+      if (generation === epochs.run()) updateChat({ deciding: null });
     }
   }
 
@@ -3427,7 +3358,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the page does not invent an answer while the command is in flight.
   async function decideQuestion(question: QuestionView, decision: QuestionDecision) {
     if (chatState.decidingQuestion) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     updateChat({ decidingQuestion: question.question });
     updateShell({ error: null });
     try {
@@ -3436,9 +3367,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         decision,
       });
     } catch (reason) {
-      if (generation === runGeneration) updateShell({ error: reason });
+      if (generation === epochs.run()) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) updateChat({ decidingQuestion: null });
+      if (generation === epochs.run()) updateChat({ decidingQuestion: null });
     }
   }
 
@@ -3457,12 +3388,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   async function stopRun() {
     const run = stopTarget();
     if (!run || chatState.stopping) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     updateChat({ stopping: true });
     updateShell({ error: null });
     try {
       await commands.command("run_stop", { run });
-      if (generation !== runGeneration || settledRuns.has(run)) return;
+      if (generation !== epochs.run() || settledRuns.has(run)) return;
       const usage = acceptedUsage(run);
       // The event that carries the end may land after this answer; settling the
       // Run here keeps the row visible either way. A followed Run still holds
@@ -3485,14 +3416,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         );
         forgetPlan(run);
       }
-      queueRefresh();
+      scheduler.queueRefresh();
     } catch (reason) {
-      if (generation === runGeneration) {
+      if (generation === epochs.run()) {
         updateShell({ error: reason });
-        queueRefresh();
+        scheduler.queueRefresh();
       }
     } finally {
-      if (generation === runGeneration) updateChat({ stopping: false });
+      if (generation === epochs.run()) updateChat({ stopping: false });
     }
   }
 
@@ -3628,7 +3559,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // leaves with the command and is never kept on this page.
   async function saveCredential(request: VaultRequest, submission: CredentialSubmission) {
     if (chatState.answering) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     updateChat({ answering: request.request });
     updateShell({ error: null });
     try {
@@ -3657,7 +3588,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         if (submission.values !== undefined) input.values = submission.values;
         answer = await commands.command("vault_submit_scoped", input);
       }
-      if (generation !== runGeneration) return;
+      if (generation !== epochs.run()) return;
       if (answer.status === "expired") {
         setChatState((draft) => {
           delete draft.requests[answer.request];
@@ -3667,9 +3598,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         void refreshVault();
       }
     } catch (reason) {
-      if (generation === runGeneration) updateShell({ error: reason });
+      if (generation === epochs.run()) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) updateChat({ answering: null });
+      if (generation === epochs.run()) updateChat({ answering: null });
     }
   }
 
@@ -3677,7 +3608,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // persistent grant also lets the Bot use that entry from now on.
   async function grantCredential(request: VaultRequest, entry: string, persistent: boolean) {
     if (chatState.answering) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     updateChat({ answering: request.request });
     updateShell({ error: null });
     try {
@@ -3687,7 +3618,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ephemeral: false,
       };
       const answer = await commands.command("vault_submit_scoped", input);
-      if (generation !== runGeneration) return;
+      if (generation !== epochs.run()) return;
       if (answer.status === "expired") {
         setChatState((draft) => {
           delete draft.requests[answer.request];
@@ -3697,32 +3628,32 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         void refreshVault();
       }
     } catch (reason) {
-      if (generation === runGeneration) updateShell({ error: reason });
+      if (generation === epochs.run()) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) updateChat({ answering: null });
+      if (generation === epochs.run()) updateChat({ answering: null });
     }
   }
 
   // Declines one credential request; the Run resumes with the refusal.
   async function declineCredential(request: VaultRequest) {
     if (chatState.answering) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     updateChat({ answering: request.request });
     updateShell({ error: null });
     try {
       const answer = await commands.command("vault_decline", {
         request: request.request,
       });
-      if (generation !== runGeneration) return;
+      if (generation !== epochs.run()) return;
       if (answer.status === "expired") {
         setChatState((draft) => {
           delete draft.requests[answer.request];
         });
       } else applyCredentialAnswer(answer.request, "declined", answer.run);
     } catch (reason) {
-      if (generation === runGeneration) updateShell({ error: reason });
+      if (generation === epochs.run()) updateShell({ error: reason });
     } finally {
-      if (generation === runGeneration) updateChat({ answering: null });
+      if (generation === epochs.run()) updateChat({ answering: null });
     }
   }
 
@@ -3809,7 +3740,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       request,
       take_control: takeControl,
     });
-    if (generation !== runGeneration) return null;
+    if (generation !== epochs.run()) return null;
     applyTakeoverState(run, decision);
     if (unavailable) updateShell({ error: takeoverUnavailableError() });
     return decision;
@@ -3840,7 +3771,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       updateShell({ error: takeoverUnavailableError() });
       return;
     }
-    const generation = runGeneration;
+    const generation = epochs.run();
     const chat = chatState.activeChat;
     takeoverCancellation.current = null;
     if (takeControl) setTakeoverIntent({ run, request });
@@ -3872,7 +3803,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         }
       }
     } catch (reason) {
-      if (generation !== runGeneration) return;
+      if (generation !== epochs.run()) return;
       const lost = unavailable || takeoverWasCancelled(run);
       if (takeControl && takeoverWasCancelled(run, request)) {
         const waiting = chatState.waits[run];
@@ -3900,7 +3831,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         error: lost ? `${t("chat.takeover.unavailable")} ${messageFor(reason)}` : reason,
       });
     } finally {
-      if (generation === runGeneration) {
+      if (generation === epochs.run()) {
         updateChat({ takeover: null });
         clearTakeoverCancellation(run);
       }
@@ -3940,75 +3871,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Reads the place of the Run this page follows, once, from the record.
   async function refreshRunPlace(run: string) {
     if (!isFollowing(run) || settledRuns.has(run)) return;
-    const generation = runGeneration;
+    const generation = epochs.run();
     const sent = beginPlanRead(run);
     try {
       const view = await commands.command("run_show", { run }, 10_000);
-      if (generation !== runGeneration || !isFollowing(run)) return;
+      if (generation !== epochs.run() || !isFollowing(run)) return;
       applyRunView(view, sent);
-      if (view.status !== "queued" && view.status !== "running") queueRefresh();
+      if (view.status !== "queued" && view.status !== "running") scheduler.queueRefresh();
     } catch {
       // A Run that is gone leaves the finish event to settle the Chat.
     }
-  }
-
-  // Coalesces the authoritative attention reads a Group Question or an
-  // authority change asks for. The Space decides who may answer; the browser
-  // never derives a Group's role rule.
-  let attentionRefreshTimer: number | null = null;
-  // A Space that rejected attention_list once predates the command. The
-  // session keeps using the reads it has instead of closing its command
-  // connection again on every snapshot.
-  let attentionUnsupported = false;
-  function queueAttentionRefresh() {
-    if (attentionRefreshTimer !== null) return;
-    attentionRefreshTimer = window.setTimeout(() => {
-      attentionRefreshTimer = null;
-      // The read goes through the record feed so an event that lands while the
-      // reads run is replayed over their answer, and so one session's queued
-      // calibration cannot write into the next.
-      record().queueCalibrate();
-    }, 120);
-  }
-  function clearAttentionRefresh() {
-    if (attentionRefreshTimer === null) return;
-    window.clearTimeout(attentionRefreshTimer);
-    attentionRefreshTimer = null;
-  }
-  // The Space's authoritative identity for one request: calibration writes the
-  // whole table, a record event adds the one request the Space just sent, and
-  // an answer or expiry takes it away. Ordinary projection reads never touch it.
-  function rememberAnswerable(kind: keyof AttentionIdentities, id: string, conversation: string) {
-    if (kind === "takeovers") takeoverRevisions.set(id, ++takeoverRevision);
-    setChatState((draft) => {
-      draft.attention[kind][id] = conversation;
-    });
-  }
-  function forgetAnswerable(kind: keyof AttentionIdentities, id: string | null) {
-    if (!id) return;
-    if (kind === "takeovers") takeoverRevisions.set(id, ++takeoverRevision);
-    setChatState((draft) => {
-      delete draft.attention[kind][id];
-    });
-  }
-
-  // Coalesces the record reads a burst of events asks for.
-  function queueRefresh() {
-    if (refreshTimer !== null) {
-      refreshAgain = true;
-      return;
-    }
-    refreshTimer = window.setTimeout(() => {
-      refreshTimer = null;
-      const chat = activeConversation();
-      const refresh = chat ? refreshActive(chat, runGeneration) : Promise.resolve();
-      void refresh.finally(() => {
-        if (refreshAgain) {
-          refreshAgain = false;
-          queueRefresh();
-        }
-      });
-    }, 50);
   }
 
   // Opens a view from the roster or a library's own Back. On a phone a surface
@@ -4071,10 +3943,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       return;
     }
     try {
-      const navigation = navigationGeneration;
+      const navigation = epochs.navigation();
       const opened = await commands.command("chat_open", { bot: bot.id });
       if (
-        navigation !== navigationGeneration ||
+        navigation !== epochs.navigation() ||
         !chatState.bots.some((known) => known.id === bot.id)
       ) {
         return;
@@ -4113,8 +3985,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   ) {
     // The Chat on screen keeps its view (and its apps' frames) until they close.
     paneHandoff.handOffChat(conversation.id);
-    const generation = ++runGeneration;
-    navigationGeneration += 1;
+    epochs.bumpRun();
+    const generation = epochs.run();
+    epochs.bumpNavigation();
     const computerGeneration = computerChangeGeneration;
     followed = null;
     reset();
@@ -4123,7 +3996,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     usageRefreshScheduled.clear();
     // The reader left the Chat that was open: no read of it is on its way, so
     // what the page kept live for it retires before the new Chat's read lands.
-    if (chatState.activeChat) forgetLiveChat(chatState.activeChat.id);
+    if (chatState.activeChat) retention.forgetChat(chatState.activeChat.id);
     const group = isGroup(conversation) ? conversation : null;
     const chat = isGroup(conversation) ? null : conversation;
     updateChat({
@@ -4194,12 +4067,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         questions = asked;
         answered = bot?.chat ? { ...conversation, ...bot.chat } : conversation;
       }
-      if (generation !== runGeneration) return;
+      if (generation !== epochs.run()) return;
       const computerChanged = computerGeneration !== computerChangeGeneration;
       // The answer about the Bot names its Chat too, and it is the newest word
       // about what that Chat does: the page takes it over the list's copy, so
       // the header, the badge and the composer all read the same projection.
-      const shown = withCards(conversation.id, messages);
+      const shown = retention.withCards(conversation.id, messages);
       if (isGroup(answered)) noteThreads(shown);
       // The Conversation's answer names every Subagent working in it: the page
       // records those Runs and the titles their parents gave them before any
@@ -4485,7 +4358,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         adoptChatCredentials(setChatState, vault.requests);
         applyRequestEvents();
       }
-      const shown = withCards(chat.id, messages);
+      const shown = retention.withCards(chat.id, messages);
       if (isGroup(chat)) noteThreads(shown);
       // A refresh that answers with the same record must not remount its rows:
       // the rows keep their identity, and an open app's frame keeps its state.
@@ -4534,7 +4407,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     if (!chat || chatState.submitting) return "failed";
     if (!isGroup(chat) && !chatState.activeBot) return "failed";
     if (!text && !file) return "failed";
-    const generation = runGeneration;
+    const generation = epochs.run();
     const replyTo = route?.replyTo ?? null;
     const replied = replyTo ? chatState.messages.find((message) => message.id === replyTo) : null;
     const threadId =
@@ -4622,7 +4495,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
           followRun(target.run, projected ?? "queued", position);
         }
       }
-      queueRefresh();
+      scheduler.queueRefresh();
     } catch (reason) {
       // The Space refused the Message, so nothing was sent and the composer
       // takes its text back — in the Chat the reader is in, or the one they left
@@ -4795,6 +4668,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computer?: string,
     picture?: BotPicture,
     instructions?: string,
+    description?: string,
   ): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
@@ -4807,6 +4681,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ...(computer === undefined ? {} : { computer }),
         ...(picture === undefined ? {} : { picture }),
         ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),
+        ...(description === undefined || description.trim() === "" ? {} : { description }),
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
@@ -4876,6 +4751,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     users: string[],
     bots: string[],
     isPublic: boolean,
+    description?: string,
   ): Promise<string | null> {
     updateShell({ error: null });
     try {
@@ -4884,6 +4760,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         users,
         bots,
         public: isPublic,
+        ...(description === undefined || description.trim() === "" ? {} : { description }),
       });
       const group = await commands.command("group_show", { group: created.group });
       seedGroups([group]);
@@ -4893,6 +4770,46 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         ),
       });
       await selectGroup(group);
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    }
+  }
+
+  // Changes a Group's name or description for its managers, then shows the
+  // record's answer so the roster and an open Group carry it at once. A value
+  // the Group already holds is not written again.
+  async function updateGroupDetails(
+    groupId: string,
+    name: string,
+    description: string,
+  ): Promise<string | null> {
+    const known =
+      chatState.groups.find((group) => group.id === groupId) ??
+      (chatState.activeGroup?.id === groupId ? chatState.activeGroup : null);
+    if (known === null) return t("error.record");
+    const nextName = name.trim();
+    const nextDescription = description.trim();
+    const heldDescription = known.description ?? "";
+    const patch: CommandArgs<"group_update"> = { group: groupId };
+    if (nextName !== known.name) patch.name = nextName;
+    if (nextDescription === "") {
+      if (heldDescription !== "") patch.clear_description = true;
+    } else if (nextDescription !== heldDescription) {
+      patch.description = nextDescription;
+    }
+    if (patch.name === undefined && patch.description === undefined && !patch.clear_description) {
+      return null;
+    }
+    updateShell({ error: null });
+    try {
+      await commands.command("group_update", patch);
+      const shown = await commands.command("group_show", { group: groupId });
+      seedGroups([shown]);
+      updateChat({
+        groups: chatState.groups.map((group) => (group.id === shown.id ? shown : group)),
+        ...(chatState.activeGroup?.id === shown.id ? { activeGroup: shown } : {}),
+      });
       return null;
     } catch (reason) {
       return messageFor(reason);
@@ -5025,10 +4942,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     // surface stays open. This retires the Conversation without changing the
     // shell view or counting as the reader's navigation.
     paneHandoff.handOffChat(null);
-    runGeneration += 1;
+    epochs.bumpRun();
     followed = null;
     reset();
-    if (chatState.activeChat) forgetLiveChat(chatState.activeChat.id);
+    if (chatState.activeChat) retention.forgetChat(chatState.activeChat.id);
     updateChat({
       activeChat: null,
       activeGroup: null,
@@ -5048,7 +4965,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function backToList() {
     // Leaving to the list is a switch too: the Chat's apps close before its view
     // leaves, exactly as when another Chat takes the screen.
-    navigationGeneration += 1;
+    epochs.bumpNavigation();
     retireActiveChat();
     updateShell({ error: null });
   }
@@ -5216,12 +5133,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   async function applyBotDeleted(bot: string, confirmed = false): Promise<void> {
     const chatOpen = chatState.activeChat?.bot === bot;
     const panelOpen = pageBotId() === bot || chatState.pageBot?.id === bot;
-    const navigation = navigationGeneration;
+    const navigation = epochs.navigation();
     await cleanupBotDeleted(bot);
     const chatsVisible = view() === "chats" && !settingsOpen() && !searchOpen();
     if (
       confirmed ||
-      ((chatOpen || panelOpen) && navigation === navigationGeneration && chatsVisible)
+      ((chatOpen || panelOpen) && navigation === epochs.navigation() && chatsVisible)
     ) {
       await landBotDeleted(bot);
     }
@@ -5264,6 +5181,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     const trimmed = text.trim();
     return botPage.updateBot(
       trimmed === "" ? { clear_instructions: true } : { instructions: trimmed },
+    );
+  }
+
+  // A description is one line; the empty field clears it the way it clears the
+  // instructions, and a non-empty one is trimmed before it names the Bot.
+  async function saveBotDescription(text: string): Promise<boolean> {
+    const trimmed = text.trim();
+    return botPage.updateBot(
+      trimmed === "" ? { clear_description: true } : { description: trimmed },
     );
   }
 
@@ -5548,15 +5474,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function resetSession(): void {
     record().resetSession();
     pendingUnknownUnread.clear();
-    clearAttentionRefresh();
-    attentionUnsupported = false;
+    scheduler.clearAttentionRefresh();
+    scheduler.reset();
     setProviderWriting(false);
     notifications.reset();
     presence.stop();
     mutesLoaded = false;
     invalidateBotReads();
-    sessionGeneration += 1;
-    runGeneration += 1;
+    epochs.bumpSession();
+    epochs.bumpRun();
     vaultRequest += 1;
     vaultRequestRevisions.clear();
     vaultRequestsRevision = 0;
@@ -5592,11 +5518,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     commands.onComputerChanged = null;
     computersRefreshGeneration += 1;
     computerViewGeneration += 1;
-    if (refreshTimer !== null) {
-      window.clearTimeout(refreshTimer);
-      refreshTimer = null;
-    }
-    clearAttentionRefresh();
+    scheduler.dispose();
     paneHandoff.dispose();
   }
 
@@ -5651,6 +5573,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     deleteBot,
     createGroup,
     changeGroupGrant,
+    updateGroupDetails,
     changeGroupSubscription,
     changeGroupMember,
     deleteGroup,
@@ -5708,6 +5631,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     removeRule: botPage.removeRule,
     removeStandingWork: standingWork.remove,
     renameBot,
+    saveBotDescription,
     saveBotInstructions,
     saveBotPicture,
     resetSession,

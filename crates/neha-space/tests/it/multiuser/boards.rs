@@ -5,6 +5,7 @@ use neha::record::{GroupPrincipal, GroupRole, NotificationScope};
 
 fn create(users: Vec<Id>, bots: Vec<Id>) -> CommandCall {
     CommandCall::BoardCreate {
+        description: None,
         name: "Launch notes".to_owned(),
         users,
         bots,
@@ -213,6 +214,8 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
     command(
         &mut fixture.member,
         CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
             board,
             name: Some("Archived launch".to_owned()),
             claimants: None,
@@ -275,6 +278,7 @@ async fn a_public_board_needs_both_user_post_and_bot_access_to_write_memory() {
     let board = id(&command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
+            description: None,
             name: "Public notes".to_owned(),
             users: Vec::new(),
             bots: vec![bot],
@@ -471,6 +475,7 @@ async fn a_bot_owner_removes_its_bot_from_a_board_it_does_not_manage() {
     let board = id(&command(
         &mut fixture.member,
         CommandCall::BoardCreate {
+            description: None,
             name: "Launch notes".to_owned(),
             users: Vec::new(),
             bots: vec![bot],
@@ -901,6 +906,7 @@ async fn failed_task_cancel_revoked_bot_claimant_promote_oracle_and_board_tombst
     let board = id(&command(
         &mut fixture.owner,
         CommandCall::BoardCreate {
+            description: None,
             name: "Audit".to_owned(),
             users: Vec::new(),
             bots: vec![bot],

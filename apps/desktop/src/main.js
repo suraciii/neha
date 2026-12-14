@@ -66,7 +66,14 @@ const updater = require("./updater");
 const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
 const { buildMenuTemplate } = require("./menu");
 const { createTray } = require("./tray");
-const { messages: desktopMessages, resolveLocale, validLocale } = require("./i18n");
+const {
+  detectSystemTimeZone,
+  messages: desktopMessages,
+  resolveLocale,
+  resolveSystemLocale,
+  validLocale,
+  validTimeZone,
+} = require("./i18n");
 const { cliInvocation } = require("./cli-process");
 const { createSleepBlocker } = require("./power");
 const { probeRemoteAccess } = require("./remote-access");
@@ -135,6 +142,10 @@ ctx.activeKey = null;
 ctx.pickerOpen = false;
 ctx.pickerAnchor = null;
 ctx.pickerLocale = null;
+// The system language the native surfaces were last drawn with. A window
+// focus re-reads it so a changed operating-system language reaches the menu,
+// tray, and every open page without a restart.
+ctx.lastSystemLocale = null;
 ctx.quitting = false;
 ctx.userQuitting = false;
 ctx.cleanupDone = false;
@@ -370,21 +381,130 @@ function rememberRoot(value) {
   ctx.writeModel({ ...ctx.model, roots: [...(ctx.model.roots ?? []), root] });
 }
 
-function effectiveLocale() {
-  return resolveLocale(ctx.model?.locale, app.getLocale?.());
+/**
+ * The operating system's own locale, in the User's language priority order.
+ *
+ * `app.getPreferredSystemLanguages()` is the authoritative list; macOS's
+ * `app.getLocale()` only reflects the bundle's localizations. Both may be
+ * missing or throw before the app is ready (or under a test harness), so each
+ * read is defensive and either failure just falls through to the next source.
+ */
+function systemLocale() {
+  let preferredLanguages = null;
+  let fallbackLocale = null;
+  try {
+    preferredLanguages = app.getPreferredSystemLanguages?.() ?? null;
+  } catch {}
+  try {
+    fallbackLocale = app.getLocale?.() ?? null;
+  } catch {}
+  return resolveSystemLocale(preferredLanguages, fallbackLocale);
 }
 
-function setLocale(value) {
-  const safe = validLocale(value);
-  if (safe === null) return;
-  if (ctx.model?.locale === safe && ctx.pickerLocale === safe) return;
-  ctx.pickerLocale = safe;
-  if (ctx.model?.locale !== safe) {
-    ctx.writeModel(selection.setLocale(ctx.model, safe));
+function effectiveLocale() {
+  return resolveLocale(ctx.model?.locale, systemLocale());
+}
+
+/** The saved language and time zone, plus this computer's own values. */
+function preferencesView() {
+  return {
+    locale: validLocale(ctx.model?.locale),
+    timeZone: validTimeZone(ctx.model?.timeZone),
+    systemLocale: systemLocale(),
+    systemTimeZone: detectSystemTimeZone(),
+  };
+}
+
+/**
+ * Tells every open trusted and Space view that the preferences changed.
+ *
+ * The deployment-root view is deliberately absent: it has no preload bridge
+ * and must not learn this computer's settings.
+ */
+function broadcastPreferencesChanged() {
+  const payload = ctx.preferencesView();
+  const views = [
+    ctx.launcherView,
+    ctx.pickerView,
+    ...[...ctx.spaces.values()].map((entry) => entry.view),
+  ];
+  for (const view of views) {
+    if (!view || view.webContents?.isDestroyed?.()) continue;
+    if (typeof view.webContents?.send !== "function") continue;
+    view.webContents.send(CHANNELS.preferencesChanged, payload);
   }
+}
+
+/**
+ * Re-reads the operating system's language when the window regains focus.
+ *
+ * "Follow the system" means a language changed in the operating system while
+ * Neha was in the background must reach the native menu, the tray, the window
+ * title, the Space lists, and every live page. A saved language stays pinned:
+ * only the reported `systemLocale` changes in that case.
+ */
+function refreshSystemLocale() {
+  const next = systemLocale();
+  if (next === ctx.lastSystemLocale) return;
+  ctx.lastSystemLocale = next;
   ctx.applyWindowTitle?.();
   ctx.pushAttention?.();
+  ctx.refreshSpaceLists?.();
   ctx.installMenu();
+  ctx.broadcastPreferencesChanged?.();
+}
+
+/**
+ * Saves the User's language choice and refreshes every surface that shows it.
+ *
+ * `null` restores "follow the system"; an unsupported value is refused. The
+ * old `{ initial: true }` sync from a pre-preferences Space client never
+ * overrides a saved choice, so a stale `localStorage` cannot win.
+ *
+ * @param {unknown} value
+ * @param {{ initial?: boolean } | undefined} [options]
+ * @returns {{ ok: true, locale: "en-US" | "zh-CN" } | { ok: false }}
+ */
+function setLocale(value, options) {
+  if (value !== null && validLocale(value) === null) return { ok: false };
+  const safe = value === null ? null : validLocale(value);
+  if (
+    options?.initial === true &&
+    (safe === null || validLocale(ctx.model?.locale) !== null)
+  ) {
+    return { ok: true, locale: ctx.effectiveLocale() };
+  }
+  if (validLocale(ctx.model?.locale) !== safe) {
+    ctx.writeModel(selection.setLocale(ctx.model, safe));
+  }
+  ctx.pickerLocale = safe;
+  ctx.applyWindowTitle?.();
+  ctx.pushAttention?.();
+  // An open launcher or picker row names this computer in the new language.
+  ctx.refreshSpaceLists?.();
+  ctx.installMenu();
+  ctx.broadcastPreferencesChanged?.();
+  return { ok: true, locale: ctx.effectiveLocale() };
+}
+
+/**
+ * Saves the User's time-zone choice.
+ *
+ * `null` restores "follow this computer"; a name the Space cannot resolve is
+ * refused rather than persisted. Only the display preferences change: every
+ * page re-renders its times and the next WebSocket handshake reports the zone.
+ *
+ * @param {unknown} value
+ * @returns {{ ok: true, timeZone: string | null, systemTimeZone: string | null } | { ok: false }}
+ */
+function setTimeZone(value) {
+  if (value !== null && validTimeZone(value) === null) return { ok: false };
+  const safe = value === null ? null : validTimeZone(value);
+  if ((validTimeZone(ctx.model?.timeZone) ?? null) !== safe) {
+    ctx.writeModel(selection.setTimeZone(ctx.model, safe));
+  }
+  ctx.broadcastPreferencesChanged?.();
+  return { ok: true, timeZone: ctx.model?.timeZone ?? null, systemTimeZone: detectSystemTimeZone() };
 }
 
 function labelFor(key) {
@@ -440,18 +560,19 @@ function archiveLegacySpaceHome() {
 
 /** Archive failures must not trap the user before the remote chooser opens. */
 function archiveLegacyData() {
+  const copy = desktopMessages(ctx.effectiveLocale());
   for (const archive of [ctx.archiveLegacySpaceHome, ctx.archiveLegacyAutoAdmin]) {
     try {
       archive();
     } catch (error) {
       const location = ctx.spaceHome();
-      const message = `The old local data at ${location} could not be archived: ${error.message}. Neha will continue, but the Local Computer may need to be paired again.`;
+      const message = copy.archiveMessage(location, error.message);
       ctx.log(message);
       void dialog.showMessageBox(ctx.mainWindow, {
         type: "warning",
-        title: "Old local data was not archived",
+        title: copy.archiveTitle,
         message,
-        buttons: ["Continue"],
+        buttons: [copy.continueLabel],
       }).catch(() => {});
     }
   }
@@ -935,38 +1056,38 @@ function showMessageDialog(options) {
 
 async function checkForUpdateFromMenu() {
   if (!ctx.desktopUpdater) return;
+  const copy = desktopMessages(ctx.effectiveLocale());
   const result = await ctx.desktopUpdater.check({ manual: true });
   if (result.supported === false) {
     const answer = await ctx.showMessageDialog({
       type: "info",
-      buttons: ["View Releases", "Cancel"],
+      buttons: [copy.updateViewReleases, copy.cancel],
       defaultId: 1,
       cancelId: 1,
-      message: result.message,
-      detail: "Official Neha releases are available on GitHub.",
+      message: copy.updateUnsupportedMessage(result.reason, result.message),
+      detail: copy.updateUnsupportedDetail,
     });
     if (answer.response === 0) await ctx.openReleaseNotesFromMenu();
   } else if (result.ok && result.status === "upToDate") {
     await ctx.showMessageDialog({
       type: "info",
-      buttons: ["OK"],
-      message: "Neha is up to date.",
+      buttons: [copy.ok],
+      message: copy.updateUpToDate,
     });
   } else if (result.ok && result.status === "available") {
     const state = ctx.desktopUpdater.getState();
     const answer = await ctx.showMessageDialog({
       type: "info",
-      buttons: ["Download Update", "Not now"],
+      buttons: [copy.updateDownloadNow, copy.updateNotNow],
       defaultId: 0,
       cancelId: 1,
-      message: `Neha v${state.availableVersion} is available (Beta).`,
-      detail:
-        "Beta builds download only after you choose. Back up the data first: neha deployment backup.",
+      message: copy.updateBetaAvailable(state.availableVersion),
+      detail: copy.updateBetaDetail,
     });
     if (answer.response === 0) await ctx.downloadUpdateFromMenu();
     else ctx.desktopUpdater.dismiss();
   } else if (!result.ok && result.error) {
-    dialog.showErrorBox("Neha update failed", result.error);
+    dialog.showErrorBox(copy.updateFailedTitle, result.error);
   }
 }
 
@@ -975,15 +1096,19 @@ async function openReleaseNotesFromMenu() {
   try {
     await ctx.desktopUpdater.openReleaseNotes();
   } catch (error) {
-    dialog.showErrorBox("Release notes could not be opened", error?.message || String(error));
+    dialog.showErrorBox(
+      desktopMessages(ctx.effectiveLocale()).releaseNotesFailedTitle,
+      error?.message || String(error),
+    );
   }
 }
 
 async function installUpdateFromMenu() {
   if (!ctx.desktopUpdater || ctx.confirmingInstall) return;
+  const copy = desktopMessages(ctx.effectiveLocale());
   const first = await ctx.desktopUpdater.install();
   if (!first.confirmationRequired) {
-    if (!first.ok && first.error) dialog.showErrorBox("Neha update failed", first.error);
+    if (!first.ok && first.error) dialog.showErrorBox(copy.updateFailedTitle, first.error);
     return;
   }
   ctx.confirmingInstall = true;
@@ -991,17 +1116,15 @@ async function installUpdateFromMenu() {
     const state = ctx.desktopUpdater.getState();
     const answer = await ctx.showMessageDialog({
       type: "question",
-      buttons: ["Cancel", "Restart to Update"],
+      buttons: [copy.cancel, copy.updateRestartAction],
       defaultId: 0,
       cancelId: 0,
-      message: `Restart Neha to install v${state.availableVersion}?`,
-      detail: first.remoteSession
-        ? "The Local Space and Local Computer will stop temporarily. The current remote viewing or control session will disconnect."
-        : "The Local Space and Local Computer will stop temporarily.",
+      message: copy.updateRestartConfirm(state.availableVersion),
+      detail: first.remoteSession ? copy.updateStopDetailRemote : copy.updateStopDetail,
     });
     if (answer.response !== 1) return;
     const result = await ctx.desktopUpdater.install({ confirmed: true });
-    if (!result.ok && result.error) dialog.showErrorBox("Neha update failed", result.error);
+    if (!result.ok && result.error) dialog.showErrorBox(copy.updateFailedTitle, result.error);
   } finally {
     ctx.confirmingInstall = false;
   }
@@ -1011,7 +1134,7 @@ async function downloadUpdateFromMenu() {
   if (!ctx.desktopUpdater) return;
   const result = await ctx.desktopUpdater.download();
   if (!result.ok && result.error) {
-    dialog.showErrorBox("Neha update failed", result.error);
+    dialog.showErrorBox(desktopMessages(ctx.effectiveLocale()).updateFailedTitle, result.error);
   }
 }
 
@@ -1323,10 +1446,11 @@ async function applyRemoteAccess(input) {
     }
   } catch (error) {
     ctx.log("the Local Space did not start for Remote Access:", error?.message || String(error));
+    const copy = desktopMessages(ctx.effectiveLocale());
     warning =
       error?.portConflict === true
-        ? `Port ${next.port} is already in use. Choose another port or stop the program using it, then try again.`
-        : error?.message || "The Local Space could not start. Try again.";
+        ? copy.portInUseWarning(next.port)
+        : error?.message || copy.startFailureDefault;
     // A taken port already showed its own, actionable dialog.
     if (error?.portConflict !== true) ctx.showLocalStartFailure(error);
     if (ctx.activeKey === selection.LOCAL_KEY) {
@@ -1545,6 +1669,7 @@ const shellFunctions = {
   archiveLegacyData,
   archiveLegacySpaceHome,
   binaryPath,
+  broadcastPreferencesChanged,
   broadcastUpdaterState,
   checkForUpdateFromMenu,
   cleanup,
@@ -1576,9 +1701,11 @@ const shellFunctions = {
   navigationError,
   openReleaseNotesFromMenu,
   openSavedSpace,
+  preferencesView,
   quiesce,
   readLimited,
   readModel,
+  refreshSystemLocale,
   rememberRoot,
   remoteAccessStatus,
   remoteAccessView,
@@ -1588,6 +1715,7 @@ const shellFunctions = {
   selectionFile,
   setLocale,
   setRemoteAccess,
+  setTimeZone,
   showAfterDrop,
   showMessageDialog,
   spaceHome,
@@ -1595,6 +1723,7 @@ const shellFunctions = {
   startCatalogSync,
   syncCatalog,
   syncCatalogNow,
+  systemLocale,
   testRemoteAccess,
   ticketFileFor,
   turnOffRemoteAccess,
@@ -1685,10 +1814,8 @@ if (!app.requestSingleInstanceLock()) {
         ctx.resumeComputerControllers();
         ctx.installMenu();
         ctx.desktopUpdater?.start();
-        dialog.showErrorBox(
-          "Neha did not quit",
-          "Neha could not stop the Local Space or Local Computer. Quit again to retry, or stop them from the menu.",
-        );
+        const copy = desktopMessages(ctx.effectiveLocale());
+        dialog.showErrorBox(copy.quitFailedTitle, copy.quitFailedMessage);
         return;
       }
       app.quit();
@@ -1714,6 +1841,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     ctx.installUiProtocol();
     ctx.model = ctx.readModel();
+    ctx.lastSystemLocale = ctx.systemLocale();
     ctx.installTray();
     ctx.createWindow();
     ctx.archiveLegacyData();

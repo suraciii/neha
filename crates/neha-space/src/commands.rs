@@ -114,7 +114,7 @@ pub use plane::CommandPlane;
 // Computer helpers too; each name stays owned by its private module.
 pub(crate) use chats::{
     group_bot_subscribe, group_create, group_grant_revoke, group_grant_set, group_member_add,
-    group_member_remove,
+    group_member_remove, group_update,
 };
 pub(crate) use computers::{
     computer_grant_add, computer_grant_remove, computer_reset, computer_users,
@@ -743,6 +743,9 @@ async fn execute_inner(
         CommandCall::GroupCreate(arguments) => {
             group_create(context, account, command_id, fingerprint, arguments).await
         }
+        CommandCall::GroupUpdate(arguments) => {
+            group_update(context, account, command_id, fingerprint, arguments).await
+        }
         CommandCall::GroupList => group_list(context, account),
         CommandCall::GroupShow { group } => group_show(context, account, group),
         CommandCall::GroupGrantSet {
@@ -873,6 +876,7 @@ async fn execute_inner(
         }
         CommandCall::BoardCreate {
             name,
+            description,
             users,
             bots,
             claimants,
@@ -887,6 +891,7 @@ async fn execute_inner(
                     fingerprint,
                 },
                 name,
+                description,
                 users,
                 bots,
                 claimants,
@@ -977,6 +982,8 @@ async fn execute_inner(
             name,
             claimants,
             tags,
+            description,
+            clear_description,
         } => {
             board::board_update(
                 CommandEnvelope {
@@ -989,6 +996,8 @@ async fn execute_inner(
                 name,
                 claimants,
                 tags,
+                description,
+                clear_description,
             )
             .await
         }
@@ -1635,6 +1644,31 @@ fn grants_with(grants: &[String], folder: &str) -> Result<Vec<String>, ApiError>
 }
 
 /// Refuses a command for a Bot the account may not use now.
+/// Checks and trims one discovery description a command sets or clears.
+///
+/// The record layer owns the rules; the command layer only trims the text the
+/// caller sent and turns a refusal into an argument error it can return before
+/// the record is touched.
+pub(crate) fn check_description(
+    description: Option<String>,
+    clear: bool,
+) -> Result<Option<String>, ApiError> {
+    if clear && description.is_some() {
+        return Err(ApiError::invalid_argument(
+            "an update sets or clears its description, not both",
+        ));
+    }
+    let Some(text) = description else {
+        return Ok(None);
+    };
+    let text = text.trim().to_owned();
+    neha::record::validate_description(Some(&text), false).map_err(|error| match error {
+        neha::record::EventDataError::Data(message) => ApiError::invalid_argument(message),
+        other => ApiError::invalid_argument(other.to_string()),
+    })?;
+    Ok(Some(text))
+}
+
 pub(crate) fn can_use_bot_or_not_found(
     context: &CommandContext<'_>,
     bot: Id,
@@ -2582,6 +2616,7 @@ mod prompt_tests {
         state.groups.insert(
             group,
             crate::state::GroupView {
+                description: None,
                 id: group,
                 owner: actor,
                 name: "Team".to_owned(),
@@ -2681,6 +2716,7 @@ mod prompt_tests {
         state.groups.insert(
             group,
             crate::state::GroupView {
+                description: None,
                 id: group,
                 owner: actor,
                 name: "Team".to_owned(),
@@ -2768,6 +2804,7 @@ mod prompt_tests {
         state.groups.insert(
             group,
             crate::state::GroupView {
+                description: None,
                 id: group,
                 owner: acting,
                 name: "Team".to_owned(),
@@ -2874,6 +2911,7 @@ mod prompt_tests {
         state.groups.insert(
             group,
             crate::state::GroupView {
+                description: None,
                 id: group,
                 owner,
                 name: "Team".to_owned(),

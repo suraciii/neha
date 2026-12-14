@@ -851,6 +851,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         &server,
         &local,
         CommandCall::BotCreate(neha::surface::BotCreate {
+            description: None,
             name: "Frozen Bot".to_owned(),
             computer: Some(neha::surface::BotComputer::Id(computer)),
             thinking: None,

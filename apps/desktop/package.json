@@ -89,6 +89,10 @@
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "minimumSystemVersion": "13.0",
       "extendInfo": {
+        "CFBundleLocalizations": [
+          "en",
+          "zh_CN"
+        ],
         "NSScreenCaptureUsageDescription": "Neha uses Screen Recording so you can watch your Mac's screen remotely when you enable Local Computer.",
         "NSAccessibilityUsageDescription": "Neha uses Accessibility so Bots and remote control can operate applications on your Mac when you enable Local Computer."
       },

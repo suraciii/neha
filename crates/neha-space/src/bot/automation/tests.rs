@@ -59,6 +59,7 @@ fn base_state() -> (crate::state::SharedState, Id, Id, Id) {
     state.bots.insert(
         bot,
         crate::state::BotView {
+            description: None,
             id: bot,
             owner: user,
             access: neha::record::BotAccess::OwnerOnly,

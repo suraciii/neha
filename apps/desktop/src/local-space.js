@@ -4,6 +4,7 @@
 // environment it needs. A caller reaches this domain through the shared ctx.
 
 const selection = require("./selection");
+const { messages: desktopMessages } = require("./i18n");
 
 /** How much of the child's stderr a start keeps to recognize a bind refusal. */
 const STDERR_LIMIT = 16_384;
@@ -300,15 +301,15 @@ function startSpace() {
 
 /** Tells the User why a pinned port failed and offers the settings that fix it. */
 function reportPortConflict(port) {
+  const copy = desktopMessages(ctx.effectiveLocale());
   void ctx
     .showMessageDialog({
       type: "error",
-      buttons: ["Open Remote Access settings", "Not now"],
+      buttons: [copy.portConflictOpenSettings, copy.portConflictDismiss],
       defaultId: 0,
       cancelId: 1,
-      message: `Port ${port} is already in use. Remote Access needs this port.`,
-      detail:
-        "Another program is listening on this port. Stop it, choose a different port in Remote Access settings, or turn Remote Access off. Neha will not switch ports on its own.",
+      message: copy.portConflictMessage(port),
+      detail: copy.portConflictDetail,
     })
     .then((answer) => {
       if (answer.response === 0) ctx.showRemoteAccessSettings();
