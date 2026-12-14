@@ -15,6 +15,7 @@ import type {
   ThreadSummary,
   VaultRequest,
 } from "@/shared/api";
+import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
@@ -408,6 +409,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const unavailable = () => props.chat?.bot_usable === false;
   const canControl = () =>
     computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
+  // The Chat's Home Computer is this machine. The unpaired Local Space record
+  // has no shell id yet, so its `space` flag identifies it.
+  const thisComputerId = () =>
+    props.computer?.kind === "local" &&
+    localSpacePage() &&
+    ((props.localComputerId != null && props.computer.id === props.localComputerId) ||
+      props.computer.space === true)
+      ? props.computer.id
+      : null;
+  const thisComputerOffline = () => thisComputerId() !== null && props.computer?.online === false;
   const summaries = createMemo(
     () => new Map((props.threadSummaries ?? []).map((summary) => [summary.thread.id, summary])),
   );
@@ -647,6 +658,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? (props.computers?.find((known) => known.id === homeId()) ?? null)
             : props.computer
         }
+        thisComputerOffline={thisComputerOffline()}
+        thisComputerId={thisComputerId()}
         botName={bot()?.name ?? status.botName()}
         botPicture={bot()?.picture ?? props.bot?.picture}
         files={props.files}

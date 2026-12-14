@@ -26,6 +26,19 @@ import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
 import ChatView from "./ChatView";
 
+const desktopBridge = vi.hoisted(() => ({
+  retryLocalComputer: vi.fn(async () => ({ ok: true })),
+}));
+
+vi.mock("@/shared/desktop", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/desktop")>();
+  return {
+    ...actual,
+    localSpacePage: () => true,
+    spacePageBridge: () => ({ retryLocalComputer: desktopBridge.retryLocalComputer }) as never,
+  };
+});
+
 const account: Account = {
   id: "u1",
   display_name: "Mira",
@@ -322,12 +335,72 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  desktopBridge.retryLocalComputer.mockClear();
   // The Group view preference outlives a mount; a test that picks Canvas must
   // not open the next test's Chat on it.
   localStorage.clear();
 });
 
 describe("ChatView", () => {
+  it("offers reconnect when Chat fails because this computer is offline", async () => {
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+    });
+    await waitFor(() =>
+      expect(rendered.getByText("This computer cannot be reached.")).toBeTruthy(),
+    );
+    fireEvent.click(rendered.getByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(desktopBridge.retryLocalComputer).toHaveBeenCalledTimes(1));
+  });
+
+  it("stays quiet while this computer is offline and leaves another failure alone", () => {
+    const offline = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+    });
+    expect(offline.queryByText("This computer cannot be reached.")).toBeNull();
+    cleanup();
+
+    const provider = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "The Provider rejected the credential.",
+    });
+    expect(provider.queryByText("This computer cannot be reached.")).toBeNull();
+    expect(provider.getByText("The Provider rejected the credential.")).toBeTruthy();
+  });
+
+  it("does not blame this computer for a remote action's offline failure", () => {
+    const activity: RunActivity = {
+      run: "r1",
+      bot: "b1",
+      step: 1,
+      actions: [
+        {
+          step: 1,
+          action: "act1",
+          tool: "shell",
+          status: "failed",
+          error: "Studio Laptop is offline, so nothing can run there now",
+          image: null,
+          computer: "p2",
+        } as RunActivity["actions"][number],
+      ],
+      plan: [],
+      files: [],
+      error: null,
+      usage: null,
+    };
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      activity,
+    });
+    expect(rendered.queryByText("This computer cannot be reached.")).toBeNull();
+  });
+
   it("asks a non-owner before leaving a Group", async () => {
     const group: Group = {
       id: "g1",

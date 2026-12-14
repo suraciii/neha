@@ -446,7 +446,8 @@ describe("ComputersSection confirmations", () => {
     expect(rows[0]?.querySelector(".computers-row__name")?.textContent).toBe("Work");
   });
 
-  it("keeps a Local default Computer listed and manageable in a Space without a worker", () => {
+  it("keeps a Local default Computer listed but not removable", () => {
+    desktopPage.local = true;
     const view = renderSection({
       computers: [
         makeComputer({ id: "space-hosted", name: "Space Computer", space: true }),
@@ -467,9 +468,30 @@ describe("ComputersSection confirmations", () => {
     expect(rows[0]?.textContent).toContain("Offline");
     expect(rows[1]?.querySelector(".computers-row__name")?.textContent).toBe("Work");
 
-    // The row is every bit as manageable as a Local Computer the owner added.
+    // This machine is the Local Space's execution environment: it has no
+    // Unpair action, unlike a Local Computer the owner added.
     openDetail(view, "Default Computer");
-    expect(view.getByRole("button", { name: "Unpair computer Default Computer" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Unpair computer Default Computer" })).toBeNull();
+  });
+
+  it("lists this computer before its daemon pairs", () => {
+    desktopPage.local = true;
+    const machine = {
+      ...makeComputer({
+        id: "space-local",
+        kind: "local",
+        space: true,
+        name: "This computer",
+        online: false,
+      }),
+      paired: false,
+    } as Computer;
+    const view = renderSection({ computers: [machine] });
+    const row = view.container.querySelector<HTMLElement>(".computers-row");
+    expect(row?.textContent).toContain("This computer");
+    expect(row?.textContent).toContain("Offline");
+    openDetail(view, "Default Computer");
+    expect(view.queryByRole("button", { name: /Unpair computer/ })).toBeNull();
   });
 
   it("keeps a Local screen capability out of Desktop state and open controls", () => {
@@ -922,7 +944,7 @@ describe("ComputersSection confirmations", () => {
     // the name stays Paired until the shell reports Online.
     expect(view.getByText("Offline · Paired")).toBeTruthy();
     await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toContain("The Local Computer could not start."),
+      expect(view.getByRole("alert").textContent).toBe("This computer cannot be reached."),
     );
 
     press(view.getByRole("button", { name: /Reconnect this computer/ }));
@@ -999,9 +1021,7 @@ describe("ComputersSection confirmations", () => {
     press(view.getByRole("button", { name: /Connect this computer/ }));
     await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
     await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe(
-        "This computer could not be connected. Try again. Reason: Sign in to the Local Space first.",
-      ),
+      expect(view.getByRole("alert").textContent).toBe("This computer cannot be reached."),
     );
     expect(
       view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
@@ -1015,9 +1035,7 @@ describe("ComputersSection confirmations", () => {
     if (!notifyFailed) throw new Error("the section did not subscribe to shell state");
     notifyFailed({ phase: "failed", message: "The Local Computer could not start." });
     await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe(
-        "This computer could not be connected. Try again. Reason: The Local Computer could not start.",
-      ),
+      expect(view.getByRole("alert").textContent).toBe("This computer cannot be reached."),
     );
     expect(
       view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
@@ -1070,8 +1088,9 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
   });
 
-  it("forgets the shell's connected state when the listed Computer is revoked", async () => {
+  it("forgets the shell's connected state when another device unpairs this computer", async () => {
     desktopPage.local = true;
+    const retryLocalComputer = vi.fn(async () => ({ ok: true }));
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({
@@ -1082,30 +1101,42 @@ describe("ComputersSection confirmations", () => {
           phase: "online",
           message: null,
         }),
+        retryLocalComputer,
       }),
     });
-    const machine = makeComputer({ id: "p1", kind: "local", name: "This machine", online: true });
-    const [computers, setComputers] = createSignal<Computer[]>([machine]);
-    const onRevoke = vi.fn(async () => {
-      setComputers([]);
-      return true;
+    const machine = makeComputer({
+      id: "p1",
+      kind: "local",
+      name: "This machine",
+      online: true,
+      space: true,
     });
-    const props = defaults({ onRevoke });
+    const [computers, setComputers] = createSignal<Computer[]>([machine]);
+    const props = defaults();
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
-    openDetail(view, "This machine");
+    openDetail(view, "Default Computer");
     await waitFor(() =>
       expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Online"),
     );
 
-    press(view.getByRole("button", { name: "Unpair computer This machine" }));
-    press(view.getByRole("button", { name: "Unpair This machine?" }));
-    await waitFor(() => expect(onRevoke).toHaveBeenCalledWith("p1"));
-
-    // With the record gone the machine is no longer connected: the setup row
-    // offers a fresh pairing instead of carrying the old success forward.
-    await waitFor(() => expect(view.getByText("Use this computer")).toBeTruthy());
+    // Another device unpairs this computer. Its record stays, the shell's old
+    // success is forgotten, and the row keeps a way back in; there is no
+    // setup card and no Unpair for this machine.
+    setComputers([{ ...machine, paired: false, online: false } as Computer]);
+    flush();
+    expect(view.container.querySelector(".computer-setup")).toBeNull();
+    expect(view.container.querySelector(".computers-detail")).toBeTruthy();
     expect(view.queryByText("This computer is connected")).toBeNull();
-    expect(view.getByRole("button", { name: /Connect this computer/ })).toBeTruthy();
+    await waitFor(() =>
+      expect(view.getByRole<HTMLButtonElement>("button", { name: /Reconnect/ })).toBeTruthy(),
+    );
+    const connect = view.getByRole<HTMLButtonElement>("button", {
+      name: /Reconnect/,
+    });
+    expect(connect.disabled).toBe(false);
+    press(connect);
+    await waitFor(() => expect(retryLocalComputer).toHaveBeenCalledTimes(1));
+    expect(view.queryByRole("button", { name: /Unpair computer/ })).toBeNull();
   });
 
   it("keeps this machine's identity when another Computer is revoked", async () => {
@@ -1149,7 +1180,7 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(mineRow()).toBeTruthy());
     expect(mineRow()?.textContent).toContain("This computer");
     expect(mineRow()?.textContent).toContain("Online");
-    expect(view.queryByText("Use this computer")).toBeNull();
+    expect(view.container.querySelector(".computer-setup")).toBeNull();
     expect(view.queryByRole("button", { name: /Connect this computer/ })).toBeNull();
   });
 
@@ -1219,9 +1250,7 @@ describe("ComputersSection confirmations", () => {
     press(view.getByRole("button", { name: /Connect this computer/ }));
     await waitFor(() => expect(pairLocalComputer).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(view.queryByRole("alert")).not.toBeNull());
-    expect(view.getByRole("alert").textContent).toBe(
-      "This computer could not be connected. Try again.",
-    );
+    expect(view.getByRole("alert").textContent).toBe("This computer cannot be reached.");
     expect(onAdd).not.toHaveBeenCalled();
     expect(
       view.getByRole<HTMLButtonElement>("button", { name: /Connect this computer/ }).disabled,
@@ -1985,7 +2014,7 @@ describe("ComputersSection pages", () => {
     setComputers([{ ...machine, paired: false, online: false } as Computer]);
     flush();
     expect(view.container.querySelector(".computers-row")).toBeNull();
-    expect(view.getByText("Use this computer")).toBeTruthy();
+    expect(view.getByText("This computer")).toBeTruthy();
     const connect = view.getByRole<HTMLButtonElement>("button", {
       name: /Connect this computer/,
     });
@@ -1997,7 +2026,7 @@ describe("ComputersSection pages", () => {
     if (!notifyConnected) throw new Error("no shell state subscription");
     notifyConnected({ phase: "connected" });
     flush();
-    expect(view.getByText("Use this computer")).toBeTruthy();
+    expect(view.getByText("This computer")).toBeTruthy();
     expect(view.queryByText("This computer is connected")).toBeNull();
 
     // A genuine re-pair lists a current record again, and the setup row stands
@@ -2005,10 +2034,11 @@ describe("ComputersSection pages", () => {
     setComputers([machine]);
     flush();
     await waitFor(() => expect(view.container.querySelector(".computers-row")).toBeTruthy());
-    expect(view.queryByText("Use this computer")).toBeNull();
+    expect(view.container.querySelector(".computer-setup")).toBeNull();
   });
 
-  it("tells a default Computer that re-pairing restores its grants", () => {
+  it("does not offer Unpair for this computer", () => {
+    desktopPage.local = true;
     const view = renderSection({
       computers: [
         {
@@ -2018,10 +2048,21 @@ describe("ComputersSection pages", () => {
       ],
     });
     openDetail(view, "Default Computer");
-    press(view.getByRole("button", { name: /Unpair computer/ }));
-    expect(
-      view.getByText("The connection ends; its Bots and grants stay. Pairing again restores them."),
-    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Unpair computer/ })).toBeNull();
+  });
+
+  it("keeps Unpair for a remote Local Space's own computer", () => {
+    desktopPage.local = false;
+    const view = renderSection({
+      computers: [
+        {
+          ...makeComputer({ kind: "local", name: "This computer", space: true }),
+          paired: true,
+        } as Computer,
+      ],
+    });
+    openDetail(view, "Default Computer");
+    expect(view.getByRole("button", { name: /Unpair computer/ })).toBeTruthy();
   });
 
   it("disarms an action when its page closes", () => {

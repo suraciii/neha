@@ -269,7 +269,13 @@ export default function ComputersSection(
   const managed = createMemo(() => {
     // A local record the owner withdrew keeps its Bots and grants, but it is
     // no longer a Computer this list offers; pairing again brings it back.
-    const current = props.computers.filter(isCurrentComputer);
+    const current = props.computers.filter(
+      (computer) =>
+        isCurrentComputer(computer) ||
+        // The Local Space records this machine before its daemon pairs. It is
+        // this machine, not a withdrawn record, and belongs in the list.
+        (localSpacePage() && computer.kind === "local" && computer.space === true),
+    );
     // The Space Computer is the worker-backed Hosted one; a Local default
     // Computer belongs to this machine and is listed like any other Computer,
     // whether or not the Space runs a worker.
@@ -455,8 +461,9 @@ export default function ComputersSection(
   // than connecting for the first time.
   const [pairedHere, setPairedHere] = createSignal(false);
   const [connectFailed, setConnectFailed] = createSignal(false);
-  // The shell's own words for why the last attempt failed; cleared on retry.
-  const [connectReason, setConnectReason] = createSignal<string | null>(null);
+  // The shell's own words for why the last attempt failed; kept for the log
+  // and page state, but never shown: internal diagnostics stay out of the UI.
+  const [, setConnectReason] = createSignal<string | null>(null);
   // One Computer opens its grant picker at a time: the owner chooses a Bot,
   // then grants it. The picker closes on success and stays retryable on a
   // refused write.
@@ -491,9 +498,18 @@ export default function ComputersSection(
   // its old id; keep both facts apart.
   const thisComputerRecord = createMemo(() => {
     const id = pairedId();
-    if (id === null) return null;
+    const byId =
+      id === null
+        ? null
+        : (props.computers.find((computer) => computer.kind === "local" && computer.id === id) ??
+          null);
+    if (byId !== null) return byId;
+    if (!localSpacePage()) return null;
+    // The shell id arrives after the first pairing; the Local Space's own
+    // record is this machine even while it is still unpaired.
     return (
-      props.computers.find((computer) => computer.kind === "local" && computer.id === id) ?? null
+      props.computers.find((computer) => computer.kind === "local" && computer.space === true) ??
+      null
     );
   });
   // Only a current record merges with this machine. A `paired:false` record is
@@ -501,7 +517,19 @@ export default function ComputersSection(
   // a target for a new grant.
   const thisComputer = createMemo(() => {
     const known = thisComputerRecord();
-    return known !== null && isCurrentComputer(known) ? known : null;
+    if (known === null) return null;
+    // A Local Space's own record is this machine even before pairing; a local
+    // record for a Hosted Space still needs the current-pairing check.
+    if (localSpacePage() && known.kind === "local" && known.space === true) return known;
+    // The shell may still name an older, withdrawn record after this machine
+    // was re-recorded. The Local Space's own record is the current one.
+    if (localSpacePage() && known.kind === "local" && !isCurrentComputer(known)) {
+      return (
+        props.computers.find((computer) => computer.kind === "local" && computer.space === true) ??
+        null
+      );
+    }
+    return isCurrentComputer(known) ? known : null;
   });
   const locallyUnpaired = () => thisComputerRecord()?.paired === false;
   // The shell's last success is not the Space's truth after another device
@@ -511,6 +539,12 @@ export default function ComputersSection(
   const pairedHereNow = () => (locallyUnpaired() ? false : pairedHere());
   const isThisComputer = (computer: Computer) =>
     computer.kind === "local" && thisComputer()?.id === computer.id;
+  // The Local Space's own machine is its execution environment, not a device
+  // the User can remove. `space` covers the server's default record; the shell
+  // id covers a paired record written before that flag.
+  const localSpaceOwn = (computer: Computer) =>
+    computer.kind === "local" &&
+    ((localSpacePage() && computer.space === true) || isThisComputer(computer));
   // Once the Space lists the same id, its `online` is the current truth. The
   // shell's one-shot pairing state must not outlive that record: a daemon that
   // went offline after connecting would otherwise read online forever.
@@ -1222,7 +1256,7 @@ export default function ComputersSection(
   function statusTone(computer: Computer): "online" | "offline" | "wait" | "error" {
     if (isThisComputer(computer)) {
       if (connecting()) return "wait";
-      return thisComputerOnline() ? "online" : "offline";
+      return thisComputerOnline() || computer.online ? "online" : "offline";
     }
     if (computer.kind === "ssh") {
       if (computer.ssh_status === "ready" || computer.ssh_status === "connected") return "online";
@@ -1241,9 +1275,7 @@ export default function ComputersSection(
   function statusText(computer: Computer): string {
     if (isThisComputer(computer)) {
       if (connecting()) return t("settings.computers.connect.working");
-      return thisComputerOnline() || computer.online
-        ? t("chat.online")
-        : t("settings.computers.status.pairedOffline");
+      return thisComputerOnline() || computer.online ? t("chat.online") : t("chat.offline");
     }
     return stateWithRuntime(computer);
   }
@@ -1445,6 +1477,7 @@ export default function ComputersSection(
   // with no Bot on it is deleted outright.
   type Removal = "revoke" | "desktop" | "ssh";
   const removalOf = (computer: Computer): Removal | null => {
+    if (localSpaceOwn(computer)) return null;
     if (computer.kind === "local") return "revoke";
     if (
       (computer.kind === "hosted" || computer.kind === "ssh") &&
@@ -2020,16 +2053,6 @@ export default function ComputersSection(
                 <Show when={connectFailed()}>
                   <span class="field__error" role="alert">
                     {t("settings.computers.connect.failed")}
-                    <Show when={connectReason()}>
-                      {(reason) => (
-                        <>
-                          {" "}
-                          {t("settings.computers.connect.reason", {
-                            reason: reason(),
-                          })}
-                        </>
-                      )}
-                    </Show>
                   </span>
                 </Show>
               </div>
@@ -2119,11 +2142,6 @@ export default function ComputersSection(
               <Show when={connectFailed()}>
                 <span class="field__error" role="alert">
                   {t("settings.computers.connect.failed")}
-                  <Show when={connectReason()}>
-                    {(reason) => (
-                      <> {t("settings.computers.connect.reason", { reason: reason() })}</>
-                    )}
-                  </Show>
                 </span>
               </Show>
               <Show when={!connectedHere() && !connecting() && pairedHereNow()}>

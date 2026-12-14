@@ -108,9 +108,9 @@ The Windows build packages the desktop shell, a Space sidecar, and the Local Com
 1. Download `Neha-Setup-<version>.exe` from the release. The release also publishes its `.blockmap` and `latest.yml` for the desktop updater; you need only the `.exe` to install by hand.
 2. Run it. The installer is not code-signed, so Windows SmartScreen warns: choose **More info**, then **Run anyway**.
 3. On **Welcome to Neha**, choose how to start.
-   - Choose **Start on this computer** to open a Local Space. This enables the fenced Local Computer by default.
+   - Choose **Start on this computer** to open a Local Space. Opening it always starts its fenced Local Computer.
    - To join an existing Space, choose **Connect to Neha remotely**. Paste the invitation link or Space address and choose **Connect**.
-4. You can stop or restart the Local Computer at any time from the native **Local Computer** menu or tray. Windows uses a Low-integrity read-and-write restricted token, not an AppContainer, and the shell needs PowerShell 7. The Local Computer stays Experimental until real-machine checks pass; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the fence and its known Windows deviations, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
+4. This Local Computer runs with Neha and has no Stop action; quit Neha to stop it. Other paired Local Computers keep their Start and Stop controls in the native **Local Computer** menu or tray. Windows uses a Low-integrity read-and-write restricted token, not an AppContainer, and the shell needs PowerShell 7. The Local Computer stays Experimental until real-machine checks pass; [Computers](computer.md#the-local-computers-workspace-and-the-write-fence) covers the fence and its known Windows deviations, and [SECURITY.md](../SECURITY.md#security-boundaries) covers the boundary.
 
 The macOS desktop build is packaged from source with [Building and verification](building.md#package-the-desktop-app-for-macos). It is Experimental too, and the release publishes no macOS asset.
 

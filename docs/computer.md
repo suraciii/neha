@@ -180,7 +180,7 @@ The machine keeps its pairings in one protected configuration file, `~/.config/n
 
 In **Settings → Personal Computers**, open a Computer to see its permissions and the Bots that use it. A paired machine stays in the list while offline. When names match, the short suffix identifies the machine; you can give a Local Computer a nickname in this browser without changing its name on the Space.
 
-Choose **Unpair computer** or run `neha computer revoke <computer-id>` as its owner. The machine leaves Personal Computers and can no longer be selected for a new Bot or grant. Its daemon drops that Space's connection and stops retrying when its next reconnect is refused. The daemon keeps serving the machine's other Spaces. Existing Bots keep chatting, but tools on that machine answer offline.
+Choose **Unpair computer** or run `neha computer revoke <computer-id>` as its owner. This applies to a machine paired to a Hosted Space, or a second Local Computer the owner added. The Local Space's own machine is its execution environment and has no Unpair action. The machine leaves Personal Computers and can no longer be selected for a new Bot or grant. Its daemon drops that Space's connection and stops retrying when its next reconnect is refused. The daemon keeps serving the machine's other Spaces. Existing Bots keep chatting, but tools on that machine answer offline.
 
 Revocation is not deletion. The Computer record, its Workspace, and Bot assignments remain; `neha computer list` still includes the offline record. To withdraw an existing additional grant, open the Bot's **Advanced settings → Computer & permissions**. A saved approval rule does not grant access to a Computer by itself. If the selected Computer loses its pairing or the Bot loses access while you are writing a rule, choose a target again before saving.
 
@@ -207,7 +207,7 @@ Each line gives one Computer's id, name, kind, sharing, state, and workspace. Th
 
 Every User owns a Default Computer. On a Space that can provide Hosted Computers it is the shared Hosted Computer named `Space Computer`; it appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, open **Default Computer** in **Settings → Personal Computers** to wake or stop it. **Settings → Space Computers** shows it in the Admin's Hosted Computers list.
 
-When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is a Local Computer recorded the first time Neha is offered. Before pairing, the Bot's Chat works but Computer tools answer offline. In the desktop app, **Connect this computer** pairs the daemon without a `neha` command on `PATH`.
+When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is a Local Computer recorded the first time Neha is offered. The desktop app starts and pairs this machine whenever its Local Space opens, without a `neha` command on `PATH`; there is no separate Connect or Stop step. The Bot's Chat works before the daemon connects, and Computer tools answer offline only until it does.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 
@@ -478,7 +478,7 @@ The desktop app uses a different directory for the Local Computer it starts. It 
 | macOS | `~/Library/Application Support/Neha/computer/agent-desktop/1.4.0/` |
 | Windows | `%APPDATA%\Neha\computer\agent-desktop\1.4.0\` |
 
-When you enable the bundled Local Computer, the desktop app checks the installed files. If the driver is missing or damaged, it installs it in the background. Pairing, shell commands, and file access can start while it downloads. A newly installed driver takes effect when the Local Computer reconnects automatically. In the desktop app’s native **Neha → Settings** menu, you can see the installation status and retry a failed download. An installed driver still needs the operating-system permissions below.
+The desktop app always runs the bundled Local Computer with its Local Space. It checks the installed files; if the driver is missing or damaged, it installs it in the background. Pairing, shell commands, and file access can start while it downloads. A newly installed driver takes effect when the Local Computer reconnects automatically. In the desktop app’s native **Neha → Settings** menu, you can see the installation status and retry a failed download. An installed driver still needs the operating-system permissions below.
 
 For a CLI daemon on Windows, open PowerShell in this repository and run:
 
@@ -535,7 +535,7 @@ Use the following checklist on Windows 10 Home, Windows 11 Home, and macOS 14 or
 2. On macOS, run checks M-1 through M-4 in [the write fence guide](#the-local-computers-workspace-and-the-write-fence). Check both the denied and granted Screen Recording and Accessibility states. Reconnect after each change. Verify Watch needs Screen Recording and Take control additionally needs Accessibility.
 3. Enable the Local Computer on a clean desktop installation. Check that **Neha → Settings** reports the pinned driver installed. Test Windows without Git Bash. Exercise the six application tools below on a disposable editor and browser, including refusal of Neha's own windows.
 4. From another device, open **Watch**, **Take control**, click and type in a disposable window, and choose **I’m done**. Verify the local application menu at each step. The local Computer panel should show status without a picture of itself. Lock the machine during a watch and check that the viewer reports capture unavailable.
-5. Open two remote viewers. Take control in one, hold a modifier key, and choose **Stop Local Computer** on the machine. Check that the key comes up, both sessions disconnect, and the menu shows **Offline** while Chat stays usable. Check that switching Spaces does not bring the daemon back. See [screen limits](screen.md#what-the-panel-does-not-do-yet) for cases to record separately.
+5. Open two remote viewers. Take control in one, hold a modifier key, and quit Neha on the machine. Check that the key comes up, both sessions disconnect, and the menu and Space close cleanly. See [screen limits](screen.md#what-the-panel-does-not-do-yet) for cases to record separately.
 
 | Platform | Accessibility backend | Launch-specific check |
 | --- | --- | --- |
@@ -716,7 +716,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 
 ## Limits
 
-- A Local Computer can be revoked but not deleted; re-pairing this machine's recorded default resumes it, while any other record stays offline and a new Computer takes the pairing.
+- A Local Computer paired to a Hosted Space can be revoked but not deleted; the Local Space's own machine cannot be unpaired. Re-pairing this machine's recorded default resumes it, while any other record stays offline and a new Computer takes the pairing.
 - An SSH Computer can be deleted, and its sealed credential goes with it. The Space refuses Delete while a Bot, a Grant, or a Run still uses it, and a User may own at most 20.
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
 - Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. Saving and restoring a Workspace are not available.

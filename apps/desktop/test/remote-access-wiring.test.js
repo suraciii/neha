@@ -8,7 +8,16 @@ const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
 const { emptyModel, withLocal, withRemoteAccess } = require("../src/selection");
-const { loadMain } = require("./support/main-harness");
+const { loadMain: loadMainHarness } = require("./support/main-harness");
+
+function loadMain(t, options) {
+  const main = loadMainHarness(t, options);
+  // These tests wire the menu, tray, and Remote Access. Opening the Local Space
+  // now always resumes its Computer watcher; stub it so its login poll does not
+  // outlive the test.
+  vm.runInContext("resumeLocalComputer = () => {};", main.context);
+  return main;
+}
 
 const ENABLED = {
   enabled: true,
@@ -331,7 +340,6 @@ test("a menu disable queued behind a save leaves one owned child and a consisten
       computerControllers = new Map();
       spaces = new Map();
       server = { id: 0 };
-      localComputerWanted = () => false;
       stopSpace = async () => {
         __events.push(["stop", server ? server.id : null]);
         server = undefined;
@@ -665,7 +673,6 @@ test("a failed rebind is recovered by saving a free port", async (t) => {
       spaces = new Map();
       server = { pid: 1 };
       activeKey = null;
-      localComputerWanted = () => false;
       stopSpace = async () => { server = undefined; };
       startSpace = async () => {
         const attempt = __attempts();
@@ -723,7 +730,6 @@ test("a failed rebind is recovered by turning Remote Access off", async (t) => {
       spaces = new Map();
       server = { pid: 1 };
       activeKey = null;
-      localComputerWanted = () => false;
       stopSpace = async () => { server = undefined; };
       startSpace = async () => {
         const attempt = __attempts();

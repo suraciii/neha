@@ -76,8 +76,6 @@ module.exports = function createLocalSpace({ ctx, electron, lib }) {
   let startTask = null;
   /** The Remote Access restart barrier; starts and stops run one at a time. */
   let restartTask = null;
-  /** How many queued restarts are executing; an inner start must not wait on itself. */
-  let restarting = 0;
   /** The restart a caller is waiting for, cleared when it settles. */
   let pendingRestart = null;
 
@@ -171,7 +169,7 @@ function spaceEnv() {
 
 // ---------------------------------------------------------------- selection ---
 
-function startSpace(useLocalComputer) {
+function startSpace() {
   return new Promise((resolve, reject) => {
     const binary = ctx.binaryPath();
     if (!fs.existsSync(binary)) {
@@ -389,19 +387,27 @@ function stopSpace() {
  * restart, say) must not each spawn a child: the second waits on the first's
  * promise, and only that promise writes `ctx.server` and the cached origin.
  */
-async function ensureLocalSpace(useLocalComputer) {
+async function ensureLocalSpace({ fromRestart = false } = {}) {
   if (ctx.quitting) throw new Error("Neha is quitting");
   if (ctx.localRecoveryTask !== null) await ctx.localRecoveryTask;
-  if (ctx.localUrl) return ctx.localUrl;
-  if (startTask !== null) return startTask;
-  // A restart is about to replace whatever a new start would produce. Wait
-  // for it unless this call is the restart's own start.
-  if (restartTask !== null && restarting === 0) {
+  // A restart replaces the address; an open that arrives while it is between
+  // stop and start must wait for the new origin instead of resuming the old one.
+  if (restartTask !== null && !fromRestart) {
     await restartTask;
-    if (ctx.localUrl) return ctx.localUrl;
+    if (ctx.localUrl) {
+      ctx.resumeLocalComputer();
+      return ctx.localUrl;
+    }
     if (startTask !== null) return startTask;
   }
-  const start = startLocalSpaceOnce(useLocalComputer);
+  if (ctx.localUrl) {
+    // A Local Space that is already running still owns this computer: a
+    // daemon that dropped while another Space was shown must come back.
+    ctx.resumeLocalComputer();
+    return ctx.localUrl;
+  }
+  if (startTask !== null) return startTask;
+  const start = startLocalSpaceOnce();
   const guarded = start.finally(() => {
     if (startTask === guarded) startTask = null;
   });
@@ -419,10 +425,10 @@ async function abortStart(started) {
 }
 
 /** Starts the bundled Local Space once and remembers the page it serves. */
-async function startLocalSpaceOnce(useLocalComputer) {
+async function startLocalSpaceOnce() {
   if (ctx.quitting) throw new Error("Neha is quitting");
   ctx.log("starting the local Space");
-  const started = await ctx.startSpace(useLocalComputer);
+  const started = await ctx.startSpace();
   if (ctx.quitting) await abortStart(started);
   ctx.log(`the Space is ready at ${started.listening}`);
   const origin = await ctx.discoverOrigin(started.listening);
@@ -434,7 +440,7 @@ async function startLocalSpaceOnce(useLocalComputer) {
   // A start on a new port must replace a view whose guard still names the old
   // one; this also reconciles the entry after a failed rebind is retried.
   reconcileLocalSpaceEntry();
-  if (useLocalComputer) ctx.watchForLocalLogin(origin);
+  ctx.resumeLocalComputer();
   ctx.markLocalServiceStarted();
   ctx.localSpaceNeedsStart = false;
   ctx.updateSleepPrevention?.();
@@ -477,47 +483,42 @@ async function runRestartLocalSpace() {
     ctx.updateSleepPrevention?.();
     return false;
   }
-  restarting += 1;
+  ctx.log("restarting the local Space to apply Remote Access settings");
+  // The Local Computer daemon talks to the Space this restart ends. Its
+  // watcher would otherwise hold a cookie for an origin that no longer runs.
+  const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
+  if (controller) await ctx.stopController(controller);
+  if (ctx.quitting) return false;
+  await ctx.stopSpace();
+  if (ctx.quitting) return false;
+  forgetLocalSpaceAddress();
   try {
-    ctx.log("restarting the local Space to apply Remote Access settings");
-    // The Local Computer daemon talks to the Space this restart ends. Its
-    // watcher would otherwise hold a cookie for an origin that no longer runs.
-    const controller = ctx.computerControllers.get(selection.LOCAL_KEY);
-    if (controller) await ctx.stopController(controller);
-    if (ctx.quitting) return false;
-    await ctx.stopSpace();
-    if (ctx.quitting) return false;
+    // The start reconciles the saved entry and its view with the origin it
+    // printed, so a retry on a new port never keeps the address it lost.
+    await ctx.ensureLocalSpace({ fromRestart: true });
+  } catch (error) {
+    // During quit/update cleanup already has (or is about to have) the
+    // child; remembering a retry would only resurrect it later.
+    if (ctx.quitting) throw error;
+    // The Space is stopped because a restart failed; the next save of any
+    // Remote Access state (a new port, or Off) must start it again.
+    ctx.localSpaceNeedsStart = true;
     forgetLocalSpaceAddress();
-    try {
-      // The start reconciles the saved entry and its view with the origin it
-      // printed, so a retry on a new port never keeps the address it lost.
-      await ctx.ensureLocalSpace(ctx.localComputerWanted());
-    } catch (error) {
-      // During quit/update cleanup already has (or is about to have) the
-      // child; remembering a retry would only resurrect it later.
-      if (ctx.quitting) throw error;
-      // The Space is stopped because a restart failed; the next save of any
-      // Remote Access state (a new port, or Off) must start it again.
-      ctx.localSpaceNeedsStart = true;
-      forgetLocalSpaceAddress();
-      if (ctx.activeKey === selection.LOCAL_KEY) {
-        ctx.activeKey = null;
-        await ctx.showLauncher();
-      }
-      throw error;
+    if (ctx.activeKey === selection.LOCAL_KEY) {
+      ctx.activeKey = null;
+      await ctx.showLauncher();
     }
-    if (ctx.quitting) return false;
-    if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
-      // The replacement view loads its first page at the reconciled origin.
-      await ctx.showSpace(selection.LOCAL_KEY);
-    }
-    ctx.installMenu();
-    ctx.applyWindowTitle?.();
-    ctx.updateSleepPrevention?.();
-    return true;
-  } finally {
-    restarting -= 1;
+    throw error;
   }
+  if (ctx.quitting) return false;
+  if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
+    // The replacement view loads its first page at the reconciled origin.
+    await ctx.showSpace(selection.LOCAL_KEY, null, false, { fromRestart: true });
+  }
+  ctx.installMenu();
+  ctx.applyWindowTitle?.();
+  ctx.updateSleepPrevention?.();
+  return true;
 }
 
 /** A stopped Local Space must be started again after an aborted install. */
@@ -553,34 +554,27 @@ function recoverLocalSpaceAfterAbortedInstall() {
 }
 
 /**
- * Starts the Local Computer again for a Local Space that already runs.
+ * Opens the Local Space.
  *
- * The consent was recorded when the User chose it, so returning to this Space
- * only resumes what that choice asked for; it never asks again and never
- * forgets the answer.
+ * This machine is the Local Space's execution environment, not an optional
+ * device: opening the Space always starts its Local Computer. The old saved
+ * preference is written true once so older shells read a consistent model, but
+ * nothing gates the daemon on it any more.
  */
-function localComputerWanted() {
-  return ctx.model.local?.localComputer === true;
-}
-
-/** Opens the Local Space, saving its Local Computer preference on first start. */
-async function openLocalSpace(useLocalComputer = true) {
-  // Returning to a Local Space that already runs keeps its daemon and saved
-  // choice; only a fresh start records the preference again.
+async function openLocalSpace() {
   const fresh = ctx.localUrl === null;
   if (fresh) {
-    void ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
-    ctx.writeModel(selection.withLocal(ctx.model, {
-      localComputer: useLocalComputer !== false,
-    }));
+    // The start below resumes this computer only after the old daemon is
+    // gone; resuming while its close is still in flight would no-op.
+    await ctx.stopController(ctx.computerController(selection.LOCAL_KEY));
+    ctx.writeModel(selection.withLocal(ctx.model, { localComputer: true }));
   }
   await ctx.showSpace(selection.LOCAL_KEY);
-  if (!fresh) ctx.resumeLocalComputer();
   ctx.log(`opened the local Space at ${ctx.localOrigin}`);
 }
 
 
-  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, killTree, localComputerWanted, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
+  return { closeSpace, computerEnv, discoverOrigin, ensureLocalSpace, killTree, localSpaceTransitionsPending, openLocalSpace, recoverLocalSpaceAfterAbortedInstall, restartLocalSpace, spaceEnv, startSpace, stopSpace, waitForChildClose, waitForLocalSpaceTransitions };
 };
 
 // The launch rules stay callable without an Electron shell: the tests exercise

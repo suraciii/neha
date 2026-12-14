@@ -191,7 +191,7 @@ describe("DesktopLauncher", () => {
     expect(view.queryByText(t("desktop.remoteAccess.title"))).toBeNull();
 
     flush(() => fireEvent.click(start));
-    expect(shell.chooseLocal).toHaveBeenCalledWith(true);
+    expect(shell.chooseLocal).toHaveBeenCalled();
   });
 
   it("offers Start on this computer when only Hosted Spaces are saved, and hides it once Local exists", async () => {
@@ -203,7 +203,7 @@ describe("DesktopLauncher", () => {
     const localBtn = viewWithoutLocal.getByRole("button", { name: t("desktop.local.start") });
     expect(viewWithoutLocal.container.querySelector(".desktop__nav-row")).toBeNull();
     flush(() => fireEvent.click(localBtn));
-    await waitFor(() => expect(hostedOnly.chooseLocal).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(hostedOnly.chooseLocal).toHaveBeenCalled());
     cleanup();
 
     remoteBridges({}, [local]);

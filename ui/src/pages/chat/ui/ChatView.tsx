@@ -7,6 +7,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { runFailure } from "@/pages/chat/model/runs";
 import type {
   ComputerCapability,
   Message,
@@ -18,6 +19,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { computerComputeSupported } from "@/shared/api";
+import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import {
@@ -25,6 +27,10 @@ import {
   botModelReadiness,
   modelUsable,
 } from "@/shared/lib/modelPresentation";
+import {
+  failureLooksLikeOfflineComputer,
+  offlineFailureBelongsToComputer,
+} from "@/shared/lib/runFailure";
 import { formatMicroUsd } from "@/shared/lib/usage";
 import { createMediaQuery } from "@/shared/lib/viewport";
 import GroupCanvas from "@/shared/ui/GroupCanvas";
@@ -975,6 +981,45 @@ export default function ChatView(props: ChatViewProps) {
     return () => window.removeEventListener("popstate", onPopState);
   });
 
+  // This machine's Local Computer is the Local Space's execution environment.
+  // When it is offline, name the fact and offer the one repair the shell has;
+  // the machine card remains the primary surface when the panel is visible.
+  const [reconnectingLocal, setReconnectingLocal] = createSignal(false);
+  const localComputerOffline = createMemo(() => {
+    const computer = props.computer;
+    if (computer === null || computer.kind !== "local" || computer.online) return false;
+    if (!localSpacePage()) return false;
+    const id = props.localComputerId;
+    return (id !== null && id !== undefined && computer.id === id) || computer.space === true;
+  });
+  const canReconnectLocal = () =>
+    localSpacePage() && typeof spacePageBridge()?.retryLocalComputer === "function";
+  // Only a Chat failure that names this computer gets the reconnect surface;
+  // a Provider error while this computer happens to be offline keeps its own
+  // explanation, and an idle Chat stays quiet.
+  const thisComputerId = () => (localComputerOffline() ? (props.computer?.id ?? null) : null);
+  const chatBlockedByThisComputer = createMemo(() => {
+    if (!localComputerOffline()) return false;
+    if (failureLooksLikeOfflineComputer(props.error)) return true;
+    const activity = props.activity;
+    return (
+      activity !== null &&
+      failureLooksLikeOfflineComputer(runFailure(activity)) &&
+      offlineFailureBelongsToComputer(activity, props.computer?.id, thisComputerId())
+    );
+  });
+  const showReconnectBanner = () => chatBlockedByThisComputer() && canReconnectLocal();
+  async function reconnectLocalComputer() {
+    const retry = spacePageBridge()?.retryLocalComputer;
+    if (!retry || reconnectingLocal()) return;
+    setReconnectingLocal(true);
+    try {
+      await retry();
+    } finally {
+      setReconnectingLocal(false);
+    }
+  }
+
   return (
     <section
       ref={chatSection}
@@ -1000,9 +1045,10 @@ export default function ChatView(props: ChatViewProps) {
 
         <Show
           when={
-            (modelReadiness() !== "needs_setup" && (props.error || props.readFailed)) ||
-            groupNotifications.errorText() ||
-            tasksError()
+            !showReconnectBanner() &&
+            ((modelReadiness() !== "needs_setup" && (props.error || props.readFailed)) ||
+              groupNotifications.errorText() ||
+              tasksError())
           }
         >
           <div class="banner banner--error banner--inchat" role="alert">
@@ -1018,6 +1064,20 @@ export default function ChatView(props: ChatViewProps) {
                 {t("boot.retry")}
               </button>
             </Show>
+          </div>
+        </Show>
+
+        <Show when={showReconnectBanner()}>
+          <div class="banner banner--inchat" role="status">
+            <span class="banner__text">{t("chat.computerOffline")}</span>
+            <button
+              class="banner__retry"
+              type="button"
+              disabled={reconnectingLocal()}
+              onClick={() => void reconnectLocalComputer()}
+            >
+              {t("chat.computerReconnect")}
+            </button>
           </div>
         </Show>
 

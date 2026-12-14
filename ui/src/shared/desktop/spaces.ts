@@ -114,7 +114,7 @@ export interface SpacesBridge {
 // address. `connectRemote` opens the Space it adds. `chooseLocal` starts the
 // Local Space with this computer's fenced Local Computer enabled by default.
 export interface LauncherBridge {
-  chooseLocal(useLocalComputer?: boolean): Promise<BridgeResult>;
+  chooseLocal(): Promise<BridgeResult>;
   connectRemote(url: string): Promise<BridgeResult>;
   // A remote Space that needs a sign-in opens the browser. The launcher waits
   // for that approval; an older shell omits both methods.

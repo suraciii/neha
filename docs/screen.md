@@ -16,9 +16,9 @@ A failed capture or an all-black frame ends the watch. Unlock the desktop and re
 
 Watching leaves the Bots running. When the daemon offers verified input, choose **Take control** to use your keyboard and mouse. All Bots on this Local Computer wait before their next screen or application action. Choose **I’m done** to return control. An older daemon offers a read-only watch.
 
-On the paired machine the Computer panel shows status without opening its own screen. For the Computer started by the desktop app, open the **Local Computer** application menu (press Alt to reveal the menu bar on Windows). It shows **Online**, **Being watched remotely**, or **Controlled remotely**. Choose **Stop Local Computer** to disconnect every viewer and end remote input. When the daemon ends the menu shows **Offline**. The Space stays open. Restart the app and open **This computer** to resume with your saved choice.
+On the paired machine the Computer panel shows status without opening its own screen. For the Computer started by the desktop app, open the **Local Computer** application menu (press Alt to reveal the menu bar on Windows). It shows **Online**, **Being watched remotely**, or **Controlled remotely**. This computer runs with Neha and has no Stop action; quit Neha to disconnect every viewer and end remote input. When the daemon ends the menu shows **Offline**.
 
-The daemon releases held keys and buttons as it closes its viewers. If it stalls, the app forces it to exit after eight seconds. Choosing Stop again forces it to exit immediately. After a forced exit, release any stuck key or mouse button on the machine.
+The daemon releases held keys and buttons as it closes its viewers. If it stalls, the app forces it to exit after eight seconds. After a forced exit, release any stuck key or mouse button on the machine.
 
 ## Watch a Hosted Computer's Screen
 

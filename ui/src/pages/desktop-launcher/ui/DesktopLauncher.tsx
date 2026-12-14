@@ -154,7 +154,7 @@ export default function DesktopLauncher() {
     setLocalError(null);
     setStarting(true);
     void launcher
-      .chooseLocal(true)
+      .chooseLocal()
       .then((result) => {
         if (!result.ok) setLocalError(t("desktop.error.local"));
       })

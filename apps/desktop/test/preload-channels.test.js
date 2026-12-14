@@ -101,8 +101,8 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.updaterReleaseNotes,
     ],
   );
-  // Local mode enables Local Computer by default, and the install flag travels as a strict boolean.
-  assert.deepEqual(Array.from(page.calls[0]), [CHANNELS.chooseLocal, true]);
+  // Opening the Local Space always starts this computer; no flag travels.
+  assert.deepEqual(Array.from(page.calls[0]), [CHANNELS.chooseLocal]);
   assert.deepEqual(JSON.parse(JSON.stringify(page.calls[5])), [
     CHANNELS.remoteAccessSet,
     {

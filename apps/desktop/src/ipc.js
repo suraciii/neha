@@ -140,12 +140,12 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle(CHANNELS.chooseLocal, async (event, useLocalComputer) => {
+  ipcMain.handle(CHANNELS.chooseLocal, async (event) => {
     if (!ctx.isTrustedPage(event.sender)) return { ok: false };
     try {
-      // Local mode enables this machine's fenced Local Computer by default so
-      // Bots can work out of the box; only an explicit `false` disables it.
-      await ctx.openLocalSpace(useLocalComputer !== false);
+      // This machine is the Local Space's execution environment: opening the
+      // Space always starts its fenced Local Computer.
+      await ctx.openLocalSpace();
       return { ok: true };
     } catch (error) {
       ctx.logLoadError("the local Space did not open", selection.LOCAL_KEY, error);

@@ -22,7 +22,7 @@ module.exports = function createComputer({ ctx, electron, lib }) {
   const { AbortController, ACTION_TARGET, CREDENTIAL_REJECTED, MANIFEST, STATUS_TARGET, URL, applyPairing, clearTimeout, cliInvocation, ensureAgentDesktop, fetch, findPairing, fs, isLocalComputerAction, localComputerActionPhase, localComputerConnectFailure, localComputerStatus, logs, machineName, migratePairing, migrationCandidate, pairingWorkspace, path, pathsOverlap, pollRemotePairing, process, randomSecret, readPairings, readline, refreshPairing, removePairing, selection, send, sendSpaceRequest, setTimeout, spaceKey, spawn, startRemotePairing, stopComputerDaemon } = lib;
 function resumeLocalComputer() {
   const controller = ctx.computerController(selection.LOCAL_KEY);
-  if (!ctx.localComputerWanted() || controller.watcher || controller.daemon) return;
+  if (controller.watcher || controller.daemon) return;
   if (!ctx.localOrigin || !ctx.localListening) return;
   ctx.watchForLocalLogin(ctx.localOrigin);
 }
@@ -256,15 +256,16 @@ function activeComputerState() {
   const state = ctx.pairingState(controller);
   const paired = state.paired;
   const busy = ctx.controllerBusy(controller) || controller.phase === "pairing";
-  const localWanted = key === selection.LOCAL_KEY && ctx.localComputerWanted();
   return {
     key,
     label: ctx.labelFor(key),
     status: controller.phase === "pairing" ? "Pairing" : computerStatusLabel(controller),
     inUse: controllerInUse(controller),
     canConnect: pairable && !paired && !busy && state.error === null,
-    canStart: !busy && (paired ? (pairable || localWanted) : localWanted),
-    canStop: busy || controllerInUse(controller),
+    // The Local Space's computer has nothing to start or stop: it is part of
+    // the Space. Other paired machines keep their controls.
+    canStart: !busy && pairable && paired,
+    canStop: key !== selection.LOCAL_KEY && (busy || controllerInUse(controller)),
   };
 }
 
@@ -357,6 +358,9 @@ function stopAllLocalComputers({ force = false, clearAutoStart = false } = {}) {
 }
 
 function stopLocalComputerFromMenu(key) {
+  // The Local Space's computer is part of the Space; it has no Stop. Other
+  // paired machines keep theirs.
+  if (key === selection.LOCAL_KEY) return;
   const controller = key === undefined ? null : ctx.computerControllers.get(key);
   if (!controller) return;
   const force = controller.stoppedFromMenu;
@@ -371,12 +375,19 @@ function stopLocalComputerFromMenu(key) {
 function stopAllLocalComputersFromMenu() {
   const force = ctx.stoppingAllFromMenu;
   ctx.stoppingAllFromMenu = true;
-  for (const controller of ctx.computerControllers.values()) {
+  const others = [...ctx.computerControllers.values()].filter(
+    (controller) => controller.key !== selection.LOCAL_KEY,
+  );
+  for (const controller of others) {
     controller.stoppedFromMenu = true;
     controller.autoStart = false;
   }
-  void ctx.stopAllLocalComputers({ force, clearAutoStart: true }).then(() => {
-    for (const controller of ctx.computerControllers.values()) {
+  void Promise.all(
+    others.map((controller) =>
+      ctx.stopController(controller, { force, clearAutoStart: true }),
+    ),
+  ).then(() => {
+    for (const controller of others) {
       ctx.emitComputerState(controller, "cancelled");
     }
   });
@@ -463,7 +474,7 @@ function wait(ms, signal) {
 
 function watchForLocalLogin(origin) {
   const controller = ctx.computerController(selection.LOCAL_KEY);
-  if (controller.watcher || controller.stoppedFromMenu || controller.credentialRejected) return;
+  if (controller.watcher || controller.credentialRejected) return;
   const cookieName = ctx.sessionCookieName(origin);
   const watcher = new AbortController();
   controller.watcher = watcher;
@@ -749,7 +760,6 @@ async function startLocalComputer(controller, origin, cookie, signal, { rePair =
     }
   }
   if (signal.aborted) return localStartFailure("The Local Computer start was cancelled.");
-  controller.stoppedFromMenu = false;
   try {
     await ctx.startControllerDaemon(controller, origin);
   } catch (error) {
@@ -770,13 +780,6 @@ async function startLocalComputer(controller, origin, cookie, signal, { rePair =
  */
 async function retryLocalComputer(origin, cookie) {
   const controller = ctx.computerController(selection.LOCAL_KEY);
-  const consentWithdrawn = () =>
-    controller.stoppedFromMenu || !ctx.localComputerWanted() || ctx.localOrigin !== origin;
-  // The User's Stop and the choice not to run this Computer are consent, not
-  // stale state: the page may not quietly override either one.
-  if (consentWithdrawn()) {
-    return localStartFailure("This computer was stopped from the menu. Start it there.");
-  }
   if (controller.retrying || controller.pairing) {
     return localStartFailure("This computer is already connecting to the Local Space.");
   }
@@ -814,7 +817,6 @@ async function retryLocalComputer(origin, cookie) {
     // The stop above increments the generation. A second Stop that arrived
     // while it ran must end this attempt, not be overwritten by it.
     const generation = controller.generation;
-    if (consentWithdrawn()) return { ok: false, cancelled: true };
     controller.lastFailure = null;
     attempt = new AbortController();
     controller.watcher = attempt;
@@ -825,9 +827,9 @@ async function retryLocalComputer(origin, cookie) {
     // A Stop or a quit aborts this attempt; the page stops waiting without
     // reporting a failure the User did not cause.
     if (attempt.signal.aborted) return { ok: false, cancelled: true };
-    if (controller.generation !== generation || consentWithdrawn()) {
-      // The User stopped this computer or switched the Space while the start
-      // ran: this attempt owns no daemon that may survive it.
+    if (controller.generation !== generation) {
+      // The attempt was superseded while it ran (a quit, an app update, or a
+      // replacement attempt): it owns no daemon that may survive it.
       if (ctx.controllerDaemonLive(controller)) {
         await ctx.stopController(controller, { force: true });
       }
@@ -1470,13 +1472,8 @@ async function finishLocalComputerPairing(session, computer) {
 
 /** Starts one paired controller again, without passing a Consent dialog. */
 function startLocalComputerFromMenu(key) {
-  if (key === selection.LOCAL_KEY) {
-    const controller = ctx.computerController(key);
-    controller.stoppedFromMenu = false;
-    controller.autoStart = true;
-    ctx.resumeLocalComputer();
-    return;
-  }
+  // The Local Space's computer starts with the Space and has no menu Start.
+  if (key === selection.LOCAL_KEY) return;
   const controller = key === undefined ? null : ctx.computerController(key);
   if (!controller) return;
   const origin = ctx.spaceOriginFor(controller.key);
@@ -1523,6 +1520,9 @@ function resumeComputerControllers() {
     if (origin === null || !state.paired || state.error !== null) continue;
     ctx.runLocalComputer(controller, origin);
   }
+  // The Local Space's own computer resumes with it; update cleanup stops it
+  // without clearing this Space's origin, so a running Space can restart it.
+  ctx.resumeLocalComputer();
 }
 
 /// Shows the same local-start failure in the window and the log tail, whether

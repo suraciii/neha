@@ -412,7 +412,7 @@ test("recognizes only the daemon's credential-rejection record", () => {
   }
 });
 
-test("the native menu follows the daemon and Stop closes every viewer", { timeout: 5000 }, async (t) => {
+test("the native menu follows the daemon without a Stop for this computer", { timeout: 5000 }, async (t) => {
   const updates = new EventEmitter();
   let menu;
   let daemon;
@@ -483,14 +483,21 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
   })}\n`);
   await actionUpdate;
   assert.equal(menu[0].label, "In use by your Local Space");
-  const workingStop = menu.find(item => item.label === "Stop for This computer");
-  assert.ok(workingStop?.enabled, "Stop is offered while this computer works");
+  assert.equal(
+    menu.find(item => item.label === "Stop for This computer"),
+    undefined,
+    "this computer has no Stop",
+  );
   const deadline = Date.now() + 2000;
   while (menu[0].label !== "Online" && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.equal(menu[0].label, "Online", "the in-use state lapses with the Action window");
-  assert.equal(menu.find(item => item.label === "Stop Local Computer")?.enabled, true);
+  assert.equal(
+    menu.find(item => item.label === "Stop Local Computer"),
+    undefined,
+    "this computer has no Stop",
+  );
   await emit("computer.screen.opened", { viewers: 1, controlled: false }, "Being watched remotely");
   await emit("computer.control.changed", { viewers: 2, controlled: true }, "Controlled remotely");
   await emit("computer.control.changed", { viewers: 2, controlled: false }, "Being watched remotely");
@@ -503,9 +510,9 @@ test("the native menu follows the daemon and Stop closes every viewer", { timeou
     return message;
   });
   const closed = once(daemon, "close");
-  const stop = menu.find(item => item.label === "Stop Local Computer");
-  assert.ok(stop.enabled);
-  stop.click();
+  // Quit and update still stop this computer through the controller; the user
+  // menu no longer offers it.
+  await vm.runInContext('stopController(computerController("local"))', context);
   assert.deepEqual(await Promise.all(releases), ["released", "released"]);
   assert.deepEqual(await closed, [0, null]);
   assert.equal(menu[0].label, "Offline");
