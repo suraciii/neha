@@ -41,6 +41,15 @@ pub(super) async fn client_file(
         let location = format!("{}{}{}", base.trim_end_matches('/'), uri.path(), query);
         return (StatusCode::TEMPORARY_REDIRECT, [("location", location)]).into_response();
     }
+    // A Space origin never serves the Console's entry files: only the Control
+    // Plane's origin renders the Console. A bookmark from an earlier build
+    // returns to this Space instead of opening a belted renderer.
+    if matches!(
+        uri.path().trim_start_matches('/'),
+        "console.html" | "host.html"
+    ) {
+        return (StatusCode::TEMPORARY_REDIRECT, [("location", "/")]).into_response();
+    }
     let Some(configured) = &server.ui else {
         return ApiError::not_found("no browser client is configured").into_response();
     };
@@ -471,5 +480,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(body.as_ref(), html.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn a_space_origin_redirects_the_console_entry_files_to_its_root() {
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::http::header::{HOST, LOCATION};
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt as _;
+
+        let home_dir = tempfile::tempdir().unwrap();
+        let ui_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            ui_dir.path().join("index.html"),
+            "<!doctype html><title>Space</title>",
+        )
+        .unwrap();
+        for entry in ["console.html", "host.html"] {
+            std::fs::write(
+                ui_dir.path().join(entry),
+                "<!doctype html><html class=\"console-page\"><title>Console</title></html>",
+            )
+            .unwrap();
+        }
+        let home = crate::home::Home::open(home_dir.path()).unwrap();
+        let mut server = super::SpaceServer::open(home).await.unwrap();
+        server.ui = Some(ui_dir.path().to_path_buf());
+        let host = server.browser_host.clone();
+        let server = Arc::new(server);
+
+        for entry in ["/console.html", "/host.html"] {
+            let response = server
+                .router()
+                .oneshot(
+                    Request::builder()
+                        .uri(entry)
+                        .header(HOST, &host)
+                        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                            [127, 0, 0, 1],
+                            12345,
+                        ))))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{entry}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|value| value.to_str().ok()),
+                Some("/"),
+                "{entry} returns to the Space root"
+            );
+        }
     }
 }

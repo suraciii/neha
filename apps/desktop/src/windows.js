@@ -583,7 +583,7 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
   // SingleOrigin Console shares the Space's origin, so it opens in the
   // bridge-less root view; the shared view (or the native menu) returns to
   // this Space afterwards.
-  if (!fromRoot && address !== null && key !== selection.LOCAL_KEY) {
+  if (address !== null && key !== selection.LOCAL_KEY) {
     const sharedRoot = selection.singleOriginRootFor(ctx.model, key);
     let savedPath = null;
     try {

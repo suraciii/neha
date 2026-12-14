@@ -899,7 +899,7 @@ test("adding a SingleOrigin Console address saves the Space and opens it bridge-
   assert.equal(shell.children.includes(rootView), false);
 });
 
-test("a saved SingleOrigin Console address opens bridge-less instead of with a Space bridge", async (t) => {
+test("a saved SingleOrigin Console address reads back as the Space origin, never bridged Console", async (t) => {
   const singleSpace = "https://neha.example.com";
   const consoleUrl = `${singleSpace}/console/spaces`;
   const shell = await bootShell(t, {
@@ -922,13 +922,49 @@ test("a saved SingleOrigin Console address opens bridge-less instead of with a S
   await flush();
   await flush();
 
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
   const rootView = shell.views.find((view) =>
     view.options.webPreferences.additionalArguments.includes("--neha-root"),
   );
-  const spaceRoot = shell.views.find((view) =>
-    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  assert.equal(
+    shell.readSaved().remotes[0].url,
+    `${singleSpace}/`,
+    "an earlier saved Console address is normalized to the Space origin",
   );
-  assert.ok(rootView, "a saved Console address opens the root view");
-  assert.equal(rootView.webContents.url, consoleUrl);
-  assert.equal(spaceRoot, undefined, "an earlier saved Console address never opens bridged");
+  assert.equal(rootView, undefined, "the Console page does not open for a saved Space");
+  assert.ok(spaceView, "the Space view opens the origin");
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(
+    spaceView.webContents.loads.includes(consoleUrl),
+    false,
+    "the bridged Space view never loads the Console page",
+  );
+
+  // Moving into the Console and back lands on the Space origin in the
+  // bridged view, not on a Console page.
+  let prevented = false;
+  spaceView.webContents.emit(
+    "will-navigate",
+    { preventDefault: () => (prevented = true) },
+    consoleUrl,
+  );
+  assert.equal(prevented, true);
+  await flush();
+  await flush();
+  const openedRoot = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-root"),
+  );
+  assert.ok(openedRoot, "the Console gets its root view");
+  assert.equal(openedRoot.webContents.url, consoleUrl);
+  openedRoot.webContents.emit("will-navigate", { preventDefault: () => {} }, `${singleSpace}/`);
+  await flush();
+  await flush();
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(
+    spaceView.webContents.loads.includes(consoleUrl),
+    false,
+    "the way back never loads the Console in the bridged view",
+  );
 });

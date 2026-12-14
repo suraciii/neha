@@ -786,6 +786,18 @@ function readV3(body) {
   return model;
 }
 
+/** The address a saved remote opens: a SingleOrigin Console becomes its origin. */
+function savedSpaceUrl(url, addressMode) {
+  if (addressMode !== "single_origin") return url;
+  try {
+    const parsed = new URL(url);
+    if (!isConsolePath(parsed.pathname)) return url;
+    return `${parsed.origin}/`;
+  } catch {
+    return url;
+  }
+}
+
 function readV2(body) {
   const model = emptyModel();
   // A file from before Remote Access existed reads the defaults.
@@ -805,9 +817,14 @@ function readV2(body) {
       const label = typeof entry.label === "string" ? entry.label.trim() : "";
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
       const bootstrap = readBootstrapFields(url, entry);
+      // A Console address saved by an earlier build is not a Space page. A
+      // SingleOrigin Hosted Space shares its Console's origin, so the saved
+      // Space is that origin; the Console opens only in the bridge-less root
+      // view, never from a Space view's first load.
+      const savedUrl = savedSpaceUrl(url, bootstrap.addressMode);
       const known = model.remotes.find((candidate) => originKey(candidate.url) === key);
       if (known) {
-        known.url = url;
+        known.url = savedUrl;
         if (label) known.label = label;
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
@@ -819,7 +836,7 @@ function readV2(body) {
         }
       } else {
         model.remotes.push({
-          url,
+          url: savedUrl,
           ...(label ? { label } : {}),
           ...(name ? { name } : {}),
           ...(entry.catalog === true ? { catalog: true } : {}),

@@ -96,6 +96,23 @@ test("Remote Access is off with fixed defaults and old files read them", () => {
   }
 });
 
+test("a saved SingleOrigin Console address reads back as the Space origin", () => {
+  const model = readModel({
+    version: 3,
+    remotes: [{ url: "https://neha.example.com/console/account", addressMode: "single_origin" }],
+  });
+  assert.equal(model.remotes[0].url, "https://neha.example.com/");
+  assert.equal(model.remotes[0].addressMode, "single_origin");
+
+  // A Subdomain Space's own path is untouched; only a shared-origin Console
+  // address is normalized.
+  const subdomain = readModel({
+    version: 3,
+    remotes: [{ url: "https://work.example.com/console/account" }],
+  });
+  assert.equal(subdomain.remotes[0].url, "https://work.example.com/console/account");
+});
+
 test("Remote Access settings round-trip through the saved file", () => {
   const model = withRemoteAccess(emptyModel(), {
     enabled: true,
