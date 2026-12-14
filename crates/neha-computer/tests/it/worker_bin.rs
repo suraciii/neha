@@ -917,31 +917,39 @@ async fn the_worker_binary_prints_the_guides_without_a_container_environment() {
     // clean environment still prints them and no request reaches a Space.
     let output = run_binary(Path::new(BIN), &["guide"]).await;
     assert!(output.status.success(), "{}", stderr(&output));
-    let listed = stdout(&output);
-    let lines: Vec<&str> = listed.lines().collect();
-    assert_eq!(lines.len(), neha::guides::GUIDES.len());
-    for (line, guide) in lines.iter().zip(neha::guides::GUIDES) {
-        assert_eq!(*line, format!("{} — {}", guide.name, guide.description));
-    }
+    assert_eq!(
+        stdout(&output),
+        neha::guides::index_text(),
+        "no argument prints the guide, its references, and the usage line"
+    );
 
-    for guide in neha::guides::GUIDES {
-        let output = run_binary(Path::new(BIN), &["guide", guide.name]).await;
+    let output = run_binary(Path::new(BIN), &["guide", "neha:doc"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        neha::guides::topic_text(neha::guides::GuideTopic::Guide(&neha::guides::DOC)),
+        "neha:doc prints its index body and the full reference list"
+    );
+
+    for reference in neha::guides::DOC.references {
+        let output = run_binary(Path::new(BIN), &["guide", reference.name]).await;
         assert!(output.status.success(), "{}", stderr(&output));
-        let mut expected = guide.body.to_owned();
+        let mut expected = reference.body.to_owned();
         if !expected.ends_with('\n') {
             expected.push('\n');
         }
-        assert_eq!(stdout(&output), expected, "{}", guide.name);
+        assert_eq!(stdout(&output), expected, "{}", reference.name);
     }
 
-    // An unknown or unprefixed name is refused with every name a Bot may ask
-    // for; the prefix is part of the contract.
-    for name in ["neha:missing", "collaboration"] {
+    // An unknown name is refused with the guide and every reference name a
+    // Bot may ask for.
+    for name in ["neha:missing", "missing"] {
         let output = run_binary(Path::new(BIN), &["guide", name]).await;
         assert!(!output.status.success(), "{name} was accepted");
         let error = stderr(&output);
-        for guide in neha::guides::GUIDES {
-            assert!(error.contains(guide.name), "{name}: {error}");
+        assert!(error.contains(neha::guides::DOC.name), "{name}: {error}");
+        for reference in neha::guides::DOC.references {
+            assert!(error.contains(reference.name), "{name}: {error}");
         }
     }
 }

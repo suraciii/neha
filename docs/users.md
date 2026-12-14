@@ -102,18 +102,15 @@ The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot 
 
 A Bot on a Local Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on your machine and approves those actions themselves.
 
-## Let a Bot manage your Bots and Groups
+## Let your Primary Bot manage your Space
 
-The initial Neha Bot can help manage the Bots and Groups you own. Other Bots start with this capability off. In the browser, open the Bot's settings, expand **Advanced settings**, and turn on **Manage your Bots, Groups & Boards**. From the CLI:
+Your Primary Bot can help manage the Bots, Groups, and Boards you own. The capability belongs to the Primary Bot alone: it moves to whichever Bot you set as Primary, and sharing a Bot with another User never shares it. In the browser, open a Bot's settings, open **More actions**, and choose **Set as Primary Bot**. From the CLI:
 
 ```bash
-target/debug/neha bot set "$BOT_ID" --manage-bots on
-target/debug/neha bot set "$BOT_ID" --manage-bots off
+target/debug/neha bot primary set "$BOT_ID"
 ```
 
-The capability applies only when you are the Acting User. A Bot shared with someone else gets no management tools in that person's Chat. A Bot created through the management tools starts with the capability off, and those tools cannot turn it on.
-
-The Bot can list metadata and ask to create, update, or delete your Bots and to manage your Groups. A write shows an Approval first. Deletion and Model or thinking changes allow one action only. The tools never read private Chat Messages or private Memory.
+The Primary Bot can list metadata and ask to create, update, or delete your Bots and Boards and to manage your Groups. Routine organization in an attended private Chat you started may run without a card; in a Group, on a Board, or in a Run you did not start, a write shows an Approval first. Deleting a Bot or Board, changing instructions or Grants, and adding or removing a person always ask once, and those answers never become lasting rules; a Model or thinking change may run unasked in a clean attended private Chat, and when it asks its answer never becomes a lasting rule. The tools never read private Chat Messages or private Memory.
 
 ## Chat in a Group
 

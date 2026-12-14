@@ -183,6 +183,9 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
         bot.response_mode = response_mode;
     }
     if let Some(manage_bots) = data.manage_bots {
+        // Historical records keep replaying this retired field into the view;
+        // it no longer grants anything, because `manages_space` follows the
+        // owner's Primary Bot alone.
         bot.manage_bots = manage_bots;
     }
     if data.clear_instructions {
@@ -411,12 +414,13 @@ impl State {
     /// Returns whether a Bot may manage the owner's Space for this acting User.
     ///
     /// This is the single authority for offering, approving, and executing the
-    /// Space management tools. Sharing a Bot never shares this capability.
+    /// Space management tools: only the acting User's Primary Bot may manage,
+    /// and `primary_bot` already guarantees that Bot belongs to the User. The
+    /// per-Bot `manage_bots` field is retired and never grants it; sharing a
+    /// Bot never shares it, and a Subagent never has it.
     #[must_use]
     pub fn manages_space(&self, bot: Id, acting: Id) -> bool {
-        self.bots
-            .get(&bot)
-            .is_some_and(|view| view.manage_bots && view.owner == acting)
+        self.primary_bot(acting) == Some(bot)
     }
 
     /// Returns whether a User may answer a management Approval.

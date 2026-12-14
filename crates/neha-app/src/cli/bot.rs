@@ -55,7 +55,10 @@ pub(super) enum BotCommand {
         #[arg(long, value_name = "TEXT")]
         description: Option<String>,
     },
-    /// Change your Bot's Model, thinking level, or management capability.
+    /// Change your Bot's Model, thinking level, instructions, or description.
+    ///
+    /// Space management belongs to your Primary Bot; choose it with
+    /// `neha bot primary set`.
     Set {
         /// The Bot identifier.
         bot: Id,
@@ -71,9 +74,6 @@ pub(super) enum BotCommand {
         /// Use the Space's default thinking level again.
         #[arg(long)]
         reset_thinking: bool,
-        /// Let this Bot manage your Bots and Groups: on or off.
-        #[arg(long, value_parser = parse_full_access)]
-        manage_bots: Option<bool>,
         /// Lasting instructions the Bot carries in every conversation.
         #[arg(long, value_name = "TEXT")]
         instructions: Option<String>,
@@ -398,7 +398,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             thinking,
             reset_model,
             reset_thinking,
-            manage_bots,
             instructions,
             clear_instructions,
             description,
@@ -412,7 +411,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                     thinking,
                     reset_model,
                     reset_thinking,
-                    manage_bots,
                     instructions,
                     clear_instructions,
                     description,
@@ -502,7 +500,6 @@ struct SetBot {
     thinking: Option<ThinkingLevel>,
     reset_model: bool,
     reset_thinking: bool,
-    manage_bots: Option<bool>,
     instructions: Option<String>,
     clear_instructions: bool,
     description: Option<String>,
@@ -517,7 +514,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         thinking,
         reset_model,
         reset_thinking,
-        manage_bots,
         instructions,
         clear_instructions,
         description,
@@ -527,14 +523,13 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         && thinking.is_none()
         && !reset_model
         && !reset_thinking
-        && manage_bots.is_none()
         && instructions.is_none()
         && !clear_instructions
         && description.is_none()
         && !clear_description
     {
         bail!(
-            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --manage-bots, --instructions, --clear-instructions, --description, or --clear-description"
+            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --instructions, --clear-instructions, --description, or --clear-description"
         );
     }
     if instructions.is_some() && clear_instructions {
@@ -552,7 +547,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
             thinking,
             reset_model,
             reset_thinking,
-            manage_bots,
             instructions,
             clear_instructions,
             ..access_update(bot)
@@ -569,12 +563,6 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         Some(thinking) => println!("  thinking: {}", thinking.as_str()),
         None if reset_thinking => println!("  thinking: Space default"),
         None => {}
-    }
-    if let Some(manage_bots) = manage_bots {
-        println!(
-            "  manage Bots and Groups: {}",
-            if manage_bots { "on" } else { "off" }
-        );
     }
     if let Some(instructions) = result.bot.instructions.as_deref() {
         println!("  instructions: {instructions}");
@@ -874,10 +862,6 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
     if let Some(instructions) = view.instructions.as_deref() {
         println!("  instructions: {instructions}");
     }
-    println!(
-        "  manage Bots and Groups: {}",
-        if view.manage_bots { "on" } else { "off" }
-    );
 
     Ok(())
 }
@@ -1018,7 +1002,7 @@ async fn list(credential: &Credential) -> Result<()> {
     };
     for bot in &bots {
         println!(
-            "{}  {}  {}  chat {}{}{}{}",
+            "{}  {}  {}  chat {}{}{}",
             bot.bot.id,
             bot.bot.name,
             sharing_label(&bot.bot.access, &users),
@@ -1030,7 +1014,6 @@ async fn list(credential: &Credential) -> Result<()> {
             } else {
                 ""
             },
-            if bot.bot.manage_bots { "  manage" } else { "" },
             bot.bot
                 .description
                 .as_deref()

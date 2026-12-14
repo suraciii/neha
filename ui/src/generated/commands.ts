@@ -483,7 +483,9 @@ owner: string,
  */
 access: BotAccess,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
+ *
+ * It never grants Space management: that follows the owner's Primary Bot.
  */
 manage_bots: boolean,
 /**
@@ -638,7 +640,9 @@ owner: string,
  */
 access: BotAccess,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
+ *
+ * It never grants Space management: that follows the owner's Primary Bot.
  */
 manage_bots: boolean,
 /**
@@ -789,7 +793,9 @@ owner: string,
  */
 access: BotAccess,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
+ *
+ * It never grants Space management: that follows the owner's Primary Bot.
  */
 manage_bots: boolean,
 /**
@@ -3324,6 +3330,57 @@ scripts: Array<string>,
 user: string, };
 
 /**
+ * The Computer kinds one Space supports.
+ */
+export type SpaceInfoComputers = {
+/**
+ * Whether this Space can create Hosted Computers right now.
+ */
+hosted: boolean,
+/**
+ * Whether a Local Computer can pair; pairing is always available.
+ */
+local: boolean,
+/**
+ * Where SSH Computers stand under this deployment's policy.
+ */
+ssh: SpaceInfoSsh, };
+
+/**
+ * What a Space reports about itself and the Computers it supports.
+ */
+export type SpaceInfoResult = {
+/**
+ * The Space's name in the directory, when it has one.
+ */
+name: string | null,
+/**
+ * The authoritative origin a Computer pairs through, with no trailing slash.
+ */
+origin: string,
+/**
+ * Which kinds of Computer this Space supports.
+ */
+computers: SpaceInfoComputers, };
+
+/**
+ * Whether an SSH Computer may connect and why it may not.
+ */
+export type SpaceInfoSsh = {
+/**
+ * Whether this deployment can dial an SSH host.
+ */
+available: boolean,
+/**
+ * Whether only public hosts are reachable.
+ */
+public_hosts_only: boolean,
+/**
+ * Why an SSH dial is refused, when a deployment policy refuses it.
+ */
+refusal_reason: string | null, };
+
+/**
  * The Desktop quotas an update recorded.
  */
 export type SpaceQuotasUpdateResult = {
@@ -4174,6 +4231,7 @@ export type CommandResultMap = {
   vault_replace: VaultEntryResult;
   user_list: Array<UserView>;
   space_settings: SpaceSettings;
+  space_info: SpaceInfoResult;
   space_update: SpaceUpdateResult;
   space_quotas_update: SpaceQuotasUpdateResult;
   user_set_role: UserRoleResult;

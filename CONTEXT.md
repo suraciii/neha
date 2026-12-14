@@ -188,11 +188,11 @@ Neha's own agent: a persistent identity with memory and a Computer that takes wo
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
 
 **Space management**:
-An owner-controlled Bot capability to inspect metadata and manage the owner's Bots, Groups, and Boards, including cross-Board overviews and routing notes or Tasks to a readable Board. It applies only while the Bot acts for its owner, and a Skill adds none of this authority.
+The capability of a User's single Primary Bot to inspect metadata and organize that User's Bots, Computers, Groups, and Boards, including cross-Board overviews and routing notes or Tasks to a readable Board. It is not a per-Bot setting: it follows the Primary Bot slot, so changing the Primary Bot moves it at once. Sharing a Bot never shares Space management, a Subagent never has it, and a Skill adds none of this authority.
 _Avoid_: admin Bot, chief Bot, autonomous Bot
 
 **Primary Bot**:
-The Bot a User opens first: the owned Bot they chose, or their first Bot when they chose none, readable only by its owner. Every User with a Bot has one. It pins first in the roster, opens its Chat, supplies `--bot` when omitted, and spans the owner's Boards under Space management.
+The Bot a User opens first: the owned Bot they chose, or their first Bot when they chose none, readable only by its owner. Every User with a Bot has one. It pins first in the roster, opens its Chat, supplies `--bot` when omitted, and carries the owner's Space management.
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Computer**:

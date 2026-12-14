@@ -1561,33 +1561,71 @@ impl RedactingRuntime<'_> {
         // A user Skill keeps its name; only when it is absent does the
         // read-only embedded guide with the same reserved name answer.
         let Some(skill) = skill else {
-            let guide = {
+            let (guide, visible) = {
                 let state = self
                     .state
                     .read()
                     .map_err(|_| "the Space state is locked".to_owned())?;
                 let chat = state.runs.get(&self.run).map(|run| run.chat);
-                neha::guides::get(name).filter(|guide| {
-                    crate::bot::run::guide_visible(
-                        &state,
-                        self.bot,
-                        self.acting,
-                        Some(self.run),
-                        chat,
-                        guide.name,
-                    )
-                })
+                let Some(guide) = neha::guides::get(name) else {
+                    return Err(format!("the Bot has no skill named {name:?}"));
+                };
+                if !crate::bot::run::guide_visible(
+                    &state,
+                    self.bot,
+                    self.acting,
+                    Some(self.run),
+                    chat,
+                    guide.name,
+                ) {
+                    return Err(format!("the Bot has no skill named {name:?}"));
+                }
+                let visible = guide
+                    .references
+                    .iter()
+                    .filter(|reference| {
+                        crate::bot::run::guide_visible(
+                            &state,
+                            self.bot,
+                            self.acting,
+                            Some(self.run),
+                            chat,
+                            reference.name,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (guide, visible)
             };
-            let Some(guide) = guide else {
+            // Only the references this Run may read answer, and only those
+            // names appear in the index or in an error.
+            if visible.is_empty() {
                 return Err(format!("the Bot has no skill named {name:?}"));
-            };
-            if reference.is_some() {
-                return Err(format!("the guide {name:?} has no references"));
             }
-            return Ok(format!(
-                "# {}\n\n{}\n\n{}",
-                guide.name, guide.description, guide.body
-            ));
+            let Some(reference) = reference else {
+                let mut text = format!(
+                    "# {}\n\n{}\n\n{}",
+                    guide.name, guide.description, guide.body
+                );
+                text.push_str("\n\nReferences available to this Run:");
+                for reference in &visible {
+                    text.push_str("\n- ");
+                    text.push_str(reference.name);
+                    text.push_str(": ");
+                    text.push_str(reference.description);
+                }
+                return Ok(text);
+            };
+            let Some(found) = visible.iter().find(|candidate| candidate.name == reference) else {
+                let available = visible
+                    .iter()
+                    .map(|candidate| candidate.name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "the guide {name:?} has no such reference available to this Run; the references available to this Run are: {available}"
+                ));
+            };
+            return Ok(found.body.to_owned());
         };
         if let Some(reference) = reference {
             let file = skill

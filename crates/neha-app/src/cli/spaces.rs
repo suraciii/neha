@@ -5,7 +5,11 @@ use std::io::{BufRead, IsTerminal as _, Write};
 use crate::host::{self, HostCredential};
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
+use neha::surface::CommandCall;
 use neha_host::SpaceView;
+use neha_space::commands::responses::SpaceInfoResult;
+
+use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
 pub(super) enum SpaceCommand {
@@ -47,6 +51,12 @@ pub(super) enum SpaceCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Show the selected Space's name, origin, and Computer support.
+    Info {
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub(super) async fn run(command: SpaceCommand) -> Result<()> {
@@ -57,7 +67,59 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
         SpaceCommand::Leave { space, yes } => leave(&space, yes).await,
         SpaceCommand::Delete { space, name } => delete(&space, name.as_deref()).await,
+        SpaceCommand::Info { json } => info(json).await,
     }
+}
+
+/// Shows the selected Space's name, origin, and Computer support.
+async fn info(json: bool) -> Result<()> {
+    let credential = Credential::load()?;
+    let info: SpaceInfoResult = client::command_typed(&credential, CommandCall::SpaceInfo).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&info)?);
+        return Ok(());
+    }
+    let mut output = std::io::stdout().lock();
+    write_space_info(&mut output, &info)
+}
+
+/// Writes one Space summary in the CLI's stable human format.
+fn write_space_info(output: &mut impl Write, info: &SpaceInfoResult) -> Result<()> {
+    let name = info
+        .name
+        .as_deref()
+        .map_or_else(|| "(unnamed Space)".to_owned(), crate::cli::escape_text);
+    writeln!(output, "Space: {name}")?;
+    writeln!(output, "Origin: {}", crate::cli::escape_text(&info.origin))?;
+    writeln!(output, "Computers:")?;
+    writeln!(
+        output,
+        "  Hosted: {}",
+        if info.computers.hosted { "yes" } else { "no" }
+    )?;
+    writeln!(
+        output,
+        "  Local: {}",
+        if info.computers.local { "yes" } else { "no" }
+    )?;
+    let ssh = &info.computers.ssh;
+    write!(
+        output,
+        "  SSH: {}",
+        if ssh.available { "yes" } else { "no" }
+    )?;
+    let mut notes = Vec::new();
+    if ssh.public_hosts_only {
+        notes.push("public hosts only".to_owned());
+    }
+    if let Some(reason) = &ssh.refusal_reason {
+        notes.push(crate::cli::escape_text(reason));
+    }
+    if !notes.is_empty() {
+        write!(output, " ({})", notes.join("; "))?;
+    }
+    writeln!(output)?;
+    Ok(())
 }
 
 async fn list() -> Result<()> {
@@ -468,8 +530,12 @@ fn confirm_space_name(name: &str, space_name: &str) -> Result<()> {
 mod tests {
     use clap::Parser as _;
 
-    use super::{SpaceCommand, confirm_space_delete, confirm_space_leave, confirm_space_name};
+    use super::{
+        SpaceCommand, confirm_space_delete, confirm_space_leave, confirm_space_name,
+        write_space_info,
+    };
     use crate::cli::{Cli, Top};
+    use neha_space::commands::responses::{SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh};
 
     /// The name and address the confirmations read.
     const NAME: &str = "Work";
@@ -494,6 +560,92 @@ mod tests {
                 "{retired} is retired"
             );
         }
+        let command = Cli::try_parse_from(["neha", "space", "info", "--json"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Info { json: true }
+            }
+        ));
+        let command = Cli::try_parse_from(["neha", "space", "info"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Space {
+                command: SpaceCommand::Info { json: false }
+            }
+        ));
+    }
+
+    fn info(
+        name: Option<&str>,
+        hosted: bool,
+        available: bool,
+        public_hosts_only: bool,
+        refusal_reason: Option<&str>,
+    ) -> SpaceInfoResult {
+        SpaceInfoResult {
+            name: name.map(str::to_owned),
+            origin: "https://work.example.com".to_owned(),
+            computers: SpaceInfoComputers {
+                hosted,
+                local: true,
+                ssh: SpaceInfoSsh {
+                    available,
+                    public_hosts_only,
+                    refusal_reason: refusal_reason.map(str::to_owned),
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn space_info_prints_the_supported_computer_kinds() {
+        let render = |info: &SpaceInfoResult| {
+            let mut output = Vec::new();
+            write_space_info(&mut output, info).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        assert_eq!(
+            render(&info(Some("Work"), true, true, false, None)),
+            concat!(
+                "Space: Work\n",
+                "Origin: https://work.example.com\n",
+                "Computers:\n",
+                "  Hosted: yes\n",
+                "  Local: yes\n",
+                "  SSH: yes\n",
+            )
+        );
+        assert_eq!(
+            render(&info(None, false, true, true, None)),
+            concat!(
+                "Space: (unnamed Space)\n",
+                "Origin: https://work.example.com\n",
+                "Computers:\n",
+                "  Hosted: no\n",
+                "  Local: yes\n",
+                "  SSH: yes (public hosts only)\n",
+            )
+        );
+        // A refusal explains itself even when the deployment also limits hosts.
+        assert_eq!(
+            render(&info(
+                Some("Work"),
+                true,
+                false,
+                true,
+                Some("this deployment routes tenant egress through an HTTP proxy")
+            ))
+            .lines()
+            .last(),
+            Some(
+                "  SSH: no (public hosts only; this deployment routes tenant egress through an HTTP proxy)"
+            )
+        );
     }
 
     #[test]

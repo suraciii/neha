@@ -253,10 +253,11 @@ reset_thinking?: boolean,
  */
 response_mode?: BotResponseMode | null,
 /**
- * Whether the Bot may manage its owner's Bots and Groups.
+ * The retired per-Bot management flag.
  *
- * Only the owner changes this capability. A Bot's Space management tools
- * never carry it.
+ * Space management belongs to the User's Primary Bot now; the Space
+ * refuses an update that names this field. It stays on the wire so an old
+ * client's request still deserializes.
  */
 manage_bots?: boolean | null,
 /**
@@ -1201,7 +1202,7 @@ value?: string | null,
 /**
  * The secret fields, keyed by schema field.
  */
-secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_update", "args": {
+secrets?: Record<string, string> | null, } } | { "name": "user_list" } | { "name": "space_settings" } | { "name": "space_info" } | { "name": "space_update", "args": {
 /**
  * Whether a User who joins receives their first Bot.
  */

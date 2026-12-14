@@ -704,9 +704,10 @@ picture?: BotPicture | null,
  */
 response_mode: BotResponseMode,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
  *
- * A record written before the capability reads as off.
+ * It no longer grants Space management, which follows the owner's Primary
+ * Bot. A record written before the field reads as false.
  */
 manage_bots: boolean,
 /**
@@ -888,10 +889,11 @@ reset_thinking?: boolean,
  */
 response_mode?: BotResponseMode | null,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
  *
- * Absent leaves the capability unchanged, so an old update never turns it
- * on or off.
+ * It no longer grants Space management, which follows the owner's Primary
+ * Bot. Absent leaves the stored field unchanged, so an old update still
+ * replays.
  */
 manage_bots?: boolean | null,
 /**

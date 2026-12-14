@@ -218,6 +218,7 @@ macro_rules! with_command_results {
             "vault_replace" => $crate::responses::VaultEntryResult,
             "user_list" => ::std::vec::Vec<$crate::state::UserView>,
             "space_settings" => $crate::responses::SpaceSettings,
+            "space_info" => $crate::responses::SpaceInfoResult,
             "space_update" => $crate::responses::SpaceUpdateResult,
             "space_quotas_update" => $crate::responses::SpaceQuotasUpdateResult,
             "user_set_role" => $crate::responses::UserRoleResult,
@@ -3254,6 +3255,42 @@ pub struct SpaceSettings {
     pub space_id: Option<String>,
 }
 
+/// What a Space reports about itself and the Computers it supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoResult {
+    /// The Space's name in the directory, when it has one.
+    pub name: Option<String>,
+    /// The authoritative origin a Computer pairs through, with no trailing slash.
+    pub origin: String,
+    /// Which kinds of Computer this Space supports.
+    pub computers: SpaceInfoComputers,
+}
+
+/// The Computer kinds one Space supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoComputers {
+    /// Whether this Space can create Hosted Computers right now.
+    pub hosted: bool,
+    /// Whether a Local Computer can pair; pairing is always available.
+    pub local: bool,
+    /// Where SSH Computers stand under this deployment's policy.
+    pub ssh: SpaceInfoSsh,
+}
+
+/// Whether an SSH Computer may connect and why it may not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoSsh {
+    /// Whether this deployment can dial an SSH host.
+    pub available: bool,
+    /// Whether only public hosts are reachable.
+    pub public_hosts_only: bool,
+    /// Why an SSH dial is refused, when a deployment policy refuses it.
+    pub refusal_reason: Option<String>,
+}
+
 /// The Space settings an update changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -4094,6 +4131,10 @@ mod tests {
                     result_type("space_settings").expect("the map answers space_settings");
                     "space_settings"
                 }
+                CommandCall::SpaceInfo => {
+                    result_type("space_info").expect("the map answers space_info");
+                    "space_info"
+                }
                 CommandCall::SpaceUpdate { .. } => {
                     result_type("space_update").expect("the map answers space_update");
                     "space_update"
@@ -4140,6 +4181,7 @@ mod tests {
             (&CommandCall::PluginList, "plugin_list"),
             (&CommandCall::UserList, "user_list"),
             (&CommandCall::SpaceSettings, "space_settings"),
+            (&CommandCall::SpaceInfo, "space_info"),
         ];
         for (command, expected) in unit_results {
             assert_eq!(declared_result(command), expected);

@@ -54,7 +54,6 @@ function renderPanel() {
       onInstructions={answer}
       onPicture={answer}
       onPrimaryBot={answer}
-      onManageBots={answer}
       onAccess={() => {}}
       onResponseMode={answer}
       onManagePlugins={() => {}}

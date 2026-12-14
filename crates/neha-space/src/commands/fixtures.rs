@@ -133,6 +133,7 @@ impl TestSpace {
             quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),
+            external_origin: None,
         });
         let deps = RunDeps {
             plane: Arc::clone(&plane),

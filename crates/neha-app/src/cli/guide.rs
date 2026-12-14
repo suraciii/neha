@@ -11,7 +11,7 @@ use neha::guides;
 /// The options `neha guide` takes.
 #[derive(Args)]
 pub(super) struct Guide {
-    /// The guide to print, such as `neha:collaboration`; omit to list them.
+    /// The guide or reference to print, such as `neha:doc` or `computers`; omit to list them.
     #[arg(value_name = "NAME", value_parser = parse_name)]
     name: Option<String>,
 }
@@ -22,49 +22,28 @@ pub(super) fn run(command: Guide) -> Result<()> {
     Ok(())
 }
 
-/// Parses one guide name, refusing one this build does not embed.
+/// Parses one guide or reference name, refusing one this build does not embed.
 fn parse_name(name: &str) -> Result<String> {
-    find(name)?;
+    find_topic(name)?;
     Ok(name.to_owned())
 }
 
-/// Returns the embedded guide with this exact name.
-fn find(name: &str) -> Result<&'static guides::Guide> {
-    guides::get(name)
-        .ok_or_else(|| anyhow!("unknown guide {name:?}; the guides are {}", guide_names()))
+/// Resolves the guide or reference with this exact name.
+fn find_topic(name: &str) -> Result<guides::GuideTopic> {
+    guides::find_topic(name).ok_or_else(|| {
+        anyhow!(
+            "unknown guide or reference {name:?}; use one of: {}",
+            guides::topic_names().join(", ")
+        )
+    })
 }
 
-/// The built-in names, as one list for an error message.
-fn guide_names() -> String {
-    guides::GUIDES
-        .iter()
-        .map(|guide| guide.name)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// The text one invocation prints: every guide's index line, or one body.
+/// The text one invocation prints: the index, or one guide or reference.
 fn rendered(name: Option<&str>) -> Result<String> {
     let Some(name) = name else {
-        let mut text = String::new();
-        for guide in guides::GUIDES {
-            text.push_str(guide.name);
-            text.push_str(" — ");
-            text.push_str(guide.description);
-            text.push('\n');
-        }
-        return Ok(text);
+        return Ok(guides::index_text());
     };
-    Ok(body_text(find(name)?.body))
-}
-
-/// The exact body, followed by one newline.
-fn body_text(body: &str) -> String {
-    let mut text = body.to_owned();
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text
+    Ok(guides::topic_text(find_topic(name)?))
 }
 
 #[cfg(test)]
@@ -73,7 +52,16 @@ mod tests {
     use neha::guides;
 
     use super::super::{Cli, Top};
-    use super::{Guide, body_text, rendered};
+    use super::{Guide, rendered};
+
+    /// The exact body, followed by one newline.
+    fn body_text(body: &str) -> String {
+        let mut text = body.to_owned();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text
+    }
 
     /// Parses a CLI command line.
     fn parse(args: &[&str]) -> Top {
@@ -83,62 +71,96 @@ mod tests {
     }
 
     #[test]
-    fn the_guide_command_takes_an_optional_built_in_name() {
+    fn the_guide_command_takes_an_optional_guide_or_reference() {
         assert!(matches!(
             parse(&["guide"]),
             Top::Guide(Guide { name: None })
         ));
-        match parse(&["guide", "neha:collaboration"]) {
-            Top::Guide(Guide { name }) => {
-                assert_eq!(name.as_deref(), Some("neha:collaboration"));
+        for name in ["neha:doc", "computers", "collaboration", "primary-bot"] {
+            match parse(&["guide", name]) {
+                Top::Guide(Guide { name: parsed }) => {
+                    assert_eq!(parsed.as_deref(), Some(name));
+                }
+                _ => panic!("a guide or reference name: {name}"),
             }
-            _ => panic!("a guide name"),
         }
     }
 
     #[test]
-    fn an_unknown_or_unprefixed_name_lists_every_built_in_guide() {
-        for line in [
-            &["guide", "collaboration"][..],
-            &["guide", "neha:missing"][..],
-        ] {
+    fn an_unknown_name_lists_the_guide_and_every_reference() {
+        for line in [&["guide", "missing"][..], &["guide", "neha:missing"][..]] {
             let error = Cli::try_parse_from(std::iter::once("neha").chain(line.iter().copied()))
                 .err()
-                .expect("the name is not a built-in guide");
+                .expect("the name is not a built-in guide or reference");
             let text = error.to_string();
-            for guide in guides::GUIDES {
-                assert!(text.contains(guide.name), "{text}");
+            assert!(text.contains(guides::DOC.name), "{text}");
+            for reference in guides::DOC.references {
+                assert!(text.contains(reference.name), "{text}");
             }
         }
         assert!(rendered(Some("neha:missing")).is_err());
+        assert!(rendered(Some("missing")).is_err());
     }
 
     #[test]
-    fn the_index_prints_one_name_and_description_per_guide() {
+    fn the_index_prints_the_guide_then_each_reference_and_a_usage_line() {
         let text = rendered(None).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), guides::GUIDES.len());
-        for (line, guide) in lines.iter().zip(guides::GUIDES) {
-            assert_eq!(*line, format!("{} — {}", guide.name, guide.description));
+        assert_eq!(
+            lines[0],
+            format!("{} — {}", guides::DOC.name, guides::DOC.description)
+        );
+        assert_eq!(lines.len(), 1 + guides::DOC.references.len() + 1);
+        for (line, reference) in lines[1..].iter().zip(guides::DOC.references) {
+            assert_eq!(
+                *line,
+                format!("  {}: {}", reference.name, reference.description)
+            );
         }
+        let usage = lines.last().unwrap();
+        assert!(usage.contains("neha guide"), "{usage}");
         assert!(text.ends_with('\n'));
     }
 
     #[test]
-    fn a_body_is_printed_verbatim_and_ends_with_one_newline() {
-        for guide in guides::GUIDES {
-            let text = rendered(Some(guide.name)).unwrap();
+    fn the_guide_prints_its_body_and_reference_list() {
+        let text = rendered(Some("neha:doc")).unwrap();
+        assert!(
+            text.starts_with(guides::DOC.body),
+            "neha:doc keeps its index body"
+        );
+        for reference in guides::DOC.references {
             assert!(
-                text.starts_with(guide.body),
+                text.contains(&format!(
+                    "- {}: {}\n",
+                    reference.name, reference.description
+                )),
+                "{} is listed",
+                reference.name
+            );
+        }
+        assert_eq!(
+            text,
+            guides::topic_text(guides::GuideTopic::Guide(&guides::DOC))
+        );
+    }
+
+    #[test]
+    fn a_reference_body_is_printed_verbatim_and_ends_with_one_newline() {
+        for reference in guides::DOC.references {
+            let text = rendered(Some(reference.name)).unwrap();
+            assert!(
+                text.starts_with(reference.body),
                 "{} keeps its body",
-                guide.name
+                reference.name
             );
             assert_eq!(
                 text.len(),
-                guide.body.len() + usize::from(!guide.body.ends_with('\n')),
+                reference.body.len() + usize::from(!reference.body.ends_with('\n')),
                 "{} gains at most its newline",
-                guide.name
+                reference.name
             );
+            assert_eq!(text, body_text(reference.body));
         }
         // A body that already ends with a newline keeps it; one that does not
         // gains exactly one. Other bytes, including non-ASCII, pass through.

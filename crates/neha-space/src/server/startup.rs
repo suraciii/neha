@@ -978,6 +978,7 @@ impl SpaceServer {
                 quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
                 browser_host,
                 public_url,
+                external_origin: external_origin.clone(),
             }),
             run_wake: std::sync::OnceLock::new(),
             storage,
