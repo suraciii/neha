@@ -2812,6 +2812,7 @@ async fn an_admin_force_stop_is_not_undone_by_a_cancelled_runs_stale_demand() {
         &mut socket,
         CommandCall::BotCreate(BotCreate {
             name: "Held".to_owned(),
+            description: None,
             computer: Some(BotComputer::Id(computer)),
             thinking: None,
             model: None,
