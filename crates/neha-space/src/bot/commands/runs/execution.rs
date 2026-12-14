@@ -23,7 +23,7 @@ use crate::bot::run::RunDeps;
 use crate::bot::run::{
     Compactor, Finished, McpCatalog, McpCredentialFuture, OfferedTools, PendingRun, PromptParts,
     RunExecution, RunLog, RunMcpCapabilities, RunQueue, RunRecorder, RunRuntime, StdioSpecFuture,
-    bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
+    TrustedMcp, bot_environment, build_history_from_snapshot, cache_key_for_run, compact_history,
     discover_tools, exceeded_budget, execute_run, finish_completion, load_history_snapshot,
     run_access, run_is_active, screens_offered,
 };
@@ -314,8 +314,7 @@ pub(crate) async fn finish_quiet_run(
         recorded_takeover_wait: false,
         meter: None,
         compactor: Compactor::new(model, &pending, provider_protocol(&pending.provider)?),
-        trusted_mcp_servers: std::collections::HashSet::new(),
-        trusted_mcp_servers_loaded: false,
+        trusted_mcp: TrustedMcp::default(),
         tainted,
         frozen_instruction: None,
         instruction_refresh: false,

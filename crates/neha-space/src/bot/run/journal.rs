@@ -1107,6 +1107,53 @@ pub(crate) mod subagent_pause {
     }
 }
 
+/// The MCP Servers a Run already reached through a successful call.
+///
+/// Loaded lazily, on the first read or write that needs it: the Run may not be
+/// projected yet when it starts. Only a successful call proves a Server worth
+/// trusting — a failure or timeout must not silence the next Auto review.
+#[derive(Default)]
+pub(crate) struct TrustedMcp {
+    loaded: bool,
+    servers: std::collections::HashSet<Id>,
+}
+
+impl TrustedMcp {
+    /// Whether the Run's recorded Actions were already folded in.
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// Folds in the Run's recorded Actions, once.
+    pub(crate) fn load(&mut self, servers: std::collections::HashSet<Id>) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        self.servers.extend(servers);
+    }
+
+    /// Whether this Server answered the Run successfully before.
+    pub(crate) fn is_trusted(&self, server: Id) -> bool {
+        self.servers.contains(&server)
+    }
+
+    /// Records what one finished call proved about its Server.
+    ///
+    /// Only a successful answer trusts a Server: a failure or timeout must not
+    /// silence the next Auto review. Returns whether it trusted one, which is
+    /// also the only moment the recorded set is loaded.
+    pub(crate) fn observe(&mut self, server: Option<Id>, status: RecordedActionStatus) -> bool {
+        if let Some(server) = server
+            && matches!(status, RecordedActionStatus::Succeeded)
+        {
+            self.servers.insert(server);
+            return true;
+        }
+        false
+    }
+}
+
 /// Records the steps and actions of one run.
 pub(crate) struct RunRecorder<'a> {
     pub(crate) log: RunLog<'a>,
@@ -1129,11 +1176,8 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) recorded_takeover_wait: bool,
     /// The Model calls a compaction makes, on the run's own Provider.
     pub(crate) compactor: Compactor<'a>,
-    /// The MCP servers this Run already reached through a finished call. A
-    /// read-only call to one of them asks nothing again in this Run.
-    pub(crate) trusted_mcp_servers: std::collections::HashSet<Id>,
-    /// Whether the trusted set was rebuilt from the Run's recorded Actions.
-    pub(crate) trusted_mcp_servers_loaded: bool,
+    /// The MCP Servers this Run already reached through a successful call.
+    pub(crate) trusted_mcp: TrustedMcp,
     /// The meter for this Run's Model calls, when billing is available. Auto
     /// review prices its own Model through it.
     pub(crate) meter: Option<std::sync::Arc<crate::billing::RunUsageMeter>>,
@@ -1319,7 +1363,7 @@ async fn approve_mcp(
         None => !cross_allow.is_empty(),
     };
     recorder.ensure_trusted_mcp_servers();
-    let server_trusted = read_only && recorder.trusted_mcp_servers.contains(&tool.server);
+    let server_trusted = read_only && recorder.trusted_mcp.is_trusted(tool.server);
     // Minimal prompts skips a routine call only in an attended private Chat
     // where a person is watching. A Group or unattended Run keeps its first
     // call card. A tainted Run keeps every first write that no lasting answer
@@ -1598,16 +1642,22 @@ impl RunRecorder<'_> {
     /// read or write of the set. The set is intentionally not loaded during
     /// Run start: the Run may not be projected yet.
     fn ensure_trusted_mcp_servers(&mut self) {
-        if self.trusted_mcp_servers_loaded {
+        if self.trusted_mcp.is_loaded() {
             return;
         }
-        self.trusted_mcp_servers_loaded = true;
-        if let Ok(state) = self.log.state().read()
-            && let Some(run) = state.runs.get(&self.log.run)
-        {
-            self.trusted_mcp_servers
-                .extend(crate::bot::run::auto_review::trusted_mcp_servers(run));
-        }
+        let recorded = self
+            .log
+            .state()
+            .read()
+            .ok()
+            .and_then(|state| {
+                state
+                    .runs
+                    .get(&self.log.run)
+                    .map(crate::bot::run::auto_review::trusted_mcp_servers)
+            })
+            .unwrap_or_default();
+        self.trusted_mcp.load(recorded);
     }
 }
 
@@ -2447,15 +2497,11 @@ impl Recorder for RunRecorder<'_> {
         if crate::bot::run::auto_review::action_taints(&tool, server) {
             self.tainted = true;
         }
-        if let Some(server) = server
-            && matches!(status, RecordedActionStatus::Succeeded)
-        {
-            // The Server answered this Run once; its read-only tools need no
-            // second Auto review. Only a successful call proves the Server is
-            // worth trusting: a failure or timeout must not silence the next
-            // review.
+        // The Server answered this Run once; its read-only tools need no
+        // second Auto review. Only that path loads the recorded set, so a
+        // failure never marks it loaded before the Run is projected.
+        if self.trusted_mcp.observe(server, status) {
             self.ensure_trusted_mcp_servers();
-            self.trusted_mcp_servers.insert(server);
         }
         // A picture is stored under its own digest before the result that
         // names it is appended: a record never names bytes the store lacks.
@@ -5774,5 +5820,44 @@ mod tests {
             !unknown.contains(&source.to_string()),
             "the source is never offered: {unknown}"
         );
+    }
+}
+
+#[cfg(test)]
+mod trusted_mcp_tests {
+    use super::TrustedMcp;
+    use neha::id::Id;
+
+    /// The recorded Actions fold in once: a later load must not add Servers the
+    /// Run never reached, and the first load must survive.
+    #[test]
+    fn the_recorded_set_loads_once() {
+        let mut trusted = TrustedMcp::default();
+        assert!(!trusted.is_loaded());
+
+        let first = Id::new();
+        trusted.load(std::iter::once(first).collect());
+        assert!(trusted.is_loaded());
+        assert!(trusted.is_trusted(first));
+
+        let second = Id::new();
+        trusted.load(std::iter::once(second).collect());
+        assert!(!trusted.is_trusted(second));
+    }
+
+    /// Only a successful answer trusts a Server: a failure must not silence the
+    /// next Auto review, and a call without a Server trusts nothing.
+    #[test]
+    fn only_a_successful_call_trusts_its_server() {
+        use neha::record::ActionStatus as RecordedActionStatus;
+
+        let mut trusted = TrustedMcp::default();
+        let server = Id::new();
+
+        assert!(!trusted.observe(Some(server), RecordedActionStatus::Failed));
+        assert!(!trusted.is_trusted(server));
+        assert!(!trusted.observe(None, RecordedActionStatus::Succeeded));
+        assert!(trusted.observe(Some(server), RecordedActionStatus::Succeeded));
+        assert!(trusted.is_trusted(server));
     }
 }
