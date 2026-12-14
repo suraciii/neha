@@ -35,6 +35,8 @@ import {
   BotPanel,
   type BotPanelEntry,
   ChatPage,
+  type ChatPageDeps,
+  type ChatShellPorts,
   type ChatState,
   createChatRuntime,
   DeleteBotDialog,
@@ -488,44 +490,26 @@ export default function App() {
   const {
     activity,
     addRule,
-    allowAllApprovals,
     attentionEntries,
     backToList,
-    busyChat,
-    canStop,
-    cancelTakeover,
-    clearTakeoverIntent,
     chatProgress,
     chatStates,
     chatStatus,
-    changeGroupMember,
-    changeGroupGrant,
-    changeGroupSubscription,
-    closeChat,
     connectVendor,
     connectProvider,
     createBot,
     deleteBot,
     createGroup,
-    deleteGroup,
-    decideApproval,
-    decideQuestion,
-    decideTakeover,
-    declineCredential,
     dropGrant,
     dropReadGrant,
-    finishChatRetire,
     focus,
-    focusMessage,
     grantFolder,
     grantReadFolder,
     groupProgress,
     groupStates,
     groupWaitingOn,
-    leaveGroup,
     vendors,
     loadMutes,
-    leavingChat,
     moveBotTo,
     notificationBusy,
     notificationMuted,
@@ -533,8 +517,6 @@ export default function App() {
     openBotChat,
     pageEvents,
     vaultEvents,
-    fileEvents,
-    panes,
     botsGeneration,
     refreshBots,
     refreshComputers,
@@ -548,28 +530,13 @@ export default function App() {
     updateBotAccess,
     resetWorkspace,
     saveBotModel,
-    saveCredential,
-    grantCredential,
     setManageBots,
     setPrimaryBot,
-    screenOpen,
     selectChat,
-    sendMessage,
-    setFocus,
-    setFocusMessage,
     setFullAccess,
     setResponseMode,
     setScreenOpen,
-    setTakeoverClaim,
-    shownActivity,
-    shownActivities,
-    stopRun,
     selectGroup,
-    stoppedActivity,
-    takeoverClaim,
-    takeoverIntent,
-    waitingOf,
-    waitingRunOf,
   } = chatRuntime;
 
   // The desktop shell's native notification opens the Conversation it names,
@@ -1382,6 +1349,97 @@ export default function App() {
     return code === "" ? "" : safeReturnTo(`/device?code=${encodeURIComponent(code)}`);
   }
 
+  // The Chat page's ports: the shell owns the account, the workspace lifecycle,
+  // the route's viewport and overview, and the surfaces another page composes.
+  // The page turns these deps into its own surface when it mounts.
+  const providerBusy = () => chatRuntime.providerWriting() || shellState.busy;
+  const chatPageDeps: ChatPageDeps = {
+    runtime: chatRuntime,
+    chat: chatState,
+    setChat: setChatState,
+    commands,
+    inFlightMode: () => settingsState.inFlightMode,
+    vaultEntries: () => settingsState.vault,
+    boards: () => [...boards.active(), ...boards.archived()],
+    taskEvents: route.taskEvents,
+    threadRequest: route.threadRequest,
+    providerBusy,
+    saveChatBotModel,
+    previewCatalog,
+    previewProvider,
+    testProvider: testProviderDraft,
+  };
+  const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => ({
+    session: { account },
+    workspace: {
+      state: () => shellState.workspace,
+      readFailed: () => shellState.readFailed,
+      error: errorText,
+      retry: () => void retryWorkspace(),
+      models: () => shellState.models,
+      providers: () => shellState.providers,
+    },
+    frame: { chatView, showChat, chatSurface, needsSetup },
+    viewport: { isMobile: route.isMobile, isWide: route.isWide },
+    overview: {
+      open: () => view() === "bot-overview",
+      onOpen: route.openBotOverview,
+      onClose: route.closeBotOverview,
+    },
+    surfaces: {
+      setup: (
+        <SetupPage
+          account={account()}
+          vendors={vendors()}
+          busy={providerBusy()}
+          error={errorText()}
+          readFailed={shellState.readFailed}
+          onRetryWorkspace={() => void retryWorkspace()}
+          onConnectVendor={(input) => connectVendor(input)}
+          onProvider={(input) => connectProvider(input)}
+          onPreviewCatalog={previewCatalog}
+          onPreviewProvider={previewProvider}
+          onTestProvider={testProviderDraft}
+        />
+      ),
+      failure: <WorkspaceFailure busy={shellState.busy} onRetry={() => void retryWorkspace()} />,
+      resizer: () => (
+        <PaneResizer
+          side="panel"
+          layout={paneWidths}
+          controls="bot-overview"
+          label={t("pane.overview")}
+          hint={t("pane.hint")}
+        />
+      ),
+    },
+    navigate: {
+      openBotPanel,
+      onCreatedBot: (bot, destination) => {
+        if (destination === "settings") void openBotDetails(bot);
+        else void openBotChat(bot);
+      },
+      onCreateBoard: () => setNewBoardOpen(true),
+      onOpenBoardTask: (boardId, taskId) => {
+        openBoard(boardId);
+        openBoardTask(taskId);
+      },
+      onOpenRun: runDetails.open,
+      onOpenPlugins: () => openPluginsTab("added"),
+      onOpenModelsSettings: openModelsSettings,
+    },
+  });
+
+  // The signed-in Chat surface: the shell object is built once per account, so
+  // the composed surfaces (Setup, the workspace failure) mount once.
+  function ChatSurface(props: {
+    deps: ChatPageDeps;
+    account: ChatShellPorts["session"]["account"];
+  }) {
+    const shell = chatShellPorts(props.account);
+    return <ChatPage deps={props.deps} shell={shell} />;
+  }
+
   // The Space client's signed-in frame. A deployment root renders the Host
   // pages instead, so one build serves both origins; the dispatch below keeps
   // the two trees apart.
@@ -1698,146 +1756,7 @@ export default function App() {
                                 onOpenRun={runDetails.open}
                               />
                             </Show>
-                            <ChatPage
-                              account={account}
-                              inFlightMode={settingsState.inFlightMode}
-                              users={chatState.users}
-                              models={shellState.models}
-                              providers={shellState.providers}
-                              vendors={vendors()}
-                              groups={chatState.groups}
-                              boards={[...boards.active(), ...boards.archived()]}
-                              commands={commands}
-                              pageEvents={pageEvents()}
-                              fileEvents={fileEvents()}
-                              taskEvents={taskEvents()}
-                              threadRequest={threadRequest()}
-                              chatView={chatView}
-                              vaultEntries={settingsState.vault}
-                              panes={panes}
-                              leavingChat={leavingChat}
-                              chat={chatState}
-                              group={chatState.activeGroup}
-                              groupApprovals={
-                                chatState.activeGroup
-                                  ? (chatState.groupApprovals[chatState.activeGroup.id] ?? [])
-                                  : []
-                              }
-                              activities={shownActivities()}
-                              groupWaitingOn={
-                                chatState.activeGroup
-                                  ? groupWaitingOn(chatState.activeGroup)
-                                  : undefined
-                              }
-                              setChat={setChatState}
-                              chatStatus={chatStatus}
-                              canStop={canStop}
-                              busyChat={busyChat}
-                              activity={activity}
-                              stoppedActivity={stoppedActivity}
-                              shownActivity={shownActivity}
-                              waitingOf={waitingOf}
-                              waitingRunOf={waitingRunOf}
-                              errorText={errorText}
-                              focus={focus}
-                              focusMessage={focusMessage}
-                              setFocus={setFocus}
-                              setFocusMessage={setFocusMessage}
-                              screenOpen={screenOpen}
-                              takeoverClaim={takeoverClaim}
-                              setScreenOpen={setScreenOpen}
-                              setTakeoverClaim={setTakeoverClaim}
-                              isMobile={isMobile}
-                              isWide={isWide}
-                              chatSurface={chatSurface}
-                              showChat={showChat}
-                              needsSetup={needsSetup}
-                              workspace={shellState.workspace}
-                              readFailed={shellState.readFailed}
-                              onRetryWorkspace={() => void retryWorkspace()}
-                              failure={
-                                <WorkspaceFailure
-                                  busy={shellState.busy}
-                                  onRetry={() => void retryWorkspace()}
-                                />
-                              }
-                              setup={
-                                <SetupPage
-                                  account={account()}
-                                  vendors={vendors()}
-                                  busy={chatRuntime.providerWriting() || shellState.busy}
-                                  error={errorText()}
-                                  readFailed={shellState.readFailed}
-                                  onRetryWorkspace={() => void retryWorkspace()}
-                                  onConnectVendor={(input) => connectVendor(input)}
-                                  onProvider={(input) => connectProvider(input)}
-                                  onPreviewCatalog={previewCatalog}
-                                  onPreviewProvider={previewProvider}
-                                  onTestProvider={testProviderDraft}
-                                />
-                              }
-                              sendMessage={sendMessage}
-                              onBotModel={saveChatBotModel}
-                              changeGroupMember={changeGroupMember}
-                              changeGroupGrant={changeGroupGrant}
-                              changeGroupSubscription={changeGroupSubscription}
-                              leaveGroup={leaveGroup}
-                              deleteGroup={deleteGroup}
-                              stopRun={stopRun}
-                              decideApproval={decideApproval}
-                              decideQuestion={decideQuestion}
-                              saveCredential={saveCredential}
-                              grantCredential={grantCredential}
-                              declineCredential={declineCredential}
-                              allowAllApprovals={allowAllApprovals}
-                              decideTakeover={decideTakeover}
-                              cancelTakeover={cancelTakeover}
-                              takeoverIntent={takeoverIntent}
-                              clearTakeoverIntent={clearTakeoverIntent}
-                              closeChat={closeChat}
-                              openBotPanel={openBotPanel}
-                              onCreatedBot={(bot, destination) => {
-                                if (destination === "settings") void openBotDetails(bot);
-                                else void openBotChat(bot);
-                              }}
-                              overview={view() === "bot-overview"}
-                              onOpenOverview={route.openBotOverview}
-                              onCloseOverview={route.closeBotOverview}
-                              renderPanelResizer={() => (
-                                <PaneResizer
-                                  side="panel"
-                                  layout={paneWidths}
-                                  controls="bot-overview"
-                                  label={t("pane.overview")}
-                                  hint={t("pane.hint")}
-                                />
-                              )}
-                              previewStandingWork={chatRuntime.previewStandingWork}
-                              onStandingLoad={(bot) => void chatRuntime.loadStandingWork(bot, true)}
-                              onStandingPause={(work, paused) =>
-                                void chatRuntime.setStandingPaused(work, paused)
-                              }
-                              finishChatRetire={finishChatRetire}
-                              notificationMuted={notificationMuted}
-                              notificationBusy={notificationBusy}
-                              onNotificationMute={setNotificationMuted}
-                              onCreateBoard={() => setNewBoardOpen(true)}
-                              onOpenBoardTask={(boardId, taskId) => {
-                                openBoard(boardId);
-                                openBoardTask(taskId);
-                              }}
-                              onOpenRun={runDetails.open}
-                              onOpenPlugins={() => openPluginsTab("added")}
-                              onOpenModelsSettings={openModelsSettings}
-                              providerBusy={chatRuntime.providerWriting() || shellState.busy}
-                              onConnectVendor={(input, options) => connectVendor(input, options)}
-                              onConnectProvider={(input, options) =>
-                                connectProvider(input, options)
-                              }
-                              onPreviewCatalog={previewCatalog}
-                              onPreviewProvider={previewProvider}
-                              onTestProvider={testProviderDraft}
-                            />
+                            <ChatSurface deps={chatPageDeps} account={account} />
                             <Show when={runDetailsEnabled() && runDetails.run()} keyed>
                               {(run) => (
                                 <RunDetailsView
@@ -1949,9 +1868,9 @@ export default function App() {
                         />
                       </Show>
                       {/* The dialog reads the Bot it was opened with, never the
-                        signal that closes it: a keyed Show hands it the value,
-                        so clearing the signal swaps the dialog out instead of
-                        re-running its effects with a null Bot. */}
+                      signal that closes it: a keyed Show hands it the value,
+                      so clearing the signal swaps the dialog out instead of
+                      re-running its effects with a null Bot. */}
                       <Show keyed when={pendingDeleteBot()}>
                         {(bot) => (
                           <DeleteBotDialog

@@ -1,51 +1,12 @@
-// The chat page's surface: the ChatViews the page keeps mounted, the Bot
-// sidebar a wide viewport offers, and the setup surface a Space without a Bot
-// shows. The app shell renders it inside the signed-in frame and keeps the
-// connection, the route and the effects that decide what it shows.
-import type { JSX } from "@solidjs/web";
-import type { Accessor, Setter } from "solid-js";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type {
-  Account,
-  Approval,
-  ApprovalAudienceView,
-  BoardView,
-  Bot,
-  CatalogVendor,
-  ChatStatus,
-  Commands,
-  Group,
-  GroupApproval,
-  GroupPrincipal,
-  GroupRole,
-  InFlightMode,
-  MessageRoute,
-  Model,
-  NotificationScope,
-  Provider,
-  QuestionDecision,
-  QuestionView,
-  RunActivity,
-  RunWait,
-  SendOutcome,
-  ThinkingLevel,
-  User,
-  VaultEntry,
-  VaultRequest,
-} from "@/shared/api";
+import type { RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import type { CredentialSubmission } from "@/shared/lib/vault";
-import type {
-  CustomProviderInput,
-  ProviderConnectFormProps,
-  ProviderConnectInput,
-} from "@/shared/ui/ProviderConnectForm";
 import { computerCanControl } from "../model/computer";
-import type { ChatPane, FrozenChat } from "../model/panes";
+import type { FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
-import { type ChatSetter, type ChatState, setDraft } from "../model/store";
-import type { BotPanelEntry } from "./BotPanel";
+import { setDraft } from "../model/store";
+import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
 import ChatSidebar from "./ChatSidebar";
 import ChatView from "./ChatView";
 import ComputerPanel from "./ComputerPanel";
@@ -74,169 +35,103 @@ function storeOverviewOpen(open: boolean): void {
 }
 
 export interface ChatPageProps {
-  // The signed-in account.
-  account: Accessor<Account>;
-  // How this User's Messages behave while a Bot works when a send names no
-  // one-shot choice of its own.
-  inFlightMode: InFlightMode;
-  // The Space's Users, and the command transport the Page viewer and Page
-  // Cards read through.
-  users: User[];
-  models?: Model[];
-  providers?: Provider[];
-  vendors?: CatalogVendor[];
-  groups?: Group[];
-  // The Boards the reader can see, so a Page shared through a Board names it.
-  boards?: BoardView[];
-  commands: Commands;
-  // Moves when the record reports a Page change, so Page Cards and an open
-  // Page viewer read their Page again.
-  pageEvents: number;
-  fileEvents: number;
-  taskEvents: number;
-  threadRequest: { group: string; thread: string; request: number } | null;
-  // The chat page's own state and setter; the page writes through them.
-  chat: ChatState;
-  // The User's saved Vault entries, for the Cards that may reuse one.
-  vaultEntries: VaultEntry[];
-  group: Group | null;
-  groupApprovals: GroupApproval[];
-  activities: RunActivity[];
-  groupWaitingOn: string | null | undefined;
-  setChat: ChatSetter;
-  // What the app shell's route says about the surface on screen.
-  chatView: Accessor<boolean>;
-  showChat: Accessor<boolean>;
-  chatSurface: Accessor<boolean>;
-  needsSetup: Accessor<boolean>;
-  /** How the workspace's first read ended. */
-  workspace: "opening" | "ready" | "failed";
-  /** Whether the last workspace read failed but kept its lists. */
-  readFailed: boolean;
-  onRetryWorkspace: () => void;
-  /** The read failure's own surface, with its retry. */
-  failure: JSX.Element;
-  // The setup surface the shell composes while no Chat is open and the Space
-  // needs a Provider or a Bot; the page renders it where the Chat would be.
-  setup: JSX.Element;
-  // The mounted ChatViews and the values a leaving view keeps.
-  panes: Accessor<ChatPane[]>;
-  leavingChat: Accessor<{ id: string; frozen: FrozenChat } | null>;
-  chatStatus: Accessor<ChatStatus>;
-  canStop: Accessor<boolean>;
-  busyChat: Accessor<boolean>;
-  activity: Accessor<RunActivity | null>;
-  stoppedActivity: Accessor<RunActivity | null>;
-  shownActivity: Accessor<RunActivity | null>;
-  waitingOf: Accessor<RunWait | null>;
-  waitingRunOf: Accessor<string | null>;
-  errorText: Accessor<string | null>;
-  // The keyboard and the screen surface.
-  focus: Accessor<string | null>;
-  focusMessage: Accessor<string | null>;
-  setFocus: Setter<string | null>;
-  setFocusMessage: Setter<string | null>;
-  screenOpen: Accessor<boolean>;
-  takeoverClaim: Accessor<boolean>;
-  setScreenOpen: Setter<boolean>;
-  setTakeoverClaim: Setter<boolean>;
-  // The viewport the shell reads for the phone and the third column.
-  isMobile: Accessor<boolean>;
-  isWide: Accessor<boolean>;
-  // The user actions the surface starts.
-  sendMessage: (
-    text: string,
-    file: File | null,
-    route?: MessageRoute,
-    inFlightMode?: InFlightMode,
-    onSent?: (message: string) => void,
-  ) => Promise<SendOutcome>;
-  // Saves the Model and thinking level of the Chat's Bot in place.
-  onBotModel: (
-    bot: string,
-    model: string | null,
-    thinking: ThinkingLevel | null,
-  ) => Promise<boolean>;
-  changeGroupMember: (
-    group: Group,
-    member: Group["members"][number]["member"],
-    add: boolean,
-  ) => Promise<string | null>;
-  changeGroupGrant: (
-    group: Group,
-    principal: GroupPrincipal,
-    role: GroupRole | null,
-  ) => Promise<string | null>;
-  changeGroupSubscription: (
-    group: Group,
-    bot: string,
-    subscription: "mentions" | "new_threads",
-  ) => Promise<string | null>;
-  leaveGroup: (group: Group) => Promise<string | null>;
-  deleteGroup: (group: Group) => Promise<string | null>;
-  stopRun: () => Promise<void>;
-  decideApproval: (
-    approval: Approval | ApprovalAudienceView,
-    allow: boolean,
-    lasting: boolean,
-  ) => Promise<void>;
-  decideQuestion: (question: QuestionView, decision: QuestionDecision) => Promise<void>;
-  saveCredential: (request: VaultRequest, submission: CredentialSubmission) => Promise<void>;
-  grantCredential: (request: VaultRequest, entry: string, persistent: boolean) => Promise<void>;
-  declineCredential: (request: VaultRequest) => Promise<void>;
-  allowAllApprovals: (cards: Approval[]) => Promise<void>;
-  decideTakeover: (
-    run: string,
-    takeControl: boolean,
-    localComputerId?: string | null,
-    unavailable?: boolean,
-  ) => Promise<void>;
-  cancelTakeover: (run: string, request: string, localComputerId?: string | null) => Promise<void>;
-  takeoverIntent: Accessor<{ run: string; request: string } | null>;
-  clearTakeoverIntent: () => void;
-  closeChat: () => void;
-  openBotPanel: (bot: Bot, tab?: BotPanelEntry) => void;
-  // A Card's New Bot action hands the Bot it made back to the shell, which
-  // decides where the reader goes next.
-  onCreatedBot: (bot: Bot, destination: "chat" | "settings") => void;
-  overview: boolean;
-  onOpenOverview: () => void;
-  onCloseOverview: (focus?: "title" | "composer") => void;
-  renderPanelResizer: () => JSX.Element;
-  previewStandingWork: (bot: string | null) => void;
-  onStandingLoad: (bot: string) => void;
-  onStandingPause: (work: string, paused: boolean) => void;
-  finishChatRetire: (id: string) => void;
-  notificationBusy: (scope: NotificationScope) => boolean;
-  notificationMuted: (scope: NotificationScope) => boolean;
-  onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
-  onCreateBoard?: () => void;
-  onOpenBoardTask?: (board: string, task: string) => void;
-  onOpenRun?: (run: string, trigger: HTMLElement) => void;
-  /** Opens the Plugins page where an app Card's server signs in. */
-  onOpenPlugins?: () => void;
-  /** Opens Settings → Models from a Run that failed on its Model or Provider. */
-  onOpenModelsSettings?: () => void;
-  /** In-chat Provider onboarding actions when the open Bot has no usable Model. */
-  providerBusy?: boolean;
-  onConnectVendor?: (
-    input: ProviderConnectInput,
-    options?: { assignBot?: string },
-  ) => Promise<boolean>;
-  onConnectProvider?: (
-    input: CustomProviderInput,
-    options?: { assignBot?: string },
-  ) => Promise<boolean>;
-  onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
-  onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
-  onTestProvider?: ProviderConnectFormProps["onTestProvider"];
+  // The runtime and stores the shell hands the page.
+  deps: ChatPageDeps;
+  // What only the shell owns: account, workspace, route, other pages' surfaces.
+  shell: ChatShellPorts;
 }
 
 export default function ChatPage(props: ChatPageProps) {
+  const page = createChatPageSurface(props.deps);
+  const { commands } = page;
+  const { chat, setChat, users, groups, inFlightMode, vaultEntries } = page.record;
+  const { boards, vendors } = page.catalog;
+  const { page: pageEvents, file: fileEvents, task: taskEvents, threadRequest } = page.events;
+  const {
+    status: chatStatus,
+    canStop,
+    busy: busyChat,
+    activity,
+    stopped: stoppedActivity,
+    shown: shownActivity,
+    waiting: waitingOf,
+    waitingRun: waitingRunOf,
+    focus,
+    focusMessage,
+    setFocus,
+    setFocusMessage,
+    screenOpen,
+    takeoverClaim,
+    setScreenOpen,
+    setTakeoverClaim,
+    takeoverIntent,
+    clearTakeoverIntent,
+  } = page.run;
+  const { mounted: panes, leaving: leavingChat, finishRetire: finishChatRetire } = page.panes;
+  const {
+    send: sendMessage,
+    saveChatBotModel: onBotModel,
+    stopRun,
+    closeChat,
+    changeGroupMember,
+    changeGroupGrant,
+    changeGroupSubscription,
+    leaveGroup,
+    deleteGroup,
+    decideApproval,
+    decideQuestion,
+    saveCredential,
+    grantCredential,
+    declineCredential,
+    allowAllApprovals,
+    decideTakeover,
+    cancelTakeover,
+  } = page.actions;
+  const {
+    busy: notificationBusy,
+    muted: notificationMuted,
+    setMuted: onNotificationMute,
+  } = page.notifications;
+  const {
+    preview: previewStandingWork,
+    load: onStandingLoad,
+    pause: onStandingPause,
+  } = page.standing;
+  const {
+    busy: providerBusy,
+    connectVendor: onConnectVendor,
+    connectProvider: onConnectProvider,
+    previewCatalog: onPreviewCatalog,
+    previewProvider: onPreviewProvider,
+    testProvider: onTestProvider,
+  } = page.providerConnect;
+
+  const { account } = props.shell.session;
+  const {
+    state: workspace,
+    readFailed,
+    error: errorText,
+    retry: onRetryWorkspace,
+    models,
+    providers,
+  } = props.shell.workspace;
+  const { chatView, showChat, chatSurface, needsSetup } = props.shell.frame;
+  const { isMobile, isWide } = props.shell.viewport;
+  const { open: overview, onOpen: onOpenOverview, onClose: onCloseOverview } = props.shell.overview;
+  const { setup, failure, resizer } = props.shell.surfaces;
+  const {
+    openBotPanel,
+    onCreatedBot,
+    onCreateBoard,
+    onOpenBoardTask,
+    onOpenRun,
+    onOpenPlugins,
+    onOpenModelsSettings,
+  } = props.shell.navigate;
   const [pairing, setPairing] = createSignal<{ computer: string; localId: string | null }>();
   const localComputerId = () => {
     const answer = pairing();
-    return answer && answer.computer === props.chat.activeComputer?.id ? answer.localId : undefined;
+    return answer && answer.computer === chat.activeComputer?.id ? answer.localId : undefined;
   };
   let localComputerRead = 0;
   // Pairing can finish after this page opens. Re-read the shell's narrow answer
@@ -244,7 +139,7 @@ export default function ChatPage(props: ChatPageProps) {
   // later read fails rather than mistaking this machine for a remote browser.
   createEffect(
     () =>
-      `${props.chat.activeComputer?.id ?? ""}\0${props.chat.activeComputer?.kind ?? ""}\0${props.chat.activeComputer?.screen === true}\0${props.chat.activeComputer?.online === true}`,
+      `${chat.activeComputer?.id ?? ""}\0${chat.activeComputer?.kind ?? ""}\0${chat.activeComputer?.screen === true}\0${chat.activeComputer?.online === true}`,
     (key) => {
       const read = ++localComputerRead;
       const computer = key.slice(0, key.indexOf("\0"));
@@ -266,7 +161,7 @@ export default function ChatPage(props: ChatPageProps) {
   const [collapsed, setCollapsed] = createSignal(!storedOverviewOpen());
   const [libraryBot, setLibraryBot] = createSignal<string | null>(null);
   const sidebarBot = () => {
-    const { activeChat, activeBot, activeGroup } = props.chat;
+    const { activeChat, activeBot, activeGroup } = chat;
     if (
       activeGroup ||
       !activeChat ||
@@ -274,19 +169,19 @@ export default function ChatPage(props: ChatPageProps) {
       activeChat.bot !== activeBot?.id
     )
       return null;
-    return props.overview || (props.isWide() && !collapsed()) ? activeBot : null;
+    return overview() || (isWide() && !collapsed()) ? activeBot : null;
   };
-  const compactOverview = () => props.overview && !props.isWide() && !!sidebarBot();
+  const compactOverview = () => overview() && !isWide() && !!sidebarBot();
   const sidebarTab = () => (libraryBot() === sidebarBot()?.id ? "library" : "activity");
   createEffect(
     () =>
-      props.chatSurface() &&
-      props.workspace === "ready" &&
-      props.chat.standing.supported &&
+      chatSurface() &&
+      workspace() === "ready" &&
+      chat.standing.supported &&
       sidebarTab() === "activity"
         ? (sidebarBot()?.id ?? null)
         : null,
-    (bot) => props.previewStandingWork(bot),
+    (bot) => previewStandingWork(bot),
   );
 
   function focusChat(selector: string) {
@@ -296,20 +191,20 @@ export default function ChatPage(props: ChatPageProps) {
   }
 
   function closeSidebar() {
-    if (props.isWide()) {
+    if (isWide()) {
       setCollapsed(true);
       storeOverviewOpen(false);
     }
-    if (props.overview) props.onCloseOverview();
+    if (overview()) onCloseOverview();
     else queueMicrotask(() => focusChat(".chat__name"));
   }
 
   function toggleSidebar() {
     if (sidebarBot()) return closeSidebar();
-    if (props.isWide()) {
+    if (isWide()) {
       setCollapsed(false);
       storeOverviewOpen(true);
-    } else props.onOpenOverview();
+    } else onOpenOverview();
     queueMicrotask(() => document.querySelector<HTMLElement>(".computer__close")?.focus());
   }
 
@@ -317,23 +212,22 @@ export default function ChatPage(props: ChatPageProps) {
   // own history step. Otherwise the same pop would immediately close it.
   let watchAfterBack: string | null = null;
   function watchScreen() {
-    if (props.overview) {
-      watchAfterBack = props.chat.activeChat?.id ?? null;
-      props.onCloseOverview();
+    if (overview()) {
+      watchAfterBack = chat.activeChat?.id ?? null;
+      onCloseOverview();
       return;
     }
-    props.setScreenOpen(true);
-    props.setTakeoverClaim(false);
+    setScreenOpen(true);
+    setTakeoverClaim(false);
   }
   createEffect(
-    () => props.overview,
-    (overview) => {
-      if (overview || !watchAfterBack) return;
+    () => overview(),
+    (open) => {
+      if (open || !watchAfterBack) return;
       const requested = watchAfterBack;
       watchAfterBack = null;
       queueMicrotask(() => {
-        if (!props.overview && props.chatSurface() && props.chat.activeChat?.id === requested)
-          watchScreen();
+        if (!overview() && chatSurface() && chat.activeChat?.id === requested) watchScreen();
       });
     },
   );
@@ -341,13 +235,13 @@ export default function ChatPage(props: ChatPageProps) {
   // Automations are created in conversation. Never send on the reader's behalf
   // or replace an unfinished message when they use the shortcut.
   function createSchedule() {
-    const id = props.chat.activeChat?.id;
+    const id = chat.activeChat?.id;
     if (!id) return;
-    const draft = props.chat.drafts[id] ?? "";
+    const draft = chat.drafts[id] ?? "";
     const prefix = t("chat.sidebar.scheduleDraft");
     if (!draft.endsWith(prefix))
-      setDraft(props.setChat, id, draft ? `${draft}\n${prefix}` : prefix, true);
-    if (props.overview) props.onCloseOverview("composer");
+      setDraft(setChat, id, draft ? `${draft}\n${prefix}` : prefix, true);
+    if (overview()) onCloseOverview("composer");
     else queueMicrotask(() => focusChat(".composer__input"));
   }
   let groupGeneration = 0;
@@ -355,9 +249,9 @@ export default function ChatPage(props: ChatPageProps) {
   createEffect(
     () =>
       [
-        props.chat.activeGroup?.id,
+        chat.activeGroup?.id,
         groupRevision(),
-        (props.chat.activeGroup?.background ?? [])
+        (chat.activeGroup?.background ?? [])
           .map((item) => `${item.subagent}:${item.status}`)
           .join("|"),
       ] as const,
@@ -370,7 +264,7 @@ export default function ChatPage(props: ChatPageProps) {
       if (!group) {
         return;
       }
-      void props.commands
+      void commands
         .command("subagent_list", { chat: group })
         .then((answer) => {
           if (current === groupGeneration) setGroupRecent(answer.subagents.slice(0, 20));
@@ -381,7 +275,7 @@ export default function ChatPage(props: ChatPageProps) {
     },
   );
   const groupSubagents = (): SubagentItem[] => {
-    const active = props.chat.activeGroup?.background ?? [];
+    const active = chat.activeGroup?.background ?? [];
     const activeIds = new Set(active.map((item) => item.subagent));
     return [...active, ...groupRecent().filter((item) => !activeIds.has(item.subagent))];
   };
@@ -391,23 +285,23 @@ export default function ChatPage(props: ChatPageProps) {
   // acceptance and resumes the Run through Not now.
   createEffect(
     () => {
-      const run = props.waitingRunOf();
-      const waiting = props.waitingOf();
-      const pending = props.chat.takeover;
+      const run = waitingRunOf();
+      const waiting = waitingOf();
+      const pending = chat.takeover;
       const request = waiting?.request ?? pending?.request ?? null;
-      const intent = props.takeoverIntent();
+      const intent = takeoverIntent();
       if (!run || !request || intent?.run !== run || intent.request !== request) return null;
-      const computer = props.chat.activeComputer;
-      if (!computer || !props.chat.activeBot) return null;
+      const computer = chat.activeComputer;
+      if (!computer || !chat.activeBot) return null;
       const localId = localComputerId();
       // The shell's one-shot identity read is still pending. Do not mistake a
       // remote Local client for a same-machine one, or an unloaded Hosted
       // Computer for a lost screen, while the Chat's first snapshot arrives.
       if (computer.kind === "local" && localId === undefined) return null;
-      if (computerCanControl(computer, props.chat.activeBot, props.account().id, localId)) {
+      if (computerCanControl(computer, chat.activeBot, account().id, localId)) {
         return null;
       }
-      return { run, request, localId, cancel: props.cancelTakeover };
+      return { run, request, localId, cancel: cancelTakeover };
     },
     (request) => {
       if (request) void request.cancel(request.run, request.request, request.localId);
@@ -416,61 +310,7 @@ export default function ChatPage(props: ChatPageProps) {
   // A failed status means the workspace was never read in this session: a
   // later failed reread keeps the last successful status. Partial lists another
   // read published do not make the main area's data trustworthy.
-  const workspaceFailed = () => props.workspace === "failed";
-
-  const {
-    account,
-    commands,
-    chat,
-    setChat,
-    chatView,
-    showChat,
-    chatSurface,
-    needsSetup,
-    failure,
-    setup,
-    panes,
-    leavingChat,
-    chatStatus,
-    canStop,
-    busyChat,
-    activity,
-    stoppedActivity,
-    shownActivity,
-    waitingOf,
-    waitingRunOf,
-    errorText,
-    focus,
-    focusMessage,
-    setFocus,
-    setFocusMessage,
-    screenOpen,
-    takeoverClaim,
-    clearTakeoverIntent,
-    setScreenOpen,
-    setTakeoverClaim,
-    isMobile,
-    isWide,
-    sendMessage,
-    changeGroupMember,
-    changeGroupGrant,
-    changeGroupSubscription,
-    leaveGroup,
-    deleteGroup,
-    stopRun,
-    decideApproval,
-    saveCredential,
-    grantCredential,
-    declineCredential,
-    allowAllApprovals,
-    decideTakeover,
-    closeChat,
-    openBotPanel,
-    finishChatRetire,
-    notificationBusy,
-    notificationMuted,
-    onNotificationMute,
-  } = props;
+  const workspaceFailed = () => workspace() === "failed";
 
   return (
     <Show when={chatView()}>
@@ -509,11 +349,11 @@ export default function ChatPage(props: ChatPageProps) {
             (values) => values.groupApprovals,
           );
           const activities = shown(
-            () => props.activities,
+            () => page.run.activities(),
             (values) => values.activities.filter((entry): entry is RunActivity => entry !== null),
           );
           const groupWaitingOn = shown(
-            () => props.groupWaitingOn,
+            () => page.run.groupWaitingOn(),
             (values) => values.groupWaitingOn,
           );
           const computer = shown(
@@ -626,40 +466,39 @@ export default function ChatPage(props: ChatPageProps) {
                 conversationId={pane.id}
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 account={account()}
-                users={props.users}
-                models={props.workspace === "ready" ? props.models : undefined}
-                providers={props.providers}
-                vendors={props.vendors}
-                groups={props.groups}
-                boards={props.boards}
+                users={users()}
+                models={workspace() === "ready" ? models() : undefined}
+                providers={providers()}
+                vendors={vendors()}
+                groups={groups()}
+                boards={boards()}
                 commands={commands}
-                pageEvents={props.pageEvents}
-                taskEvents={props.taskEvents}
-                threadRequest={props.threadRequest}
-                onCreateBoard={props.onCreateBoard}
-                onCreatedBot={props.onCreatedBot}
-                onOpenBoardTask={props.onOpenBoardTask}
-                onOpenRun={props.onOpenRun}
-                onOpenPlugins={props.onOpenPlugins}
-                onOpenModelsSettings={props.onOpenModelsSettings}
-                providerBusy={props.providerBusy}
+                pageEvents={pageEvents()}
+                taskEvents={taskEvents()}
+                threadRequest={threadRequest()}
+                onCreateBoard={onCreateBoard}
+                onCreatedBot={onCreatedBot}
+                onOpenBoardTask={onOpenBoardTask}
+                onOpenRun={onOpenRun}
+                onOpenPlugins={onOpenPlugins}
+                onOpenModelsSettings={onOpenModelsSettings}
+                providerBusy={providerBusy()}
                 onConnectVendor={
-                  props.onConnectVendor
+                  onConnectVendor
                     ? (input) =>
-                        props.onConnectVendor?.(input, { assignBot: bot()?.id }) ??
-                        Promise.resolve(false)
+                        onConnectVendor?.(input, { assignBot: bot()?.id }) ?? Promise.resolve(false)
                     : undefined
                 }
                 onConnectProvider={
-                  props.onConnectProvider
+                  onConnectProvider
                     ? (input) =>
-                        props.onConnectProvider?.(input, { assignBot: bot()?.id }) ??
+                        onConnectProvider?.(input, { assignBot: bot()?.id }) ??
                         Promise.resolve(false)
                     : undefined
                 }
-                onPreviewCatalog={props.onPreviewCatalog}
-                onPreviewProvider={props.onPreviewProvider}
-                onTestProvider={props.onTestProvider}
+                onPreviewCatalog={onPreviewCatalog}
+                onPreviewProvider={onPreviewProvider}
+                onTestProvider={onTestProvider}
                 bot={bot()}
                 chat={openChat()}
                 group={group()}
@@ -676,7 +515,7 @@ export default function ChatPage(props: ChatPageProps) {
                 approvalSeqs={chat.approvalSeqs}
                 credentials={credentials()}
                 credentialSeqs={chat.credentialSeqs}
-                vaultEntries={props.vaultEntries}
+                vaultEntries={vaultEntries()}
                 questions={questions()}
                 submitting={submitting()}
                 stopping={stopping()}
@@ -690,7 +529,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onBotModel={(model, thinking) => {
                   const known = bot();
                   if (known === null) return Promise.resolve(false);
-                  return props.onBotModel(known.id, model, thinking);
+                  return onBotModel(known.id, model, thinking);
                 }}
                 activity={activity()}
                 stopped={stopped()}
@@ -705,13 +544,13 @@ export default function ChatPage(props: ChatPageProps) {
                 answering={answering()}
                 decidingQuestion={decidingQuestion()}
                 error={error()}
-                readFailed={props.readFailed}
-                onRetryWorkspace={props.onRetryWorkspace}
+                readFailed={readFailed()}
+                onRetryWorkspace={onRetryWorkspace}
                 draft={chat.drafts[pane.id] ?? ""}
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
                 onEdit={(text) => setDraft(setChat, pane.id, text, true)}
-                inFlightMode={props.inFlightMode}
+                inFlightMode={inFlightMode()}
                 onSend={(text, file, route, inFlightMode, onSent) =>
                   retiring()
                     ? Promise.resolve("failed")
@@ -744,7 +583,7 @@ export default function ChatPage(props: ChatPageProps) {
                   if (!retiring()) decideApproval(approval, allow, lasting);
                 }}
                 onDecideQuestion={(question, decision) => {
-                  if (!retiring()) void props.decideQuestion(question, decision);
+                  if (!retiring()) void decideQuestion(question, decision);
                 }}
                 onSaveCredential={(request, submission) => {
                   if (!retiring()) void saveCredential(request, submission);
@@ -798,17 +637,17 @@ export default function ChatPage(props: ChatPageProps) {
           );
         }}
       </For>
-      <Show when={isWide() && chatSurface() && sidebarBot()}>{props.renderPanelResizer()}</Show>
+      <Show when={isWide() && chatSurface() && sidebarBot()}>{resizer()}</Show>
       <Show when={chatSurface() && sidebarBot()}>
         {(bot) => (
           <ChatSidebar
             bot={bot()}
             account={account()}
-            users={props.users}
-            boards={props.boards}
-            commands={props.commands}
-            pageEvents={props.pageEvents}
-            fileEvents={props.fileEvents}
+            users={users()}
+            boards={boards()}
+            commands={commands}
+            pageEvents={pageEvents()}
+            fileEvents={fileEvents()}
             tab={sidebarTab()}
             onTab={(tab) => setLibraryBot(tab === "library" ? bot().id : null)}
             onBot={(tab) => openBotPanel(bot(), tab)}
@@ -820,15 +659,15 @@ export default function ChatPage(props: ChatPageProps) {
                 get standing() {
                   return chat.standing;
                 },
-                onPause: props.onStandingPause,
-                onLoad: () => props.onStandingLoad(bot().id),
+                onPause: onStandingPause,
+                onLoad: () => onStandingLoad(bot().id),
                 onCreate: createSchedule,
                 onBot: (tab) => openBotPanel(bot(), tab),
               }}
               computer={chat.activeComputer}
               computers={chat.computers}
               accountId={account().id}
-              commands={props.commands}
+              commands={commands}
               conversationId={chat.activeChat?.id ?? null}
               background={chat.activeChat?.background}
               localComputerId={localComputerId()}
@@ -856,7 +695,7 @@ export default function ChatPage(props: ChatPageProps) {
             <section class="computer__subagents">
               <SubagentList
                 items={groupSubagents()}
-                commands={props.commands}
+                commands={commands}
                 accountId={account().id}
                 onChanged={() => setGroupRevision((value) => value + 1)}
               />

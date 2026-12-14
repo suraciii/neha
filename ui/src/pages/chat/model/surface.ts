@@ -1,0 +1,319 @@
+// The Chat page's ports. The app shell assembles ChatPageDeps from the stores,
+// the route and the Bot panel it already owns; the page turns those into the
+// ChatPageSurface its own views read. The shell ports stay outside the page:
+// account, workspace, route viewport and cross-page JSX belong to the host.
+//
+// Every value that can change is an accessor, a store proxy, a setter or a
+// stable function: the surface is created once, so a copied value would freeze.
+import type { JSX } from "@solidjs/web";
+import type { Accessor, Setter } from "solid-js";
+import type {
+  Account,
+  BoardView,
+  Bot,
+  CatalogPreview,
+  ChatStatus,
+  Commands,
+  Group,
+  InFlightMode,
+  Model,
+  Provider,
+  ProviderPreviewResult,
+  ProviderProtocol,
+  ProviderTestResult,
+  RunActivity,
+  RunWait,
+  ThinkingLevel,
+  User,
+  VaultEntry,
+} from "@/shared/api";
+import type { ProviderPreviewInput } from "@/shared/ui/ProviderConnectForm";
+import type { BotPanelEntry } from "./panels";
+import type { ChatRuntime } from "./runtime";
+import type { ChatSetter, ChatState } from "./store";
+
+// The thread a Search result or a Board opens inside its Group.
+export interface ChatThreadRequest {
+  group: string;
+  thread: string;
+  request: number;
+}
+
+// What only the app shell can supply: the signed-in account, the workspace's
+// own lifecycle, the route's viewport and overview, the surfaces another page
+// composes, and the navigation calls that change the shell.
+export interface ChatShellPorts {
+  session: {
+    account: Accessor<Account>;
+  };
+
+  workspace: {
+    state: Accessor<"opening" | "ready" | "failed">;
+    readFailed: Accessor<boolean>;
+    error: Accessor<string | null>;
+    retry: () => void;
+    models: Accessor<Model[]>;
+    providers: Accessor<Provider[]>;
+  };
+
+  frame: {
+    chatView: Accessor<boolean>;
+    showChat: Accessor<boolean>;
+    chatSurface: Accessor<boolean>;
+    needsSetup: Accessor<boolean>;
+  };
+
+  viewport: {
+    isMobile: Accessor<boolean>;
+    isWide: Accessor<boolean>;
+  };
+
+  overview: {
+    open: Accessor<boolean>;
+    onOpen: () => void;
+    onClose: (focus?: "title" | "composer") => void;
+  };
+
+  surfaces: {
+    // The setup step belongs to pages/setup and the panel resizer to app/shell:
+    // the Chat page may not import either, so the host composes them.
+    setup: JSX.Element;
+    failure: JSX.Element;
+    resizer: () => JSX.Element;
+  };
+
+  navigate: {
+    openBotPanel: (bot: Bot, tab?: BotPanelEntry) => void;
+    onCreatedBot: (bot: Bot, destination: "chat" | "settings") => void;
+    onCreateBoard: () => void;
+    onOpenBoardTask: (board: string, task: string) => void;
+    onOpenRun: (run: string, trigger: HTMLElement) => void;
+    onOpenPlugins: () => void;
+    onOpenModelsSettings: () => void;
+  };
+}
+
+// What the page owns: the record it shows, the Run projections it follows, the
+// writes it offers, and the notifications and Provider setup it shares with the
+// shell. All leaves are live references.
+export interface ChatPageSurface {
+  commands: Commands;
+
+  record: {
+    // The store proxy and its setter: never copy or wrap them, or the page
+    // loses fine-grained updates and the path-setter overload.
+    chat: ChatState;
+    setChat: ChatSetter;
+    users: Accessor<User[]>;
+    groups: Accessor<Group[]>;
+    inFlightMode: Accessor<InFlightMode>;
+    vaultEntries: Accessor<VaultEntry[]>;
+  };
+
+  catalog: {
+    vendors: ChatRuntime["vendors"];
+    boards: Accessor<BoardView[]>;
+  };
+
+  events: {
+    page: ChatRuntime["pageEvents"];
+    file: ChatRuntime["fileEvents"];
+    task: Accessor<number>;
+    threadRequest: Accessor<ChatThreadRequest | null>;
+  };
+
+  run: {
+    status: Accessor<ChatStatus>;
+    canStop: Accessor<boolean>;
+    busy: Accessor<boolean>;
+    activity: Accessor<RunActivity | null>;
+    stopped: Accessor<RunActivity | null>;
+    shown: Accessor<RunActivity | null>;
+    activities: ChatRuntime["shownActivities"];
+    groupWaitingOn: Accessor<string | null | undefined>;
+    waiting: Accessor<RunWait | null>;
+    waitingRun: Accessor<string | null>;
+    focus: Accessor<string | null>;
+    focusMessage: Accessor<string | null>;
+    setFocus: Setter<string | null>;
+    setFocusMessage: Setter<string | null>;
+    screenOpen: Accessor<boolean>;
+    takeoverClaim: Accessor<boolean>;
+    setScreenOpen: Setter<boolean>;
+    setTakeoverClaim: Setter<boolean>;
+    takeoverIntent: Accessor<{ run: string; request: string } | null>;
+    clearTakeoverIntent: () => void;
+  };
+
+  panes: {
+    mounted: ChatRuntime["panes"];
+    leaving: ChatRuntime["leavingChat"];
+    finishRetire: ChatRuntime["finishChatRetire"];
+  };
+
+  actions: {
+    send: ChatRuntime["sendMessage"];
+    saveChatBotModel: ChatPageDeps["saveChatBotModel"];
+    stopRun: ChatRuntime["stopRun"];
+    closeChat: ChatRuntime["closeChat"];
+    changeGroupMember: ChatRuntime["changeGroupMember"];
+    changeGroupGrant: ChatRuntime["changeGroupGrant"];
+    changeGroupSubscription: ChatRuntime["changeGroupSubscription"];
+    leaveGroup: ChatRuntime["leaveGroup"];
+    deleteGroup: ChatRuntime["deleteGroup"];
+    decideApproval: ChatRuntime["decideApproval"];
+    decideQuestion: ChatRuntime["decideQuestion"];
+    saveCredential: ChatRuntime["saveCredential"];
+    grantCredential: ChatRuntime["grantCredential"];
+    declineCredential: ChatRuntime["declineCredential"];
+    allowAllApprovals: ChatRuntime["allowAllApprovals"];
+    decideTakeover: ChatRuntime["decideTakeover"];
+    cancelTakeover: ChatRuntime["cancelTakeover"];
+  };
+
+  notifications: {
+    busy: ChatRuntime["notificationBusy"];
+    muted: ChatRuntime["notificationMuted"];
+    setMuted: ChatRuntime["setNotificationMuted"];
+  };
+
+  standing: {
+    preview: ChatRuntime["previewStandingWork"];
+    // The page asks for the live schedule, so the read always forces a refresh.
+    load: (bot: string) => void;
+    pause: (work: string, paused: boolean) => void;
+  };
+
+  providerConnect: {
+    busy: Accessor<boolean>;
+    connectVendor: ChatRuntime["connectVendor"];
+    connectProvider: ChatRuntime["connectProvider"];
+    previewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
+    previewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
+    testProvider: (input: {
+      baseUrl: string;
+      apiKey: string;
+      protocol: ProviderProtocol;
+      model?: string;
+    }) => Promise<ProviderTestResult>;
+  };
+}
+
+// What the shell hands the page: the runtime and the stores, read live.
+export interface ChatPageDeps {
+  runtime: ChatRuntime;
+  chat: ChatState;
+  setChat: ChatSetter;
+  commands: Commands;
+  inFlightMode: Accessor<InFlightMode>;
+  vaultEntries: Accessor<VaultEntry[]>;
+  boards: Accessor<BoardView[]>;
+  taskEvents: Accessor<number>;
+  threadRequest: Accessor<ChatThreadRequest | null>;
+  providerBusy: Accessor<boolean>;
+  saveChatBotModel: (
+    bot: string,
+    model: string | null,
+    thinking: ThinkingLevel | null,
+  ) => Promise<boolean>;
+  previewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
+  previewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
+  testProvider: (input: {
+    baseUrl: string;
+    apiKey: string;
+    protocol: ProviderProtocol;
+    model?: string;
+  }) => Promise<ProviderTestResult>;
+}
+
+// The page's own contract, built once when the page mounts. It holds references
+// only: no effect, subscription or memo is created here.
+export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
+  const { runtime } = deps;
+  return {
+    commands: deps.commands,
+    record: {
+      chat: deps.chat,
+      setChat: deps.setChat,
+      users: () => deps.chat.users,
+      groups: () => deps.chat.groups,
+      inFlightMode: deps.inFlightMode,
+      vaultEntries: deps.vaultEntries,
+    },
+    catalog: {
+      vendors: runtime.vendors,
+      boards: deps.boards,
+    },
+    events: {
+      page: runtime.pageEvents,
+      file: runtime.fileEvents,
+      task: deps.taskEvents,
+      threadRequest: deps.threadRequest,
+    },
+    run: {
+      status: runtime.chatStatus,
+      canStop: runtime.canStop,
+      busy: runtime.busyChat,
+      activity: runtime.activity,
+      stopped: runtime.stoppedActivity,
+      shown: runtime.shownActivity,
+      activities: runtime.shownActivities,
+      groupWaitingOn: () =>
+        deps.chat.activeGroup === null ? undefined : runtime.groupWaitingOn(deps.chat.activeGroup),
+      waiting: runtime.waitingOf,
+      waitingRun: runtime.waitingRunOf,
+      focus: runtime.focus,
+      focusMessage: runtime.focusMessage,
+      setFocus: runtime.setFocus,
+      setFocusMessage: runtime.setFocusMessage,
+      screenOpen: runtime.screenOpen,
+      takeoverClaim: runtime.takeoverClaim,
+      setScreenOpen: runtime.setScreenOpen,
+      setTakeoverClaim: runtime.setTakeoverClaim,
+      takeoverIntent: runtime.takeoverIntent,
+      clearTakeoverIntent: runtime.clearTakeoverIntent,
+    },
+    panes: {
+      mounted: runtime.panes,
+      leaving: runtime.leavingChat,
+      finishRetire: runtime.finishChatRetire,
+    },
+    actions: {
+      send: runtime.sendMessage,
+      saveChatBotModel: deps.saveChatBotModel,
+      stopRun: runtime.stopRun,
+      closeChat: runtime.closeChat,
+      changeGroupMember: runtime.changeGroupMember,
+      changeGroupGrant: runtime.changeGroupGrant,
+      changeGroupSubscription: runtime.changeGroupSubscription,
+      leaveGroup: runtime.leaveGroup,
+      deleteGroup: runtime.deleteGroup,
+      decideApproval: runtime.decideApproval,
+      decideQuestion: runtime.decideQuestion,
+      saveCredential: runtime.saveCredential,
+      grantCredential: runtime.grantCredential,
+      declineCredential: runtime.declineCredential,
+      allowAllApprovals: runtime.allowAllApprovals,
+      decideTakeover: runtime.decideTakeover,
+      cancelTakeover: runtime.cancelTakeover,
+    },
+    notifications: {
+      busy: runtime.notificationBusy,
+      muted: runtime.notificationMuted,
+      setMuted: runtime.setNotificationMuted,
+    },
+    standing: {
+      preview: runtime.previewStandingWork,
+      load: (bot) => void runtime.loadStandingWork(bot, true),
+      pause: (work, paused) => void runtime.setStandingPaused(work, paused),
+    },
+    providerConnect: {
+      busy: deps.providerBusy,
+      connectVendor: runtime.connectVendor,
+      connectProvider: runtime.connectProvider,
+      previewCatalog: deps.previewCatalog,
+      previewProvider: deps.previewProvider,
+      testProvider: deps.testProvider,
+    },
+  };
+}
