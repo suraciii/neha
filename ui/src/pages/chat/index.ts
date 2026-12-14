@@ -6,9 +6,17 @@ export { computerIsOwnMachine, computerLabel } from "./model/computer";
 export { requestGroupView } from "./model/groupView";
 export { liveRetained } from "./model/reads";
 export { ended } from "./model/runs";
+export type { ChatRuntime } from "./model/runtime";
 export { createChatRuntime } from "./model/runtime";
 export type { ChatState } from "./model/store";
 export { emptyChatState } from "./model/store";
+export type {
+  ChatPageDeps,
+  ChatPageSurface,
+  ChatShellPorts,
+  ChatThreadRequest,
+} from "./model/surface";
+export { createChatPageSurface } from "./model/surface";
 export { default as AutomationsPage } from "./ui/AutomationsPage";
 export { type BotPanelEntry, default as BotPanel } from "./ui/BotPanel";
 export { default as ChatPage } from "./ui/ChatPage";

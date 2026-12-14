@@ -59,6 +59,7 @@ import {
 } from "../model/botPanel";
 import { computerIsOwnMachine } from "../model/computer";
 import { createNotificationMuteToggle } from "../model/notifications";
+import type { BotPanelEntry } from "../model/panels";
 import type { StandingWorkState } from "../model/standing";
 import BotModelPicker from "./BotModelPicker";
 import BotStandingWork from "./BotStandingWork";
@@ -86,9 +87,11 @@ const SECTIONS = [
   "standing",
 ] as const;
 type Section = (typeof SECTIONS)[number];
+
 // The sections the home folds behind Advanced settings, and the entry a caller
 // may deep-link to. `info` is the home; `activity` is the usage and runs page.
-export type BotPanelEntry = Extract<Section, "info" | "memory" | "rules" | "standing" | "activity">;
+export type { BotPanelEntry };
+
 const ADVANCED = new Set<Section>(["computer", "tools", "activity", "rules", "standing"]);
 
 const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[] = [

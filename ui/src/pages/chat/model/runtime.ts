@@ -5749,3 +5749,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     waitingRunOf,
   };
 }
+
+// What one Chat page reads and writes: the shell hands this runtime to the page
+// surface, and the surface exposes it in page terms.
+export type ChatRuntime = ReturnType<typeof createChatRuntime>;
