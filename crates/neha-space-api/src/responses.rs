@@ -371,7 +371,10 @@ pub struct PreferenceListResult {
     /// A choice whose Model no longer resolves is still reported here.
     #[serde(default)]
     pub review_model_configured: Option<Id>,
-    /// The Model Auto review actually uses and where the choice came from.
+    /// The Model Auto review selects and where that choice came from.
+    ///
+    /// It can be present while `auto_review_available` is false, when the
+    /// selected Model's Provider key or runtime is unavailable.
     #[serde(default)]
     pub review_model_effective: Option<EffectiveReviewModel>,
 }
@@ -407,7 +410,7 @@ pub enum ReviewModelSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct SpaceReviewModelSetResult {
-    /// The Model Auto review uses, or null when the Space follows the default
+    /// The recorded choice, or null when the Space follows the automatic
     /// resolution again.
     pub model: Option<Id>,
 }

@@ -91,6 +91,12 @@ fn check_review_model(model: &ModelView, provider: &ProviderView) -> Result<(), 
             "the Model cannot call tools, so Auto review cannot use it",
         ));
     }
+    if serde_json::from_value::<neha::surface::ProviderProtocol>(json!(provider.protocol)).is_err()
+    {
+        return Err(ApiError::invalid_argument(
+            "the Model's Provider speaks no known protocol",
+        ));
+    }
 
     Ok(())
 }

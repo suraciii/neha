@@ -1598,6 +1598,7 @@ export const space = {
   // The Space's recorded review Model choice, and the Model Auto review uses.
   reviewModelConfigured: null as string | null,
   reviewModelEffective: null as EffectiveReviewModel | null,
+  reviewModelAvailable: null as boolean | null,
   // The review Model choices the Space was asked to store.
   reviewModelSets: [] as (string | null)[],
   // An older Space that predates review Models in preference_list omits the
@@ -1953,6 +1954,7 @@ export const space = {
     space.approvalMode = "standard";
     space.reviewModelConfigured = null;
     space.reviewModelEffective = null;
+    space.reviewModelAvailable = null;
     space.reviewModelSets = [];
     space.omitReviewModelFields = false;
     space.helloRelease = null;
@@ -2717,13 +2719,14 @@ export class FakeCommands {
           return {
             in_flight_mode: space.inFlightMode,
             approval_mode: space.approvalMode,
-            auto_review_available: space.reviewModelEffective !== null,
+            auto_review_available:
+              space.reviewModelAvailable ?? space.reviewModelEffective !== null,
           } as CommandResultMap["preference_list"];
         }
         return {
           in_flight_mode: space.inFlightMode,
           approval_mode: space.approvalMode,
-          auto_review_available: space.reviewModelEffective !== null,
+          auto_review_available: space.reviewModelAvailable ?? space.reviewModelEffective !== null,
           review_model_configured: space.reviewModelConfigured,
           review_model_effective: space.reviewModelEffective
             ? { ...space.reviewModelEffective }
@@ -2753,7 +2756,7 @@ export class FakeCommands {
           const chosen = space.models.find((known) => known.id === asked.model);
           space.reviewModelEffective = {
             id: asked.model,
-            name: chosen ? (chosen.display_name ?? chosen.name) : asked.model,
+            name: chosen ? chosen.name : asked.model,
             source: "space",
           };
         } else {
@@ -2762,7 +2765,7 @@ export class FakeCommands {
           space.reviewModelEffective = fallback
             ? {
                 id: fallback.id,
-                name: fallback.display_name ?? fallback.name,
+                name: fallback.name,
                 source: "default",
               }
             : null;

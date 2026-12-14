@@ -1370,12 +1370,13 @@ impl Default for PluginsConfig {
 
 /// How Auto review judges an action that would otherwise ask.
 ///
-/// Auto review is optional: without a `review_model` a User who chose Auto
-/// keeps the Standard rules. The timeout bounds one review call, so a slow
-/// reviewer falls back to asking instead of stalling the Run.
+/// Auto review resolves a review Model from the Space's choice, this
+/// `review_model`, the Space or Deployment default Model, or the acting User's
+/// own Personal Model, in that order. The timeout bounds one review call, so a
+/// slow reviewer falls back to asking instead of stalling the Run.
 #[derive(Clone, Debug)]
 pub struct ApprovalsConfig {
-    /// The Space Model Auto review calls, when the Operator configured one.
+    /// The Model Auto review calls when the Space has no explicit choice.
     pub review_model: Option<String>,
     /// How long one review call may take.
     pub review_timeout: Duration,

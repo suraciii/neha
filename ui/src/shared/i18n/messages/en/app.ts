@@ -1430,10 +1430,10 @@ const app = {
   "settings.appearance.system.hint": "Switch between light and dark with your device.",
   "settings.approvals.auto": "Auto review",
   "settings.approvals.auto.hint":
-    "The Space's review model judges a routine external write; without one, the default rules.",
+    "A review model judges routine external writes: the Space's model wins, then config.toml, then the Space or deployment default model, then your own personal model.",
   "settings.approvals.auto.summary": "The review model judges routine external writes.",
   "settings.approvals.unavailable":
-    "This Space has no active review model configured yet; standard rules apply for now.",
+    "Auto review has no usable review model right now; standard rules apply for now.",
   "settings.approvals.computers.empty": "You have no Local Computer yet.",
   "settings.approvals.computers.error": "The execution policy was not saved.",
   "settings.approvals.computers.title": "My Local Computers",
@@ -1447,7 +1447,10 @@ const app = {
     "Only the Space Owner or an Admin can change the review model.",
   "settings.approvals.model.none": "No review model",
   "settings.approvals.model.note":
-    "The review model judges routine external writes. A Space model wins, then config.toml, then the Space default model; your own personal model reviews your Runs only when none of those exist.",
+    "The review model judges routine external writes. A Space model wins, then config.toml, then the Space or deployment default model; your own personal model reviews your Runs only when none of those exist.",
+  "settings.approvals.model.unavailable":
+    "This review model cannot be called right now: its Provider key or runtime is unavailable.",
+  "settings.approvals.model.unreported": "This Space does not report its review model.",
   "settings.approvals.model.select": "Review model",
   "settings.approvals.model.title": "Approval model",
   "settings.approvals.neverAsk": "Minimal prompts",
@@ -1468,7 +1471,7 @@ const app = {
   "settings.approvals.rules.removing": "Removing…",
   "settings.approvals.rules.title": "Saved rules",
   "settings.approvals.source.config": "config.toml",
-  "settings.approvals.source.default": "Space default",
+  "settings.approvals.source.default": "Default model",
   "settings.approvals.source.personal": "your personal model",
   "settings.approvals.source.space": "Space model",
   "settings.back": "Back to Settings",

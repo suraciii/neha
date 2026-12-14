@@ -177,14 +177,14 @@ describe("ApprovalsSection approval mode", () => {
     const unavailable = renderSection({ approvalMode: "standard", autoReviewAvailable: false });
     expect(
       unavailable.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("no active review model configured yet; standard rules apply for now");
+    ).toContain("no usable review model right now; standard rules apply for now");
     unavailable.unmount();
 
     const available = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
     expect(
       available.getByRole("radio", { name: /Auto review/ }).closest("label")?.textContent,
-    ).toContain("The Space's review model judges a routine external write");
-    expect(available.queryByText(/no active review model configured yet/)).toBeNull();
+    ).toContain("A review model judges routine external writes");
+    expect(available.queryByText(/no usable review model right now/)).toBeNull();
     available.unmount();
 
     // Selecting Auto when it cannot run keeps the fallback visible beside the
@@ -246,7 +246,7 @@ describe("ApprovalsSection approval model", () => {
     await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith(null));
     await waitFor(() => expect(select.value).toBe(""));
     await waitFor(() =>
-      expect(view.getByText("Current review model: Atlas · Space default")).toBeTruthy(),
+      expect(view.getByText("Current review model: Atlas · Default model")).toBeTruthy(),
     );
   });
 
@@ -273,7 +273,7 @@ describe("ApprovalsSection approval model", () => {
   it.each<[ReviewModelSource, string]>([
     ["space", "Space model"],
     ["config", "config.toml"],
-    ["default", "Space default"],
+    ["default", "Default model"],
     ["personal", "your personal model"],
   ])("shows a Member the effective review model and its %s source", (source, label) => {
     const view = renderSection({
@@ -283,6 +283,30 @@ describe("ApprovalsSection approval model", () => {
     expect(view.queryByRole("combobox", { name: "Review model" })).toBeNull();
     expect(view.getByText(`Current review model: Claude Haiku · ${label}`)).toBeTruthy();
     expect(view.getByText(/Only the Space Owner or an Admin/)).toBeTruthy();
+  });
+
+  it("does not call an older Space's unreported review model absent", () => {
+    const view = renderSection({
+      account: member,
+      autoReviewAvailable: true,
+      reviewModelEffective: null,
+    });
+    expect(view.getByText("This Space does not report its review model.")).toBeTruthy();
+    expect(view.queryByText("No review model")).toBeNull();
+  });
+
+  it("says when the effective review model cannot be called", () => {
+    const view = renderSection({
+      account: owner,
+      autoReviewAvailable: false,
+      reviewModelEffective: { id: "m1", name: "Atlas", source: "default" },
+    });
+    expect(view.getByText("Current review model: Atlas · Default model")).toBeTruthy();
+    expect(
+      view.getByText(
+        "This review model cannot be called right now: its Provider key or runtime is unavailable.",
+      ),
+    ).toBeTruthy();
   });
 
   it("names a Member's configured review Model when it is not the effective one", () => {

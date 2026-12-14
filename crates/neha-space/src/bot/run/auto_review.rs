@@ -1,10 +1,12 @@
 //! Optional Auto review of a call that would otherwise ask.
 //!
-//! An Operator names one Space Model in `config.toml`, and a User who chose
-//! [`ApprovalMode::Auto`] lets that Model allow a routine external write that
-//! clearly serves the request. The review sees only the User's original
-//! Message, the Bot's name and role, and the scrubbed action. Every failure
-//! asks, so a broken reviewer never widens an approval.
+//! A User who chose [`ApprovalMode::Auto`] lets a review Model allow a routine
+//! external write that clearly serves the request. The Model comes from the
+//! Space's choice, the deployment config's `review_model`, the Space or
+//! Deployment default Model, or the acting User's own Personal Model, in that
+//! order. The review sees only the User's original Message, the Bot's name and
+//! role, and the scrubbed action. Every failure asks, so a broken reviewer
+//! never widens an approval.
 //!
 //! The review runs only where Standard would show a card (an MCP write without
 //! a lasting Allow, an unattended Space management write), or where a tainted
@@ -285,13 +287,26 @@ impl<'a> ReviewSource<'a> {
         match space {
             SpaceChoice::Local(selection) => return self.finish(configured, *selection).await,
             SpaceChoice::Missing(id) => {
-                catalog = crate::model::deployment::load_deployment_catalog(self.deployment).await;
-                catalog_loaded = true;
-                if let Some(selection) = catalog
-                    .as_ref()
-                    .and_then(|catalog| deployment_selection(catalog, id, ReviewModelSource::Space))
-                {
-                    return self.finish(configured, selection).await;
+                // A recorded id outside Space state may name a Deployment
+                // Model. A failed catalog read must not silently fall down to
+                // another reviewer, so it leaves the choice unresolved.
+                match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
+                    Ok(found) => {
+                        catalog_loaded = true;
+                        catalog = found;
+                        if let Some(selection) = catalog.as_ref().and_then(|catalog| {
+                            deployment_selection(catalog, id, ReviewModelSource::Space)
+                        }) {
+                            return self.finish(configured, selection).await;
+                        }
+                    }
+                    Err(_) => {
+                        return ReviewResolution {
+                            configured,
+                            effective: None,
+                            target: None,
+                        };
+                    }
                 }
             }
             SpaceChoice::Absent | SpaceChoice::Unusable => {}
@@ -301,7 +316,18 @@ impl<'a> ReviewSource<'a> {
             return self.finish(configured, selection).await;
         }
         if !catalog_loaded {
-            catalog = crate::model::deployment::load_deployment_catalog(self.deployment).await;
+            match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
+                Ok(found) => catalog = found,
+                // A failed catalog read would hide the Deployment default and
+                // could switch the reviewer to a Personal key; fail closed.
+                Err(_) => {
+                    return ReviewResolution {
+                        configured,
+                        effective: None,
+                        target: None,
+                    };
+                }
+            }
         }
         let policy = self.store.quota_policy().await.unwrap_or_default();
         let (configured, selection) =

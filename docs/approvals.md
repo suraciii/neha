@@ -247,9 +247,9 @@ Open **Settings → Approvals**. The section holds the approval mode, the approv
 
 The approval mode block offers **Standard**, **Minimal prompts**, and **Auto review**. [Choose how often Bots ask](#choose-how-often-bots-ask) covers each choice.
 
-The approval model block shows the effective review Model and its source: the Space's choice, the deployment configuration, the default Model, or your own Personal Model. A Space Admin or Owner chooses the review Model or follows the automatic choice. A Member sees the effective review Model and its source read-only. [Auto review](#auto-review) covers the resolution order.
+The approval model block shows the effective review Model and its source: the Space's choice, `config.toml`, the default Model, or your own Personal Model. A Space Admin or Owner chooses the review Model or follows the automatic choice. A Member sees the effective review Model and its source read-only. [Auto review](#auto-review) covers the resolution order.
 
-The Local computers block lists the Local Computers you own. Choose **Allow**, **Ask first**, **Ask every**, or **Paused** for each machine. [Computers](computer.md#the-execution-policy) covers each policy.
+The Local computers block lists the Local Computers you own. Choose **Run directly** (CLI `allow`), **Ask once** (`ask-first`), **Ask every time** (`ask-every`), or **Paused** (`disabled`) for each machine. [Computers](computer.md#the-execution-policy) covers each policy.
 
 The saved rules block lists the Ask and Allow rules for your Bots, MCP servers, and Computers, and each rule can be removed there. [Lasting Approval rules](#lasting-approval-rules) covers adding a rule.
 

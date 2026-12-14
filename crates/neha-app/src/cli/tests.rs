@@ -877,6 +877,10 @@ fn review_model_and_all_rules_parse() {
         Cli::try_parse_from(["neha", "preference", "review-model", "--clear", &model]).is_err(),
         "--clear and a model id exclude each other"
     );
+    assert!(
+        Cli::try_parse_from(["neha", "preference", "review-model"]).is_err(),
+        "a bare review-model must name a model or clear the choice"
+    );
 
     let Top::Rule { command } = parse(&["rule", "list", "--all"]) else {
         panic!("rule list --all parses");

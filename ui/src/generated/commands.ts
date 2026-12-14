@@ -2383,7 +2383,10 @@ auto_review_available: boolean,
  */
 review_model_configured: string | null,
 /**
- * The Model Auto review actually uses and where the choice came from.
+ * The Model Auto review selects and where that choice came from.
+ *
+ * It can be present while `auto_review_available` is false, when the
+ * selected Model's Provider key or runtime is unavailable.
  */
 review_model_effective: EffectiveReviewModel | null, };
 
@@ -3434,7 +3437,7 @@ user: string, };
  */
 export type SpaceReviewModelSetResult = {
 /**
- * The Model Auto review uses, or null when the Space follows the default
+ * The recorded choice, or null when the Space follows the automatic
  * resolution again.
  */
 model: string | null, };

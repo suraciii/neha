@@ -138,8 +138,14 @@ export function createPreferences(deps: PreferenceDeps) {
   async function writeReviewModel(model: string | null): Promise<void> {
     const token = beginApprovalMode();
     await deps.commands.command("space_review_model_set", { model });
-    const answer = await deps.commands.command("preference_list");
-    settleApprovalMode(token, approvalPreferencesOf(answer));
+    try {
+      const answer = await deps.commands.command("preference_list");
+      settleApprovalMode(token, approvalPreferencesOf(answer));
+    } catch {
+      // The choice is saved; a failed refresh must not roll the picker back.
+      // The next Settings read fills the effective Model again.
+      updateSettings({ reviewModelConfigured: model });
+    }
   }
 
   return {

@@ -109,6 +109,46 @@ describe("the Settings dialog", () => {
     expect(content).toContain("No review model");
   });
 
+  it("does not report an older Space's unstated review model as none", async () => {
+    space.omitReviewModelFields = true;
+    space.reviewModelAvailable = true;
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain(
+        "This Space does not report its review model.",
+      ),
+    );
+    expect(panelText(view, "Approvals")).not.toContain("No review model");
+  });
+
+  it("removes a saved rule from Approvals", async () => {
+    space.rules = [
+      {
+        rule: "rule1",
+        bot: space.bot.id,
+        user: space.account.id,
+        seq: "1",
+        effect: "allow",
+        tool: "shell",
+        command_prefix: "git",
+        path_prefix: null,
+        screen: false,
+      },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const scope = element<HTMLElement>(view, ".settings");
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("git"));
+    flush(() => fireEvent.click(within(scope).getByRole("button", { name: /Remove the rule/ })));
+    await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
+    await waitFor(() => expect(panelText(view, "Approvals")).not.toContain("git"));
+  });
+
   it("follows another client's switch to Auto review while Approvals is open", async () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());

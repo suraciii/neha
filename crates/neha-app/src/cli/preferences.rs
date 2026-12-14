@@ -25,6 +25,11 @@ pub(super) enum PreferenceCommand {
         mode: String,
     },
     /// Choose the Model the Space's Auto review calls.
+    #[command(group(
+        clap::ArgGroup::new("review_model_choice")
+            .args(["model", "clear"])
+            .required(true)
+    ))]
     ReviewModel {
         /// The Space or deployment Model id; omit to follow the automatic
         /// choice.
@@ -55,7 +60,7 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
                 Some(model) => println!("review model: {model}"),
                 None => println!("review model: follow automatic"),
             }
-            match result.review_model_effective {
+            match &result.review_model_effective {
                 Some(effective) => println!(
                     "review model effective: {} ({})",
                     effective.name,
@@ -64,9 +69,15 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
                 None => println!("review model effective: none"),
             }
             if result.approval_mode == ApprovalMode::Auto && !result.auto_review_available {
-                println!(
-                    "auto review: unavailable (no active Space review model; using standard rules)"
-                );
+                if result.review_model_effective.is_some() {
+                    println!(
+                        "auto review: unavailable (the review model's Provider key or runtime is unavailable; using standard rules)"
+                    );
+                } else {
+                    println!(
+                        "auto review: unavailable (no review model resolves; using standard rules)"
+                    );
+                }
             }
         }
         PreferenceCommand::ReviewModel { model, clear } => {

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   Account,
   ApprovalMode,
@@ -122,7 +122,7 @@ export default function ApprovalsSection(props: {
 
   let approvalGroup: HTMLDivElement | undefined;
 
-  // Auto review has no review model in this Space yet; the option says what
+  // Auto review has no usable review model right now; the option says what
   // runs instead, before the User can choose it.
   const autoUnavailable = () =>
     props.approvalMode === "auto" && props.autoReviewAvailable === false;
@@ -173,14 +173,54 @@ export default function ApprovalsSection(props: {
     return usableModels().some((model) => model.id === configured) ? null : configured;
   };
 
+  const sourceLabel = (source: ReviewModelSource): string => {
+    const label = SOURCE_LABEL[source];
+    return label ? t(label) : source;
+  };
+  // The picker labels a Model by its display name; the effective Model carries
+  // the provider's raw name, so resolve the id against the list the picker
+  // uses and fall back to the server's name only when the Model is unknown.
+  const effectiveName = () => {
+    const current = props.reviewModelEffective;
+    if (!current) return null;
+    const known = props.models.find((model) => model.id === current.id);
+    return known ? modelName(known) : current.name;
+  };
   const effectiveLine = () => {
     const current = props.reviewModelEffective;
-    if (!current) return t("settings.approvals.model.none");
+    if (!current) {
+      // An older Space that knows a config reviewer reports availability but
+      // not the effective fields; do not call that "no review model".
+      return t(
+        props.autoReviewAvailable === true
+          ? "settings.approvals.model.unreported"
+          : "settings.approvals.model.none",
+      );
+    }
     return t("settings.approvals.model.effective", {
-      name: current.name,
-      source: t(SOURCE_LABEL[current.source] ?? "settings.approvals.source.config"),
+      name: effectiveName() ?? current.name,
+      source: sourceLabel(current.source),
     });
   };
+  // A configured Model still counts as effective when its Provider key or
+  // runtime is absent; the availability note belongs beside that line, not
+  // into a "no review model configured" banner.
+  const effectiveUnavailable = () =>
+    props.reviewModelEffective !== null && props.autoReviewAvailable === false;
+
+  createEffect(
+    () => props.shown,
+    (shown) => {
+      if (!shown) {
+        setApprovalError(null);
+        setModelError(null);
+        setPolicyDraft(null);
+        setPolicyError(null);
+        setRemovingRule(null);
+        setRuleError(null);
+      }
+    },
+  );
 
   // A Member cannot choose the Model, so the read-only line names the recorded
   // choice when it differs from the Model that really reviews: the configured
@@ -471,6 +511,9 @@ export default function ApprovalsSection(props: {
               </span>
             </div>
           </div>
+          <Show when={effectiveUnavailable()}>
+            <Banner tone="warning">{t("settings.approvals.model.unavailable")}</Banner>
+          </Show>
           <Show when={modelError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
         </div>
 
