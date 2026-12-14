@@ -342,7 +342,7 @@ pub struct WatchFired {
 ///
 /// The events outlive one channel: while no Space reads them they wait in a
 /// small offline queue and are flushed after the next reconnect's
-/// [`SyncedProcessSession`] list.
+/// [`crate::channel::SyncedProcessSession`] list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionEvent {
     /// A session's process ended.
