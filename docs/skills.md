@@ -87,6 +87,20 @@ listed file name to the `skill` tool to read that reference's text.
 Reading a reference is read-only, executes nothing, does not read `assets/`, and
 asks for no approval.
 
+## Built-in guides
+
+Neha embeds three read-only guides in every binary: `neha:collaboration` for
+working across Bots, `neha:space-management` for the `space_*` tools, and
+`neha:cli-context` for the read-only `neha` commands in a Bot shell. Run
+`neha guide` to list them, or `neha guide neha:collaboration` to print one.
+The command reads no credential and makes no request, so it also works in a
+Bot's shell.
+
+A Bot sees the guide that matches its situation in its Skills index and loads
+it with the `skill` tool. A user Skill cannot take a guide's name: skill names
+allow only lowercase letters, digits, and hyphens, so the `neha:` prefix is
+reserved for these built-ins.
+
 ## Plugin reference files
 
 A Skill brought by a Plugin may carry read-only `references/` and `assets/`

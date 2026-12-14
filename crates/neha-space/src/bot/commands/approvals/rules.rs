@@ -413,6 +413,7 @@ async fn discover_unnamed_tool(
                 false,
                 crate::bot::run::ScreenOffer::None,
                 None,
+                None,
             )
             .await,
         )
@@ -488,6 +489,7 @@ async fn discover_server_tool(
         account,
         false,
         crate::bot::run::ScreenOffer::None,
+        None,
         None,
     )
     .await;

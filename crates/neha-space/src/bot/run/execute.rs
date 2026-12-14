@@ -1489,9 +1489,12 @@ pub(crate) async fn discover_tools(
     acting: Id,
     instructions_only: bool,
     screens: ScreenOffer,
+    run: Option<Id>,
+    chat: Option<Id>,
     mcp: &dyn RunMcpCapabilities,
 ) -> OfferedTools {
-    let (mut tools, skills) = run_tools_and_skills(state, bot, acting, instructions_only, screens);
+    let (mut tools, skills) =
+        run_tools_and_skills(state, bot, acting, instructions_only, screens, run, chat);
     let servers: Vec<crate::state::McpServerView> = match state.read() {
         Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
         Err(_) => Vec::new(),
