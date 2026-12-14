@@ -250,6 +250,7 @@ command_specs! {
         CommandCall::NotificationMute { .. } => Spec::write_with(NOTIFICATION_MUTE_CAPABILITY),
         CommandCall::PreferenceSet { .. } => Spec::write(),
         CommandCall::PreferenceApprovalModeSet { .. } => Spec::write(),
+        CommandCall::SpaceReviewModelSet { .. } => Spec::write(),
         CommandCall::UserPrimaryBotSet { .. } => Spec::write(),
         CommandCall::PresenceReport { .. } => Spec::write_with(PRESENCE_CAPABILITY),
         CommandCall::StandingWorkUpdate(_) => Spec::write_with(STANDING_WORK_CAPABILITY),

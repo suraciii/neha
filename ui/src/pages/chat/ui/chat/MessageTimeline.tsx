@@ -105,6 +105,7 @@ type MessageTimelineProps = Pick<
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
+  | "onOpenApprovalsSettings"
   | "vendors"
   | "providerBusy"
   | "error"
@@ -457,6 +458,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         group={!!props.group}
         pending={false}
         readOnly={unavailable()}
+        onOpenApprovalsSettings={props.onOpenApprovalsSettings}
         onDecide={props.onDecide}
       />
     );
@@ -589,6 +591,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
             pending={props.deciding === approval().approval}
             readOnly={unavailable()}
+            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
             stack={status.waiting()}
             position={timeline.position()}
             onDecide={props.onDecide}

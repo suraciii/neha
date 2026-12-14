@@ -175,7 +175,7 @@ describe("ComputerTab Computer Grants", () => {
     const { view } = renderTab(grantedBot, [home, nativeLaptop, travel]);
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "This Bot runs natively on this computer. The execution policy in Settings → Personal Computers decides what asks.",
+        "This Bot runs natively on this computer. The execution policy in Settings → Approvals decides what asks.",
       ),
     );
     expect(view.container.textContent).not.toContain("Full access is on.");

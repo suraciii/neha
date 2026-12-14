@@ -16,6 +16,8 @@ function setup() {
     inFlightMode: "steer",
     approvalMode: "standard",
     autoReviewAvailable: null,
+    reviewModelConfigured: null,
+    reviewModelEffective: null,
   } as SettingsState;
   const command = vi.fn();
   const commands = { command } as unknown as Commands;
@@ -72,14 +74,79 @@ describe("preferences", () => {
     const pending = deferred<{
       approval_mode: "auto";
       auto_review_available: boolean;
+      review_model_configured: string | null;
+      review_model_effective: {
+        id: string;
+        name: string;
+        source: "space" | "config" | "default" | "personal";
+      } | null;
     }>();
     command.mockReturnValueOnce(pending.promise);
 
     const read = preferences.readApprovalMode();
-    pending.resolve({ approval_mode: "auto", auto_review_available: true });
+    pending.resolve({
+      approval_mode: "auto",
+      auto_review_available: true,
+      review_model_configured: "m2",
+      review_model_effective: { id: "m2", name: "Haiku", source: "space" },
+    });
     await read;
 
     expect(state.approvalMode).toBe("auto");
     expect(state.autoReviewAvailable).toBe(true);
+    expect(state.reviewModelConfigured).toBe("m2");
+    expect(state.reviewModelEffective).toEqual({ id: "m2", name: "Haiku", source: "space" });
+  });
+
+  it("leaves the review Model empty for an older Space that omits its fields", async () => {
+    const { state, command, preferences } = setup();
+    // A Space from before review Models were reported answers only the older
+    // fields; the reader must not invent a choice or an effective Model.
+    const olderSpace = { approval_mode: "auto", auto_review_available: true } as const;
+    command.mockReturnValueOnce(Promise.resolve(olderSpace));
+
+    await preferences.readApprovalMode();
+
+    expect(state.approvalMode).toBe("auto");
+    expect(state.autoReviewAvailable).toBe(true);
+    expect(state.reviewModelConfigured).toBeNull();
+    expect(state.reviewModelEffective).toBeNull();
+  });
+
+  it("settles a review Model save with the effective answer of the next read", async () => {
+    const { state, command, preferences } = setup();
+    command.mockReturnValueOnce(Promise.resolve({ model: "m2" })).mockReturnValueOnce(
+      Promise.resolve({
+        in_flight_mode: "steer",
+        approval_mode: "auto",
+        auto_review_available: true,
+        review_model_configured: "m2",
+        review_model_effective: { id: "m2", name: "Haiku", source: "space" },
+      }),
+    );
+
+    await preferences.writeReviewModel("m2");
+
+    expect(command).toHaveBeenNthCalledWith(1, "space_review_model_set", { model: "m2" });
+    expect(command).toHaveBeenNthCalledWith(2, "preference_list");
+    expect(state.approvalMode).toBe("auto");
+    expect(state.autoReviewAvailable).toBe(true);
+    expect(state.reviewModelConfigured).toBe("m2");
+    expect(state.reviewModelEffective).toEqual({ id: "m2", name: "Haiku", source: "space" });
+  });
+
+  it("keeps the review Model fields when only the approval mode changes", async () => {
+    const { state, command, preferences } = setup();
+    state.autoReviewAvailable = true;
+    state.reviewModelConfigured = "m2";
+    state.reviewModelEffective = { id: "m2", name: "Haiku", source: "space" };
+    command.mockReturnValueOnce(Promise.resolve({ approval_mode: "never_ask" }));
+
+    await preferences.writeApprovalMode("never_ask");
+
+    expect(state.approvalMode).toBe("never_ask");
+    expect(state.autoReviewAvailable).toBe(true);
+    expect(state.reviewModelConfigured).toBe("m2");
+    expect(state.reviewModelEffective).toEqual({ id: "m2", name: "Haiku", source: "space" });
   });
 });

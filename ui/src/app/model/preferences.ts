@@ -1,6 +1,6 @@
 import { untrack } from "solid-js";
 import type { SettingsState } from "@/pages/settings";
-import type { ApprovalMode, Commands, InFlightMode } from "@/shared/api";
+import type { ApprovalMode, Commands, EffectiveReviewModel, InFlightMode } from "@/shared/api";
 
 // Owns the two versioned preference arbiters and the settings patch function
 // that invalidates them. A read or write applies its answer only when no newer
@@ -12,6 +12,32 @@ export interface PreferenceDeps {
   setSettings: (update: (draft: SettingsState) => void) => void;
 }
 
+// The approval preferences arrive together in one answer, so they settle as
+// one value: a mode change, a review Model change, and a read cannot leave the
+// effective Model disagreeing with whether Auto review is available.
+interface ApprovalPreferences {
+  approvalMode: ApprovalMode;
+  autoReviewAvailable: boolean | null;
+  reviewModelConfigured: string | null;
+  reviewModelEffective: EffectiveReviewModel | null;
+}
+
+// An older Space omits the review Model fields; the reader leaves them empty
+// instead of inventing a choice or an effective Model.
+function approvalPreferencesOf(answer: {
+  approval_mode?: ApprovalMode;
+  auto_review_available?: boolean;
+  review_model_configured?: string | null;
+  review_model_effective?: EffectiveReviewModel | null;
+}): ApprovalPreferences {
+  return {
+    approvalMode: answer.approval_mode ?? "standard",
+    autoReviewAvailable: answer.auto_review_available ?? null,
+    reviewModelConfigured: answer.review_model_configured ?? null,
+    reviewModelEffective: answer.review_model_effective ?? null,
+  };
+}
+
 export function createPreferences(deps: PreferenceDeps) {
   // Moves whenever the recorded sending preference changes, so a read that
   // started before the change cannot put its older answer back.
@@ -21,7 +47,14 @@ export function createPreferences(deps: PreferenceDeps) {
 
   function updateSettings(patch: Partial<SettingsState>) {
     if (patch.inFlightMode !== undefined) inFlightModeVersion += 1;
-    if (patch.approvalMode !== undefined) approvalModeVersion += 1;
+    if (
+      patch.approvalMode !== undefined ||
+      patch.autoReviewAvailable !== undefined ||
+      patch.reviewModelConfigured !== undefined ||
+      patch.reviewModelEffective !== undefined
+    ) {
+      approvalModeVersion += 1;
+    }
     deps.setSettings((draft) => {
       Object.assign(draft, patch);
     });
@@ -70,8 +103,7 @@ export function createPreferences(deps: PreferenceDeps) {
   }
   function settleApprovalMode(
     token: { version: number; before: ApprovalMode },
-    mode: ApprovalMode,
-    autoReviewAvailable: boolean | null,
+    next: ApprovalPreferences,
   ) {
     if (
       token.version !== approvalModeVersion ||
@@ -79,29 +111,35 @@ export function createPreferences(deps: PreferenceDeps) {
     ) {
       return;
     }
-    updateSettings({ approvalMode: mode, autoReviewAvailable });
+    updateSettings(next);
   }
   // Settings reads the whole preference pair; each half settles under its own
   // version so one preference's change cannot restore the other's older value.
   async function readApprovalMode(): Promise<void> {
     const token = beginApprovalMode();
     const answer = await deps.commands.command("preference_list");
-    settleApprovalMode(
-      token,
-      answer.approval_mode ?? "standard",
-      answer.auto_review_available ?? null,
-    );
+    settleApprovalMode(token, approvalPreferencesOf(answer));
   }
   async function writeApprovalMode(mode: ApprovalMode): Promise<void> {
     const token = beginApprovalMode();
     const answer = await deps.commands.command("preference_approval_mode_set", {
       approval_mode: mode,
     });
-    settleApprovalMode(
-      token,
-      answer.approval_mode ?? mode,
-      untrack(() => deps.settings().autoReviewAvailable),
-    );
+    settleApprovalMode(token, {
+      approvalMode: answer.approval_mode ?? mode,
+      autoReviewAvailable: untrack(() => deps.settings().autoReviewAvailable),
+      reviewModelConfigured: untrack(() => deps.settings().reviewModelConfigured),
+      reviewModelEffective: untrack(() => deps.settings().reviewModelEffective),
+    });
+  }
+  // The Space's review Model answer names only the choice; the effective Model
+  // and availability come from the same read the settings page already uses,
+  // so a save lands with the Model that will really review.
+  async function writeReviewModel(model: string | null): Promise<void> {
+    const token = beginApprovalMode();
+    await deps.commands.command("space_review_model_set", { model });
+    const answer = await deps.commands.command("preference_list");
+    settleApprovalMode(token, approvalPreferencesOf(answer));
   }
 
   return {
@@ -110,5 +148,6 @@ export function createPreferences(deps: PreferenceDeps) {
     writeInFlightMode,
     readApprovalMode,
     writeApprovalMode,
+    writeReviewModel,
   };
 }

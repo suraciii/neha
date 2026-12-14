@@ -4,10 +4,12 @@
 
 use anyhow::Result;
 use clap::Subcommand;
+use neha::id::Id;
 use neha::record::{ApprovalMode, InFlightMode};
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
-    PreferenceApprovalModeSetResult, PreferenceListResult, PreferenceSetResult,
+    PreferenceApprovalModeSetResult, PreferenceListResult, PreferenceSetResult, ReviewModelSource,
+    SpaceReviewModelSetResult,
 };
 
 use crate::client::{self, Credential};
@@ -21,6 +23,16 @@ pub(super) enum PreferenceCommand {
         /// steer joins the working Run; queue starts a new Run behind it.
         #[arg(value_parser = ["steer", "queue"])]
         mode: String,
+    },
+    /// Choose the Model the Space's Auto review calls.
+    ReviewModel {
+        /// The Space or deployment Model id; omit to follow the automatic
+        /// choice.
+        #[arg(value_name = "MODEL_ID")]
+        model: Option<Id>,
+        /// Clear the Space's choice and follow the automatic choice.
+        #[arg(long, conflicts_with = "model")]
+        clear: bool,
     },
     /// Choose how often your Bots ask before acting.
     ApprovalMode {
@@ -39,10 +51,32 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::PreferenceList).await?;
             println!("in-flight mode: {}", result.in_flight_mode.as_str());
             println!("approval mode: {}", result.approval_mode.as_str());
+            match result.review_model_configured {
+                Some(model) => println!("review model: {model}"),
+                None => println!("review model: follow automatic"),
+            }
+            match result.review_model_effective {
+                Some(effective) => println!(
+                    "review model effective: {} ({})",
+                    effective.name,
+                    review_source(effective.source)
+                ),
+                None => println!("review model effective: none"),
+            }
             if result.approval_mode == ApprovalMode::Auto && !result.auto_review_available {
                 println!(
                     "auto review: unavailable (no active Space review model; using standard rules)"
                 );
+            }
+        }
+        PreferenceCommand::ReviewModel { model, clear } => {
+            let model = if clear { None } else { model };
+            let result: SpaceReviewModelSetResult =
+                client::command_typed(&credential, CommandCall::SpaceReviewModelSet { model })
+                    .await?;
+            match result.model {
+                Some(model) => println!("review model: {model}"),
+                None => println!("review model: follow automatic"),
             }
         }
         PreferenceCommand::Set { mode } => {
@@ -70,4 +104,14 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The CLI's word for where the effective review Model came from.
+fn review_source(source: ReviewModelSource) -> &'static str {
+    match source {
+        ReviewModelSource::Space => "space",
+        ReviewModelSource::Config => "config",
+        ReviewModelSource::Default => "default",
+        ReviewModelSource::Personal => "personal",
+    }
 }

@@ -281,6 +281,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "notification_mute",
   "preference_set",
   "preference_approval_mode_set",
+  "space_review_model_set",
   "user_primary_bot_set",
   "presence_report",
   "standing_work_list",

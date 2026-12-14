@@ -8,9 +8,9 @@ A Bot on a Hosted Computer runs its sandbox actions without asking: shell comman
 
 A Bot on a Local Computer runs commands and file tools natively as the machine's operating-system user. It has that user's `PATH` and installed tools, so `git`, `node`, `python`, and an installed coding agent work as they do in a terminal there. [Computers](computer.md#the-execution-policy) covers the policy and what still protects the machine.
 
-Each Local Computer has an execution policy that its owner sets in Settings or with `neha computer policy`. **Allow** runs routine mutations directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct. **Ask first** asks once for each Bot on the machine; that Bot then runs like Allow. **Ask every** lets reads run and asks before each execution or write. **Paused** refuses new actions and leaves the pairing connected.
+Each Local Computer has an execution policy that its owner sets in Settings → Approvals or with `neha computer policy`. **Allow** runs routine mutations directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct. **Ask first** asks once for each Bot on the machine; that Bot then runs like Allow. **Ask every** lets reads run and asks before each execution or write. **Paused** refuses new actions and leaves the pairing connected.
 
-The first action on an unallowed machine asks once; its owner can choose **Always allow all my Bots on this computer** to record consent. The owner can change the policy or pause the machine in Settings at any time.
+The first action on an unallowed machine asks once; its owner can choose **Always allow all my Bots on this computer** to record consent. The owner can change the policy or pause the machine in Settings → Approvals at any time.
 
 A Bot asks before an app-control action on a Local Computer, once for each Bot, acting User, and Local Computer. A Bot moved to another Local Computer asks again on its first app-control action there.
 
@@ -20,7 +20,7 @@ A Bot on an SSH Computer asks before every action that executes or writes there:
 
 A read-only SSH Computer refuses those actions before a card is written and tells the Bot that it is read-only.
 
-A Run that read external content must pass an Approval before it runs a command or write that changes a Local Computer. A read, or a shell pipeline the classifier proves read-only, stays clean. An MCP answer, a Watcher or ProcessEvent wake, another Computer's action, or a tainted Subagent taints the Run; its own commands, file reads, and screen do not. When a card is needed it names the reason, offers only Allow once and Deny, and cannot be skipped by Minimal prompts; Auto review judges the action first when you have configured a review Model.
+A Run that read external content must pass an Approval before it runs a command or write that changes a Local Computer. A read, or a shell pipeline the classifier proves read-only, stays clean. An MCP answer, a Watcher or ProcessEvent wake, another Computer's action, or a tainted Subagent taints the Run; its own commands, file reads, and screen do not. When a card is needed it names the reason, offers only Allow once and Deny, and cannot be skipped by Minimal prompts; Auto review judges the action first when a review Model is available.
 
 An MCP server's tool asks only when it writes. A tool the server declares read-only, whose name the Space also reads as a read, runs without asking; every other tool asks until you Always allow it. Always allow covers that server's tool for every Bot you own that has the server enabled. [MCP servers](mcp.md) covers the connection and the tools.
 
@@ -30,7 +30,7 @@ Files move through the Bot's shell (`neha file get` and `neha chat send --file`)
 
 The built-in file tools read and write any path the machine's operating-system user can reach, at any depth, following the symlinks and junctions that user's own tools follow. They refuse Neha's own configuration directories, so a Bot cannot change its pairing or the Space's data by accident. [Computers](computer.md#the-local-computers-workspace) covers those directories.
 
-When the Bot manages your Space, it asks only for the writes that need an answer. In an attended conversation that belongs to you alone, a clean Run's creating a Bot or a Group, subscribing a Bot to a Group, changing a Bot's name, Model, or thinking level, and adding or removing your own Bots run without asking. A tainted Run's routine management write asks, or lets a configured Auto review judge it; see [Tainted Runs](#tainted-runs). Deleting a Bot, changing a Bot's instructions, changing a Group grant, and adding or removing another person to a Group always ask. In a shared Group or Board, every management write asks unless a lasting Allow rule you wrote already covers it. In a Run you did not start, every management write asks, or lets a configured Auto review judge a routine one.
+When the Bot manages your Space, it asks only for the writes that need an answer. In an attended conversation that belongs to you alone, a clean Run's creating a Bot or a Group, subscribing a Bot to a Group, changing a Bot's name, Model, or thinking level, and adding or removing your own Bots run without asking. A tainted Run's routine management write asks, or lets Auto review judge it when a review Model is available; see [Tainted Runs](#tainted-runs). Deleting a Bot, changing a Bot's instructions, changing a Group grant, and adding or removing another person to a Group always ask. In a shared Group or Board, every management write asks unless a lasting Allow rule you wrote already covers it. In a Run you did not start, every management write asks, or lets Auto review judge a routine one when a review Model is available.
 
 Only the User the Bot acts for answers in a Chat. A single-owner private Group or standalone, unarchived Board follows the Chat rule for its owner, including lasting answers. In any other Group or Board, a User with `Post` or `Manage` answers once, and that answer creates no lasting rule for the action. An Allow runs the action once; an Always allow also covers later actions of that kind. The machine owner's first-use answer still sets that machine's policy.
 
@@ -111,10 +111,10 @@ A path the Space cannot name matches no rule, so that card offers no Always allo
 
 ## Lasting Approval rules
 
-List, add, and remove lasting Approval rules, with the Bot's id in `BOT_ID`:
+List, add, and remove lasting Approval rules. `neha rule list --all` lists the rules of every Bot you own, across Bots, MCP servers, and Computers, and `--bot <bot-id>` lists one Bot's rules. The commands that add a rule use the Bot's id in `BOT_ID`:
 
 ```bash
-target/debug/neha rule list
+target/debug/neha rule list --all
 BOT_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
 target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix rm
 target/debug/neha rule add --bot "$BOT_ID" --effect allow --tool read_file --path-prefix /home/ada/docs
@@ -230,9 +230,9 @@ At a terminal, `neha chat send` prints the waiting Question and these commands. 
 
 ## Choose how often Bots ask
 
-Settings → Personal → Preferences → Approvals offers three choices. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking for you in an attended Chat or a single-owner private Group or standalone, unarchived Board: an MCP write you have not allowed, a routine command or write on a Local Computer that its policy or an Allow rule covers, and a Local skill's first script run. **Auto review** asks the Space's review Model to judge a routine external write, as [Auto review](#auto-review) describes.
+Settings → Approvals offers three approval modes. **Standard** is the behavior this guide describes. **Minimal prompts** runs routine actions without asking for you in an attended Chat or a single-owner private Group or standalone, unarchived Board: an MCP write you have not allowed, a routine command or write on a Local Computer that its policy or an Allow rule covers, and a Local skill's first script run. **Auto review** asks a review Model to judge a routine external write, as [Auto review](#auto-review) describes.
 
-Minimal prompts never skips app control, a Local Computer's first use, an Ask rule you set, the external-taint boundary, or a hard boundary. It keeps the first MCP write of a shared Group or Board and of a Run nobody started, and a tainted Local mutation keeps its one-time confirmation when no review Model is configured. Deleting a Bot, changing its instructions, changing Group permissions, and adding or removing another person to a Group still ask. A Run nobody started always asks before it manages the Space.
+Minimal prompts never skips app control, a Local Computer's first use, an Ask rule you set, the external-taint boundary, or a hard boundary. It keeps the first MCP write of a shared Group or Board and of a Run nobody started, and a tainted Local mutation keeps its one-time confirmation when no review Model is available. Deleting a Bot, changing its instructions, changing Group permissions, and adding or removing another person to a Group still ask. A Run nobody started always asks before it manages the Space.
 
 The choice belongs to you and applies to every client. Record it from a terminal instead:
 
@@ -241,9 +241,34 @@ target/debug/neha preference approval-mode never-ask
 target/debug/neha preference show
 ```
 
+## Manage approval settings
+
+Open **Settings → Approvals**. The section holds the approval mode, the approval model, your Local Computers, and your saved Approval rules.
+
+The approval mode block offers **Standard**, **Minimal prompts**, and **Auto review**. [Choose how often Bots ask](#choose-how-often-bots-ask) covers each choice.
+
+The approval model block shows the effective review Model and its source: the Space's choice, the deployment configuration, the default Model, or your own Personal Model. A Space Admin or Owner chooses the review Model or follows the automatic choice. A Member sees the effective review Model and its source read-only. [Auto review](#auto-review) covers the resolution order.
+
+The Local computers block lists the Local Computers you own. Choose **Allow**, **Ask first**, **Ask every**, or **Paused** for each machine. [Computers](computer.md#the-execution-policy) covers each policy.
+
+The saved rules block lists the Ask and Allow rules for your Bots, MCP servers, and Computers, and each rule can be removed there. [Lasting Approval rules](#lasting-approval-rules) covers adding a rule.
+
+An Approval card in the browser offers **Manage approval settings** when you can open the section. The link goes to Settings → Approvals without interrupting the waiting Run.
+
 ## Auto review
 
-Auto review is optional. A Space Operator names one Space Model as the reviewer in the Space's `config.toml`:
+Auto review works with any usable Model the Space can reach; it needs no `config.toml` entry. The Space resolves the review Model for each Run in this order:
+
+1. the Space's review Model, chosen by an Admin or Owner in **Settings → Approvals** or with `neha preference review-model <model-id>`;
+2. `approvals.review_model` in the Space's `config.toml`;
+3. the Space's or deployment's default Model;
+4. the acting User's own Personal Model, for that User's own Runs only.
+
+A paused or disabled Provider or Model, a Model that cannot call tools, and another User's Personal Model are skipped at every step. A Space review Model must be a Space or deployment Model; the Space's recorded choice cannot name a Personal Model.
+
+An Admin or Owner sets the Space's review Model in **Settings → Approvals** or with `neha preference review-model <model-id>`. Omit the id, or pass `--clear`, to clear the Space's choice and follow the order above. `neha preference show` prints the Space's recorded review Model choice and the effective review Model with its source: `space`, `config`, `default`, or `personal`.
+
+A Space Operator can still name a fallback review Model in `config.toml`:
 
 ```toml
 [approvals]
@@ -251,31 +276,31 @@ review_model = "gpt-5-mini"
 review_timeout = "10s"
 ```
 
-`review_model` is a Model identifier or a Provider's Model name. `review_timeout` is a whole number of seconds from 1 through 30, and it defaults to 10. An unknown key, an empty Model name, or an out-of-range timeout refuses the start. Restart the Space after a change.
+`review_model` is a Model identifier or a Provider's Model name. `review_timeout` is a whole number of seconds from 1 through 30, and it defaults to 10. An unknown key, an empty Model name, or an out-of-range timeout refuses the start. Restart the Space after a change. An absent or unusable `review_model` falls through to the later choices. [Deploying a Space](deploying.md#auto-review) covers the keys.
 
-An Automation Run reviews with its Standing Work prompt as the User's request. Settings shows a quiet note when Auto review is selected but the Space has no active review model, and `neha preference show` says the same.
+An Automation Run reviews with its Standing Work prompt as the User's request. Settings shows a quiet note when Auto review is selected but no review Model is available, and `neha preference show` says the same.
 
-You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine decision: an MCP write you have not allowed for good, a Space management write in a Run you did not start or a tainted Run, a tainted mutating command, write, or script on a Local Computer, and an execution or write under Ask every that no Allow rule covers. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
+You choose Auto review in **Settings → Approvals** or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine decision: an MCP write you have not allowed for good, a Space management write in a Run you did not start or a tainted Run, a tainted mutating command, write, or script on a Local Computer, and an execution or write under Ask every that no Allow rule covers. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
 
 A read-only tool from a server the Run already reached through a successful call is not reviewed again; a failed or timed-out call leaves the server untrusted, so its next read-only call is reviewed again. The first call to a new server during a tainted Run is reviewed once.
 
 Auto review never allows a hard boundary: the first use of a Local Computer, app control on it, deleting a Bot, changing a Bot's instructions, changing a Group grant, or adding or removing a human in a Group. Those always wait for you.
 
-A Space with no `review_model`, or one whose Model or Provider key is unavailable, silently behaves as Standard: Auto review never refuses a Run because its reviewer is missing.
+When no review Model resolves, or its Provider key is missing, Auto review silently behaves as Standard: it never refuses a Run because its reviewer is missing.
 
 ### Tainted Runs
 
 A Run is tainted once it reads content from outside the Computer it acts on: an MCP tool's answer, a Watcher or ProcessEvent wake, another Computer's action or file, or a tainted Subagent's delivery or detail read. Because a Space is a trusted circle of Members, reading a Member's Message, Group or Board history, or Canvas does not taint the Run. The Run's own commands, file reads, and screen on its Local Computer stay clean, and the record rebuilds the taint after a Space restart, so a restart never launders a tainted Run.
 
-A tainted Standing Work creation or update never runs silently, whatever approval mode you chose. Under Auto review or Minimal prompts the configured review Model judges it in every Run, and an allow runs it; any other answer keeps a Review card. Standard asks you even when the Space names a reviewer, and a Space with no usable reviewer raises the same Review card.
+A tainted Standing Work creation or update never runs silently, whatever approval mode you chose. Under Auto review or Minimal prompts the review Model judges it in every Run, and an allow runs it; any other answer keeps a Review card. Standard asks you even when Auto review has a review Model, and a Run with no usable reviewer raises the same Review card.
 
-A tainted Run's Space management write follows the same rule, whether it is routine or a boundary action. Standard asks you even when the Space names a reviewer. Auto review hands a routine write to the configured reviewer: an allow runs it and any other answer keeps the card. Minimal prompts also hands a routine write to the configured reviewer, and keeps the human card when no reviewer answers; Minimal prompts never runs it silently. Deleting a Bot or Board, changing a Bot's instructions, changing a Group or Board grant, and adding or removing a person always ask. A card raised only because the Run is tainted offers no Always allow, so one review never becomes standing consent.
+A tainted Run's Space management write follows the same rule, whether it is routine or a boundary action. Standard asks you even when Auto review has a review Model. Auto review hands a routine write to the review Model: an allow runs it and any other answer keeps the card. Minimal prompts also hands a routine write to the review Model, and keeps the human card when no reviewer answers; Minimal prompts never runs it silently. Deleting a Bot or Board, changing a Bot's instructions, changing a Group or Board grant, and adding or removing a person always ask. A card raised only because the Run is tainted offers no Always allow, so one review never becomes standing consent.
 
-A tainted Run's mutating command, write, or script on a Local Computer never runs silently; a read-only shell pipeline stays clean. Auto review judges it when a reviewer is configured; otherwise the card waits for one of your answers. Allow runs that one action and Deny rejects it, the card offers no Always allow, and one review never becomes standing consent.
+A tainted Run's mutating command, write, or script on a Local Computer never runs silently; a read-only shell pipeline stays clean. Auto review judges it when a review Model resolves; otherwise the card waits for one of your answers. Allow runs that one action and Deny rejects it, the card offers no Always allow, and one review never becomes standing consent.
 
-A tainted memory write is reviewed only under Auto review with a configured reviewer. Standard and Minimal prompts write it without a card.
+A tainted memory write is reviewed only under Auto review when a review Model resolves. Standard and Minimal prompts write it without a card.
 
-A tainted Run's MCP call that no lasting Allow covers is reviewed under Auto review, whether it reads or writes. Under Minimal prompts, a tainted MCP write reaches a configured review Model only in an attended Chat or a single-owner private Group or standalone, unarchived Board: an allow runs it, and any other answer keeps the card.
+A tainted Run's MCP call that no lasting Allow covers is reviewed under Auto review, whether it reads or writes. Under Minimal prompts, a tainted MCP write reaches a review Model only in an attended Chat or a single-owner private Group or standalone, unarchived Board: an allow runs it, and any other answer keeps the card.
 
 Under Minimal prompts, in a shared Group or Board, or in an unattended Run, that tainted MCP write keeps its human card and no reviewer runs. Minimal prompts never turns a mandatory first-call confirmation into an automatic allow.
 

@@ -16,12 +16,12 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        112,
+        113,
         "every other command is a write"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        177,
+        178,
         "CommandCall's variant count"
     );
 }

@@ -22,7 +22,6 @@ A Bot can run commands, change files, control desktop apps, and change Space res
 
 ## Gaps
 
-- Choosing the review Model from Settings or the CLI is not yet available.
 - Canceling an open Approval without stopping its Run is not yet available.
 - Default Approval gates for payments and cross-owner Bot connections are not yet specified.
 

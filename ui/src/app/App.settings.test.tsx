@@ -10,6 +10,7 @@ import {
   drain,
   element,
   mobile,
+  openSettingsSection,
   openSettingsSurface,
   panelText,
   record,
@@ -60,6 +61,71 @@ function focusables(view: View): HTMLElement[] {
 
 describe("the Settings dialog", () => {
   useView();
+
+  it("opens the Approvals section from its address", async () => {
+    history.replaceState(null, "", "/settings/approvals");
+    const view = renderApp();
+    await waitFor(() =>
+      expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals"),
+    );
+    expect(settingsSection(view, "Approvals", "approvals").getAttribute("aria-current")).toBe(
+      "page",
+    );
+    expect(panelText(view, "Approvals")).toContain("Approval mode");
+  });
+
+  it("saves the Space review Model from Settings → Approvals", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    space.models = [
+      base,
+      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
+      name: "Review model",
+    }) as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(3));
+
+    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
+    await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+    );
+    expect(space.reviewModelConfigured).toBe("m2");
+  });
+
+  it("keeps Approvals working for an older Space that omits the review Model fields", async () => {
+    space.omitReviewModelFields = true;
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const content = panelText(view, "Approvals");
+    expect(content).toContain("Approval mode");
+    expect(content).toContain("No review model");
+  });
+
+  it("follows another client's switch to Auto review while Approvals is open", async () => {
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    record("neha.user.approval_mode", {
+      user: space.account.id,
+      approval_mode: "auto",
+    });
+    await waitFor(() =>
+      expect(
+        within(element<HTMLElement>(view, ".settings")).getByRole("radio", {
+          name: /Auto review/,
+        }),
+      ).toHaveProperty("checked", true),
+    );
+  });
 
   it("is a modal dialog that opens on its Close control", async () => {
     const view = renderApp();
@@ -230,6 +296,7 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     const names: [string, string][] = [
       ["Preferences", "preferences"],
+      ["Approvals", "approvals"],
       ["Usage", "usage"],
       ["Notifications", "notifications"],
       ["Channels", "channels"],
@@ -268,6 +335,7 @@ describe("the Settings dialog", () => {
         title: "Personal",
         sections: [
           "Preferences",
+          "Approvals",
           "Usage",
           "Notifications",
           "Channels",
@@ -339,7 +407,7 @@ describe("the Settings dialog", () => {
     const spaceGroup = groups.find(
       (group) => group.querySelector(".settings__group-title")?.textContent === "Space",
     );
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(
       Array.from(spaceGroup?.querySelectorAll(".settings__item") ?? []).map((item) =>
         item.textContent?.trim(),
@@ -593,7 +661,7 @@ describe("the Settings dialog", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
     await openSettingsSurface(view);
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(11);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(12);
     flush(() => fireEvent.click(settingsSection(view, "Space Computers", "space-computers")));
     await waitFor(() => expect(view.baseElement.querySelector(".admin-computers")).toBeTruthy());
     const inventoryReads = () =>
@@ -610,7 +678,7 @@ describe("the Settings dialog", () => {
 
     await waitFor(() => expect(panelText(view, "Preferences")).toBeTruthy());
     expect(settingsSection(view, "Preferences").getAttribute("aria-current")).toBe("page");
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
     expect(view.baseElement.querySelector('[data-section="space-computers"]')).toBeNull();
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     expect(inventoryReads()).toBe(before);

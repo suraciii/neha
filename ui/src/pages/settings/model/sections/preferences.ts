@@ -11,6 +11,7 @@ export interface PreferencesSectionDeps {
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
   readApprovalMode: () => Promise<void>;
   writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  writeReviewModel: (model: string | null) => Promise<void>;
 }
 
 export function createPreferencesSection(deps: PreferencesSectionDeps) {
@@ -49,6 +50,20 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     try {
       // The shell arbitrates the answer: a newer streamed change wins.
       await deps.writeApprovalMode(mode);
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      fail(reason);
+      return false;
+    }
+  }
+
+  async function setReviewModel(model: string | null): Promise<boolean> {
+    const fail = deps.beginWrite();
+    try {
+      // The shell arbitrates the answer: a newer change wins, and the read
+      // after the write settles the effective Model beside the choice.
+      await deps.writeReviewModel(model);
       patch({ managing: false });
       return true;
     } catch (reason) {
@@ -102,6 +117,7 @@ export function createPreferencesSection(deps: PreferencesSectionDeps) {
     refreshPreferences,
     setInFlightMode,
     setApprovalMode,
+    setReviewModel,
     setStandingWorkPaused,
     setAllowPersonalProviders,
   };

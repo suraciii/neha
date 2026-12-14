@@ -1343,6 +1343,11 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
     );
     push(
+        EventKind::SpaceReviewModel,
+        Author::User(owner),
+        serde_json::json!({"model": Id::new()}),
+    );
+    push(
         EventKind::InvitationChanged,
         Author::User(owner),
         serde_json::json!({}),

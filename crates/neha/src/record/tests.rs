@@ -11,9 +11,9 @@ use super::{
     PluginInstalled, PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision,
     QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason,
     RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded,
-    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, TASK_CARD_KIND,
-    TakeoverAnswer, TaskState, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
-    VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel,
+    TASK_CARD_KIND, TakeoverAnswer, TaskState, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -282,12 +282,74 @@ fn wire_names_keep_their_bytes() {
         (EventKind::StandingWorkStopped, "neha.standing_work.stopped"),
         (EventKind::NotificationMuted, "neha.notification.muted"),
         (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
+        (EventKind::SpaceReviewModel, "neha.space.review_model"),
         (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
         (EventKind::GroupUpdated, "neha.group.updated"),
     ] {
         assert_eq!(kind.as_str(), name);
         assert_eq!(name.parse::<EventKind>().unwrap(), kind);
     }
+}
+
+#[test]
+fn a_space_review_model_names_a_model_or_clears_it_and_only_a_user_authors_it() {
+    let kind = EventKind::SpaceReviewModel;
+    assert_eq!(kind.class(), EventClass::Authority);
+    let model = Id::new();
+
+    let set = kind
+        .decode(&serde_json::json!({"model": model}))
+        .expect("a set payload decodes");
+    assert_eq!(
+        set,
+        EventData::SpaceReviewModel(SpaceReviewModel { model: Some(model) })
+    );
+    let clear = kind
+        .decode(&serde_json::json!({"model": null}))
+        .expect("a clear payload decodes");
+    assert_eq!(
+        clear,
+        EventData::SpaceReviewModel(SpaceReviewModel { model: None })
+    );
+    assert_eq!(
+        kind.decode(&serde_json::json!({})).unwrap(),
+        clear,
+        "an absent field clears the choice"
+    );
+    assert!(
+        kind.decode(&serde_json::json!({"model": model, "extra": true}))
+            .is_err()
+    );
+
+    let user = Id::new();
+    assert!(kind.validate_author(Author::User(user), None).is_ok());
+    assert!(
+        kind.validate_author(Author::Bot(Id::new()), Some(user))
+            .is_err()
+    );
+    assert!(
+        kind.validate_author(Author::User(user), Some(Id::new()))
+            .is_err()
+    );
+    assert!(
+        EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"model": model})
+        )
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        EventDraft::new(
+            kind,
+            Author::Bot(Id::new()),
+            serde_json::json!({"model": model})
+        )
+        .acting(user)
+        .validate()
+        .is_err()
+    );
 }
 
 #[test]

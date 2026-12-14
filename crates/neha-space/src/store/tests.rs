@@ -62,6 +62,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"desktops_per_user": 1, "desktops_per_space": 2}),
         ),
+        EventKind::SpaceReviewModel => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"model": Id::new()}),
+        ),
         EventKind::ProviderUpdated => EventDraft::new(
             kind,
             Author::User(user),

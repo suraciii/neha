@@ -90,6 +90,7 @@ export interface ChatShellPorts {
     onOpenRun: (run: string, trigger: HTMLElement) => void;
     onOpenPlugins: () => void;
     onOpenModelsSettings: () => void;
+    onOpenApprovalsSettings: () => void;
   };
 }
 

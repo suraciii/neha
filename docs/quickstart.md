@@ -251,7 +251,7 @@ Select the Bot's name in the Chat header to open its overview. On wide screens i
 
 Drag a divider beside the roster or the overview to resize the columns; double-click a divider to restore its width, and this browser remembers the widths.
 
-**Settings → Personal → Preferences** groups theme, language, time zone and Run details for this browser separately from sending and approval choices that follow you across devices. In Neha Desktop, language and time zone move to **This app** because the app keeps them across restarts, port changes, and updates; **Display** holds theme and Run details for the current view. Choose **Follow system** to use the device's language or time zone, or **System** for the theme. Open a preference to compare its options before changing it, and search the time zone picker by region, zone name, or UTC offset.
+**Settings → Personal → Preferences** groups theme, language, time zone and Run details for this browser separately from sending choices that follow you across devices. In Neha Desktop, language and time zone move to **This app** because the app keeps them across restarts, port changes, and updates; **Display** holds theme and Run details for the current view. Choose **Follow system** to use the device's language or time zone, or **System** for the theme. Open a preference to compare its options before changing it, and search the time zone picker by region, zone name, or UTC offset.
 
 The roster offers New Bot. Name the Bot there, choose its shape and color if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 
@@ -268,7 +268,7 @@ The gear in the Chat header, the gear at the top of the overview, and **Bot sett
 
 Choose another Model or thinking level in **Model** or from the Model control beside the message box. When the Bot follows the Space's default, hover over the control to see the Model and thinking level. Choosing a Model changes the Bot, not just the next Message. A Model that is no longer available stays named and marked. Move the Bot to another Computer you own from **Advanced settings → Computer & permissions**.
 
-For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the Computers the Bot may use. Its machine's execution policy is in **Settings → Personal → Personal Computers**. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
+For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the Computers the Bot may use. **Settings → Approvals** holds the approval mode, the review Model, and the execution policy of each Local Computer you own. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
 
 **Settings → Space → Models** shows the default Model and connected Providers. Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model.
 

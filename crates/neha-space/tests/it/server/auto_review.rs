@@ -6,7 +6,7 @@ use neha::record::ApprovalMode;
 use neha::surface::STANDING_WORK_CAPABILITY;
 
 /// A Provider with the Run's Model and a second Model Auto review calls.
-fn provider_add_review(base_url: String) -> CommandCall {
+fn provider_add_review_models(base_url: String, default_model: Option<&str>) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
@@ -20,11 +20,30 @@ fn provider_add_review(base_url: String) -> CommandCall {
             model_spec("test-model", false, true, Vec::new()),
             model_spec("review-model", false, true, Vec::new()),
         ],
-        default_model: Some("test-model".to_owned()),
+        default_model: default_model.map(str::to_owned),
         thinking: None,
         vendor: None,
         discover: false,
         personal: false,
+    })
+}
+
+/// A Provider with the Run's Model and a second Model Auto review calls, and
+/// the Run's Model as the Space default.
+fn provider_add_review(base_url: String) -> CommandCall {
+    provider_add_review_models(base_url, Some("test-model"))
+}
+
+/// Creates a Bot that names its Model explicitly.
+fn add_bot_with_model(name: &str, computer: Option<Id>, model: Id) -> CommandCall {
+    CommandCall::BotCreate(BotCreate {
+        description: None,
+        name: name.to_owned(),
+        computer: computer.map(BotComputer::Id),
+        thinking: None,
+        model: Some(model),
+        picture: None,
+        instructions: None,
     })
 }
 
@@ -191,31 +210,36 @@ async fn a_broken_review_answer_falls_back_to_the_card() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn auto_without_a_review_model_behaves_as_standard() {
+async fn auto_without_config_uses_the_space_default_model() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("mcp__docs__create_issue", json!({"title": "the report"})),
+        verdict("allow", "the request asked for this issue"),
         text("done"),
     ])
     .await;
     let (_bot, chat, _server, server_task) =
         bot_with_mcp_write(&mut socket, base, "create_issue", ApprovalMode::Auto).await;
     let preferences = command(&mut socket, Id::new(), CommandCall::PreferenceList).await;
-    assert_eq!(preferences["auto_review_available"], false);
-
-    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
-    wait_status(&mut socket, run, "waiting").await;
-    let approval = approval_for_run(&mut socket, run).await;
-    assert_eq!(approval["reason"], "first_mcp_call");
-    assert!(
-        review_requests(&recorded).is_empty(),
-        "no configured review Model means no review call"
+    assert_eq!(preferences["auto_review_available"], true);
+    assert_eq!(preferences["review_model_configured"], json!(null));
+    assert_eq!(
+        preferences["review_model_effective"],
+        json!({
+            "id": preferences["review_model_effective"]["id"],
+            "name": "test-model",
+            "source": "default",
+        })
     );
 
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    decide_approval(&mut socket, approval_id, true, false).await;
+    let run = run_of(&submit(&mut socket, chat, "create the issue for the report", None).await);
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "the Space default Model reviewed the routine MCP write"
+    );
+    assert_eq!(review_requests(&recorded).len(), 1);
     assert_eq!(last_message(&mut socket, chat).await["text"], "done");
 
     socket.close(None).await.unwrap();
@@ -2166,10 +2190,27 @@ async fn local_bot_with_review(
 ) -> (LocalBot, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
     let (mut socket, token) = admin(running, invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(script).await;
-    command(&mut socket, Id::new(), provider_add_review(base)).await;
+    let added = command(
+        &mut socket,
+        Id::new(),
+        provider_add_review_models(base, None),
+    )
+    .await;
+    let model: Id = added["models"]
+        .as_array()
+        .expect("the Provider lists its Models")
+        .iter()
+        .find(|model| model["name"] == json!("test-model"))
+        .map(|model| serde_json::from_value(model["id"].clone()).unwrap())
+        .expect("the Provider offers the Run's Model");
     let (computer, machine) =
         paired_computer_with_token(&mut socket, running, &machine_token_n(44)).await;
-    let created = command(&mut socket, Id::new(), add_bot("Scout", Some(computer))).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        add_bot_with_model("Scout", Some(computer), model),
+    )
+    .await;
     let bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
     let device = connect_computer(running, &machine, computer).await;

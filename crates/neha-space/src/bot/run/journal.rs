@@ -1424,7 +1424,7 @@ async fn approve_mcp(
                 _ => None,
             }
         } else {
-            crate::bot::run::auto_review::review_target(Some(deps))
+            crate::bot::run::auto_review::review_target(Some(deps), recorder.log.acting)
                 .await
                 .map(Box::new)
         };
@@ -2202,9 +2202,12 @@ impl Recorder for RunRecorder<'_> {
                             .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run))
                     });
                     if may_skip {
-                        crate::bot::run::auto_review::review_target(Some(self.log.deps))
-                            .await
-                            .map(Box::new)
+                        crate::bot::run::auto_review::review_target(
+                            Some(self.log.deps),
+                            self.log.acting,
+                        )
+                        .await
+                        .map(Box::new)
                     } else {
                         None
                     }
@@ -3336,7 +3339,7 @@ impl RunRecorder<'_> {
                 }
             }
             Some(neha::record::ApprovalMode::NeverAsk) if create_or_update => {
-                crate::bot::run::auto_review::review_target(Some(deps))
+                crate::bot::run::auto_review::review_target(Some(deps), self.log.acting)
                     .await
                     .map(Box::new)
             }
@@ -3698,9 +3701,12 @@ impl RunRecorder<'_> {
                     }
                 }
                 neha::record::ApprovalMode::NeverAsk if self.tainted => {
-                    crate::bot::run::auto_review::review_target(Some(self.log.deps))
-                        .await
-                        .map(Box::new)
+                    crate::bot::run::auto_review::review_target(
+                        Some(self.log.deps),
+                        self.log.acting,
+                    )
+                    .await
+                    .map(Box::new)
                 }
                 _ => None,
             }

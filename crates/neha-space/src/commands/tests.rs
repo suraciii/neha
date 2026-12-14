@@ -16,6 +16,7 @@ mod processes;
 mod provider_add;
 mod provider_management;
 mod readers;
+mod review_model;
 mod runs;
 mod skill;
 mod ssh_computers;

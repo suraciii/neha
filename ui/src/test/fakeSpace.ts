@@ -29,6 +29,7 @@ import type {
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
+  EffectiveReviewModel,
   EventKind,
   FileSummary,
   Group,
@@ -1594,6 +1595,14 @@ export const space = {
   inFlightMode: "steer" as InFlightMode,
   // How often the signed-in User's Bots ask before acting.
   approvalMode: "standard" as ApprovalMode,
+  // The Space's recorded review Model choice, and the Model Auto review uses.
+  reviewModelConfigured: null as string | null,
+  reviewModelEffective: null as EffectiveReviewModel | null,
+  // The review Model choices the Space was asked to store.
+  reviewModelSets: [] as (string | null)[],
+  // An older Space that predates review Models in preference_list omits the
+  // two fields while still answering the older ones.
+  omitReviewModelFields: false,
   storedNotificationMutes: [] as NotificationList["mutes"],
   presenceReports: [] as { active: boolean; conversation: string | null }[],
   botDeletes: [] as string[],
@@ -1942,6 +1951,10 @@ export const space = {
   reset() {
     space.inFlightMode = "steer";
     space.approvalMode = "standard";
+    space.reviewModelConfigured = null;
+    space.reviewModelEffective = null;
+    space.reviewModelSets = [];
+    space.omitReviewModelFields = false;
     space.helloRelease = null;
     space.outdatedRelease = null;
     space.releaseSends();
@@ -2700,10 +2713,21 @@ export class FakeCommands {
     space.timeouts[name] = timeoutMs;
     switch (name) {
       case "preference_list":
+        if (space.omitReviewModelFields) {
+          return {
+            in_flight_mode: space.inFlightMode,
+            approval_mode: space.approvalMode,
+            auto_review_available: space.reviewModelEffective !== null,
+          } as CommandResultMap["preference_list"];
+        }
         return {
           in_flight_mode: space.inFlightMode,
           approval_mode: space.approvalMode,
-          auto_review_available: false,
+          auto_review_available: space.reviewModelEffective !== null,
+          review_model_configured: space.reviewModelConfigured,
+          review_model_effective: space.reviewModelEffective
+            ? { ...space.reviewModelEffective }
+            : null,
         } satisfies CommandResultMap["preference_list"];
       case "preference_set": {
         const mode = (args as { in_flight_mode: InFlightMode }).in_flight_mode;
@@ -2720,6 +2744,30 @@ export class FakeCommands {
           user: account.id,
           approval_mode: mode,
         } satisfies CommandResultMap["preference_approval_mode_set"];
+      }
+      case "space_review_model_set": {
+        const asked = args as { model: string | null };
+        space.reviewModelSets.push(asked.model);
+        space.reviewModelConfigured = asked.model;
+        if (asked.model !== null) {
+          const chosen = space.models.find((known) => known.id === asked.model);
+          space.reviewModelEffective = {
+            id: asked.model,
+            name: chosen ? (chosen.display_name ?? chosen.name) : asked.model,
+            source: "space",
+          };
+        } else {
+          const fallback =
+            space.models.find((known) => known.is_default) ?? space.models[0] ?? null;
+          space.reviewModelEffective = fallback
+            ? {
+                id: fallback.id,
+                name: fallback.display_name ?? fallback.name,
+                source: "default",
+              }
+            : null;
+        }
+        return { model: asked.model } satisfies CommandResultMap["space_review_model_set"];
       }
       case "attention_list": {
         // The Space derives one list from live state; the fake answers the

@@ -127,6 +127,7 @@ export default function App() {
     writeInFlightMode,
     readApprovalMode,
     writeApprovalMode,
+    writeReviewModel,
   } = createPreferences({
     commands,
     settings: () => settingsState,
@@ -1236,6 +1237,14 @@ export default function App() {
     chooseSettingsSection("models");
   }
 
+  // An Approval Card's quiet footer opens Settings → Approvals, leaving the
+  // waiting Run where it is.
+  function openApprovalsSettings() {
+    runDetails.close();
+    openSettings();
+    chooseSettingsSection("approvals");
+  }
+
   async function openDeviceSessions(): Promise<void> {
     const config = deployment();
     if (config && !isLocalDeployment(config)) {
@@ -1516,6 +1525,7 @@ export default function App() {
         onOpenRun: runDetails.open,
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
+        onOpenApprovalsSettings: openApprovalsSettings,
       },
     };
   };
@@ -1735,6 +1745,7 @@ export default function App() {
                                 const known = chatState.bots.find((row) => row.id === bot);
                                 if (known) void openBotChat(known);
                               }}
+                              onOpenApprovalsSettings={openApprovalsSettings}
                               events={() => boardEvents() + boardContentEvents() + taskEvents()}
                               openings={boardOpenings}
                               pageEvents={pageEvents}
@@ -1942,6 +1953,7 @@ export default function App() {
                             writeInFlightMode={writeInFlightMode}
                             readApprovalMode={readApprovalMode}
                             writeApprovalMode={writeApprovalMode}
+                            writeReviewModel={writeReviewModel}
                             onSpaceRenamed={handleSpaceRenamed}
                           />
                         </FaultBoundary>

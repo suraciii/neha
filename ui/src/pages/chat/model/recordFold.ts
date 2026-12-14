@@ -55,7 +55,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.user.approval_mode") {
     const user = typeof event.data.user === "string" ? event.data.user : null;
     const mode = event.data.approval_mode;
-    if (user === host.accountId() && (mode === "standard" || mode === "never_ask")) {
+    if (
+      user === host.accountId() &&
+      (mode === "standard" || mode === "never_ask" || mode === "auto")
+    ) {
       host.updateSettings({ approvalMode: mode });
     }
     return;

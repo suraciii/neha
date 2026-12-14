@@ -7,8 +7,8 @@
 //! record event only tells Admin clients to refresh.
 
 use neha::record::{
-    Author, Event, GroupMemberRef, GroupRole, SpaceQuotasUpdated, SpaceUpdated, UserJoined,
-    UserRemoved, UserTransferred, UserUpdated,
+    Author, Event, GroupMemberRef, GroupRole, SpaceQuotasUpdated, SpaceReviewModel, SpaceUpdated,
+    UserJoined, UserRemoved, UserTransferred, UserUpdated,
 };
 
 use super::RunScope;
@@ -385,6 +385,32 @@ where
         return Err("only the Space Owner or an Admin changes the Space's settings".to_owned());
     }
     state.set_desktop_quotas(Some((data.desktops_per_user, data.desktops_per_space)));
+    Ok(())
+}
+
+/// Chooses the Model Auto review calls as the Space Owner or an Admin.
+///
+/// The record keeps the id without checking that the Model still resolves: a
+/// later Provider removal must not make an already committed choice stop the
+/// record from replaying. Auto review skips an id that no longer resolves.
+pub(super) fn apply_space_review_model<S>(
+    state: &mut S,
+    event: &Event,
+    data: SpaceReviewModel,
+) -> Result<(), String>
+where
+    S: StateAccess,
+{
+    let Author::User(actor) = event.author else {
+        return Err("a review Model must be chosen by a User".to_owned());
+    };
+    if !state
+        .user(&actor)
+        .is_some_and(|user| user.role.administers())
+    {
+        return Err("only the Space Owner or an Admin chooses the Space's review Model".to_owned());
+    }
+    state.set_review_model(data.model);
     Ok(())
 }
 

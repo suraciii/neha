@@ -420,7 +420,7 @@ The built-in file tools still refuse two places: the machine's Neha configuratio
 
 ### The execution policy
 
-Each Local Computer has one execution policy, which only its owner sets in Settings or with `neha computer policy`:
+Each Local Computer has one execution policy, which only its owner sets in Settings → Approvals or with `neha computer policy`:
 
 | Policy | What happens |
 | --- | --- |
@@ -429,7 +429,7 @@ Each Local Computer has one execution policy, which only its owner sets in Setti
 | Ask every | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
 | Paused | Every new action is refused. The pairing stays connected, so resuming needs no new pairing. |
 
-An unallowed machine starts at Ask first, so its first action asks once; **Always allow all my Bots on this computer** on that card, or the policy control in Settings, records the owner's consent. A machine paired to a Hosted Space also starts at Ask first, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Personal → Personal Computers**, or from the CLI (`disabled` is **Paused** there):
+An unallowed machine starts at Ask first, so its first action asks once; **Always allow all my Bots on this computer** on that card, or the policy control in **Settings → Approvals**, records the owner's consent. A machine paired to a Hosted Space also starts at Ask first, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI (`disabled` is **Paused** there):
 
 ```bash
 target/debug/neha computer policy <computer-id> allow

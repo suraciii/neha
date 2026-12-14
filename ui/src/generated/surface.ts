@@ -354,7 +354,12 @@ in_flight_mode: InFlightMode, } } | { "name": "preference_approval_mode_set", "a
 /**
  * The mode the caller's Bots use unless a later change replaces it.
  */
-approval_mode: ApprovalMode, } } | { "name": "user_primary_bot_set", "args": {
+approval_mode: ApprovalMode, } } | { "name": "space_review_model_set", "args": {
+/**
+ * The Space or Deployment Model to review with, or `None` to follow
+ * the Space's default resolution.
+ */
+model: string | null, } } | { "name": "user_primary_bot_set", "args": {
 /**
  * The Bot the caller owns, or none to clear the choice.
  */
@@ -3753,4 +3758,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 36;
+export const PROTOCOL_VERSION = 37;

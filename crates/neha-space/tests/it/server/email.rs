@@ -33,6 +33,11 @@ fn mail_tools() -> Vec<Value> {
     ]
 }
 
+/// The review Model's answer that leaves a tainted write with its human card.
+fn review_asks(reason: &str) -> ScriptedReply {
+    ScriptedReply::Text(format!("{{\"decision\":\"ask\",\"reason\":\"{reason}\"}}"))
+}
+
 /// One mock email MCP server and the requests it received.
 struct MailServer {
     url: String,
@@ -171,7 +176,9 @@ async fn a_mail_read_taints_an_injected_write_that_a_clean_minimal_run_asks_abou
     let (base, provider_task) = scripted_provider(vec![
         tool("mcp__mail__read_thread", json!({"thread": "t-1"})),
         tool("mcp__mail__send_message", json!({"draft": "d-1"})),
+        review_asks("the request did not ask to send a message"),
         tool("mcp__mail__trash_message", json!({"message": "m-1"})),
+        review_asks("the request did not ask to trash a message"),
         text("I read the thread and changed nothing."),
     ])
     .await;
@@ -240,7 +247,9 @@ async fn approving_a_draft_then_a_send_runs_each_write_once() {
             json!({"query": "newer_than:1d"}),
         ),
         tool("mcp__mail__create_draft", json!({"thread": "t-1"})),
+        review_asks("the request did not ask to create a draft"),
         tool("mcp__mail__send_message", json!({"draft": "d-1"})),
+        review_asks("the request did not ask to send a message"),
         text("Sent the draft you approved."),
     ])
     .await;

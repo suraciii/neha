@@ -5,8 +5,6 @@
 //! refresh reads the record's default before its HTTP call and writes after
 //! it, so each Provider write re-checks the command table under that lock.
 
-use std::sync::Arc;
-
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
@@ -17,7 +15,6 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::seam::DeploymentModelCatalog;
 use crate::state::{ModelView, ProviderView, State};
 use crate::store::{AppendRequest, CommandRecord, QuotaPolicyWrite};
 
@@ -82,84 +79,11 @@ pub(super) fn check_provider_replay_access(
     Ok(())
 }
 
-/// Reads the Deployment's catalog for a write that must not guess.
-///
-/// A read failure is not "no hosted Models": a stale policy or a funded
-/// recommendation can only be checked against a real catalog, so writes that
-/// may move the default surface the failure and leave the record alone. Read
-/// commands use `load_deployment_catalog`, which degrades to the local view.
-pub(crate) async fn try_load_deployment_catalog(
-    deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
-) -> Result<Option<DeploymentModelCatalog>, ApiError> {
-    let Some((space_id, delegated)) = deployment else {
-        return Ok(None);
-    };
-    delegated.catalog(space_id).await.map(Some).map_err(|_| {
-        ApiError::unavailable("the Deployment's hosted Models could not be read; try again")
-    })
-}
-
-/// Resolves the single effective Space default Model across Space and Deployment scopes.
-pub(crate) fn effective_space_default_model_id(
-    state: &State,
-    policy: &crate::billing::StoredQuotaPolicy,
-    deployment: Option<&DeploymentModelCatalog>,
-) -> Option<Id> {
-    if let Some(dep_default) = policy.default_deployment_model
-        && deployment.is_some_and(|catalog| {
-            catalog
-                .models
-                .iter()
-                .any(|model| model.id == dep_default && model.tools)
-        })
-    {
-        return Some(dep_default);
-    }
-    if let Some(space_default) = state.default_model()
-        && space_default
-            .overrides
-            .as_ref()
-            .and_then(|overrides| overrides.enabled)
-            != Some(false)
-        && state
-            .providers
-            .get(&space_default.provider)
-            .is_none_or(|provider| provider.enabled != Some(false))
-    {
-        return Some(space_default.id);
-    }
-    deployment.and_then(|catalog| {
-        if !catalog.funded {
-            return None;
-        }
-        catalog.default_model_id.filter(|id| {
-            catalog
-                .models
-                .iter()
-                .any(|model| model.id == *id && model.tools)
-        })
-    })
-}
-
-/// Fetches the Deployment Model catalog when this Space runs under a Control Plane.
-pub(crate) async fn load_deployment_catalog(
-    deployment: Option<(Id, &Arc<dyn crate::seam::DelegatedModels>)>,
-) -> Option<DeploymentModelCatalog> {
-    let (space_id, delegated) = deployment?;
-    match delegated.catalog(space_id).await {
-        Ok(catalog) => Some(catalog),
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::billing",
-                event = "billing.deployment_catalog_failed",
-                %space_id,
-                error = %error,
-                "cannot load Deployment hosted Model catalog"
-            );
-            None
-        }
-    }
-}
+// The default-Model helpers live in `crate::model` so the Bot tier can
+// resolve the same effective default without depending on the command tier.
+pub(crate) use crate::model::deployment::{
+    effective_space_default_model_id, load_deployment_catalog, try_load_deployment_catalog,
+};
 
 /// Checks and normalizes a mapping against the protocol it will speak.
 ///
