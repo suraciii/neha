@@ -58,7 +58,7 @@ A Local Computer is the owner's own machine. After the owner's explicit consent,
 The protections that remain are narrower and honest:
 
 - The owner alone pairs the machine, chooses its policy, and can pause or revoke it; other members of a shared Group or Board never run commands there silently.
-- A Run that read external content must pass an Approval before it executes or writes on the machine, and the reviewer never reads untrusted tool output.
+- A Run that read external content must pass an Approval before a command or write changes the machine; reads and classifier-proven read-only shell pipelines stay clean, and the reviewer never reads untrusted tool output.
 - The built-in file tools refuse Neha's own configuration directories, which hold the pairing, the machine token, and the Space database.
 - Every command runs in a process tree the daemon can end, and the shell environment strips Neha's daemon variables.
 

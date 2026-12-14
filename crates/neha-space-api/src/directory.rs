@@ -61,7 +61,7 @@ pub struct SpaceDirectoryInvitation {
     pub created_at: i64,
     /// When it stops being valid, in Unix microseconds.
     pub expires_at: i64,
-    /// `pending`, `used`, `expired`, or `revoked`.
+    /// `pending`, `used`, `expired`, `revoked`, or `declined`.
     pub status: String,
     /// The optional note naming its intended recipient.
     pub label: Option<String>,
@@ -69,6 +69,13 @@ pub struct SpaceDirectoryInvitation {
     pub max_uses: u32,
     /// How many Accounts have consumed this invitation so far.
     pub use_count: u32,
+    /// `link` for a reusable link, `direct` for an invitation addressed to one Account.
+    #[serde(default)]
+    pub kind: String,
+    /// The normalized email or username a direct invitation addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recipient: Option<String>,
 }
 
 /// The one-time answer that creates a Space invitation.
@@ -76,8 +83,17 @@ pub struct SpaceDirectoryInvitation {
 #[ts(export_to = "host.ts")]
 pub struct SpaceDirectoryInvitationCreated {
     /// The root-origin invitation link, including its one-time fragment.
-    /// Absent on an idempotent replay, which never reveals the secret again.
+    /// Absent on an idempotent replay, which never reveals the secret again,
+    /// and on a direct invitation, which has no shareable link.
     pub url: Option<String>,
     /// The invitation's secret-free metadata.
     pub invitation: SpaceDirectoryInvitation,
+}
+
+/// How many pending Space invitations address the signed-in Account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ReceivedInvitationCount {
+    /// Pending direct invitations addressed to this Account.
+    pub pending_count: u32,
 }

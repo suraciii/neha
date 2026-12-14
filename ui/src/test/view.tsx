@@ -11,6 +11,7 @@ import type {
   DeploymentConfig,
   EventKind,
   RecordEvent,
+  SpaceInvitation,
 } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -38,13 +39,25 @@ export function button(view: View, text: string): HTMLButtonElement {
   return found;
 }
 
+// The headings one section is known by. The Settings navigation and the pane's
+// own title can name the same section differently, so a test names the section
+// and the harness accepts either heading.
+const SECTION_HEADINGS: Record<string, string[]> = {
+  Account: ["Account", "Account & security"],
+  账号: ["账号", "账号与安全"],
+};
+
+function headings(name: string): string[] {
+  return SECTION_HEADINGS[name] ?? [name];
+}
+
 // What one section says, found by its own heading: a Settings section, a Bot
 // settings section, or one of the raised panels the library views still use.
 export function panelText(view: View, heading: string): string {
   const match = (root: ParentNode) =>
     Array.from(
       root.querySelectorAll<HTMLElement>(".panel, .settings-section, .bot-panel .bot-section"),
-    ).find((known) => known.querySelector("h2")?.textContent === heading);
+    ).find((known) => headings(heading).includes(known.querySelector("h2")?.textContent ?? ""));
   const panel = match(view.container) ?? match(view.baseElement);
   if (!panel) throw new Error(`no ${heading} panel in the view`);
   return panel.textContent ?? "";
@@ -133,32 +146,39 @@ export function renderApp(options: { deployment?: Partial<DeploymentConfig> } = 
     if (space.refuse.invitation_list) throw space.refuse.invitation_list;
     return space.invitations.map((row) => ({ ...row }));
   });
-  vi.spyOn(api, "createSpaceInvitation").mockImplementation(async (label) => {
-    const name = label === "" ? "invitation_create" : "invitation_create_labeled";
-    const gate = space.holds[name]?.shift();
-    if (gate) await gate;
-    if (space.refuse[name]) throw space.refuse[name];
-    if (!space.account.is_admin) {
-      throw new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User");
-    }
-    space.invitationSeq += 1;
-    const secret = `secret${space.invitationSeq}`;
-    const invitation = {
-      id: `inv${space.invitationSeq}`,
-      label,
-      created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
-      expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
-      status: "pending" as const,
-      max_uses: 0,
-      use_count: 0,
-    };
-    space.invitations = [invitation, ...space.invitations];
-    space.invitationCreates.push({ label, secret });
-    return {
-      url: space.redactInvitation ? null : `${location.origin}/space-invite#${secret}`,
-      invitation,
-    };
-  });
+  vi.spyOn(api, "createSpaceInvitation").mockImplementation(
+    async (label, _requestId, _maxUses, recipient) => {
+      const direct = recipient !== undefined && recipient.trim() !== "";
+      const name = label === "" ? "invitation_create" : "invitation_create_labeled";
+      const gate = space.holds[name]?.shift();
+      if (gate) await gate;
+      if (space.refuse[name]) throw space.refuse[name];
+      if (!space.account.is_admin) {
+        throw new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User");
+      }
+      space.invitationSeq += 1;
+      const secret = `secret${space.invitationSeq}`;
+      const invitation: SpaceInvitation = {
+        id: `inv${space.invitationSeq}`,
+        label,
+        created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
+        expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
+        status: "pending",
+        max_uses: direct ? 1 : 0,
+        use_count: 0,
+        kind: direct ? "direct" : "link",
+        ...(direct ? { recipient: recipient.trim() } : {}),
+      };
+      space.invitations = [invitation, ...space.invitations];
+      space.invitationCreates.push(
+        direct ? { label, secret, recipient: recipient.trim() } : { label, secret },
+      );
+      return {
+        url: direct || space.redactInvitation ? null : `${location.origin}/space-invite#${secret}`,
+        invitation,
+      };
+    },
+  );
   vi.spyOn(api, "revokeSpaceInvitation").mockImplementation(async (id) => {
     if (space.refuse.invitation_revoke) throw space.refuse.invitation_revoke;
     if (!space.account.is_admin) {
@@ -312,29 +332,27 @@ export function maybeButton(view: View, text: string): HTMLButtonElement | null 
 }
 
 // Opens the account menu and chooses Settings: the shell's only way into the
-// Space's settings. The dialog opens on the list of sections beside the first
-// one.
+// Space's settings. A Hosted Space names the entry "Space settings" because its
+// Account lives in the Console; a Local one says "Settings". The dialog opens on
+// the list of sections beside the first one.
 export async function openSettingsSurface(view: View): Promise<void> {
   await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
   flush(() => fireEvent.click(element(view, ".roster__account")));
-  flush(() => fireEvent.click(button(view, "Settings")));
+  const settingsItem = maybeButton(view, "Settings") ?? button(view, "Space settings");
+  flush(() => fireEvent.click(settingsItem));
   await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
 }
 
 // Callers name the section by its heading. The navigation also names the
 // additional work available there (invitations only for an administrator).
 export function settingsSection(view: View, name: string, id?: string): HTMLButtonElement {
-  const label =
-    name === "Account"
-      ? "Account & security"
-      : name === "Members" && space.account.is_admin
-        ? "Members & invites"
-        : name;
+  const label = name === "Members" && space.account.is_admin ? "Members & invitations" : name;
   const found = Array.from(
     view.baseElement.querySelectorAll<HTMLButtonElement>(".settings__item"),
   ).find(
     (known) =>
-      (id === undefined || known.dataset.section === id) && known.textContent?.trim() === label,
+      (id === undefined || known.dataset.section === id) &&
+      headings(label).includes(known.textContent?.trim() ?? ""),
   );
   if (!found) throw new Error(`no ${name} section in the Settings dialog`);
   return found;
@@ -343,7 +361,23 @@ export function settingsSection(view: View, name: string, id?: string): HTMLButt
 // Opens one Settings section from the dialog's own list of sections.
 export async function openSettingsSection(view: View, section: string, id?: string): Promise<void> {
   await openSettingsSurface(view);
-  flush(() => fireEvent.click(settingsSection(view, section, id)));
+  // A section whose availability depends on the deployment answer appears once
+  // that read lands. A section already on the list opens at once, as it always
+  // has, so a test can still observe the pane's first paint.
+  let target: HTMLButtonElement | null = null;
+  try {
+    target = settingsSection(view, section, id);
+  } catch {
+    target = null;
+  }
+  if (target === null) {
+    target = await waitFor(() => {
+      const found = settingsSection(view, section, id);
+      expect(found).toBeTruthy();
+      return found;
+    });
+  }
+  flush(() => fireEvent.click(target));
   await waitFor(() => expect(panelText(view, section)).toBeTruthy());
 }
 

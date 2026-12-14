@@ -1,0 +1,86 @@
+// The capabilities the record fold runs against. State stays in its owner;
+// the host only hands the fold the accessors and commands it needs, exactly
+// as the runtime exposes them.
+import type { Setter, StoreSetter } from "solid-js";
+import type { ApprovalMode, Commands, InFlightMode, RecordEvent } from "@/shared/api";
+import type { AttentionRuntime } from "./attentionRuntime";
+import type { BackgroundProjection } from "./backgroundProjection";
+import type { BotActions } from "./botActions";
+import type { BotPage } from "./botPage";
+import type { ComputerInventory } from "./computerInventory";
+import type { DesktopNotifications } from "./desktopNotifications";
+import type { GroupEventHost } from "./groupEvents";
+import type { GroupRuntime } from "./groupRuntime";
+import type { RefreshScheduler } from "./refreshScheduler";
+import type { LiveRetention } from "./retention";
+import type { RunActivityRuntime } from "./runActivity";
+import type { RunRegistry } from "./runRegistry";
+import type { RunRuntime } from "./runRuntime";
+import type { ChatView, RecordPort } from "./runtime";
+import type { RuntimeEpochs } from "./runtimeEpochs";
+import type { RunUsage } from "./runUsage";
+import type { StandingWork } from "./standingRuntime";
+import type { AttentionIdentities, ChatState } from "./store";
+import type { TakeoverRuntime } from "./takeoverRuntime";
+import type { VaultRefreshResult, VaultRuntime } from "./vaultRuntime";
+
+export interface RecordHost {
+  commands: Commands;
+  epochs: RuntimeEpochs;
+  chat: ChatState;
+  setChatState: StoreSetter<ChatState>;
+  updateChat(patch: Partial<ChatState>): void;
+  updateShell(patch: { error?: unknown; busy?: boolean }): void;
+  updateSettings(patch: {
+    inFlightMode?: InFlightMode;
+    approvalMode?: ApprovalMode;
+    vaultStatus?: "loading" | Exclude<VaultRefreshResult, "superseded">;
+  }): void;
+  accountId(): string | null;
+  activeId(): string | null;
+  pageBotId(): string | null;
+  view(): ChatView;
+  settingsOpen(): boolean;
+  searchOpen(): boolean;
+  isMobile(): boolean;
+  readsConversation(chat: string): boolean;
+  isBoardConversation(conversation: string): boolean;
+  isGroupConversation(id: string): boolean;
+  botOfChat(chat: string): string | null;
+  record(): RecordPort;
+  groupEvents: GroupEventHost;
+
+  notifications: { applyEvent(event: RecordEvent): boolean };
+  registry: RunRegistry;
+  retention: LiveRetention;
+  run: RunRuntime;
+  runUsage: RunUsage;
+  scheduler: RefreshScheduler;
+  takeover: TakeoverRuntime;
+  vault: VaultRuntime;
+  attention: AttentionRuntime;
+  background: BackgroundProjection;
+  groups: GroupRuntime;
+  computers: ComputerInventory;
+  bots: BotActions;
+  botPage: BotPage;
+  standingWork: StandingWork;
+  activity: RunActivityRuntime;
+  desktop: DesktopNotifications;
+
+  forgetGroup(group: string): void;
+  rememberAnswerable(kind: keyof AttentionIdentities, id: string, conversation: string): void;
+  forgetAnswerable(kind: keyof AttentionIdentities, id: string | null): void;
+  rememberPendingUnknownUnread(chat: string): void;
+  resumeScreenWait(run: string): void;
+  setPageEvents: Setter<number>;
+  setBoardEvents: Setter<number>;
+  setLibraryEvents: Setter<number>;
+  setPeopleEvents: Setter<number>;
+  setComputerEvents: Setter<number>;
+  setFileEvents: Setter<number>;
+  setBoardContentEvents: Setter<number>;
+  setProviderEvents: Setter<number>;
+  setVaultEvents: Setter<number>;
+  setTaskEvents: Setter<number>;
+}

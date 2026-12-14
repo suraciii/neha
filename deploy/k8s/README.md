@@ -24,6 +24,7 @@ Supervisor.
 | `overlays/kind/` | Local images, the Kind StorageClass, and a disposable token |
 | `overlays/production/` | Registry images, Kata, an EBS StorageClass, NGINX Ingress, and cert-manager DNS-01 |
 | `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-Space overlay |
+| `overlays/cluster/saas-egress-proxy/` | Optional component that narrows Worker egress to DNS, the Gateway, and one Egress Proxy |
 | `overlays/cluster-single/` | The same Cluster roles with one root origin and default Space |
 | `overlays/cluster/jobs/` | Explicit pre-upgrade expand and post-rollout contract Jobs |
 | `chaos.sh` | Three-node Kind rolling-update and node-drain exercise |
@@ -78,7 +79,13 @@ binding before scheduling but does not make EBS cross-AZ. Use zone-aware
 per-AZ node groups, or replicate and restore the volume in the target AZ. The baseline's public
 egress policies implement the `auto` and `open` modes. A `restricted` deployment
 must remove `allow-public-ipv4` and `allow-public-ipv6` from `neha-workers`; the
-current Supervisor protocol has no per-Worker egress-mode selector.
+current Supervisor protocol has no per-Worker egress-mode selector. Compose the
+optional
+[`overlays/cluster/saas-egress-proxy/`](overlays/cluster/saas-egress-proxy/README.md)
+component to remove both policies and route Worker egress through one Egress
+Proxy on TCP 3128 instead; [Cluster operations](../../docs/cluster.md#saas-egress-hardening-optional)
+describes the proxy and NAT gateway requirements, and `tests/audit.py` validates
+the result fail-closed.
 
 The cluster CNI must enforce `NetworkPolicy`. A successful apply validates the
 API objects, not packet filtering.

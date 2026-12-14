@@ -3,9 +3,12 @@
 //! A Bot's shell has no sign-in: it carries a short-lived run token and the
 //! Space address in `NEHA_BOT_TOKEN` and `NEHA_SPACE_URL`, and acts only
 //! through the `/api/bot/*` endpoints. The multicall `neha-worker` binary
-//! exposes exactly the commands the system prompt names — `library list`,
-//! `file get`, `chat send --file`, `page get`, and `page save` — so a Worker
-//! image can leave the whole Space, database, and HTTP server stack out.
+//! exposes exactly the commands the system prompt names — `guide [<name>]` for
+//! the read-only built-in guides, `library list`, `file get`,
+//! `chat send --file`, `page get`, `page save --file`, and the read-only pulls
+//! `board read`, `task list`, `task get`, and `thread read` (with `--before-seq`
+//! paging) — so a Worker image can leave the whole Space, database, and HTTP
+//! server stack out.
 //!
 //! The contracts are the same as `neha-app`'s Bot session: the same endpoints,
 //! the same bounds, and the same refusal messages. `specs/client/cli.md` owns
@@ -16,6 +19,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use neha::id::Id;
+use neha::seq::Seq;
 use neha::surface::FileSummary;
 use serde_json::Value;
 
@@ -142,6 +146,71 @@ impl BotSession {
             println!("{line}");
         }
         Ok(())
+    }
+
+    /// Reads the Board or Group this Bot's shell is bound to.
+    pub async fn board_read(&self, include_canvas: bool, json_output: bool) -> Result<()> {
+        let value = self
+            .get_json(
+                "/api/bot/board",
+                &[("include_canvas", include_canvas.to_string())],
+            )
+            .await?;
+        print_answer(&value, json_output, format_board_lines)
+    }
+
+    /// Lists the Tasks in the Container this Bot's shell is bound to.
+    pub async fn task_list(&self, json_output: bool) -> Result<()> {
+        let value = self.get_json("/api/bot/tasks", &[]).await?;
+        print_answer(&value, json_output, format_task_list_lines)
+    }
+
+    /// Reads one Task and the tail of its Thread.
+    pub async fn task_get(&self, task: Id, tail: usize, json_output: bool) -> Result<()> {
+        let value = self
+            .get_json(
+                &format!("/api/bot/tasks/{task}"),
+                &[("tail", tail.to_string())],
+            )
+            .await?;
+        print_answer(&value, json_output, |value| format_task_lines(value, tail))
+    }
+
+    /// Reads the tail of one Thread in the Container this Bot's shell is bound to.
+    pub async fn thread_read(
+        &self,
+        thread: Id,
+        tail: usize,
+        before_seq: Option<Seq>,
+        json_output: bool,
+    ) -> Result<()> {
+        let mut query = vec![("tail", tail.to_string())];
+        if let Some(seq) = before_seq {
+            query.push(("before_seq", seq.to_string()));
+        }
+        let value = self
+            .get_json(&format!("/api/bot/threads/{thread}"), &query)
+            .await?;
+        print_answer(&value, json_output, |value| {
+            format_thread_lines(value, tail)
+        })
+    }
+
+    /// Reads one JSON answer from the Bot's Space.
+    async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        let response = accepted(
+            self.request(reqwest::Method::GET, format!("{}{path}", self.url))
+                .query(query)
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer is not JSON")
     }
 
     /// Downloads one Page of the token's Conversation or Board Library into the Bot's directory.
@@ -350,6 +419,251 @@ fn format_library_lines(value: &Value) -> Vec<String> {
     lines
 }
 
+/// Prints one pull answer, as JSON or as readable lines.
+fn print_answer(
+    value: &Value,
+    json_output: bool,
+    lines: impl FnOnce(&Value) -> Vec<String>,
+) -> Result<()> {
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(value)?);
+        return Ok(());
+    }
+    for line in lines(value) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Formats the text lines for `board read`.
+fn format_board_lines(value: &Value) -> Vec<String> {
+    let kind = match value["container"].as_str() {
+        Some("group") => "Group",
+        _ => "Board",
+    };
+    let mut lines = vec![format!(
+        "{kind} {}  {}",
+        escape_text(value["id"].as_str().unwrap_or("-")),
+        escape_text(value["name"].as_str().unwrap_or(""))
+    )];
+    if let Some(description) = value["description"].as_str() {
+        lines.push(format!("  description: {}", escape_text(description)));
+    }
+    lines.push(format!(
+        "  owner: {}",
+        escape_text(value["owner"].as_str().unwrap_or("-"))
+    ));
+    lines.push(format!(
+        "  archived: {}",
+        value["archived"].as_bool().unwrap_or(false)
+    ));
+    if let Some(canvas) = value.get("canvas").filter(|canvas| canvas.is_object()) {
+        lines.push(format!(
+            "  Canvas: revision {}",
+            canvas["revision"].as_u64().unwrap_or(0)
+        ));
+    }
+    for page in value["library"]["pages"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+    {
+        lines.push(format!(
+            "  page {}  v{}  {}",
+            escape_text(page["id"].as_str().unwrap_or("-")),
+            page["current_version"].as_u64().unwrap_or(1),
+            escape_text(page["title"].as_str().unwrap_or(""))
+        ));
+    }
+    for file in value["library"]["files"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+    {
+        lines.push(format!(
+            "  file {}  {}B  {}  {}",
+            escape_text(file["id"].as_str().unwrap_or("-")),
+            file["size"].as_u64().unwrap_or(0),
+            escape_text(file["media_type"].as_str().unwrap_or("")),
+            escape_text(file["name"].as_str().unwrap_or(""))
+        ));
+    }
+    // The Canvas stays Markdown, so its line breaks and tabs survive; a
+    // terminal control sequence still cannot reach the shell.
+    if let Some(content) = value["canvas"]["content"].as_str()
+        && !content.trim().is_empty()
+    {
+        lines.push(String::new());
+        lines.push(canvas_text(content));
+    }
+    lines
+}
+
+/// Formats the text lines for `task list`.
+fn format_task_list_lines(value: &Value) -> Vec<String> {
+    let tasks = value["tasks"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if tasks.is_empty() {
+        return vec!["No Tasks.".to_owned()];
+    }
+    let mut lines = Vec::with_capacity(tasks.len() + 1);
+    for task in tasks {
+        let mut line = format!(
+            "{}  {}  owner {}",
+            escape_text(task["task"].as_str().unwrap_or("-")),
+            escape_text(task["state"].as_str().unwrap_or("-")),
+            escape_text(task["owner"].as_str().unwrap_or("-"))
+        );
+        if let Some(assignee) = task["assignee"].as_str() {
+            line.push_str(&format!("  assignee {assignee}"));
+        }
+        if let Some(tags) = task["tags"].as_array().filter(|tags| !tags.is_empty()) {
+            let tags = tags
+                .iter()
+                .filter_map(Value::as_str)
+                .map(escape_text)
+                .collect::<Vec<_>>();
+            line.push_str(&format!("  tags {}", tags.join(", ")));
+        }
+        if let Some(needs) = task["needs"].as_array().filter(|needs| !needs.is_empty()) {
+            let needs = needs
+                .iter()
+                .filter_map(Value::as_str)
+                .map(escape_text)
+                .collect::<Vec<_>>();
+            line.push_str(&format!("  needs {}", needs.join(", ")));
+        }
+        lines.push(line);
+    }
+    let total = value["total"].as_u64().unwrap_or(tasks.len() as u64);
+    if total > tasks.len() as u64 {
+        lines.push(format!("showing {} of {total} Tasks", tasks.len()));
+    }
+    lines
+}
+
+/// Formats the text lines for `task get`.
+fn format_task_lines(value: &Value, tail: usize) -> Vec<String> {
+    let task = &value["task"];
+    let mut lines = vec![format!(
+        "{}  {}",
+        escape_text(task["task"].as_str().unwrap_or("-")),
+        escape_text(task["state"].as_str().unwrap_or("-"))
+    )];
+    lines.push(format!(
+        "  owner: {}",
+        escape_text(task["owner"].as_str().unwrap_or("-"))
+    ));
+    lines.push(format!(
+        "  thread: {}",
+        escape_text(task["thread"].as_str().unwrap_or("-"))
+    ));
+    if let Some(assignee) = task["assignee"].as_str() {
+        lines.push(format!("  assignee: {}", escape_text(assignee)));
+    }
+    if let Some(claimed_by) = task["claimed_by"].as_str() {
+        lines.push(format!("  claimed by: {}", escape_text(claimed_by)));
+    }
+    let tags = task["tags"]
+        .as_array()
+        .map(|tags| {
+            tags.iter()
+                .filter_map(Value::as_str)
+                .map(escape_text)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !tags.is_empty() {
+        lines.push(format!("  tags: {}", tags.join(", ")));
+    }
+    let needs = task["needs"]
+        .as_array()
+        .map(|needs| {
+            needs
+                .iter()
+                .filter_map(Value::as_str)
+                .map(escape_text)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !needs.is_empty() {
+        lines.push(format!("  needs: {}", needs.join(", ")));
+    }
+    lines.extend(format_message_lines(&value["messages"]));
+    if let Some(notice) = truncation_notice(value, tail) {
+        lines.push(notice.to_owned());
+    }
+    lines
+}
+
+/// Formats the text lines for `thread read`.
+fn format_thread_lines(value: &Value, tail: usize) -> Vec<String> {
+    let mut lines = format_message_lines(&value["messages"]);
+    if let Some(notice) = truncation_notice(value, tail) {
+        lines.push(notice.to_owned());
+    }
+    lines
+}
+
+/// The notice a text answer prints when a pull dropped part of a Thread.
+///
+/// The Space keeps the newest `tail` Messages before it applies the answer's
+/// byte bound, so `truncated` with exactly `tail` Messages means older
+/// Messages were left out by count, while fewer Messages mean the byte bound
+/// cut the answer. The byte bound cannot be escaped by raising `--tail`, so
+/// its notice offers `--before-seq` instead; a single oversized newest Message
+/// is reported as an omitted-history case because the answer cannot tell the
+/// two apart.
+fn truncation_notice(value: &Value, tail: usize) -> Option<&'static str> {
+    if value["truncated"].as_bool() != Some(true) {
+        return None;
+    }
+    let kept = value["messages"].as_array().map_or(0, Vec::len);
+    Some(if kept < tail {
+        "(the answer hit its byte bound: some Messages were shortened or dropped; read an earlier stretch with `neha thread read --before-seq <seq>`)"
+    } else {
+        "(older Messages omitted; raise --tail, or read them with `neha thread read --before-seq <seq>`)"
+    })
+}
+
+/// Formats Thread Messages as one line each, oldest first.
+fn format_message_lines(messages: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    for message in messages.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        let author = match message["author"]["kind"].as_str() {
+            Some("bot") => "Bot",
+            _ => "User",
+        };
+        let seq = escape_text(message["seq"].as_str().unwrap_or("-"));
+        let text = escape_text(message["text"].as_str().unwrap_or(""));
+        lines.push(if text.is_empty() {
+            format!("[{seq}] {author}:")
+        } else {
+            format!("[{seq}] {author}: {text}")
+        });
+        if let Some(file) = message["file"].as_str() {
+            lines.push(format!("  file {}", escape_text(file)));
+        }
+    }
+    lines
+}
+
+/// Keeps a Canvas's Markdown line breaks while refusing terminal controls.
+fn canvas_text(content: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::with_capacity(content.len());
+    for ch in content.chars() {
+        match ch {
+            '\n' | '\t' => text.push(ch),
+            ch if ch.is_control() => {
+                let _ = write!(text, "\\u{{{:04x}}}", ch as u32);
+            }
+            ch => text.push(ch),
+        }
+    }
+    text
+}
+
 /// Escapes control characters, Unicode line separators, and the escape
 /// character so Space-supplied text renders on one safe line.
 fn escape_text(text: &str) -> String {
@@ -527,9 +841,74 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        default_download_dir_from, disposition_name, format_library_lines, is_one_component,
-        space_file_name,
+        default_download_dir_from, disposition_name, format_library_lines, format_task_lines,
+        format_thread_lines, is_one_component, space_file_name, truncation_notice,
     };
+
+    /// One Message in the shape a pull endpoint returns.
+    fn message(index: usize) -> serde_json::Value {
+        json!({
+            "id": "0190a5d0-0000-7000-8000-000000000001",
+            "chat": "0190a5d0-0000-7000-8000-000000000002",
+            "author": {"kind": "user", "id": "0190a5d0-0000-7000-8000-000000000003"},
+            "acting": null,
+            "text": format!("m{index}"),
+            "file": null,
+            "at": "2026-01-01T00:00:00Z",
+            "seq": (index + 1).to_string(),
+            "run": null,
+            "runs": [],
+            "mentions": [],
+            "all_bots": false,
+        })
+    }
+
+    #[test]
+    fn a_pull_notice_names_whether_old_history_or_the_byte_bound_was_cut() {
+        // A count-truncated answer still holds exactly the requested tail, and
+        // raising --tail is the ordinary way to ask for the older Messages.
+        let count = json!({
+            "truncated": true,
+            "messages": (0..3).map(message).collect::<Vec<_>>(),
+        });
+        let notice = truncation_notice(&count, 3).expect("a count notice");
+        assert!(notice.contains("older Messages omitted"), "{notice}");
+        assert!(notice.contains("raise --tail"), "{notice}");
+        assert!(notice.contains("--before-seq"), "{notice}");
+
+        // A byte-capped answer holds fewer Messages; raising --tail cannot get
+        // past the bound, so the notice must not suggest it.
+        let byte = json!({
+            "truncated": true,
+            "messages": (0..2).map(message).collect::<Vec<_>>(),
+        });
+        let notice = truncation_notice(&byte, 5).expect("a byte notice");
+        assert!(notice.contains("byte bound"), "{notice}");
+        assert!(!notice.contains("raise --tail"), "{notice}");
+        assert!(notice.contains("--before-seq"), "{notice}");
+
+        assert_eq!(
+            truncation_notice(&json!({"truncated": false, "messages": []}), 20),
+            None
+        );
+    }
+
+    #[test]
+    fn a_thread_read_prints_the_notice_after_its_messages() {
+        let answer = json!({
+            "thread": "0190a5d0-0000-7000-8000-000000000005",
+            "truncated": true,
+            "messages": (0..3).map(message).collect::<Vec<_>>(),
+        });
+        let lines = format_thread_lines(&answer, 3);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[0], "[1] User: m0");
+        assert!(lines[3].contains("older Messages omitted"), "{lines:?}");
+
+        let task = json!({"task": {}, "truncated": true, "messages": []});
+        let lines = format_task_lines(&task, 20);
+        assert!(lines.last().unwrap().contains("byte bound"), "{lines:?}");
+    }
 
     #[test]
     fn default_download_dir_prefers_neha_workspace_over_home() {

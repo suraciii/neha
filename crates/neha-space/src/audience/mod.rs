@@ -28,9 +28,10 @@ use neha::record::{
 };
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
-    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, MODEL_METADATA_CAPABILITY,
-    MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY, THINKING_CAPABILITY,
-    VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
+    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
+    THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -208,8 +209,9 @@ pub(crate) enum Kind {
     Own,
     /// Accounts that may use the named Bot read it.
     BotUsers,
-    /// A Bot's picture change reaches its Users; any other update stays Own.
-    BotPicture,
+    /// A shared Bot's picture or description change reaches its Users; any
+    /// other update stays Own.
+    BotSharedUpdate,
     /// Readers of the named Group read it.
     GroupReaders,
     /// Group creation, joins, and leaves follow their own membership rule.
@@ -277,7 +279,7 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         // The file access a Run pinned is the Computer's, not a User's, event.
         EventKind::RunAccess => Kind::Nobody,
         EventKind::BotMoved | EventKind::BotRenamed => Kind::BotUsers,
-        EventKind::BotUpdated => Kind::BotPicture,
+        EventKind::BotUpdated => Kind::BotSharedUpdate,
         EventKind::ProviderAdded
         | EventKind::ProviderUpdated
         | EventKind::ProviderModelsUpdated
@@ -288,7 +290,8 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         }
         EventKind::GroupBotSubscriptionSet
         | EventKind::GroupBoardSet
-        | EventKind::GroupCanvasSaved => Kind::GroupReaders,
+        | EventKind::GroupCanvasSaved
+        | EventKind::GroupUpdated => Kind::GroupReaders,
         EventKind::GroupDeleted => Kind::GroupDeletion,
         EventKind::GroupGrantSet | EventKind::GroupGrantRevoked => Kind::GroupGrant,
         EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {
@@ -1194,6 +1197,17 @@ fn event_bot(event: &Event) -> Option<Id> {
     event_id(event, "bot")
 }
 
+/// Returns whether a shared Bot update carries a field every User of the Bot
+/// may read: its picture or its description.
+///
+/// The owner's instructions, grants, Model, and management capability are not
+/// shared; an update that changes only those stays with its owner.
+fn shares_bot_update(event: &Event) -> bool {
+    ["picture", "description", "clear_description"]
+        .iter()
+        .any(|key| event.data.get(*key).is_some())
+}
+
 fn add_id(value: Option<&Value>, accounts: &mut HashSet<Id>) {
     if let Some(id) = value.and_then(Value::as_str).and_then(|id| id.parse().ok()) {
         accounts.insert(id);
@@ -1693,9 +1707,9 @@ pub(crate) fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool 
             own(account, event)
                 || event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot))
         }
-        Kind::BotPicture => {
+        Kind::BotSharedUpdate => {
             own(account, event)
-                || (event.data.get("picture").is_some()
+                || (shares_bot_update(event)
                     && event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot)))
         }
         Kind::Provider => event.data.get("owner").is_none_or(Value::is_null) || own(account, event),
@@ -1910,6 +1924,23 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
         data.remove("instructions");
         data.remove("clear_instructions");
     }
+    // A discovery description is an index an older reader can read past. The
+    // same capability also carries `GroupUpdated`, whose kind that reader's
+    // closed vocabulary cannot decode.
+    if !capabilities.contains(ENTITY_DESCRIPTION_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::BotCreated
+                | EventKind::BotUpdated
+                | EventKind::BoardCreated
+                | EventKind::BoardUpdated
+                | EventKind::GroupCreated
+                | EventKind::GroupUpdated
+        )
+    {
+        data.remove("description");
+        data.remove("clear_description");
+    }
     // The catalog-first metadata was added to Provider events after the base
     // vocabulary. A reader that did not name the capability still decodes the
     // shape it published; the current client reads these fields.
@@ -2038,8 +2069,8 @@ fn admits(capabilities: &HashSet<String>, kind: EventKind) -> bool {
 ///
 /// A Group reader who cannot read a Run's own stream receives the aggregate
 /// `GroupStateChanged` instead of the Run, a shared Bot User receives only a
-/// picture change, a deleted Board drops the audience it carried, and a Group
-/// Approval is redacted for everyone but the Acting User.
+/// picture or description change, a deleted Board drops the audience it
+/// carried, and a Group Approval is redacted for everyone but the Acting User.
 ///
 /// Capability admission happens before that aggregate rewrite. The live queue
 /// drops a kind the connection's capabilities do not admit before it ever
@@ -2076,10 +2107,10 @@ pub(crate) fn project_for_viewer(
     if !visible_to(account, &event, view) {
         return None;
     }
-    // A shared Reader learns that a Bot's picture changed, but none of the
-    // private settings that may share the same update. The owner keeps the
-    // full event; capability projection may still remove the picture from an
-    // older Reader below.
+    // A shared Reader learns that a Bot's picture or description changed, but
+    // none of the private settings that may share the same update. The owner
+    // keeps the full event; capability projection may still remove a field
+    // from an older Reader below.
     // A reader from before schemas rejects an empty chosen list, because its
     // own rule names 1 to 64 Bots. The event is presentation, so a reader
     // without the capability skips it and keeps the entries it already lists
@@ -2096,12 +2127,16 @@ pub(crate) fn project_for_viewer(
     {
         return None;
     }
-    let shared_picture_update = event.kind == EventKind::BotUpdated
-        && event.data.get("picture").is_some()
+    let shared_bot_update = event.kind == EventKind::BotUpdated
         && event_bot(&event).is_some_and(|bot| !view.owned_bots.contains(&bot));
     let mut event = project_event(event, capabilities);
-    if shared_picture_update && let Some(data) = event.data.as_object_mut() {
-        data.retain(|key, _| matches!(key.as_str(), "bot" | "picture"));
+    if shared_bot_update && let Some(data) = event.data.as_object_mut() {
+        data.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "bot" | "picture" | "description" | "clear_description"
+            )
+        });
     }
     if event.kind == EventKind::BoardDeleted
         && let Some(data) = event.data.as_object_mut()

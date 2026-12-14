@@ -11,7 +11,6 @@ import {
   type User,
 } from "@/shared/api";
 import { createResendCooldown } from "@/shared/authentication";
-import { type BridgeResult, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { passkeySupported } from "@/shared/lib/webauthn";
@@ -26,17 +25,6 @@ import { roleLabel } from "./labels";
 import PhoneConnectSection from "./PhoneConnectSection";
 import type { createAccountSectionState, SessionsStatus } from "./state";
 import TerminalLoginSection from "./TerminalLoginSection";
-
-// Older desktop mocks expose only the Space chip. The Your Spaces methods are
-// optional here so those pages keep rendering while the shell catches up.
-type YourSpacesBridge = NonNullable<ReturnType<typeof spacePageBridge>> & {
-  hostedRoot?: () => Promise<string | null>;
-  openYourSpaces?: () => Promise<BridgeResult>;
-};
-
-function desktopYourSpaces(): YourSpacesBridge | null {
-  return spacePageBridge();
-}
 
 // What a session's client kind is called in the User's words. A kind this build
 // does not know reads as the Space recorded it.
@@ -62,7 +50,9 @@ function sessionStamp(microseconds: number): string {
 export default function AccountSection(props: {
   shown: boolean;
   hideTitle?: boolean;
-  surface?: "host-root" | "space";
+  // Which entry owns this Account: the Hosted Console page or a Local Space's
+  // Settings dialog. Both manage the credential inline.
+  surface?: "console" | "local-space";
   onNote: (note: Parameters<typeof t>[0] | null) => void;
   /** Reports the Account after it moves to a new email address. */
   onEmailChanged?: (account: HostAccount) => void;
@@ -71,8 +61,6 @@ export default function AccountSection(props: {
   identity?: string | null;
   operator?: boolean;
   deployment: DeploymentConfig | null;
-  yourSpacesUrl: string | null;
-  accountUrl: string | null;
   users: User[];
   sessions: Session[];
   sessionsStatus: SessionsStatus;
@@ -106,15 +94,13 @@ export default function AccountSection(props: {
     passwordChanged,
     setPasswordChanged,
   } = props.state;
-  const manageInline = () =>
-    props.surface === "host-root" || props.deployment?.address_mode === "single_origin";
+  // Both entries manage the Account's credentials inline: a Local Deployment's
+  // Settings dialog and a Hosted Deployment's Console page are each the single
+  // place it lives. Only a loopback-only Local Space hides the public-facing
+  // credentials, which nothing off this machine could use anyway.
   const localLoopbackSpace = () =>
-    props.surface !== "host-root" && isLocalLoopbackOnly(props.deployment);
-  const showInlineCredentials = () => manageInline() && !localLoopbackSpace();
-  const showSubdomainLinks = () =>
-    props.surface !== "host-root" && props.deployment?.address_mode === "subdomain";
-  const [desktopRoot, setDesktopRoot] = createSignal<string | null | undefined>(undefined);
-  const [yourSpacesError, setYourSpacesError] = createSignal<string | null>(null);
+    (props.surface ?? "local-space") === "local-space" && isLocalLoopbackOnly(props.deployment);
+  const showInlineCredentials = () => !localLoopbackSpace();
   const [hostIdentity, setHostIdentity] = createSignal<
     (HostAccount & { has_authenticator: boolean; has_password?: boolean }) | null
   >(null);
@@ -143,10 +129,8 @@ export default function AccountSection(props: {
   const [otherSessionsOpen, setOtherSessionsOpen] = createSignal(false);
   const [armedOthers, setArmedOthers] = createSignal(false);
   // A Hosted Deployment names its Accounts by email, so this is where the
-  // address changes. A Local Deployment has no address, and a subdomain Space
-  // leaves Account security to the Deployment root.
+  // address changes. A Local Deployment has no address.
   const canChangeEmail = () =>
-    manageInline() &&
     props.deployment?.require_email === true &&
     !isLocalDeployment(props.deployment) &&
     (hostIdentity()?.email ?? "") !== "";
@@ -167,7 +151,7 @@ export default function AccountSection(props: {
   }
 
   createEffect(
-    () => props.shown && manageInline(),
+    () => props.shown,
     (visible) => {
       if (visible) void refreshHostIdentity();
     },
@@ -197,7 +181,7 @@ export default function AccountSection(props: {
       setVerifyRequested(true);
       verifyCooldown.start();
     } catch {
-      setVerifyError(t("host.verify.request_failed"));
+      setVerifyError(t("console.verify.request_failed"));
     } finally {
       setVerifyBusy(false);
     }
@@ -213,7 +197,7 @@ export default function AccountSection(props: {
       setVerifyCode("");
       await refreshHostIdentity();
     } catch {
-      setVerifyError(t("host.verify.failed"));
+      setVerifyError(t("console.verify.failed"));
     } finally {
       setVerifyBusy(false);
     }
@@ -232,7 +216,7 @@ export default function AccountSection(props: {
       return t("settings.account.email.authenticator_invalid");
     }
     if (failure?.code === "email_taken") return t("settings.account.email.taken");
-    if (failure?.code === "invalid_email_code") return t("host.verify.failed");
+    if (failure?.code === "invalid_email_code") return t("console.verify.failed");
     if (failure?.code === "email_unchanged") return t("settings.account.email.same");
     if (failure?.status === 503) return t("settings.account.email.unavailable");
     if (failure?.status === 429) return t("error.rate");
@@ -367,26 +351,6 @@ export default function AccountSection(props: {
       setEmailBusy(false);
     }
   }
-  createEffect(
-    () => showSubdomainLinks(),
-    (linksShown) => {
-      if (!linksShown) return;
-      const bridge = desktopYourSpaces();
-      if (!bridge?.openYourSpaces || !bridge.hostedRoot) return;
-      let active = true;
-      void bridge.hostedRoot().then(
-        (root) => {
-          if (active) setDesktopRoot(root);
-        },
-        () => {
-          if (active) setDesktopRoot(null);
-        },
-      );
-      return () => {
-        active = false;
-      };
-    },
-  );
   // Use the ID shown on this row, never its position after a refresh.
   async function revokeSession(session: string) {
     if (props.busy || !otherSessions().some((known) => known.id === session)) return;
@@ -422,7 +386,6 @@ export default function AccountSection(props: {
   // The security notices this Account can act on. Each group of the section
   // appears only when it has something to say or do.
   const showingVerifyEmail = () =>
-    manageInline() &&
     props.deployment?.email_delivery === true &&
     (hostIdentity()?.email ?? "") !== "" &&
     hostIdentity()?.email_verified !== true;
@@ -514,9 +477,7 @@ export default function AccountSection(props: {
     );
   }
 
-  // The two ways to end this client's session. A single-origin Space keeps them
-  // in the Sessions block's footer; a Hosted Space leaves them to its
-  // Deployment root, where the Account's spaces and sessions live.
+  // The two ways to end this client's session, in the Sessions block's footer.
   const signOutControls = () => (
     <>
       <Button disabled={props.busy} onClick={signOut}>
@@ -537,21 +498,6 @@ export default function AccountSection(props: {
       />
     </>
   );
-
-  async function openYourSpaces() {
-    if (props.busy) return;
-    const bridge = desktopYourSpaces();
-    if (!bridge?.openYourSpaces) return;
-    setYourSpacesError(null);
-    try {
-      const result = await bridge.openYourSpaces();
-      if (result?.ok === false) {
-        setYourSpacesError(result.message || t("settings.account.yourSpaces.failed"));
-      }
-    } catch {
-      setYourSpacesError(t("settings.account.yourSpaces.failed"));
-    }
-  }
 
   // The new password is typed twice, and the two fields are compared here: a
   // mismatch is the form's own to say, not the Space's.
@@ -592,85 +538,6 @@ export default function AccountSection(props: {
           <span class="chip chip--default">{t("settings.members.operator")}</span>
         </Show>
 
-        <Show when={showSubdomainLinks()}>
-          <div class="panel__form settings-account__block">
-            <h3 class="panel__subtitle">{t("settings.account.security.title")}</h3>
-            <p class="panel__note">{t("settings.account.security.note")}</p>
-            <Show
-              when={props.accountUrl}
-              fallback={
-                <p class="panel__note" role="status">
-                  {t("settings.account.security.unavailable")}
-                </p>
-              }
-            >
-              {(url) => (
-                <div class="row__actions">
-                  <a class="btn btn--quiet" href={url()} target="_blank" rel="noopener noreferrer">
-                    {t("settings.account.security.open")}
-                  </a>
-                </div>
-              )}
-            </Show>
-          </div>
-        </Show>
-
-        <Show when={showSubdomainLinks()}>
-          <div class="panel__form settings-account__block">
-            <h3 class="panel__subtitle">{t("settings.account.yourSpaces.title")}</h3>
-            <p class="panel__note">{t("settings.account.yourSpaces.note")}</p>
-            <Show
-              when={desktopYourSpaces()?.openYourSpaces}
-              fallback={
-                <Show
-                  when={props.yourSpacesUrl}
-                  fallback={
-                    <p class="panel__note" role="status">
-                      {t("settings.account.yourSpaces.unavailable")}
-                    </p>
-                  }
-                >
-                  <div class="row__actions">
-                    <a
-                      class="btn btn--quiet"
-                      href={props.yourSpacesUrl ?? undefined}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {t("settings.account.yourSpaces.open")}
-                    </a>
-                  </div>
-                </Show>
-              }
-            >
-              <Show
-                when={desktopRoot() !== null}
-                fallback={
-                  <p class="panel__note" role="status">
-                    {t("settings.account.yourSpaces.unavailable")}
-                  </p>
-                }
-              >
-                <div class="row__actions">
-                  <button
-                    class="btn btn--quiet"
-                    type="button"
-                    disabled={props.busy}
-                    onClick={() => void openYourSpaces()}
-                  >
-                    {t("settings.account.yourSpaces.open")}
-                  </button>
-                </div>
-              </Show>
-            </Show>
-            <Show when={yourSpacesError()}>
-              <p class="form__error" role="alert">
-                {yourSpacesError()}
-              </p>
-            </Show>
-          </div>
-        </Show>
-
         <Show when={hasSignInGroup()}>
           <section class="settings-account__group" aria-labelledby="settings-account-signin">
             <h3 id="settings-account-signin" class="settings-account__group-title">
@@ -679,7 +546,7 @@ export default function AccountSection(props: {
 
             <Show when={showingVerifyEmail()}>
               <div class="panel__form">
-                <h4 class="panel__subtitle">{t("host.verify.title")}</h4>
+                <h4 class="panel__subtitle">{t("console.verify.title")}</h4>
                 <p class="panel__note">{hostIdentity()?.email}</p>
                 <Show
                   when={verifyRequested()}
@@ -687,8 +554,8 @@ export default function AccountSection(props: {
                     <>
                       <p class="panel__note">
                         {props.deployment?.initial_credit_enabled
-                          ? t("host.verify.hint_credit")
-                          : t("host.verify.hint")}
+                          ? t("console.verify.hint_credit")
+                          : t("console.verify.hint")}
                       </p>
                       <button
                         class="btn btn--quiet"
@@ -696,16 +563,16 @@ export default function AccountSection(props: {
                         disabled={verifyBusy() || verifyCooldown.active()}
                         onClick={() => void requestEmailVerification()}
                       >
-                        {t("host.verify.send")}
+                        {t("console.verify.send")}
                       </button>
                     </>
                   }
                 >
                   <p class="panel__note" role="status">
-                    {t("host.verify.code_hint")}
+                    {t("console.verify.code_hint")}
                   </p>
                   <label class="field">
-                    <span class="field__label">{t("host.verify.code")}</span>
+                    <span class="field__label">{t("console.verify.code")}</span>
                     <input
                       class="input"
                       inputmode="numeric"
@@ -726,8 +593,8 @@ export default function AccountSection(props: {
                       onClick={() => void requestEmailVerification()}
                     >
                       {verifyCooldown.active()
-                        ? `${t("host.verify.resend")} (${verifyCooldown.remaining()}s)`
-                        : t("host.verify.resend")}
+                        ? `${t("console.verify.resend")} (${verifyCooldown.remaining()}s)`
+                        : t("console.verify.resend")}
                     </button>
                     <button
                       class="btn btn--primary"
@@ -735,7 +602,7 @@ export default function AccountSection(props: {
                       disabled={verifyBusy() || verifyCode().trim() === ""}
                       onClick={() => void confirmEmailVerification()}
                     >
-                      {t("host.verify.action")}
+                      {t("console.verify.action")}
                     </button>
                   </div>
                 </Show>
@@ -1067,101 +934,97 @@ export default function AccountSection(props: {
           </section>
         </Show>
 
-        <Show when={manageInline()}>
-          <section class="settings-account__group" aria-labelledby="settings-account-sessions">
-            <div class="settings-account__sessions-head">
-              <h3 id="settings-account-sessions" class="settings-account__group-title">
-                {t("settings.account.sessions")}
-              </h3>
-              <Show when={canRevokeOthers()}>
-                <InlineConfirm
-                  armed={armedOthers()}
-                  label={t("settings.account.signOut.others")}
-                  actionClass="btn btn--ghost btn--sm"
-                  confirmLabel={t("settings.account.signOut.others.confirm")}
-                  hint={t("settings.account.signOut.others.hint")}
-                  disabled={props.busy}
-                  onArm={() => {
-                    setArmedSignOutEverywhere(false);
-                    setArmedOthers(true);
-                  }}
-                  onCancel={() => setArmedOthers(false)}
-                  onConfirm={revokeOthers}
-                />
-              </Show>
-            </div>
-            <div
-              class="panel__form"
-              aria-busy={
-                props.sessionsStatus === "idle" || props.sessionsStatus === "loading"
-                  ? "true"
-                  : "false"
-              }
-            >
-              <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
-                <p class="rows__empty" role="status">
-                  {t("settings.account.sessions.loading")}
-                </p>
-              </Show>
-              <Show when={props.sessionsStatus === "error"}>
-                <div class="settings-error-bar">
-                  <p class="panel__note">{t("settings.account.sessions.error")}</p>
-                  <Button disabled={props.busy} onClick={() => void props.onRefreshSessions()}>
-                    {t("settings.account.sessions.retry")}
-                  </Button>
+        <section class="settings-account__group" aria-labelledby="settings-account-sessions">
+          <div class="settings-account__sessions-head">
+            <h3 id="settings-account-sessions" class="settings-account__group-title">
+              {t("settings.account.sessions")}
+            </h3>
+            <Show when={canRevokeOthers()}>
+              <InlineConfirm
+                armed={armedOthers()}
+                label={t("settings.account.signOut.others")}
+                actionClass="btn btn--ghost btn--sm"
+                confirmLabel={t("settings.account.signOut.others.confirm")}
+                hint={t("settings.account.signOut.others.hint")}
+                disabled={props.busy}
+                onArm={() => {
+                  setArmedSignOutEverywhere(false);
+                  setArmedOthers(true);
+                }}
+                onCancel={() => setArmedOthers(false)}
+                onConfirm={revokeOthers}
+              />
+            </Show>
+          </div>
+          <div
+            class="panel__form"
+            aria-busy={
+              props.sessionsStatus === "idle" || props.sessionsStatus === "loading"
+                ? "true"
+                : "false"
+            }
+          >
+            <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
+              <p class="rows__empty" role="status">
+                {t("settings.account.sessions.loading")}
+              </p>
+            </Show>
+            <Show when={props.sessionsStatus === "error"}>
+              <div class="settings-error-bar">
+                <p class="panel__note">{t("settings.account.sessions.error")}</p>
+                <Button disabled={props.busy} onClick={() => void props.onRefreshSessions()}>
+                  {t("settings.account.sessions.retry")}
+                </Button>
+              </div>
+            </Show>
+            <Show when={props.sessionsStatus === "ready"}>
+              <Show
+                when={props.sessions.length > 0}
+                fallback={<p class="rows__empty">{t("settings.account.sessions.empty")}</p>}
+              >
+                <div class="rows" id="settings-account-sessions-list">
+                  <For each={props.sessions.filter((session) => session.current)}>{sessionRow}</For>
+                  <For
+                    each={
+                      otherSessionsOpen() || !currentSession()
+                        ? otherSessions()
+                        : otherSessions().slice(0, 3)
+                    }
+                  >
+                    {sessionRow}
+                  </For>
                 </div>
-              </Show>
-              <Show when={props.sessionsStatus === "ready"}>
-                <Show
-                  when={props.sessions.length > 0}
-                  fallback={<p class="rows__empty">{t("settings.account.sessions.empty")}</p>}
-                >
-                  <div class="rows" id="settings-account-sessions-list">
-                    <For each={props.sessions.filter((session) => session.current)}>
-                      {sessionRow}
-                    </For>
-                    <For
-                      each={
-                        otherSessionsOpen() || !currentSession()
-                          ? otherSessions()
-                          : otherSessions().slice(0, 3)
-                      }
-                    >
-                      {sessionRow}
-                    </For>
-                  </div>
-                  <Show when={currentSession() && otherSessions().length > 3}>
-                    <Button
-                      variant="ghost"
-                      ariaExpanded={otherSessionsOpen()}
-                      ariaControls="settings-account-sessions-list"
-                      onClick={() => setOtherSessionsOpen(!otherSessionsOpen())}
-                    >
-                      {otherSessionsOpen()
-                        ? t("settings.account.sessions.less")
-                        : t("settings.account.sessions.more", {
-                            count: otherSessions().length - 3,
-                          })}
-                      <Icon name={otherSessionsOpen() ? "chevron-up" : "chevron-down"} size="sm" />
-                    </Button>
-                  </Show>
+                <Show when={currentSession() && otherSessions().length > 3}>
+                  <Button
+                    variant="ghost"
+                    ariaExpanded={otherSessionsOpen()}
+                    ariaControls="settings-account-sessions-list"
+                    onClick={() => setOtherSessionsOpen(!otherSessionsOpen())}
+                  >
+                    {otherSessionsOpen()
+                      ? t("settings.account.sessions.less")
+                      : t("settings.account.sessions.more", {
+                          count: otherSessions().length - 3,
+                        })}
+                    <Icon name={otherSessionsOpen() ? "chevron-up" : "chevron-down"} size="sm" />
+                  </Button>
                 </Show>
               </Show>
-              <div class="panel__foot panel__foot--end">{signOutControls()}</div>
-            </div>
-          </section>
+            </Show>
+            <div class="panel__foot panel__foot--end">{signOutControls()}</div>
+          </div>
+        </section>
 
-          <section class="settings-account__group" aria-labelledby="settings-account-devices">
-            <h3 id="settings-account-devices" class="settings-account__group-title">
-              {t("settings.account.group.devices")}
-            </h3>
-            <PhoneConnectSection
-              deployment={props.deployment}
-              autoOpen={props.autoOpenPhoneConnect}
-            />
-            <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
-          </section>
-        </Show>
+        <section class="settings-account__group" aria-labelledby="settings-account-devices">
+          <h3 id="settings-account-devices" class="settings-account__group-title">
+            {t("settings.account.group.devices")}
+          </h3>
+          <PhoneConnectSection
+            deployment={props.deployment}
+            autoOpen={props.autoOpenPhoneConnect}
+          />
+          <TerminalLoginSection onEnter={props.onEnterDeviceCode} />
+        </section>
       </section>
     </Show>
   );

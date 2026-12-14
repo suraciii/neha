@@ -301,6 +301,18 @@ describe("App Vault workspace", () => {
     expect(detailValue(view, "主机")).toBe("10.0.1.5");
   });
 
+  it("opens the add menu from its trigger with the down arrow", async () => {
+    const view = await openVault();
+    const trigger = view.baseElement.querySelector<HTMLButtonElement>(".vault__add");
+    if (!trigger) throw new Error("no Add credential button in the Vault");
+    expect(document.querySelector(".vault-add__pop")).toBeNull();
+
+    flush(() => fireEvent.keyDown(trigger, { key: "ArrowDown" }));
+    await waitFor(() => expect(document.querySelector(".vault-add__pop")).toBeTruthy());
+    // The first entry takes the keyboard, so the list is usable without a click.
+    expect(document.activeElement?.textContent?.trim()).toBe("Website login");
+  });
+
   it("starts the first credential from the template the add menu names", async () => {
     space.vaultEntries = [];
     const view = await openVault();

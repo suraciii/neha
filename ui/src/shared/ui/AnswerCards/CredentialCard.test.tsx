@@ -146,7 +146,7 @@ describe("CredentialCard", () => {
     const dialog = openDialog(screen);
     // Exact name match opens directly on the existing entry tab.
     expect(button(dialog, "New credential")).toBeTruthy();
-    expect(button(dialog, "Use an existing entry").getAttribute("aria-selected")).toBe("true");
+    expect(button(dialog, "Use an existing entry").getAttribute("aria-pressed")).toBe("true");
     // The same name sorts first, is chosen before the User acts, and the
     // incompatible login entry is excluded.
     const first = control<HTMLInputElement>(dialog, 'input[name="vault_entry"][value="e1"]');
@@ -358,7 +358,7 @@ describe("CredentialCard", () => {
 
     const dialog = openDialog(screen);
     // Replace opens on New/Update rather than re-granting the stale secret.
-    expect(button(dialog, "New credential").getAttribute("aria-selected")).toBe("true");
+    expect(button(dialog, "New credential").getAttribute("aria-pressed")).toBe("true");
     expect(dialog.textContent).toContain("Bastion key");
     expect(dialog.textContent).toContain("prod-bastion");
     expect(dialog.textContent).toContain("Scout is added");

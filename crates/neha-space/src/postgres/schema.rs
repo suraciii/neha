@@ -958,20 +958,23 @@ async fn reset_stale_manifest_markers(
     )))
     .execute(&mut *connection)
     .await?;
+    let current: u16 = crate::projection::HOT_STATE_MANIFEST_VERSION
+        .parse()
+        .expect("the projection manifest version is a number");
+    let quoted = |version: u16| format!("'{version}'");
     let mut stale = Vec::new();
-    // Manifest 3 promised the File-scope table and manifest 4 promised the
-    // Message-cursor table; every manifest from there through the current
-    // version promises every additive projection, so none can certify a
-    // missing one.
-    let promised: &[&str] = if !file_scopes_present {
-        crate::schema::FILE_SCOPE_MANIFEST_VERSIONS
-    } else if !message_cursors_present {
-        crate::schema::MESSAGE_CURSOR_MANIFEST_VERSIONS
-    } else {
-        &[]
-    };
-    for version in promised {
-        stale.push(format!("'{version}'"));
+    if !file_scopes_present {
+        // Manifest 3 promised the File-scope table; manifests 4 through the
+        // current one promise every additive projection, so none can certify a
+        // missing one. The current version is the one manifest constant.
+        stale.extend((3..=current).map(quoted));
+    }
+    if !message_cursors_present {
+        for version in (4..=current).map(quoted) {
+            if !stale.contains(&version) {
+                stale.push(version);
+            }
+        }
     }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM meta AS marker WHERE marker.key IN \

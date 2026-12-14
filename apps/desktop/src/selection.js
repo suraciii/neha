@@ -6,7 +6,7 @@
 // owns the file's shape and its rules.
 
 const { isIP } = require("node:net");
-const { validLocale } = require("./i18n");
+const { validLocale, validTimeZone } = require("./i18n");
 
 /** The key the one Local Space's entry uses. */
 const LOCAL_KEY = "local";
@@ -361,6 +361,7 @@ function emptyModel() {
     last: null,
     quitOnClose: false,
     locale: null,
+    timeZone: null,
     remoteAccess: emptyRemoteAccess(),
   };
 }
@@ -529,6 +530,42 @@ function savedRootFor(model, key) {
   return root;
 }
 
+/**
+ * The origin a SingleOrigin Hosted Space shares with its Console, or null.
+ *
+ * A SingleOrigin deployment serves the Console and its one Space from the same
+ * origin, so the Space's own origin is also the Console's. A Subdomain
+ * deployment serves the Console on its root origin instead, never on the
+ * Space; those Spaces keep their console-looking paths for themselves.
+ */
+function singleOriginRootFor(model, key) {
+  if (!model || !Array.isArray(model.remotes) || key === LOCAL_KEY || typeof key !== "string") {
+    return null;
+  }
+  const normalizedKey = originKey(key);
+  if (normalizedKey === null) return null;
+  const entry = model.remotes.find((candidate) => originKey(candidate.url) === normalizedKey);
+  if (!entry || entry.addressMode !== "single_origin") return null;
+  return originKey(entry.url);
+}
+
+/**
+ * Whether `key` may be the Space a deployment root returns to.
+ *
+ * A Subdomain Space belongs to the root it was verified against. A
+ * SingleOrigin Hosted Space shares its Console's origin, so that root names
+ * the Space itself, exactly as the native menu's way back expects.
+ */
+function rootReturnAllowed(model, rootOrigin, key) {
+  const root = normalizedRoot(rootOrigin);
+  if (root === null || key === null || key === LOCAL_KEY || typeof key !== "string") {
+    return false;
+  }
+  const saved = savedRootFor(model, key);
+  if (saved !== null) return saved === root;
+  return singleOriginRootFor(model, key) === root;
+}
+
 /** Whether a root view may stay on `value` without leaving its own origin. */
 function rootNavigationAllowed(rootOrigin, value) {
   const root = normalizedRoot(rootOrigin);
@@ -549,8 +586,11 @@ function rootNavigationAllowed(rootOrigin, value) {
 /**
  * The one Space handoff a root view may follow, or null.
  *
- * The code is returned only for the view's one load. Callers remember the
- * Space's origin, never this URL.
+ * The code is returned only for the view's one load. The only other parameter
+ * a Console settings link may carry is a single {@code to=settings}; the
+ * {@code /__auth} page consumes it, so it stays in the returned URL rather
+ * than becoming a field of its own. Callers remember the Space's origin, never
+ * this URL.
  */
 function rootHandoff(rootOrigin, value) {
   const root = normalizedRoot(rootOrigin);
@@ -572,8 +612,20 @@ function rootHandoff(rootOrigin, value) {
   ) {
     return null;
   }
-  const codes = next.searchParams.getAll("code");
-  if (codes.length !== 1 || codes[0].trim() === "") return null;
+  const rawQuery = next.search === "" ? "" : next.search.slice(1);
+  if (rawQuery === "") return null;
+  if (rawQuery.split("&").some((segment) => segment === "")) return null;
+  const params = new Map();
+  for (const [name, paramValue] of next.searchParams) {
+    if (params.has(name)) return null;
+    params.set(name, paramValue);
+  }
+  for (const name of params.keys()) {
+    if (name !== "code" && name !== "to") return null;
+  }
+  const code = params.get("code");
+  if (code === undefined || code.trim() === "") return null;
+  if (params.has("to") && params.get("to") !== "settings") return null;
   const key = originKey(next.href);
   return key === null ? null : { key, url: next.href };
 }
@@ -616,9 +668,33 @@ function isHostCookie(name) {
   return name === "neha_host" || name === "__Host-neha_host";
 }
 
+/**
+ * Whether a URL path belongs to a Hosted deployment's Console.
+ *
+ * The Console owns `/console` and its sections, and the top-level pages
+ * earlier releases used (`/admin*`, `/account`, `/your-spaces`). Matching is
+ * strict about segment boundaries, so `/console-other`, `/administrator`, and
+ * `/account-extra` stay ordinary Space pages; a trailing slash names the same
+ * page. `/space-invite` is a root entry, never a Console page.
+ */
+function isConsolePath(pathname) {
+  const path = String(pathname).replace(/\/+$/, "") || "/";
+  return (
+    path === "/console" ||
+    path === "/console.html" ||
+    path === "/host.html" ||
+    path.startsWith("/console/") ||
+    path === "/admin" ||
+    path.startsWith("/admin/") ||
+    path === "/account" ||
+    path === "/your-spaces"
+  );
+}
+
 /** Whether a URL path is a deployment-root entry rather than a Space page. */
 function isRootEntryPath(pathname) {
   return (
+    isConsolePath(pathname) ||
     pathname === "/space-invite" ||
     pathname === "/invite" ||
     pathname === "/setup" ||
@@ -690,6 +766,7 @@ function readV3(body) {
   if (!model) return null;
   model.quitOnClose = body.quitOnClose === true;
   model.locale = validLocale(body.locale);
+  model.timeZone = validTimeZone(body.timeZone);
   const dismissed = new Set(model.dismissed);
   if (Array.isArray(body.dismissed)) {
     for (const value of body.dismissed) {
@@ -707,6 +784,18 @@ function readV3(body) {
     }
   }
   return model;
+}
+
+/** The address a saved remote opens: a SingleOrigin Console becomes its origin. */
+function savedSpaceUrl(url, addressMode) {
+  if (addressMode !== "single_origin") return url;
+  try {
+    const parsed = new URL(url);
+    if (!isConsolePath(parsed.pathname)) return url;
+    return `${parsed.origin}/`;
+  } catch {
+    return url;
+  }
 }
 
 function readV2(body) {
@@ -728,9 +817,14 @@ function readV2(body) {
       const label = typeof entry.label === "string" ? entry.label.trim() : "";
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
       const bootstrap = readBootstrapFields(url, entry);
+      // A Console address saved by an earlier build is not a Space page. A
+      // SingleOrigin Hosted Space shares its Console's origin, so the saved
+      // Space is that origin; the Console opens only in the bridge-less root
+      // view, never from a Space view's first load.
+      const savedUrl = savedSpaceUrl(url, bootstrap.addressMode);
       const known = model.remotes.find((candidate) => originKey(candidate.url) === key);
       if (known) {
-        known.url = url;
+        known.url = savedUrl;
         if (label) known.label = label;
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
@@ -742,7 +836,7 @@ function readV2(body) {
         }
       } else {
         model.remotes.push({
-          url,
+          url: savedUrl,
           ...(label ? { label } : {}),
           ...(name ? { name } : {}),
           ...(entry.catalog === true ? { catalog: true } : {}),
@@ -789,6 +883,7 @@ function serialize(model) {
   const body = { version: 3 };
   if (model.quitOnClose === true) body.quitOnClose = true;
   if (validLocale(model.locale) !== null) body.locale = model.locale;
+  if (validTimeZone(model.timeZone) !== null) body.timeZone = model.timeZone;
   body.remoteAccess = readRemoteAccess(model.remoteAccess);
   if (model.local) {
     body.local = {
@@ -814,11 +909,30 @@ function setQuitOnClose(model, value) {
   return { ...model, quitOnClose: value === true };
 }
 
-/** Records the user's explicit UI locale preference when allowlisted. */
+/**
+ * Records the user's explicit UI locale preference when allowlisted.
+ *
+ * A null value clears the preference, so the shell follows the operating
+ * system again; any other unsupported value leaves the saved choice untouched.
+ */
 function setLocale(model, value) {
+  if (value === null) return { ...model, locale: null };
   const safe = validLocale(value);
   if (safe === null) return model;
   return { ...model, locale: safe };
+}
+
+/**
+ * Records the user's explicit IANA time zone when valid.
+ *
+ * A null value clears it, so the shell reads this computer's time zone again;
+ * an invalid name leaves the saved choice untouched.
+ */
+function setTimeZone(model, value) {
+  if (value === null) return { ...model, timeZone: null };
+  const safe = validTimeZone(value);
+  if (safe === null) return model;
+  return { ...model, timeZone: safe };
 }
 
 /**
@@ -1192,6 +1306,7 @@ module.exports = {
   readRemoteAccess,
   isSpaceCookie,
   isHostCookie,
+  isConsolePath,
   isRootEntryPath,
   readModel,
   remoteAccessConfig,
@@ -1200,11 +1315,14 @@ module.exports = {
   rename,
   hasOtherViewOnHost,
   savedRootFor,
+  singleOriginRootFor,
   savedViews,
   rootHandoff,
   rootNavigationAllowed,
+  rootReturnAllowed,
   serialize,
   setLocale,
+  setTimeZone,
   setQuitOnClose,
   setRemoteBootstrap,
   sameRemoteAccess,

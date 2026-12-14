@@ -1981,7 +1981,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Deployment hosted Models are paused",
+        "Deployment Models are paused",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";

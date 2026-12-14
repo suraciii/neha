@@ -18,8 +18,10 @@ import {
   drain,
   element,
   openSettingsSection,
+  openSettingsSurface,
   panelText,
   renderApp,
+  settingsSection,
   useView,
 } from "@/test/view";
 
@@ -29,6 +31,20 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 type View = ReturnType<typeof renderApp>;
+
+// A Local Deployment keeps the Account section inside Settings; a Hosted one
+// manages it in the Console. Remote Access is on, because a loopback-only Space
+// hides the public-facing credential forms this file covers.
+function localApp(): View {
+  return renderApp({
+    deployment: {
+      deployment_mode: "local",
+      address_mode: "single_origin",
+      require_email: false,
+      connect_enabled: true,
+    },
+  });
+}
 
 // The shared fake predates Hosted deployment fields. This wrapper changes only
 // the Settings read so the real App still exercises every other command path.
@@ -89,7 +105,7 @@ function sessionsPanel(view: View): HTMLElement {
 
 // Opens the Settings surface on the Account section.
 async function openAccount(): Promise<View> {
-  const view = renderApp();
+  const view = localApp();
   await openSettingsSection(view, "Account");
   // The Settings surface reads its lists first, and a write waits for it.
   await waitFor(() => expect(button(view, "Change password").disabled).toBe(false));
@@ -124,54 +140,31 @@ function openPasskeys(view: View) {
 describe("Settings Account", () => {
   useView();
 
-  it("links a Hosted Account to root security without rendering local forms", async () => {
+  it("keeps a Hosted Account out of Settings and links to the Console", async () => {
     hostSpace();
     const passkeys = vi.spyOn(api, "passkeys");
     const view = renderApp();
-    await openSettingsSection(view, "Account");
+    await openSettingsSurface(view);
 
-    await waitFor(() => expect(panelText(view, "Account")).toContain("Your Spaces"));
-    expect(panelText(view, "Account")).toContain("Ada · Owner");
+    // A Hosted Deployment manages the Account and its security in the Console.
+    // The link appears once the deployment answer lands, which also proves the
+    // absent Account section is the Hosted contract rather than a pending read.
+    const consoleLink = await waitFor(() =>
+      element<HTMLAnchorElement>(view, ".settings__nav-foot .settings__nav-link"),
+    );
+    expect(() => settingsSection(view, "Account")).toThrow(
+      "no Account section in the Settings dialog",
+    );
+    expect(consoleLink.textContent?.trim()).toBe("Account & security in Console");
+    expect(consoleLink.getAttribute("href")).toBe("https://neha.test/console/account");
     expect(screen.queryByRole("button", { name: "Sign out this client" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
-      "https://neha.test/account",
-    );
-    expect(screen.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
-      "https://neha.test/your-spaces",
-    );
-    for (const absent of [
-      "Add a passkey",
-      "Add an Authenticator",
-      "IP addresses aren't recorded.",
-      "Run this command",
-      "Current password",
-    ]) {
-      expect(panelText(view, "Account")).not.toContain(absent);
+    const settingsText = element(view, ".settings").textContent ?? "";
+    for (const absent of ["Add a passkey", "Add an Authenticator", "Current password"]) {
+      expect(settingsText).not.toContain(absent);
     }
     expect(space.asked).not.toContain("session_list");
     expect(passkeys).not.toHaveBeenCalled();
-  });
-
-  it("opens Your Spaces through the desktop bridge", async () => {
-    hostSpace(null);
-    const hostedRoot = vi.fn().mockResolvedValue("https://neha.test");
-    const openYourSpaces = vi.fn().mockResolvedValue({ ok: true });
-    (window as Window).nehaDesktop = {
-      openSpaces: vi.fn(),
-      getSpaceLabel: vi.fn().mockResolvedValue("Acme Studio"),
-      onSpaceAttention: vi.fn(() => () => {}),
-      hostedRoot,
-      openYourSpaces,
-    };
-    const view = renderApp();
-    await openSettingsSection(view, "Account");
-
-    await waitFor(() => expect(button(view, "Open Your Spaces")).toBeTruthy());
-    await waitFor(() => expect(button(view, "Open Your Spaces").disabled).toBe(false));
-    expect(hostedRoot).toHaveBeenCalledOnce();
-    press(view, "Open Your Spaces");
-    await waitFor(() => expect(openYourSpaces).toHaveBeenCalledOnce());
   });
 
   it("lists the sessions signed in as the reader and marks the current one", async () => {
@@ -179,7 +172,7 @@ describe("Settings Account", () => {
 
     // The panel names the signed-in account and its role.
     const panel = panelText(view, "Account");
-    expect(panel).toContain("Ada · Owner");
+    expect(panel).toContain("Ada · Space Owner");
     // A short list needs no extra step. Only the other client has a menu.
     expect(sessionRows(view)).toHaveLength(2);
     const browser = sessionRow(view, "Firefox");
@@ -548,7 +541,7 @@ describe("Settings Account", () => {
 
   it("shows the sign-in screen when the Space refuses the session", async () => {
     space.refuse.session_list = new ProtocolError("unauthorized", "this session was removed");
-    const view = renderApp();
+    const view = localApp();
     await openSettingsSection(view, "Account");
     // The refused read takes the page to sign-in instead of leaving a Settings
     // surface that cannot answer.
@@ -559,7 +552,7 @@ describe("Settings Account", () => {
   it("leaves the signed-in client when the Passkey read is unauthorized", async () => {
     vi.spyOn(api, "passkeys").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
     vi.spyOn(api, "logout").mockResolvedValue({ signed_out: true });
-    const view = renderApp();
+    const view = localApp();
     await openSettingsSection(view, "Account");
 
     await waitFor(() => expect(button(view, "Manage passkeys").disabled).toBe(false));

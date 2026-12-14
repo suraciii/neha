@@ -254,6 +254,7 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
         &server,
         &owner,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "WeChat Bot".to_owned(),
             computer: None,
             thinking: None,
@@ -596,6 +597,7 @@ async fn cold_space_lifecycle_controls_revoke_channel_credentials_offline() {
         &server,
         &owner,
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "WeChat Bot".to_owned(),
             computer: None,
             thinking: None,

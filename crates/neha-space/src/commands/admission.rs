@@ -290,6 +290,7 @@ command_specs! {
         CommandCall::BotDelete { .. } => Spec::write(),
         CommandCall::BotMove { .. } => Spec::write(),
         CommandCall::GroupCreate(_) => Spec::write(),
+        CommandCall::GroupUpdate(_) => Spec::write(),
         CommandCall::GroupGrantSet { .. } => Spec::write(),
         CommandCall::GroupGrantRevoke { .. } => Spec::write(),
         CommandCall::GroupBotSubscribe { .. } => Spec::write(),

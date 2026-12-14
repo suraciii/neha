@@ -1890,6 +1890,13 @@
     transform: translateY(1px);
   }
 
+  .action-menu__count {
+    margin-left: auto;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
   .action-menu__item--danger {
     color: var(--danger);
   }

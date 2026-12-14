@@ -148,8 +148,6 @@ function defaults(): Props {
       bots: [bot],
       vendors: [],
       catalog: null,
-      yourSpacesUrl: null,
-      accountUrl: null,
       users,
       members,
       invitations: [],
@@ -423,35 +421,29 @@ describe("SettingsDialog section boundaries", () => {
     await waitFor(() => expect(onStandingWorkPaused).toHaveBeenCalledWith(true));
   });
 
-  it("keeps only identity, sign-out, and the Your Spaces guide on a Hosted Account", () => {
+  it("keeps Hosted Account and security in the Console, not in Settings", () => {
     const view = renderDialog("account", {
       state: {
-        deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
-        yourSpacesUrl: "https://neha.test",
-        accountUrl: "https://neha.test/account",
+        deployment: {
+          ...deployment,
+          ux_mode: "multi",
+          address_mode: "subdomain",
+          root_origin: "https://neha.test",
+        },
       },
     });
 
-    expect(view.baseElement.textContent).toContain("Ada · Owner");
-    expect(screen.queryByRole("button", { name: "Sign out this client" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
-    expect(screen.getByRole("link", { name: "Manage Account" }).getAttribute("href")).toBe(
-      "https://neha.test/account",
+    // The Hosted Account row and pane are gone: one Console page owns them, and
+    // a request for the old section lands on the first visible one.
+    expect(view.baseElement.querySelector('[data-section="account"]')).toBeNull();
+    expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "Preferences",
     );
-    expect(screen.getByRole("link", { name: "Open Your Spaces" }).getAttribute("href")).toBe(
-      "https://neha.test",
-    );
-    for (const absent of [
-      "Add a passkey",
-      "Add an Authenticator",
-      "IP addresses aren't recorded.",
-      "Run this command",
-      "Current password",
-    ]) {
-      expect(view.baseElement.textContent).not.toContain(absent);
-    }
+    // A quiet footer link still leads to the page that owns it.
+    const link = view.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
+    expect(link?.getAttribute("href")).toBe("https://neha.test/console/account");
+    expect(link?.textContent).toContain("Account & security in Console");
     expect(view.baseElement.querySelector('[name="current_password"]')).toBeNull();
-    expect(view.baseElement.querySelector('[name="device_code"]')).toBeNull();
     expect(api.passkeys).not.toHaveBeenCalled();
   });
 
@@ -480,17 +472,15 @@ describe("SettingsDialog section boundaries", () => {
     expect(busyClose).not.toHaveBeenCalled();
   });
 
-  it("explains when a Hosted Account has no Your Spaces link", () => {
+  it("keeps the Account pane and inline management for a Local Deployment", () => {
     const view = renderDialog("account", {
-      state: {
-        deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
-        yourSpacesUrl: null,
-      },
+      state: { deployment: { ...deployment, deployment_mode: "local" } },
     });
 
-    expect(view.baseElement.textContent).toContain("Your Spaces is unavailable for this Space.");
-    expect(screen.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    expect(view.baseElement.querySelector('[data-section="account"]')).toBeTruthy();
+    expect(view.baseElement.textContent).toContain("Ada · Space Owner");
+    expect(screen.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings__nav-link")).toBeNull();
   });
 
   it("keeps General independent of unrelated write errors and retries its own read", async () => {
@@ -671,8 +661,33 @@ describe("SettingsDialog section boundaries", () => {
     ).toHaveLength(1);
   });
 
+  it("labels the direct invitation form from the deployment's email requirement", () => {
+    const hosted = renderDialog("members", {
+      state: { deployment: { ...deployment, require_email: true } },
+    });
+    flush(() => fireEvent.click(button(hosted.baseElement, "Invite member")));
+    flush(() => fireEvent.click(button(hosted.baseElement, "By email")));
+    expect(
+      hosted.baseElement.querySelector('input[name="invite_recipient"]')?.getAttribute("type"),
+    ).toBe("email");
+    expect(screen.getByRole("textbox", { name: "Email address" })).toBeTruthy();
+    hosted.unmount();
+
+    const local = renderDialog("members", {
+      state: { deployment: { ...deployment, require_email: false } },
+    });
+    flush(() => fireEvent.click(button(local.baseElement, "Invite member")));
+    flush(() => fireEvent.click(button(local.baseElement, "By username")));
+    expect(
+      local.baseElement.querySelector('input[name="invite_recipient"]')?.getAttribute("type"),
+    ).toBe("text");
+    expect(screen.getByRole("textbox", { name: "Username" })).toBeTruthy();
+  });
+
   it("disarms destructive actions when the section changes", () => {
-    const view = renderDialog("account");
+    const view = renderDialog("account", {
+      state: { deployment: { ...deployment, deployment_mode: "local" } },
+    });
     fireEvent.click(button(view.baseElement, "Sign out everywhere"));
     flush();
     expect(button(view.baseElement, "Sign out everywhere?")).toBeTruthy();
@@ -775,7 +790,10 @@ describe("SettingsDialog section boundaries", () => {
   it("keeps the shared note through local validation and clears it before a write", async () => {
     const onChangePassword = vi.fn(async () => true);
     const view = renderDialog("models", {
-      state: { error: "The Space refused the request." },
+      state: {
+        error: "The Space refused the request.",
+        deployment: { ...deployment, deployment_mode: "local", connect_enabled: true },
+      },
       actions: { onCatalog: async () => true, onChangePassword },
     });
 
@@ -847,7 +865,9 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector(".invite__qr")).toBeTruthy();
 
     back(view.baseElement);
-    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe("Members & invites");
+    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe(
+      "Members & invitations",
+    );
     expect(view.baseElement.querySelector(".invite")).toBeNull();
     back(view.baseElement);
     expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
@@ -856,7 +876,10 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it("keeps a phone's Account drafts after Back", () => {
-    const view = renderDialog("account", { mobile: true });
+    const view = renderDialog("account", {
+      mobile: true,
+      state: { deployment: { ...deployment, deployment_mode: "local", connect_enabled: true } },
+    });
     flush(() => fireEvent.click(button(view.baseElement, "Change password")));
     type(field(view.baseElement, "current_password"), "current");
     type(field(view.baseElement, "new_password"), "next");
@@ -1112,7 +1135,7 @@ describe("SettingsDialog section boundaries", () => {
     await waitFor(() => expect(onSetMember).toHaveBeenCalledWith("u3", "custom", 15_000_000));
   });
 
-  it("renames the Space in General for the Owner and links Hosted Operators to Admin Console", async () => {
+  it("renames the Space in General and links Hosted Users to the Console Account page", async () => {
     const onRenameSpace = vi.fn(async () => true);
     const hostedDeployment: DeploymentConfig = {
       ...deployment,
@@ -1131,9 +1154,10 @@ describe("SettingsDialog section boundaries", () => {
     expect(
       ownerView.baseElement.querySelector('fieldset[aria-label="Registration mode"]'),
     ).toBeNull();
-    const adminLink = ownerView.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
-    expect(adminLink?.getAttribute("href")).toBe("https://neha.test/admin");
-    expect(adminLink?.getAttribute("target")).toBe("_blank");
+    const ownerLink = ownerView.baseElement.querySelector<HTMLAnchorElement>(".settings__nav-link");
+    expect(ownerLink?.getAttribute("href")).toBe("https://neha.test/console/account");
+    expect(ownerLink?.textContent).toContain("Account & security in Console");
+    expect(ownerLink?.getAttribute("target")).toBe("_blank");
 
     expect(screen.getByText("Core Space")).toBeTruthy();
     flush(() => fireEvent.click(screen.getByRole("button", { name: "Edit" })));
@@ -1153,10 +1177,16 @@ describe("SettingsDialog section boundaries", () => {
     });
     expect(memberView.baseElement.querySelector('[name="space_name"]')).toBeNull();
     expect(memberView.baseElement.textContent).toContain("Core Space");
-    expect(memberView.baseElement.querySelector(".settings__nav-link")).toBeNull();
+    // Every User of a Hosted Deployment reaches the Console Account page, not
+    // only Operators.
+    expect(
+      memberView.baseElement
+        .querySelector<HTMLAnchorElement>(".settings__nav-link")
+        ?.getAttribute("href"),
+    ).toBe("https://neha.test/console/account");
   });
 
-  it("hides multi-member General rows, Members nav, Admin Console link, and Operator badges in Local loopback mode", () => {
+  it("hides multi-member General rows, Members nav, Console link, and Operator badges in Local loopback mode", () => {
     const soloUsers = [users[0] as User];
     const soloMembers = [members[0] as SpaceMember];
     const localLoopback: DeploymentConfig = {

@@ -14,12 +14,14 @@ use axum::response::{IntoResponse, Response};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::Author;
+use neha::seq::Seq;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::blobs::{BlobStream, Blobs};
 use crate::commands::{self, hot_is_newer};
-use crate::state::{RunView, StateAccess};
+use crate::state::{BotToken, RunView, StateAccess};
+use crate::store::read::HistoryWindowRequest;
 
 use super::{ApiError, Authed, SpaceServer, bearer};
 
@@ -682,7 +684,7 @@ pub(super) async fn bot_library(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let (token, _) = bot_bearer(&server, &headers).await?;
-    let page_ids = {
+    {
         let state = server
             .state
             .read()
@@ -690,6 +692,37 @@ pub(super) async fn bot_library(
         if !bot_reads_conversation(&state, &token) {
             return Err(ApiError::not_found("no such Conversation"));
         }
+    }
+    let library = bot_library_items(&server, &token).await?;
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !bot_reads_conversation(&state, &token) {
+            return Err(ApiError::not_found("no such Conversation"));
+        }
+    }
+    Ok(Json(serde_json::to_value(library).map_err(|_| {
+        ApiError::internal("the Library could not be serialized")
+    })?))
+}
+
+/// Reads the Pages and Files one Bot's run token sees in its Conversation.
+///
+/// The per-item rules are the same ones `/api/bot/library` enforces: a Page
+/// belongs to the token's Conversation and stays readable by the acting User,
+/// and a File belongs to the Conversation's scope. The caller decides which
+/// live membership gate makes the Conversation readable at all.
+async fn bot_library_items(
+    server: &SpaceServer,
+    token: &BotToken,
+) -> Result<commands::responses::BoardLibraryResult, ApiError> {
+    let page_ids = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         state
             .page_acls
             .iter()
@@ -715,19 +748,475 @@ pub(super) async fn bot_library(
         .files_after(token.chat, neha::seq::Seq::ZERO)
         .await
         .map_err(|_| ApiError::internal("the Files could not be read"))?;
-    let result = {
+    {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if !bot_reads_conversation(&state, &token) {
+        pages.retain(|page| state.page_readable(page.id, token.acting));
+    }
+    Ok(commands::responses::BoardLibraryResult { pages, files })
+}
+
+/// The most Tasks one Bot pull lists, matching the management Board read.
+const BOT_TASK_LIMIT: usize = 50;
+/// How many Thread Messages a Bot pull returns when `tail` is absent.
+const BOT_THREAD_TAIL_DEFAULT: usize = 20;
+/// The most Thread Messages one Bot pull returns.
+const BOT_THREAD_TAIL_MAX: usize = 100;
+
+/// The live Container a Bot's run token may pull from.
+///
+/// A one-to-one Chat is refused here, so every pull endpoint answers the same
+/// `not_found` for a Chat as for a Container that does not exist.
+enum BotContainer {
+    Board(crate::state::BoardView),
+    Group(crate::state::GroupView),
+}
+
+impl BotContainer {
+    /// The Container's identifier.
+    fn id(&self) -> Id {
+        match self {
+            Self::Board(board) => board.board,
+            Self::Group(group) => group.id,
+        }
+    }
+
+    /// Its name.
+    fn name(&self) -> &str {
+        match self {
+            Self::Board(board) => &board.name,
+            Self::Group(group) => &group.name,
+        }
+    }
+
+    /// Its discovery description.
+    fn description(&self) -> Option<&str> {
+        match self {
+            Self::Board(board) => board.description.as_deref(),
+            Self::Group(group) => group.description.as_deref(),
+        }
+    }
+
+    /// The User who owns it.
+    fn owner(&self) -> Id {
+        match self {
+            Self::Board(board) => board.owner,
+            Self::Group(group) => group.owner,
+        }
+    }
+
+    /// Whether it is archived; a Group never is.
+    fn archived(&self) -> bool {
+        match self {
+            Self::Board(board) => board.archived,
+            Self::Group(_) => false,
+        }
+    }
+
+    /// Its Canvas, when it has one.
+    fn canvas(&self) -> Option<&crate::state::CanvasView> {
+        match self {
+            Self::Board(board) => board.canvas.as_ref(),
+            Self::Group(group) => group.canvas.as_ref(),
+        }
+    }
+
+    /// Whether it is a Group.
+    fn is_group(&self) -> bool {
+        matches!(self, Self::Group(_))
+    }
+}
+
+/// Returns the Container a Bot's run token may still read, or `None`.
+///
+/// The acting User must still hold a read role on the Container and the Bot
+/// must still be a member. A Board is read through its own Grant; a Group
+/// through the Group's. Neither needs the write role, because a pull only
+/// reads.
+fn bot_container(state: &crate::state::State, token: &BotToken) -> Option<BotContainer> {
+    if let Some(board) = state.reads_board(token.chat, token.acting) {
+        return state
+            .bot_container_role(token.chat, token.bot)
+            .map(|_| BotContainer::Board(board.clone()));
+    }
+    if state.is_threaded_container(token.chat)
+        && state.reads_container(token.chat, token.acting)
+        && state.bot_container_role(token.chat, token.bot).is_some()
+    {
+        return state
+            .groups
+            .get(&token.chat)
+            .cloned()
+            .map(BotContainer::Group);
+    }
+    None
+}
+
+/// Returns the Container a pull still reads, refusing a vanished or revoked one.
+fn live_bot_container(
+    server: &SpaceServer,
+    token: &BotToken,
+    expected: Id,
+) -> Result<BotContainer, ApiError> {
+    let state = server
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    bot_container(&state, token)
+        .filter(|container| container.id() == expected)
+        .ok_or_else(|| ApiError::not_found("no such Conversation"))
+}
+
+/// The query a Bot's Board read names.
+#[derive(Deserialize)]
+pub(super) struct BotBoardQuery {
+    /// Whether the answer carries the Canvas body; absent includes it.
+    #[serde(default = "bot_include_canvas_default")]
+    include_canvas: bool,
+}
+
+fn bot_include_canvas_default() -> bool {
+    true
+}
+
+/// Reads the Board or Group a Bot's run token is bound to.
+pub(super) async fn bot_board_read(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    Query(query): Query<BotBoardQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (token, _) = bot_bearer(&server, &headers).await?;
+    let container = live_bot_container(&server, &token, token.chat)?;
+    let library = bot_library_items(&server, &token).await?;
+    let container = live_bot_container(&server, &token, container.id())?;
+    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+
+    let canvas = container
+        .canvas()
+        .filter(|_| query.include_canvas)
+        .map(|canvas| commands::responses::BotCanvas {
+            revision: canvas.revision,
+            content: canvas.content.clone(),
+            updated_at: canvas.updated_at,
+        });
+    let result = commands::responses::BotBoardReadResult {
+        container: if container.is_group() {
+            commands::responses::BotContainerKind::Group
+        } else {
+            commands::responses::BotContainerKind::Board
+        },
+        id: container.id(),
+        name: container.name().to_owned(),
+        description: container.description().map(str::to_owned),
+        owner: container.owner(),
+        archived: container.archived(),
+        canvas,
+        library,
+    };
+    Ok(Json(serde_json::to_value(result).map_err(|_| {
+        ApiError::internal("the Board could not be serialized")
+    })?))
+}
+
+/// Reads the Tasks in the Container a Bot's run token is bound to.
+pub(super) async fn bot_task_list(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let (token, _) = bot_bearer(&server, &headers).await?;
+    let container = live_bot_container(&server, &token, token.chat)?;
+    let (tasks, total) = bot_tasks(&server, &token, container.id()).await?;
+    live_bot_container(&server, &token, container.id())?;
+    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+    let result = commands::responses::BotTaskListResult { tasks, total };
+    Ok(Json(serde_json::to_value(result).map_err(|_| {
+        ApiError::internal("the Tasks could not be serialized")
+    })?))
+}
+
+/// Reads one Task and the tail of its Thread.
+pub(super) async fn bot_task_get(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    PathParams(task): PathParams<String>,
+    Query(query): Query<BotTaskQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (token, _) = bot_bearer(&server, &headers).await?;
+    let task = task
+        .parse()
+        .map_err(|_| ApiError::not_found("no such Task"))?;
+    let container = live_bot_container(&server, &token, token.chat)?;
+    let view = server
+        .store
+        .reader()
+        .task_by_id(task)
+        .await
+        .map_err(|_| ApiError::internal("the Task could not be read"))?
+        .filter(|view| view.group == container.id())
+        .ok_or_else(|| ApiError::not_found("no such Task"))?;
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.tasks.contains_key(&task) || !state.reads_container(view.group, token.acting) {
+            return Err(ApiError::not_found("no such Task"));
+        }
+    }
+    let tail = bot_tail(query.tail);
+    let (messages, truncated) = bot_thread_tail(&server, &token, view.thread, tail, None).await?;
+    live_bot_container(&server, &token, view.group)?;
+    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+    let result = commands::responses::BotTaskReadResult {
+        task: bot_task_view(view),
+        messages,
+        truncated,
+    };
+    Ok(Json(serde_json::to_value(result).map_err(|_| {
+        ApiError::internal("the Task could not be serialized")
+    })?))
+}
+
+/// Reads the tail of one Thread in the Container a Bot's run token is bound to.
+pub(super) async fn bot_thread_read(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    PathParams(thread): PathParams<String>,
+    Query(query): Query<BotThreadQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (token, _) = bot_bearer(&server, &headers).await?;
+    let thread = thread
+        .parse()
+        .map_err(|_| ApiError::not_found("no such Thread"))?;
+    let container = live_bot_container(&server, &token, token.chat)?;
+    let exists = server
+        .store
+        .reader()
+        .thread(Some(container.id()), thread)
+        .await
+        .map_err(|_| ApiError::internal("the Thread could not be read"))?
+        .is_some();
+    if !exists {
+        return Err(ApiError::not_found("no such Thread"));
+    }
+    let tail = bot_tail(query.tail);
+    let (messages, truncated) =
+        bot_thread_tail(&server, &token, thread, tail, query.before_seq).await?;
+    live_bot_container(&server, &token, container.id())?;
+    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+    let result = commands::responses::BotThreadReadResult {
+        thread,
+        messages,
+        truncated,
+    };
+    Ok(Json(serde_json::to_value(result).map_err(|_| {
+        ApiError::internal("the Thread could not be serialized")
+    })?))
+}
+
+/// The query a Bot's Task read names.
+#[derive(Deserialize)]
+pub(super) struct BotTaskQuery {
+    /// How many Thread Messages to return; defaults to the pull default.
+    #[serde(default)]
+    tail: Option<usize>,
+}
+
+/// The query a Bot's Thread read names.
+#[derive(Deserialize)]
+pub(super) struct BotThreadQuery {
+    /// How many Messages to return; defaults to the pull default.
+    #[serde(default)]
+    tail: Option<usize>,
+    /// Return Messages before this cursor instead of the newest ones.
+    #[serde(default)]
+    before_seq: Option<Seq>,
+}
+
+/// Bounds one requested Thread tail.
+fn bot_tail(tail: Option<usize>) -> usize {
+    tail.unwrap_or(BOT_THREAD_TAIL_DEFAULT)
+        .clamp(1, BOT_THREAD_TAIL_MAX)
+}
+
+/// Reads the newest Messages of one Thread, oldest first.
+///
+/// The reader asks for one Message more than `tail`: a full extra row proves
+/// the Thread held older Messages even when every Message is short enough to
+/// fit the byte bound. `tail` is already bounded by [`bot_tail`], so the extra
+/// row stays bounded too. The newest `tail` are kept before [`cap_bot_messages`]
+/// applies the byte bound, and `truncated` reports either loss.
+async fn bot_thread_tail(
+    server: &SpaceServer,
+    token: &BotToken,
+    thread: Id,
+    tail: usize,
+    before_seq: Option<Seq>,
+) -> Result<(Vec<crate::state::MessageView>, bool), ApiError> {
+    let live = server
+        .store
+        .last_seq()
+        .await
+        .map_err(|_| ApiError::internal("the history cursor could not be read"))?;
+    let mut messages = server
+        .store
+        .reader()
+        .read_conversation_window(HistoryWindowRequest {
+            chat: token.chat,
+            thread: Some(thread),
+            around_seq: None,
+            after_seq: None,
+            before_seq,
+            max_seq: live,
+            limit: tail.saturating_add(1),
+        })
+        .await
+        .map_err(|_| ApiError::internal("the Thread could not be read"))?;
+    for message in &mut messages {
+        message.compacted = None;
+        message.compacted_summary = None;
+    }
+    let more_by_count = messages.len() > tail;
+    if more_by_count {
+        messages.drain(..messages.len() - tail);
+    }
+    let (messages, byte_truncated) = cap_bot_messages(messages);
+    Ok((messages, more_by_count || byte_truncated))
+}
+
+/// Keeps the newest Messages that fit the history answer bound.
+///
+/// The bound is the same [`crate::bot::run::MAX_ANSWER_BYTES`] a `group_read`
+/// answer uses, so a Bot shell never pulls a larger window than the Model tool
+/// would. A single newest Message larger than the whole bound keeps its
+/// opening instead of returning nothing.
+fn cap_bot_messages(
+    mut messages: Vec<crate::state::MessageView>,
+) -> (Vec<crate::state::MessageView>, bool) {
+    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
+    let mut kept = Vec::new();
+    let mut bytes = 0usize;
+    let mut truncated = false;
+    let mut oversized = None;
+    for message in messages.drain(..).rev() {
+        let size = serde_json::to_vec(&message).map_or(usize::MAX, |message| message.len());
+        if bytes + size > budget {
+            truncated = true;
+            if kept.is_empty() {
+                oversized = Some(message);
+            }
+            break;
+        }
+        bytes += size;
+        kept.push(message);
+    }
+    kept.reverse();
+    if kept.is_empty()
+        && let Some(mut newest) = oversized
+    {
+        // One oversized Card, app state, or summary would defeat the bound on
+        // its own; the newest Message's text still says what happened.
+        newest.card = None;
+        newest.app_context.clear();
+        // JSON escaping can expand a text many times (a NUL costs six bytes),
+        // so keep cutting until the serialized Message itself fits.
+        let original = newest.text.clone();
+        let mut end = original.len().min(budget / 2);
+        loop {
+            while end > 0 && !original.is_char_boundary(end) {
+                end -= 1;
+            }
+            newest.text = original[..end].to_owned();
+            let size = serde_json::to_vec(&newest).map_or(usize::MAX, |value| value.len());
+            if size <= budget || end == 0 {
+                break;
+            }
+            end = end.saturating_mul(3) / 4;
+        }
+        kept.push(newest);
+    }
+    (kept, truncated)
+}
+
+/// Reads the Tasks one Container holds, open work first.
+async fn bot_tasks(
+    server: &SpaceServer,
+    token: &BotToken,
+    container: Id,
+) -> Result<(Vec<commands::responses::BotTaskView>, u64), ApiError> {
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_container(container, token.acting)
+            || state.bot_container_role(container, token.bot).is_none()
+        {
             return Err(ApiError::not_found("no such Conversation"));
         }
-        pages.retain(|page| state.page_readable(page.id, token.acting));
-        serde_json::to_value(commands::responses::BoardLibraryResult { pages, files })
-            .map_err(|_| ApiError::internal("the Library could not be serialized"))?
-    };
-    Ok(Json(result))
+    }
+    let mut tasks = server
+        .store
+        .reader()
+        .tasks_for_groups(&[container], false)
+        .await
+        .map_err(|_| ApiError::internal("the Tasks could not be read"))?;
+    tasks.retain(|task| task.group == container);
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        // A projected Task without its Hot row cannot be shown, but it must
+        // not hide every other Task in the Container.
+        tasks.retain(|task| state.tasks.contains_key(&task.task));
+    }
+    tasks.sort_by_key(|task| (task.created, task.task));
+    let total = tasks.len() as u64;
+    let selected = select_bot_tasks(tasks);
+    Ok((selected.into_iter().map(bot_task_view).collect(), total))
+}
+
+/// Returns the Tasks one pull shows: open work first, then the latest results.
+fn select_bot_tasks(tasks: Vec<crate::state::TaskView>) -> Vec<crate::state::TaskView> {
+    let (mut selected, mut closed): (Vec<_>, Vec<_>) = tasks
+        .into_iter()
+        .partition(|task| !is_terminal_task(task.state));
+    closed.sort_by_key(|task| std::cmp::Reverse((task.changed_seq, task.task)));
+    for task in closed {
+        if selected.len() >= BOT_TASK_LIMIT {
+            break;
+        }
+        selected.push(task);
+    }
+    selected.truncate(BOT_TASK_LIMIT);
+    selected
+}
+
+fn is_terminal_task(state: neha::record::TaskState) -> bool {
+    use neha::record::TaskState;
+    matches!(
+        state,
+        TaskState::Completed | TaskState::Failed | TaskState::Canceled
+    )
+}
+
+/// Narrows one projected Task to the fields a Bot pull carries.
+fn bot_task_view(task: crate::state::TaskView) -> commands::responses::BotTaskView {
+    commands::responses::BotTaskView {
+        task: task.task,
+        group: task.group,
+        thread: task.thread,
+        owner: task.owner,
+        state: task.state,
+        assignee: task.assignee,
+        claimed_by: task.claimed_by,
+        tags: task.tags,
+        needs: task.needs,
+        created: task.created,
+    }
 }
 
 /// Sends the bytes of a File in the Chat a Bot's run token names.
@@ -1083,4 +1572,69 @@ fn percent_encode(value: &str) -> String {
     }
 
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::time::Timestamp;
+
+    fn message(text: String) -> crate::state::MessageView {
+        crate::state::MessageView {
+            id: Id::new(),
+            chat: Id::new(),
+            author: Author::User(Id::new()),
+            acting: None,
+            text,
+            file: None,
+            card: None,
+            app_context: Vec::new(),
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::ZERO,
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        }
+    }
+
+    #[test]
+    fn an_oversized_message_is_cut_to_the_answer_bound() {
+        // NUL text expands sixfold in JSON, and a Card this large would defeat
+        // any text-only cut.
+        let mut newest = message("\0".repeat(20 * 1024));
+        newest.card = Some(neha::record::CardData {
+            kind: "app".to_owned(),
+            file: Some(Id::new()),
+            input: Some(serde_json::json!({"html": "x".repeat(64 * 1024)})),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+            task: None,
+        });
+        let (messages, truncated) = cap_bot_messages(vec![newest]);
+        assert!(truncated, "the oversized Message is reported truncated");
+        let size = serde_json::to_vec(&messages).unwrap().len();
+        assert!(
+            size <= crate::bot::run::MAX_ANSWER_BYTES,
+            "the serialized answer fits: {size}"
+        );
+        assert!(
+            messages[0].card.is_none(),
+            "an oversized Card is dropped rather than sent raw"
+        );
+        assert!(
+            messages[0].text.len() < 20 * 1024,
+            "the escaped text is cut until it fits"
+        );
+    }
 }

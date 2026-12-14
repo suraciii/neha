@@ -16,7 +16,9 @@ import { BackgroundProcessPill } from "@/shared/ui/BackgroundProcesses";
 import BotAvatar, { type BotState as BotAvatarState } from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
+import TabBar from "@/shared/ui/TabBar";
 import { computerCanControl } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
@@ -379,64 +381,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const runningProcessesHere = processList.running;
 
   const [groupMenu, setGroupMenu] = createSignal(false);
-  let groupMenuPanel: HTMLDivElement | undefined;
   let groupMenuTrigger: HTMLButtonElement | undefined;
-
-  function closeGroupMenu(returnFocus: boolean) {
-    setGroupMenu(false);
-    if (returnFocus) queueMicrotask(() => groupMenuTrigger?.focus());
-  }
-
-  function onGroupMenuKey(event: KeyboardEvent) {
-    const items = [
-      ...(groupMenuPanel?.querySelectorAll<HTMLButtonElement>(
-        '[role="menuitem"]:not([disabled])',
-      ) ?? []),
-    ];
-    if (items.length === 0) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    let next = -1;
-    if (event.key === "ArrowDown") next = current < 0 ? 0 : (current + 1) % items.length;
-    if (event.key === "ArrowUp") {
-      next = current < 0 ? items.length - 1 : (current - 1 + items.length) % items.length;
-    }
-    if (event.key === "Home") next = 0;
-    if (event.key === "End") next = items.length - 1;
-    if (event.key === "Tab") {
-      closeGroupMenu(false);
-      return;
-    }
-    if (next < 0) return;
-    event.preventDefault();
-    items[next]?.focus();
-  }
-
-  createEffect(
-    () => groupMenu(),
-    (open) => {
-      if (!open) return;
-      queueMicrotask(() =>
-        groupMenuPanel
-          ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')
-          ?.focus(),
-      );
-    },
-  );
-  const groupViews: readonly GroupView[] = ["stream", "threads", "canvas"];
-  let groupTabList: HTMLDivElement | undefined;
-  function onGroupTabKey(event: KeyboardEvent, index: number) {
-    let next = -1;
-    if (event.key === "ArrowRight") next = (index + 1) % groupViews.length;
-    if (event.key === "ArrowLeft") next = (index - 1 + groupViews.length) % groupViews.length;
-    if (event.key === "Home") next = 0;
-    if (event.key === "End") next = groupViews.length - 1;
-    if (next < 0) return;
-    event.preventDefault();
-    const target = groupViews[next];
-    if (target) props.onGroupView(target);
-    const tabs = groupTabList?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    tabs?.[next]?.focus();
-  }
   const tabId = (view: GroupView) => (props.retiring ? undefined : `group-view-${view}`);
   const panelIdFor = (view: GroupView) =>
     props.retiring || props.groupView !== view ? undefined : `group-${view}-panel`;
@@ -576,6 +521,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
                   <Icon name="users" size="sm" class="chat__name-chev" />
                 </button>
               </h1>
+              <Show when={group().description}>
+                {(description) => (
+                  <p class="chat__group-description" data-group-description>
+                    {description()}
+                  </p>
+                )}
+              </Show>
             </div>
           )}
         </Show>
@@ -599,12 +551,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
         />
       </Show>
       <Show when={props.group}>
-        <div
-          class="segmented chat__group-view"
-          role="tablist"
-          aria-label={t("group.view.label")}
-          ref={groupTabList}
-        >
+        <TabBar class="segmented chat__group-view" label={t("group.view.label")}>
           <button
             id={tabId("stream")}
             class="segmented__item chat__group-view-button"
@@ -613,7 +560,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             tabindex={props.groupView === "stream" ? 0 : -1}
             aria-selected={props.groupView === "stream" ? "true" : "false"}
             aria-controls={panelIdFor("stream")}
-            onKeyDown={(event) => onGroupTabKey(event, 0)}
             onClick={() => props.onGroupView("stream")}
           >
             {t("group.view.stream")}
@@ -626,7 +572,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             tabindex={props.groupView === "threads" ? 0 : -1}
             aria-selected={props.groupView === "threads" ? "true" : "false"}
             aria-controls={panelIdFor("threads")}
-            onKeyDown={(event) => onGroupTabKey(event, 1)}
             onClick={() => props.onGroupView("threads")}
           >
             {t("group.view.threads")}
@@ -639,7 +584,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             tabindex={props.groupView === "canvas" ? 0 : -1}
             aria-selected={props.groupView === "canvas" ? "true" : "false"}
             aria-controls={panelIdFor("canvas")}
-            onKeyDown={(event) => onGroupTabKey(event, 2)}
             onClick={() => props.onGroupView("canvas")}
           >
             {t("group.view.canvas")}
@@ -654,7 +598,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
               <span class="chat__group-view-dot" aria-hidden="true" />
             </Show>
           </button>
-        </div>
+        </TabBar>
       </Show>
       <Show when={props.group}>
         {(group) => (
@@ -670,55 +614,43 @@ export default function ChatHeader(props: ChatHeaderProps) {
             >
               <Icon name="more" size="sm" />
             </button>
-            <Popover
+            <MenuPanel
               anchor={groupMenuTrigger}
               open={groupMenu()}
-              onClose={(reason) => closeGroupMenu(reason === "escape")}
+              onClose={() => setGroupMenu(false)}
               align="end"
               minWidth={180}
               maxWidth={260}
-              role="menu"
               label={t("group.more", { name: group().name })}
-              class="action-menu chat__group-menu"
-              panelRef={(element) => {
-                groupMenuPanel = element;
-              }}
-              onKeyDown={onGroupMenuKey}
+              class="chat__group-menu"
             >
-              <button
-                class="action-menu__item"
-                type="button"
-                role="menuitem"
+              <MenuItem
+                icon="bell"
+                label={
+                  groupNotifications.muted()
+                    ? t("notify.group.unmute", { name: group().name })
+                    : t("notify.group.mute", { name: group().name })
+                }
                 data-group-action="mute"
                 disabled={groupNotifications.busy()}
-                onClick={() => {
-                  closeGroupMenu(true);
-                  void groupNotifications.toggle();
-                }}
-              >
-                <Icon name="bell" size="sm" />
-                {groupNotifications.muted()
-                  ? t("notify.group.unmute", { name: group().name })
-                  : t("notify.group.mute", { name: group().name })}
-              </button>
+                onSelect={() => void groupNotifications.toggle()}
+              />
               <Show when={group().owner === props.account.id || group().everyone === undefined}>
-                <button
-                  class="action-menu__item action-menu__item--danger"
-                  type="button"
-                  role="menuitem"
+                <MenuItem
+                  icon={group().owner === props.account.id ? "x" : "arrow-right"}
+                  danger
+                  label={
+                    group().owner === props.account.id
+                      ? t("group.delete.action")
+                      : t("group.leave.action")
+                  }
                   data-group-action={group().owner === props.account.id ? "delete" : "leave"}
-                  onClick={() => {
-                    closeGroupMenu(true);
-                    props.onGroupAction(group().owner === props.account.id ? "delete" : "leave");
-                  }}
-                >
-                  <Icon name={group().owner === props.account.id ? "x" : "arrow-right"} size="sm" />
-                  {group().owner === props.account.id
-                    ? t("group.delete.action")
-                    : t("group.leave.action")}
-                </button>
+                  onSelect={() =>
+                    props.onGroupAction(group().owner === props.account.id ? "delete" : "leave")
+                  }
+                />
               </Show>
-            </Popover>
+            </MenuPanel>
           </div>
         )}
       </Show>

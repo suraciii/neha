@@ -845,7 +845,22 @@ impl Supervisor {
                             Err(error) => Err(error),
                         }
                     }
-                    None => self.recreate_volume(&volume, computer, space_id).await,
+                    // A reset for a Computer that was never provisioned has
+                    // no container and no volume. Creating the volume here
+                    // would provision an empty machine the Space never asked
+                    // for, so the reset completes cleanly without side
+                    // effects.
+                    None => match self.volume_state(&volume, computer, space_id).await {
+                        Ok(VolumeState::Foreign) => Err(foreign_volume(&volume)),
+                        Ok(VolumeState::Owned) => {
+                            self.recreate_volume(&volume, computer, space_id).await
+                        }
+                        Ok(VolumeState::Absent) => Ok(()),
+                        // A failed query is this reset's failure: the state
+                        // below records it as Failed so a Space polling the
+                        // generation sees the end instead of waiting forever.
+                        Err(error) => Err(error),
+                    },
                 }
             }
             StorageBackend::HostBind {
@@ -2322,6 +2337,9 @@ mod tests {
         /// The answer the next `/volumes/create` returns instead of storing
         /// the requested volume, as when another caller created the name first.
         volume_create_response: Option<Value>,
+        /// The answer the next `GET /volumes/{name}` returns, as when the
+        /// engine is temporarily unavailable.
+        volume_inspect_error: Option<u16>,
     }
 
     struct Fake {
@@ -2494,6 +2512,11 @@ mod tests {
                 .unwrap()
                 .image_inspect_answers
                 .extend(answers);
+        }
+
+        /// Makes the next volume inspect fail, as an engine error does.
+        fn fail_next_volume_inspect(&self, status: u16) {
+            self.state.lock().unwrap().volume_inspect_error = Some(status);
         }
 
         fn handle(&self, request: &DockerRequest) -> Result<Value, DockerError> {
@@ -2711,7 +2734,10 @@ mod tests {
                 && let Some(name) = path.strip_prefix("/volumes/")
             {
                 let name = decode(name);
-                let state = self.state.lock().unwrap();
+                let mut state = self.state.lock().unwrap();
+                if let Some(status) = state.volume_inspect_error.take() {
+                    return Err(DockerError::http(request, status, "scripted volume error"));
+                }
                 return match state.volumes.get(&name) {
                     Some(labels) => Ok(json!({"Name": name, "Labels": labels})),
                     None => Err(DockerError::http(request, 404, "no such volume")),
@@ -3779,6 +3805,70 @@ mod tests {
                 .unwrap()
                 .volumes
                 .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_without_a_worker_or_volume_provisions_nothing() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let generation = supervisor.reset_worker(COMPUTER, None, 0).await.unwrap();
+        assert_eq!(generation, 1);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 1),
+            "a reset of a never-provisioned Computer completes without side effects"
+        );
+        assert!(
+            fake.calls_matching("/volumes/create").is_empty(),
+            "a reset must not create a Workspace volume for an absent Worker"
+        );
+        assert!(
+            !fake
+                .state
+                .lock()
+                .unwrap()
+                .volumes
+                .contains_key(&format!("neha-local-ws-{COMPUTER}")),
+            "no Workspace volume exists after the reset"
+        );
+        assert!(
+            fake.calls()
+                .iter()
+                .all(|call| call.method == DockerMethod::Get),
+            "a no-op reset only reads from the engine"
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_of_an_absent_worker_records_an_engine_failure_and_recovers() {
+        let fake = Fake::new();
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        // The volume query fails after the reset generation was recorded.
+        fake.fail_next_volume_inspect(500);
+        let error = supervisor
+            .reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, Error::Docker(_)), "{error:?}");
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1),
+            "an engine failure ends the generation instead of leaving it running"
+        );
+        assert!(
+            fake.calls_matching("/volumes/create").is_empty(),
+            "a failed reset must not create a Workspace volume"
+        );
+        // A retry reads the engine again and completes the empty-machine reset.
+        assert_eq!(supervisor.reset_worker(COMPUTER, None, 0).await.unwrap(), 2);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 2)
+        );
+        assert!(
+            fake.calls_matching("/volumes/create").is_empty(),
+            "the retry still has nothing to create"
         );
     }
 

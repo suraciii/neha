@@ -1198,9 +1198,11 @@ async fn append_board_change(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn board_create(
     command: CommandEnvelope<'_>,
     name: String,
+    description: Option<String>,
     users: Vec<Id>,
     bots: Vec<Id>,
     claimants: Vec<Id>,
@@ -1229,6 +1231,7 @@ pub(crate) async fn board_create(
     if name.trim().is_empty() || name.len() > 80 || name.chars().any(char::is_control) {
         return Err(ApiError::invalid_argument("a Board needs a bounded name"));
     }
+    let description = super::check_description(description, false)?;
     let board = Id::new();
     let shared = public || users.iter().any(|user| *user != owner);
     {
@@ -1253,6 +1256,7 @@ pub(crate) async fn board_create(
             claimants,
             tags,
             standalone: true,
+            description,
         })
         .map_err(json_error)?,
     )];
@@ -1812,6 +1816,8 @@ pub(crate) async fn board_update(
     name: Option<String>,
     claimants: Option<Vec<Id>>,
     tags: Option<Vec<String>>,
+    description: Option<String>,
+    clear_description: bool,
 ) -> Result<Outcome, ApiError> {
     let CommandEnvelope {
         context,
@@ -1844,6 +1850,17 @@ pub(crate) async fn board_update(
         .await?;
         return Ok(outcome);
     }
+    if name.is_none()
+        && claimants.is_none()
+        && tags.is_none()
+        && description.is_none()
+        && !clear_description
+    {
+        return Err(ApiError::invalid_argument(
+            "a Board update changes its name, description, claimants, or tags",
+        ));
+    }
+    let description = super::check_description(description, clear_description)?;
     {
         let state = context
             .state
@@ -1877,6 +1894,8 @@ pub(crate) async fn board_update(
                 name,
                 claimants,
                 tags,
+                description,
+                clear_description,
             })
             .map_err(json_error)?,
         )],

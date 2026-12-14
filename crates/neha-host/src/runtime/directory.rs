@@ -445,21 +445,32 @@ impl SpaceDirectory for HostingDirectory {
         caller_session: Id,
         label: Option<&'a str>,
         max_uses: u32,
+        recipient: Option<&'a str>,
         request_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<SpaceDirectoryInvitationCreated, SpaceDirectoryError>> {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
-            let (url, invitation) = self
-                .cp
-                .create_space_invitation_idempotent(&caller, space.id, label, max_uses, request_id)
-                .await
-                .map_err(directory_error)?;
-            let status = match invitation.status(neha::time::Timestamp::now().as_microseconds()) {
-                super::SpaceInvitationStatus::Pending => "pending",
-                super::SpaceInvitationStatus::Used => "used",
-                super::SpaceInvitationStatus::Expired => "expired",
-                super::SpaceInvitationStatus::Revoked => "revoked",
+            let (url, invitation) = match recipient {
+                Some(recipient) => (
+                    None,
+                    self.cp
+                        .create_direct_space_invitation_idempotent(
+                            &caller, space.id, label, recipient, request_id,
+                        )
+                        .await
+                        .map_err(directory_error)?,
+                ),
+                None => self
+                    .cp
+                    .create_space_invitation_idempotent(
+                        &caller, space.id, label, max_uses, request_id,
+                    )
+                    .await
+                    .map_err(directory_error)?,
             };
+            let status = invitation_status(
+                invitation.status(neha::time::Timestamp::now().as_microseconds()),
+            );
             Ok(SpaceDirectoryInvitationCreated {
                 url,
                 invitation: SpaceDirectoryInvitation {
@@ -470,8 +481,21 @@ impl SpaceDirectory for HostingDirectory {
                     label: invitation.label,
                     max_uses: invitation.max_uses,
                     use_count: invitation.use_count,
+                    kind: invitation_kind(invitation.kind).to_owned(),
+                    recipient: invitation.recipient,
                 },
             })
+        })
+    }
+
+    fn received_invitation_count<'a>(
+        &'a self,
+        space_id: &'a str,
+        caller_session: Id,
+    ) -> BoxFuture<'a, Result<u32, SpaceDirectoryError>> {
+        Box::pin(async move {
+            let (_space, caller) = self.directory_caller(space_id, caller_session).await?;
+            Ok(self.cp.received_space_invitation_count(&caller).await)
         })
     }
 
@@ -683,16 +707,29 @@ fn invitation_summary(invitation: HostSpaceInvitationSummary) -> SpaceDirectoryI
         id: invitation.id,
         created_at: invitation.created_at,
         expires_at: invitation.expires_at,
-        status: match invitation.status {
-            super::SpaceInvitationStatus::Pending => "pending",
-            super::SpaceInvitationStatus::Used => "used",
-            super::SpaceInvitationStatus::Expired => "expired",
-            super::SpaceInvitationStatus::Revoked => "revoked",
-        }
-        .to_owned(),
+        status: invitation_status(invitation.status).to_owned(),
         label: invitation.label,
         max_uses: invitation.max_uses,
         use_count: invitation.use_count,
+        kind: invitation_kind(invitation.kind).to_owned(),
+        recipient: invitation.recipient,
+    }
+}
+
+fn invitation_status(status: super::SpaceInvitationStatus) -> &'static str {
+    match status {
+        super::SpaceInvitationStatus::Pending => "pending",
+        super::SpaceInvitationStatus::Used => "used",
+        super::SpaceInvitationStatus::Expired => "expired",
+        super::SpaceInvitationStatus::Revoked => "revoked",
+        super::SpaceInvitationStatus::Declined => "declined",
+    }
+}
+
+fn invitation_kind(kind: super::SpaceInvitationKind) -> &'static str {
+    match kind {
+        super::SpaceInvitationKind::Link => "link",
+        super::SpaceInvitationKind::Direct => "direct",
     }
 }
 
@@ -709,6 +746,21 @@ fn directory_error(error: impl Into<HostingError>) -> SpaceDirectoryError {
             axum::http::StatusCode::CONFLICT,
             "invitation_not_pending",
             "the invitation is no longer pending",
+        ),
+        HostingError::Host(super::HostError::InvitationAlreadyPending) => SpaceDirectoryError::new(
+            axum::http::StatusCode::CONFLICT,
+            "invitation_already_pending",
+            "an invitation for that recipient is already pending",
+        ),
+        HostingError::RecipientAlreadyMember => SpaceDirectoryError::new(
+            axum::http::StatusCode::CONFLICT,
+            "already_member",
+            "that Account is already a Member of this Space",
+        ),
+        HostingError::EmailUnverified => SpaceDirectoryError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "email_unverified",
+            "verify your email address before opening Space invitations",
         ),
         HostingError::Host(super::HostError::Invitation(message)) => {
             SpaceDirectoryError::invalid(message)

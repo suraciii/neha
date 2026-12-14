@@ -155,7 +155,7 @@ fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
             acting: space.owner,
             skills: String::new(),
             unavailable_mcps: Vec::new(),
-            prerequisite_previews: Default::default(),
+            prerequisite_evidence: Default::default(),
             runtime: space.space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),
@@ -335,6 +335,7 @@ fn a_group_list_stays_bounded_with_full_canvases() {
     let owner = Id::new();
     let full: Vec<GroupView> = (0..16)
         .map(|_| GroupView {
+            description: None,
             id: Id::new(),
             owner,
             name: "Team".to_owned(),

@@ -915,6 +915,96 @@ async fn dry_run_writes_nothing_and_a_running_space_is_refused() {
     target.cleanup().await;
 }
 
+/// A stopped previous-version (v13) SQLite Host has neither the Space
+/// invitation recipient columns nor their partial index. `neha migrate-db`
+/// must accept the H-1 source, copy its invitations, and let the fresh
+/// PostgreSQL target supply the added columns as `NULL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn previous_host_sqlite_migrates_missing_space_invitation_target_columns() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let host = HostStore::open(&root).await.unwrap();
+    let owner = host
+        .create_account(
+            "previous@example.com",
+            "Previous",
+            &neha_host::test_support::password_hash(PASSWORD),
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    host.insert_space(space_id, "previous", "Previous", owner.id)
+        .await
+        .unwrap();
+    host.activate_space(space_id).await.unwrap();
+    host.ensure_space_member(space_id, owner.id, "owner")
+        .await
+        .unwrap();
+    seed_space(&root.join("spaces").join(space_id.to_string()), space_id).await;
+    drop(host);
+
+    // Rewind the stopped SQLite Host DB to its previous v13 shape: the two
+    // recipient-targeting columns and their partial index did not exist.
+    {
+        let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+        sqlx::query(
+            "INSERT INTO space_invitations \
+             (id, token_hash, space_id, created_by, created_at, expires_at) \
+             VALUES ('previous-invitation', ?, ?, ?, 1, 2)",
+        )
+        .bind([10_u8; 32].as_slice())
+        .bind(space_id.to_string())
+        .bind(owner.id.to_string())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        for statement in [
+            "DROP INDEX IF EXISTS space_invitations_recipient",
+            "ALTER TABLE space_invitations DROP COLUMN recipient_identifier",
+            "ALTER TABLE space_invitations DROP COLUMN declined_at",
+        ] {
+            sqlx::query(statement).execute(&mut source).await.unwrap();
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            HOST_SCHEMA_VERSION - 1
+        )))
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+    }
+
+    let migrated = migrate(&target, &root, false, false, &[]);
+    assert_success(&migrated);
+    let host_version: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
+    let invitation: (Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT recipient_identifier, declined_at FROM space_invitations \
+         WHERE id = 'previous-invitation'",
+    )
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        invitation,
+        (None, None),
+        "the target supplies the added invitation columns as NULL"
+    );
+
+    target.cleanup().await;
+}
+
 /// A stopped pre-#731 v12 SQLite Host DB has no Hosted Compute ledger and no
 /// billing columns on its older tables. `neha migrate-db` must read it and let
 /// the fresh target fill the added `NOT NULL DEFAULT 0` columns.
@@ -1417,6 +1507,16 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
                 .unwrap();
             }
         }
+        "missing-v14" => {
+            sqlx::query("DROP INDEX space_invitations_recipient")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE space_invitations DROP COLUMN declined_at")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+        }
         "stale-minimum" => {
             sqlx::query("UPDATE neha_schema SET min_reader_version = 39")
                 .execute(&target.admin)
@@ -1485,6 +1585,10 @@ unsupported_target_matrix_test!(
 unsupported_target_matrix_test!(
     unsupported_target_matrix_missing_v44_is_refused_before_any_rows_migrate,
     "missing-v44"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v14_is_refused_before_any_rows_migrate,
+    "missing-v14"
 );
 unsupported_target_matrix_test!(
     unsupported_target_matrix_stale_minimum_is_refused_before_any_rows_migrate,

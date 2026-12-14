@@ -2,14 +2,15 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
-import Popover from "@/shared/ui/Popover";
-import { onMenuKeydown } from "./rosterMenu";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import type { ConsoleLinks } from "./consoleLinks";
 
 export default function RosterAccountMenu(props: {
   accountName: string;
   role: string;
-  hasHostedSpace: boolean;
-  adminUrl?: string | null;
+  // The Console pages this Hosted Space links to; null on a Local Space, which
+  // keeps Settings and Sign out alone.
+  consoleLinks?: ConsoleLinks | null;
   onSettings: () => void;
   onSignOut: () => void;
   onOpenChange?: (open: boolean) => void;
@@ -17,32 +18,20 @@ export default function RosterAccountMenu(props: {
   const [open, setOpen] = createSignal(false);
   let reported = false;
   let trigger: HTMLButtonElement | undefined;
-  let menu: HTMLDivElement | undefined;
 
+  // The roster counts its resident menus, so an open one is reported as it
+  // changes and cleared when the row goes away.
   createEffect(
     () => open(),
     (shown) => {
-      if (shown !== reported) {
-        reported = shown;
-        props.onOpenChange?.(shown);
-      }
-      if (shown)
-        queueMicrotask(() => menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+      if (shown === reported) return;
+      reported = shown;
+      props.onOpenChange?.(shown);
     },
   );
   onCleanup(() => {
     if (reported) props.onOpenChange?.(false);
   });
-
-  function close() {
-    setOpen(false);
-    trigger?.focus();
-  }
-
-  function choose(action: () => void) {
-    setOpen(false);
-    action();
-  }
 
   return (
     <div class="roster__account-wrap">
@@ -60,67 +49,56 @@ export default function RosterAccountMenu(props: {
         <span class="roster__account-name">{props.accountName}</span>
         <Icon name="chevron-up" size="sm" />
       </button>
-      <Popover
+      <MenuPanel
         anchor={trigger}
         open={open()}
-        onClose={(reason) => (reason === "escape" ? close() : setOpen(false))}
+        label={t("roster.account")}
+        onClose={() => setOpen(false)}
         align="start"
         minWidth={212}
         maxWidth={260}
-        role="menu"
-        label={t("roster.account")}
-        class="action-menu"
-        panelRef={(element) => {
-          menu = element;
-        }}
-        onKeyDown={onMenuKeydown}
-        onFocusOut={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node)) return;
-          if (!event.currentTarget.contains(next) && !trigger?.contains(next)) {
-            setOpen(false);
-          }
-        }}
+        header={
+          <div class="action-menu__head">
+            <span class="action-menu__name">{props.accountName}</span>
+            <span class="action-menu__role">{props.role}</span>
+          </div>
+        }
       >
-        <div class="action-menu__head">
-          <span class="action-menu__name">{props.accountName}</span>
-          <span class="action-menu__role">{props.role}</span>
-        </div>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          onClick={() => choose(props.onSettings)}
-        >
-          <Icon name="settings" size="sm" />
-          {t("roster.settings")}
-        </button>
-        <Show when={!props.hasHostedSpace && props.adminUrl}>
-          {(url) => (
-            <a
-              class="action-menu__item"
-              role="menuitem"
-              href={url()}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => setOpen(false)}
-            >
-              <Icon name="shield" size="sm" />
-              {t("settings.adminConsole")}
-              <Icon name="arrow-up-right" size="sm" />
-            </a>
+        <Show when={props.consoleLinks} keyed>
+          {(links) => (
+            <>
+              <MenuItem icon="shield" label={t("roster.accountSecurity")} href={links.account} />
+              <MenuItem icon="repeat" label={t("roster.yourSpaces")} href={links.spaces} />
+              <Show when={links.invitations} keyed>
+                {(url) => (
+                  <MenuItem
+                    icon="inbox"
+                    label={t("roster.invitations")}
+                    ariaLabel={
+                      (props.consoleLinks?.invitationsPending ?? 0) > 0
+                        ? t("console.invitations.pending.aria", {
+                            count: props.consoleLinks?.invitationsPending ?? 0,
+                          })
+                        : undefined
+                    }
+                    count={props.consoleLinks?.invitationsPending ?? 0}
+                    href={url}
+                  />
+                )}
+              </Show>
+              <Show when={links.admin} keyed>
+                {(url) => <MenuItem icon="shield" label={t("roster.administration")} href={url} />}
+              </Show>
+            </>
           )}
         </Show>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          onClick={() => choose(props.onSignOut)}
-        >
-          <Icon name="arrow-right" size="sm" />
-          {t("roster.signOut")}
-        </button>
-      </Popover>
+        <MenuItem
+          icon="settings"
+          label={t(props.consoleLinks ? "spaces.hosted.settings" : "roster.settings")}
+          onSelect={props.onSettings}
+        />
+        <MenuItem icon="arrow-right" label={t("roster.signOut")} onSelect={props.onSignOut} />
+      </MenuPanel>
     </div>
   );
 }

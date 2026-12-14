@@ -39,8 +39,6 @@ import "./BoardsPage.css";
 
 type BoardTab = "tasks" | "canvas" | "library";
 
-const BOARD_TABS: BoardTab[] = ["tasks", "canvas", "library"];
-
 interface BoardViewProps {
   boardId: string;
   // The Task whose Thread is open, owned by the route so phone Back closes it.
@@ -100,7 +98,6 @@ export default function BoardView(props: BoardViewProps) {
   const narrow = createNarrowViewport();
   let boardGeneration = 0;
   let taskGeneration = 0;
-  let tabsElement: HTMLDivElement | undefined;
   let moreTrigger: HTMLButtonElement | undefined;
   let archiveTrigger: HTMLButtonElement | undefined;
   let deleteTrigger: HTMLButtonElement | undefined;
@@ -395,28 +392,9 @@ export default function BoardView(props: BoardViewProps) {
     return items;
   }
 
-  function selectTab(next: BoardTab, focus = false): void {
+  function selectTab(next: BoardTab): void {
     setTab(next);
     props.onCloseTask();
-    if (focus) {
-      queueMicrotask(() => {
-        tabsElement?.querySelector<HTMLButtonElement>(`#board-tab-${next}`)?.focus();
-      });
-    }
-  }
-
-  function onTabKeyDown(event: KeyboardEvent): void {
-    const current = BOARD_TABS.indexOf(tab());
-    if (current === -1) return;
-    let next: BoardTab | null = null;
-    if (event.key === "ArrowRight") next = BOARD_TABS[(current + 1) % BOARD_TABS.length]!;
-    else if (event.key === "ArrowLeft")
-      next = BOARD_TABS[(current - 1 + BOARD_TABS.length) % BOARD_TABS.length]!;
-    else if (event.key === "Home") next = BOARD_TABS[0]!;
-    else if (event.key === "End") next = BOARD_TABS[BOARD_TABS.length - 1]!;
-    if (next === null) return;
-    event.preventDefault();
-    selectTab(next, true);
   }
 
   function tabButton(next: BoardTab, label: string) {
@@ -470,6 +448,13 @@ export default function BoardView(props: BoardViewProps) {
           <PageHeader
             class="board-view__head"
             title={current().name}
+            sub={
+              current().description ? (
+                <span class="board-view__description" data-board-description>
+                  {current().description}
+                </span>
+              ) : undefined
+            }
             measure="wide"
             backLabel={t("boards.back")}
             onBack={props.onBack}
@@ -641,14 +626,7 @@ export default function BoardView(props: BoardViewProps) {
           </Show>
 
           <Show when={openTask() === null}>
-            <TabBar
-              ref={(element) => {
-                tabsElement = element;
-              }}
-              class="board-view__tabs"
-              label={t("boards.title")}
-              onKeyDown={onTabKeyDown}
-            >
+            <TabBar class="board-view__tabs" label={t("boards.title")}>
               {tabButton("tasks", t("boards.tab.tasks"))}
               {tabButton("canvas", t("boards.tab.canvas"))}
               {tabButton("library", t("boards.tab.library"))}

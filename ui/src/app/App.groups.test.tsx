@@ -40,6 +40,25 @@ function groupSheet(): HTMLElement {
   return sheet;
 }
 
+function groupSettingsSheet(): HTMLElement {
+  const sheet = document.querySelector<HTMLElement>(".group-settings");
+  if (!sheet) throw new Error("no Group settings sheet");
+  return sheet;
+}
+
+// Opens the quiet row action of the Group the test names, then its one item.
+function openGroupSettings(view: View, name: string): void {
+  const row = rosterRow(view, name);
+  const trigger = row.parentElement?.querySelector<HTMLButtonElement>("[data-group-menu]");
+  if (!trigger) throw new Error(`no row menu for ${name}`);
+  flush(() => fireEvent.click(trigger));
+  const item = [...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (known) => known.textContent?.trim() === "Group settings",
+  );
+  if (!item) throw new Error("no Group settings item in the row menu");
+  flush(() => fireEvent.click(item));
+}
+
 beforeEach(() => {
   localStorage.clear();
 });
@@ -81,6 +100,25 @@ function groupMessage(
     mentions: [],
     all_bots: false,
     file: null,
+  };
+}
+
+// One Thread summary the Space answers with, for the Threads list.
+function groupThread(preview = "Kickoff notes", id = "t1"): ThreadSummary {
+  return {
+    thread: {
+      id,
+      chat: "g1",
+      author: { kind: "user", id: "u3" },
+      preview,
+      created: "2026-01-01T09:00:00.000Z",
+      created_seq: "1",
+      reply_count: 3,
+      participants: [{ kind: "user", id: "u3" }],
+      last_activity: "2026-01-01T09:05:00.000Z",
+      last_activity_seq: "4",
+    },
+    status: "idle",
   };
 }
 
@@ -181,6 +219,117 @@ describe("App Groups", () => {
     ]);
     expect(rosterRow(view, "Launch crew").textContent).toContain("Public");
     await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
+  });
+
+  it("creates a Group with a description and shows it under its name", async () => {
+    const view = await openChat();
+    chooseNew(view, "New Group");
+    const sheet = groupSheet();
+    flush(() =>
+      fireEvent.input(sheet.querySelector<HTMLInputElement>('input[name="group_name"]')!, {
+        target: { value: "Launch crew" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(sheet.querySelector<HTMLInputElement>('input[name="group_description"]')!, {
+        target: { value: " Ships the launch. " },
+      }),
+    );
+    fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
+
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
+    );
+    expect(space.groupCreates.at(-1)).toMatchObject({
+      name: "Launch crew",
+      description: "Ships the launch.",
+    });
+    await waitFor(() =>
+      expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch."),
+    );
+  });
+
+  it("renames a Group and clears its description from the row menu", async () => {
+    const view = await openGroup();
+    openGroupSettings(view, "Launch");
+    await waitFor(() => expect(groupSettingsSheet()).toBeTruthy());
+    const sheet = groupSettingsSheet();
+    const name = sheet.querySelector<HTMLInputElement>('input[name="group_name"]')!;
+    const description = sheet.querySelector<HTMLInputElement>('input[name="group_description"]')!;
+    expect(name.value).toBe("Launch");
+    expect(description.value).toBe("");
+    flush(() => fireEvent.input(name, { target: { value: "Launch crew" } }));
+    flush(() => fireEvent.input(description, { target: { value: "Ships the launch." } }));
+    fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
+
+    await waitFor(() =>
+      expect(space.groupUpdates.at(-1)).toMatchObject({
+        group: "g1",
+        name: "Launch crew",
+        description: "Ships the launch.",
+      }),
+    );
+    await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
+    // The open Group and the roster row both carry the new name and line.
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
+    );
+    expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch.");
+    expect(rosterRow(view, "Launch crew")).toBeTruthy();
+
+    // An emptied field goes back to no line at all, not to an empty one.
+    openGroupSettings(view, "Launch crew");
+    await waitFor(() => expect(groupSettingsSheet()).toBeTruthy());
+    const reopened = groupSettingsSheet();
+    const cleared = reopened.querySelector<HTMLInputElement>('input[name="group_description"]')!;
+    expect(cleared.value).toBe("Ships the launch.");
+    flush(() => fireEvent.input(cleared, { target: { value: "" } }));
+    fireEvent.submit(reopened.querySelector<HTMLFormElement>("form")!);
+    await waitFor(() =>
+      expect(space.groupUpdates.at(-1)).toMatchObject({ group: "g1", clear_description: true }),
+    );
+    await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__group-description")).toBeNull(),
+    );
+  });
+
+  it("returns the keyboard to the Group row menu after its settings close", async () => {
+    const view = await openGroup();
+    const trigger = rosterRow(view, "Launch").parentElement?.querySelector<HTMLButtonElement>(
+      "[data-group-menu]",
+    );
+    if (!trigger) throw new Error("no row menu for Launch");
+
+    openGroupSettings(view, "Launch");
+    await waitFor(() => expect(groupSettingsSheet()).toBeTruthy());
+    const close = groupSettingsSheet().querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no close control on the Group settings sheet");
+    flush(() => fireEvent.click(close));
+
+    await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
+    // The sheet took the trigger as its opener, so closing it gives the row
+    // menu back instead of dropping the keyboard on the page body.
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("applies a Group update to the roster row and the open Group in place", async () => {
+    const view = await openGroup();
+    record("neha.group.updated", {
+      group: "g1",
+      name: "Launch crew",
+      description: "Ships the launch.",
+    });
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
+    );
+    expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch.");
+    expect(rosterRow(view, "Launch crew")).toBeTruthy();
+
+    record("neha.group.updated", { group: "g1", clear_description: true });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__group-description")).toBeNull(),
+    );
   });
 
   it("sends resolved all-Bots addresses and carries every queued Run", async () => {
@@ -698,6 +847,63 @@ describe("App Groups", () => {
     flush(() => fireEvent.click(rosterRow(view, "Launch")));
     await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());
     expect(element(view, "#group-view-threads").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("keeps a refused Threads read apart from an empty list and retries it", async () => {
+    space.refuse.group_threads_list = new Error("the Space failed");
+    const view = await openGroup();
+    await openThreadsView(view);
+    const threads = element<HTMLElement>(view, ".group-threads");
+
+    await waitFor(() => expect(threads.querySelector(".banner--error")).toBeTruthy());
+    expect(threads.textContent).toContain("The Space cannot complete this request.");
+    // A failed read says nothing about how many Threads exist.
+    expect(threads.textContent).not.toContain("No Threads yet.");
+
+    delete space.refuse.group_threads_list;
+    const retry = threads.querySelector<HTMLButtonElement>(".banner__retry");
+    if (!retry) throw new Error("no retry for the Threads read");
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(threads.textContent).toContain("No Threads yet."));
+  });
+
+  it("keeps the Threads it read when a later read is refused", async () => {
+    space.groupThreads = [groupThread()];
+    const view = await openGroup();
+    await openThreadsView(view);
+    const threads = element<HTMLElement>(view, ".group-threads");
+    await waitFor(() => expect(threads.textContent).toContain("Kickoff notes"));
+
+    // Opening a Thread reads the list again. The refusal that comes back is
+    // news above the rows the reader already has, not a replacement for them.
+    space.refuse.group_threads_list = new Error("the Space failed");
+    const threadRow = threads.querySelector<HTMLButtonElement>(".group-threads__row");
+    if (!threadRow) throw new Error("no Thread row");
+    flush(() => fireEvent.click(threadRow));
+    await waitFor(() => expect(threads.querySelector(".banner--error")).toBeTruthy());
+    expect(threads.textContent).toContain("Kickoff notes");
+  });
+
+  it("keeps a known-empty Threads list clear of the first-read wait", async () => {
+    const view = await openGroup();
+    await openThreadsView(view);
+    const threads = element<HTMLElement>(view, ".group-threads");
+    await waitFor(() => expect(threads.textContent).toContain("No Threads yet."));
+
+    const release = space.holdCommand("group_threads_list");
+    try {
+      // The Group changes state, so the list reads again, and the held answer
+      // now holds a Thread. While it waits the known-empty answer stays.
+      space.groupThreads = [groupThread()];
+      record("neha.group.state_changed", { group: "g1", status: "working" });
+      await drain();
+      expect(threads.textContent).toContain("No Threads yet.");
+      expect(threads.querySelector("[role='status']")).toBeNull();
+    } finally {
+      release();
+    }
+    // The refresh really did run: its answer replaces the empty line.
+    await waitFor(() => expect(threads.textContent).toContain("Kickoff notes"));
   });
 
   it("keeps Stream roots oldest-first with latest reply and count", async () => {

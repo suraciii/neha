@@ -2,8 +2,20 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
-import { applyRequestedLocale, catalogs, locale, setLocale, t, toggleLocale } from "./i18n";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  applyDesktopLocale,
+  applyRequestedLocale,
+  catalogs,
+  detectBrowserLocale,
+  locale,
+  localePreference,
+  setLocale,
+  setLocalePreference,
+  systemLocale,
+  t,
+  toggleLocale,
+} from "./i18n";
 
 function placeholders(value: string): string[] {
   return [...value.matchAll(/\{(\w+)\}/g)]
@@ -13,9 +25,25 @@ function placeholders(value: string): string[] {
 }
 
 afterEach(() => {
-  flush(() => setLocale("en-US"));
+  flush(() => applyDesktopLocale(null, "en-US"));
   localStorage.clear();
 });
+
+// Installs a shell bridge for one case and puts the window back afterwards.
+function installBridge(value: unknown): () => void {
+  const previous = Object.getOwnPropertyDescriptor(window, "nehaDesktop");
+  Object.defineProperty(window, "nehaDesktop", {
+    configurable: true,
+    writable: true,
+    value,
+  });
+  return () => {
+    if (previous) Object.defineProperty(window, "nehaDesktop", previous);
+    else Reflect.deleteProperty(window, "nehaDesktop");
+  };
+}
+
+type SentLocale = [string | null, { initial?: boolean } | undefined];
 
 describe("i18n", () => {
   it("interpolates names", () => {
@@ -131,8 +159,8 @@ describe("i18n", () => {
       "computer.permission.atspi",
       "desktop.update.version",
       "device.entry.placeholder",
-      "host.admin.accounts.id",
-      "host.admin.spaces.id",
+      "console.admin.accounts.id",
+      "console.admin.spaces.id",
       "runDetails.duration.hours",
       "runDetails.duration.minutes",
       "settings.account.phone.manualPlaceholder",
@@ -302,6 +330,135 @@ describe("i18n", () => {
         });
       }
       flush(() => setLocale("en-US"));
+    }
+  });
+
+  it("matches the browser's languages in preference order", () => {
+    const languages = Object.getOwnPropertyDescriptor(window.navigator, "languages");
+    const language = Object.getOwnPropertyDescriptor(window.navigator, "language");
+    const setBrowserLanguages = (values: string[], fallback: string) => {
+      Object.defineProperty(window.navigator, "languages", { configurable: true, value: values });
+      Object.defineProperty(window.navigator, "language", { configurable: true, value: fallback });
+    };
+    try {
+      // A device whose first choice is untranslated keeps looking.
+      setBrowserLanguages(["fr-FR", "zh-Hans-CN"], "fr-FR");
+      expect(detectBrowserLocale()).toBe("zh-CN");
+      setBrowserLanguages(["fr-FR", "en-GB", "zh-CN"], "fr-FR");
+      expect(detectBrowserLocale()).toBe("en-US");
+      // An empty list falls back to navigator.language.
+      setBrowserLanguages([], "zh-TW");
+      expect(detectBrowserLocale()).toBe("zh-CN");
+      // A browser without a preferred tag still matches.
+      setBrowserLanguages(["zh_CN"], "zh_CN");
+      expect(detectBrowserLocale()).toBe("zh-CN");
+      // Nothing supported falls back to English.
+      setBrowserLanguages(["ja-JP"], "ja-JP");
+      expect(detectBrowserLocale()).toBe("en-US");
+    } finally {
+      if (languages) Object.defineProperty(window.navigator, "languages", languages);
+      else Reflect.deleteProperty(window.navigator, "languages");
+      if (language) Object.defineProperty(window.navigator, "language", language);
+      else Reflect.deleteProperty(window.navigator, "language");
+    }
+  });
+
+  it("keeps a chosen language or returns to following the system", () => {
+    const system = systemLocale();
+    const sent: SentLocale[] = [];
+    const restore = installBridge({
+      setLocale: (value: string | null, options?: { initial?: boolean }) => {
+        sent.push([value, options]);
+      },
+      getPreferences: async () => null,
+    });
+    try {
+      flush(() => setLocalePreference("zh-CN"));
+      expect(locale()).toBe("zh-CN");
+      expect(localePreference()).toBe("zh-CN");
+      expect(localStorage.getItem("neha.locale")).toBe("zh-CN");
+
+      flush(() => setLocalePreference("system"));
+      expect(localePreference()).toBe("system");
+      expect(locale()).toBe(system);
+      expect(localStorage.getItem("neha.locale")).toBeNull();
+      expect(sent).toEqual([
+        ["zh-CN", undefined],
+        [null, undefined],
+      ]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("applies the desktop's saved language without answering it", () => {
+    const sent: SentLocale[] = [];
+    const restore = installBridge({
+      setLocale: (value: string | null, options?: { initial?: boolean }) => {
+        sent.push([value, options]);
+      },
+      getPreferences: async () => null,
+    });
+    try {
+      localStorage.setItem("neha.locale", "en-US");
+      flush(() => applyDesktopLocale("zh-CN", "zh-CN"));
+      expect(locale()).toBe("zh-CN");
+      expect(localePreference()).toBe("zh-CN");
+      expect(systemLocale()).toBe("zh-CN");
+      expect(document.documentElement.lang).toBe("zh-CN");
+      expect(localStorage.getItem("neha.locale")).toBe("zh-CN");
+      expect(sent).toEqual([]);
+
+      flush(() => applyDesktopLocale(null, "en-US"));
+      expect(locale()).toBe("en-US");
+      expect(localePreference()).toBe("system");
+      expect(systemLocale()).toBe("en-US");
+      expect(localStorage.getItem("neha.locale")).toBeNull();
+      expect(sent).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not push a stale stored language to a shell that reads preferences", async () => {
+    localStorage.setItem("neha.locale", "zh-CN");
+    const sent: SentLocale[] = [];
+    const restore = installBridge({
+      setLocale: (value: string | null, options?: { initial?: boolean }) => {
+        sent.push([value, options]);
+      },
+      getPreferences: async () => null,
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import("./i18n");
+      // The module still opens on the stored value (boot.js and this module
+      // agree before hydration), but the shell is the authority and is not
+      // overwritten by another origin's stale save.
+      expect(fresh.locale()).toBe("zh-CN");
+      expect(fresh.localePreference()).toBe("zh-CN");
+      expect(sent).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("tells an older shell the stored language once", async () => {
+    localStorage.setItem("neha.locale", "zh-CN");
+    const sent: SentLocale[] = [];
+    const restore = installBridge({
+      setLocale: (value: string | null, options?: { initial?: boolean }) => {
+        sent.push([value, options]);
+      },
+    });
+    try {
+      vi.resetModules();
+      await import("./i18n");
+      // A shell from before getPreferences can only learn the language this
+      // origin already stored, and only as the non-authoritative initial hint.
+      expect(sent).toEqual([["zh-CN", { initial: true }]]);
+    } finally {
+      restore();
     }
   });
 });

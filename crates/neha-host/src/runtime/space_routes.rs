@@ -4,6 +4,7 @@
 //! These handlers need the live DeploymentRuntime; the account and directory
 //! endpoints live in the sibling Control Plane routes.
 
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, OriginalUri, Path as AxumPath, State};
 use axum::http::Uri;
 use axum::http::header::CONTENT_TYPE;
@@ -11,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, patch, post};
 use neha::id::Id;
+use neha_host_api::routes::EnterSpaceRequest;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -226,11 +228,7 @@ async fn spaces(
             .store()
             .space_role(space.id, authed.account.id)
             .await?;
-        views.push(SpaceView {
-            url: hosting.cp.shared_space_origin(&space.address),
-            role,
-            space,
-        });
+        views.push(hosting.cp.space_view(space, role));
     }
     Ok(Json(SpacesResponse { spaces: views }))
 }
@@ -270,13 +268,28 @@ async fn enter(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
+    body: Bytes,
 ) -> Result<Json<UrlResponse>, HostApiError> {
     require_origin(&headers, &hosting.cp)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
+    // An absent body and `{}` both mean the Space root; a client that predates
+    // the destination field keeps the URL it always got.
+    let request = if body.is_empty() {
+        EnterSpaceRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| HostApiError::invalid("the enter request is not valid"))?
+    };
     let url = hosting
-        .enter_space(&authed.account, &authed.session, id)
+        .enter_space_to(
+            &authed.account,
+            &authed.session,
+            id,
+            None,
+            request.destination,
+        )
         .await?;
     Ok(Json(UrlResponse { url }))
 }
@@ -412,7 +425,10 @@ async fn create_space_invitation(
         .cp
         .create_space_invitation(&authed.account, id, label.as_deref(), max_uses)
         .await?;
-    Ok(Json(CreatedSpaceInvitation { url, invitation }))
+    Ok(Json(CreatedSpaceInvitation {
+        url: Some(url),
+        invitation,
+    }))
 }
 
 async fn list_space_invitations(
@@ -467,12 +483,18 @@ async fn static_file(
     };
     let requested = uri.path().trim_start_matches('/');
     let single_origin = hosting.cp.single_origin();
-    let hosted_single_admin = single_origin
-        && hosting.cp.proxy.deployment() != neha_space::config::DeploymentMode::Local
-        && (requested == "admin" || requested.starts_with("admin/"));
-    let serve_host_shell = !single_origin || hosted_single_admin;
-    let requested = if hosted_single_admin {
-        PathBuf::from("host.html")
+    let hosted = hosting.cp.proxy.deployment() != neha_space::config::DeploymentMode::Local;
+    // The Console owns `/console*` and the top-level pages it absorbed. A
+    // trailing slash names the same page, so compare without it; the empty
+    // path a bare `/` leaves behind matches nothing.
+    let console_shell = hosted && neha::routing::is_console_path(uri.path().trim_end_matches('/'));
+    let serve_host_shell = !single_origin || console_shell;
+    let requested = if console_shell {
+        PathBuf::from("console.html")
+    } else if !hosted && (requested == "console.html" || requested == "host.html") {
+        // A Local Deployment has no Console: a bookmark to its entry file still
+        // opens the Space shell, which normalizes the address to `/`.
+        PathBuf::from("index.html")
     } else if requested.is_empty()
         || matches!(
             requested,
@@ -482,7 +504,7 @@ async fn static_file(
         PathBuf::from(if single_origin {
             "index.html"
         } else {
-            "host.html"
+            "console.html"
         })
     } else {
         PathBuf::from(requested)
@@ -501,7 +523,7 @@ async fn static_file(
             return HostApiError::not_found("no such file").into_response();
         }
         _ => match tokio::fs::canonicalize(root.join(if serve_host_shell {
-            "host.html"
+            "console.html"
         } else {
             "index.html"
         }))

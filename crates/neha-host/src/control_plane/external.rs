@@ -237,7 +237,7 @@ impl ControlPlane {
             .map(str::to_owned);
         let page = if request.link_account.is_some() {
             // The User is signed in and adding a way in from the Account page.
-            "/account"
+            "/console/account"
         } else {
             refusal_page(request.invite.as_deref(), request.space_invite.as_deref())
         };
@@ -398,7 +398,7 @@ impl ControlPlane {
         let return_to = pending.return_to.clone();
         let page = if pending.link_account_id.is_some() {
             // The User is signed in and adding a way in from the Account page.
-            "/account"
+            "/console/account"
         } else {
             refusal_page(pending.invite.as_deref(), pending.space_invite.as_deref())
         };
@@ -673,7 +673,7 @@ impl ControlPlane {
             .map_err(|_| "failed")?;
         let _ = headers;
         Ok(ExternalStep {
-            location: format!("/account?oauth_pending={waiter}"),
+            location: format!("/console/account?oauth_pending={waiter}"),
             cookies: vec![clear_binding_cookie(origin.secure)],
         })
     }

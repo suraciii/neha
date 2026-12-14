@@ -1671,6 +1671,7 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             }
             EventData::ChatCreated(data) => chats::apply_created(state, data)?,
             EventData::GroupCreated(data) => groups::apply_created(state, event, data)?,
+            EventData::GroupUpdated(data) => groups::apply_updated(state, event, data)?,
             EventData::GroupMemberAdded(data) => groups::apply_member_added(state, event, data)?,
             EventData::GroupMemberRemoved(data) => {
                 groups::apply_member_removed(state, event, data)?

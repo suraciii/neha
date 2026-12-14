@@ -1,5 +1,5 @@
 @layer pages {
-  /* Members & invites: one quiet list of people with their role and a single
+  /* Members & invitations: one quiet list of people with their role and a single
      overflow menu, then the invitation links. Confirmations and the one-time
      link open in the flow so nothing covers the list it belongs to. */
 
@@ -21,13 +21,6 @@
     width: 32px;
     height: 32px;
     border-radius: 50%;
-  }
-
-  .settings-member__marks {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
   }
 
   .settings-member__role {

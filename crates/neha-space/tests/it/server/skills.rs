@@ -35,9 +35,10 @@ async fn a_skill_enters_the_bot_context_only_when_enabled() {
         assert_eq!(requests.len(), 1);
         let names = tool_names(&requests[0]);
         assert!(
-            !names.iter().any(|name| name == "skill"),
-            "a Bot without skills is offered no skill tool: {names:?}"
+            names.iter().any(|name| name == "skill"),
+            "the built-in CLI guide keeps the skill tool offered: {names:?}"
         );
+        assert!(system_text(&requests[0]).contains("neha:cli-context"));
         assert!(!system_text(&requests[0]).contains("weekly-report"));
     }
 
@@ -81,7 +82,10 @@ async fn a_skill_enters_the_bot_context_only_when_enabled() {
     {
         let requests = recorded.lock().unwrap();
         assert_eq!(requests.len(), 3);
-        assert!(!tool_names(&requests[2]).iter().any(|name| name == "skill"));
+        assert!(
+            tool_names(&requests[2]).iter().any(|name| name == "skill"),
+            "the CLI guide remains after the user skill is disabled"
+        );
         assert!(!system_text(&requests[2]).contains("weekly-report"));
     }
     socket.close(None).await.unwrap();
@@ -1076,6 +1080,184 @@ async fn ask_every_asks_once_for_a_local_script_run_and_its_rule_answers_later_r
     local.device.close(None).await.unwrap();
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_built_in_cli_guide_loads_through_the_skill_tool() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "neha:cli-context"})),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let queued = submit(&mut socket, chat, "read the guide", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert!(
+            system_text(&requests[0]).contains("neha:cli-context"),
+            "the Chat Bot's index advertises the CLI guide"
+        );
+        let tool_result = requests[1]["messages"].to_string();
+        assert!(
+            tool_result.contains("# neha:cli-context") && tool_result.contains("neha board read"),
+            "the skill result carries the embedded body: {tool_result}"
+        );
+    }
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_management_guide_needs_the_management_scene() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "neha:space-management"})),
+        text("done"),
+    ])
+    .await;
+    let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    let queued = submit(&mut socket, chat, "read the guide", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert!(!system_text(&requests[0]).contains("neha:space-management"));
+        assert!(
+            requests[1]["messages"]
+                .to_string()
+                .contains("has no skill named"),
+            "a hidden guide answers like an unknown skill"
+        );
+    }
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_bot_reads_the_collaboration_guide() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "neha:collaboration"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Project".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let queued = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "read the guide".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: true,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+    // A Group has no `ChatRead`; wait for the Run itself.
+    let run = run_of(&queued);
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    {
+        let requests = recorded.lock().unwrap();
+        assert!(system_text(&requests[0]).contains("neha:collaboration"));
+        let names = tool_names(&requests[0]);
+        for tool in ["canvas_read", "group_read", "group_search", "task_list"] {
+            assert!(
+                names.iter().any(|name| name == tool),
+                "the guide's {tool} is actually offered: {names:?}"
+            );
+        }
+        assert!(
+            !names.iter().any(|name| name.starts_with("space_")),
+            "a non-manager Group Run has no space tools: {names:?}"
+        );
+        let tool_result = requests[1]["messages"].to_string();
+        assert!(tool_result.contains("# neha:collaboration"));
+        assert!(tool_result.contains("Do not ping-pong"));
+    }
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_management_bot_reads_the_management_guide() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "neha:space-management"})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
+            picture: None,
+            bot,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: Some(true),
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+    let queued = submit(&mut socket, chat, "read the guide", None).await;
+    finish(&mut socket, chat, queued).await;
+    {
+        let requests = recorded.lock().unwrap();
+        assert!(system_text(&requests[0]).contains("neha:space-management"));
+        let tool_result = requests[1]["messages"].to_string();
+        assert!(tool_result.contains("# neha:space-management"));
+        assert!(tool_result.contains("sensitive write always asks once"));
+    }
+    socket.close(None).await.unwrap();
+    provider_task.abort();
     running.shutdown().await;
 }
 

@@ -1927,7 +1927,7 @@ fn the_system_prompt_puts_memory_after_the_static_tool_instructions() {
         .expect("the notes section");
     let note = prompt.find("a note").expect("the note's text");
     let skills = prompt
-        .find("Files and Library: the Conversation's Files and Library are not tools.")
+        .find("Files and Pages: use the shell")
         .expect("the File skill");
     let memory_tool = prompt
         .find("Memory: `remember` writes")
@@ -2323,7 +2323,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             acting: member,
             skills: String::new(),
             unavailable_mcps: Vec::new(),
-            prerequisite_previews: std::collections::HashMap::new(),
+            prerequisite_evidence: std::collections::HashMap::new(),
             runtime: space.plane.runtime.clone(),
         },
         history_cursors: Vec::new(),

@@ -2187,6 +2187,8 @@ fn bot_access_update(
     grant_remove: Option<String>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         name: None,
@@ -3503,8 +3505,9 @@ async fn a_client_reads_its_background_terminal_through_the_command_surface() {
         }),
     );
     let (result, _) = tokio::join!(inspect, async {
-        // The calibration sweep may ask what the Bot still runs at any time;
-        // answer it with the tracked session and read on to the peek.
+        // The live sweep's calibration can ask this device for its processes
+        // while the read is in flight. Answer that listing instead of treating
+        // it as the read.
         match next_salient_frame_live_background(&mut local.device, local.bot, &owner_key).await {
             HostFrame::ProcessPeek {
                 id,

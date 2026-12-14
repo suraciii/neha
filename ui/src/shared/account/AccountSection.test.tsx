@@ -63,8 +63,6 @@ function renderSection(
       identity="ada@example.test"
       operator={false}
       deployment={{ ...deployment, ...overrides }}
-      yourSpacesUrl={null}
-      accountUrl={null}
       users={[]}
       sessions={[]}
       sessionsStatus="ready"
@@ -735,8 +733,8 @@ describe("AccountSection password sign-in policy", () => {
   });
 });
 
-describe("AccountSection host-root surface", () => {
-  it("renders inline security on host-root while preserving real subdomain address_mode", async () => {
+describe("AccountSection console surface", () => {
+  it("renders inline security on the Console page while preserving real subdomain address_mode", async () => {
     vi.spyOn(api, "passkeys").mockResolvedValue([]);
     const view = renderSection(
       {
@@ -745,21 +743,16 @@ describe("AccountSection host-root surface", () => {
         deployment_mode: "local",
         connect_enabled: false,
       },
-      {
-        surface: "host-root",
-        yourSpacesUrl: "http://neha.test/your-spaces",
-        accountUrl: "http://neha.test/account",
-      },
+      { surface: "console" },
     );
 
     await waitFor(() => expect(hostMe).toHaveBeenCalledOnce());
-    // Host-root renders inline account security and suppresses subdomain redirect links.
+    // The Console page is the Account's single home, so it manages the
+    // credential inline rather than pointing at a Deployment root.
     expect(view.getByText("Sessions")).toBeTruthy();
     // Passkeys are managed on request: the row opens the list and its actions.
     flush(() => fireEvent.click(view.getByRole("button", { name: "Manage passkeys" })));
     await waitFor(() => expect(view.getByText("No passkey yet.")).toBeTruthy());
-    expect(view.queryByRole("link", { name: "Manage Account" })).toBeNull();
-    expect(view.queryByRole("link", { name: "Open Your Spaces" })).toBeNull();
     // Because deployment.address_mode stays "subdomain" (never spoofed to
     // "single_origin"), PhoneConnectSection does not misclassify it as a
     // SingleOrigin Local deployment with remote access off.

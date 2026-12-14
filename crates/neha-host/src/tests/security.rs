@@ -371,6 +371,22 @@ async fn hosted_config_and_identifier_login_keep_email_accounts() {
             "default_space_quota": 1,
             "email_otp_enabled": false,
             "initial_credit_enabled": false,
+            "console": {
+                "default_section": "spaces",
+                "spaces": {"visible": true, "can_create": true},
+                "invitations": {
+                    "received": true,
+                    "can_join_by_link": true,
+                    "pending_count": 0,
+                },
+                "account": {
+                    "credentials": true,
+                    "email": true,
+                    "external_identities": false,
+                    "sessions": true,
+                    "devices": true,
+                },
+            },
             "account": null,
         })
     );

@@ -402,14 +402,139 @@ client?: string,
 expires_in: number, };
 
 /**
+ * The Account's own security and session pages.
+ */
+export type ConsoleAccountCapability = {
+/**
+ * Whether the Account may manage its credentials.
+ */
+credentials: boolean,
+/**
+ * Whether the Account may change its email address.
+ */
+email: boolean,
+/**
+ * Whether the Account may manage its external identities.
+ */
+external_identities: boolean,
+/**
+ * Whether the Account may list and revoke its sessions.
+ */
+sessions: boolean,
+/**
+ * Whether the Account may list and revoke its devices.
+ */
+devices: boolean, };
+
+/**
+ * The deployment administration pages an Operator may open.
+ */
+export type ConsoleAdminCapabilities = {
+/**
+ * Whether the Operator may list Accounts.
+ */
+accounts: boolean,
+/**
+ * Whether the Operator may change admission settings.
+ */
+admission: boolean,
+/**
+ * Whether the Operator may manage Account invitations.
+ */
+account_invitations: boolean,
+/**
+ * Whether the Operator may manage every Space.
+ */
+spaces: boolean,
+/**
+ * Whether the Operator may configure hosted Models.
+ */
+models: boolean,
+/**
+ * Whether the Operator may grant credits.
+ */
+credits: boolean,
+/**
+ * Whether the Operator may manage hosted compute.
+ */
+hosted_compute: boolean,
+/**
+ * Whether the Operator may read the system status.
+ */
+system: boolean, };
+
+/**
+ * What the Hosted Console offers on one deployment and to one Account.
+ */
+export type ConsoleCapabilities = {
+/**
+ * The section the Console opens on.
+ */
+default_section: ConsoleSection,
+/**
+ * The Space listing capability.
+ */
+spaces: ConsoleSpacesCapability,
+/**
+ * The received-invitations capability.
+ */
+invitations: ConsoleInvitationsCapability,
+/**
+ * The Account page capability.
+ */
+account: ConsoleAccountCapability,
+/**
+ * Deployment administration, present only for an Operator.
+ */
+administration?: ConsoleAdminCapabilities, };
+
+/**
+ * The invitations addressed to the Account.
+ */
+export type ConsoleInvitationsCapability = {
+/**
+ * Whether the Console shows a received-invitations inbox.
+ */
+received: boolean,
+/**
+ * Whether the Account may join a Space through an invitation link.
+ */
+can_join_by_link: boolean,
+/**
+ * How many invitations wait for the Account.
+ */
+pending_count: number, };
+
+/**
+ * One top-level section of the Hosted Console.
+ */
+export type ConsoleSection = "spaces" | "invitations" | "account" | "admin";
+
+/**
+ * The Spaces a Console shows and whether the Account may create one.
+ */
+export type ConsoleSpacesCapability = {
+/**
+ * Whether the Console lists Spaces at all.
+ */
+visible: boolean,
+/**
+ * Whether the Account may create a Space.
+ */
+can_create: boolean, };
+
+/**
  * One Account invitation and its one-time link.
  */
 export type CreatedInvitation = { url: string, invitation: HostInvitation, };
 
 /**
  * One Space invitation and its one-time link, when the answer creates it.
+ *
+ * A link invitation answers its shareable URL; a direct invitation has no URL
+ * to reveal, just like an idempotent replay.
  */
-export type CreatedSpaceInvitation = { url: string, invitation: HostSpaceInvitation, };
+export type CreatedSpaceInvitation = { url: string | null, invitation: HostSpaceInvitation, };
 
 /**
  * The answer that creates one Space.
@@ -487,7 +612,13 @@ password_login: boolean,
  * order the sign-in page lists them. Empty means the deployment offers no
  * external sign-in, and the client shows nothing about it.
  */
-external_providers: Array<ExternalProviderView>, account: HostAccount | null, };
+external_providers: Array<ExternalProviderView>,
+/**
+ * What the Hosted Console may show on this deployment and for the
+ * signed-in Account. Optional on the wire so an N-1 client still decodes;
+ * a server that predates the field sends none.
+ */
+console?: ConsoleCapabilities, account: HostAccount | null, };
 
 /**
  * The Account a terminal device code was approved for.
@@ -506,6 +637,24 @@ sent: boolean,
  * The updated Account when the address changed at once.
  */
 account: HostAccount | null, };
+
+/**
+ * Where a Space handoff should land the browser once the Space signs it in.
+ */
+export type EnterDestination = "space" | "settings";
+
+/**
+ * The optional body of a Space `enter` request.
+ *
+ * An absent body and `{}` both mean the Space's root, so a client that
+ * predates the field keeps its old behavior. Unknown fields are refused so a
+ * misspelled destination never silently opens the root.
+ */
+export type EnterSpaceRequest = {
+/**
+ * Where the handoff should land; absent means the Space's root.
+ */
+destination: EnterDestination, };
 
 /**
  * One external identity provider the deployment offers.
@@ -792,7 +941,19 @@ max_uses: number,
 /**
  * How many Accounts have consumed this invitation so far.
  */
-use_count: number, };
+use_count: number,
+/**
+ * The normalized email or username a direct invitation addresses.
+ */
+recipient?: string,
+/**
+ * When the recipient declined it.
+ */
+declined_at?: number,
+/**
+ * Whether it is a reusable link or a direct invitation.
+ */
+kind?: SpaceInvitationKind, };
 
 /**
  * The Owner-facing metadata of one Space invitation, without its token.
@@ -837,7 +998,19 @@ use_count: number,
 /**
  * The invitation's current lifecycle.
  */
-status: SpaceInvitationStatus, };
+status: SpaceInvitationStatus,
+/**
+ * The normalized email or username a direct invitation addresses.
+ */
+recipient?: string,
+/**
+ * When the recipient declined it.
+ */
+declined_at?: number,
+/**
+ * Whether it is a reusable link or a direct invitation.
+ */
+kind?: SpaceInvitationKind, };
 
 /**
  * One Space Member as the Space Owner's member listing reports it.
@@ -937,6 +1110,74 @@ currentSession: boolean,
 sessionCount: number, };
 
 /**
+ * How many pending Space invitations address the signed-in Account.
+ */
+export type ReceivedInvitationCount = {
+/**
+ * Pending direct invitations addressed to this Account.
+ */
+pending_count: number, };
+
+/**
+ * The Space an Account joined and the URL that opens it.
+ */
+export type ReceivedSpaceInvitationAccepted = {
+/**
+ * The Space the Account joined.
+ */
+space: SpaceView,
+/**
+ * The one-time handoff URL that opens the Space.
+ */
+url: string, };
+
+/**
+ * One Space invitation as its named recipient's inbox reports it.
+ */
+export type ReceivedSpaceInvitationView = {
+/**
+ * The invitation identifier.
+ */
+id: string,
+/**
+ * The Space it admits the Account to.
+ */
+space_id: string,
+/**
+ * The readable Space name.
+ */
+space_name: string,
+/**
+ * The Space's routing address.
+ */
+space_address: string,
+/**
+ * The inviting Account's display name.
+ */
+inviter: string,
+/**
+ * The role the invitation grants; always `member`.
+ */
+role: string,
+/**
+ * When the invitation was made, in Unix microseconds.
+ */
+created_at: number,
+/**
+ * When it stops being valid, in Unix microseconds.
+ */
+expires_at: number, };
+
+/**
+ * The signed-in Account's received Space invitations.
+ */
+export type ReceivedSpaceInvitationsResponse = {
+/**
+ * Every pending invitation addressed to this Account.
+ */
+invitations: Array<ReceivedSpaceInvitationView>, };
+
+/**
  * Who may register a new Account on a Deployment.
  */
 export type RegistrationMode = "invite_only" | "open";
@@ -963,7 +1204,7 @@ created_at: number,
  */
 expires_at: number,
 /**
- * `pending`, `used`, `expired`, or `revoked`.
+ * `pending`, `used`, `expired`, `revoked`, or `declined`.
  */
 status: string,
 /**
@@ -977,7 +1218,15 @@ max_uses: number,
 /**
  * How many Accounts have consumed this invitation so far.
  */
-use_count: number, };
+use_count: number,
+/**
+ * `link` for a reusable link, `direct` for an invitation addressed to one Account.
+ */
+kind: string,
+/**
+ * The normalized email or username a direct invitation addresses.
+ */
+recipient?: string, };
 
 /**
  * The one-time answer that creates a Space invitation.
@@ -985,7 +1234,8 @@ use_count: number, };
 export type SpaceDirectoryInvitationCreated = {
 /**
  * The root-origin invitation link, including its one-time fragment.
- * Absent on an idempotent replay, which never reveals the secret again.
+ * Absent on an idempotent replay, which never reveals the secret again,
+ * and on a direct invitation, which has no shareable link.
  */
 url: string | null,
 /**
@@ -1065,9 +1315,14 @@ inviter: string,
 role: string, };
 
 /**
+ * Whether a Space invitation is a reusable link or addresses one recipient.
+ */
+export type SpaceInvitationKind = "link" | "direct";
+
+/**
  * The lifecycle of one Space invitation.
  */
-export type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked";
+export type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked" | "declined";
 
 /**
  * The Owner's Space invitation listing.

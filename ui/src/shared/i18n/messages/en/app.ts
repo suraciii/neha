@@ -1,4 +1,4 @@
-// English copy for the main Space client: Chat, Group, Settings, Board, Library, Search, and setup.
+// English copy for the main Space view: Chat, Group, Settings, Board, Library, Search, and setup.
 // Loaded only by the entry points that render these surfaces.
 const app = {
   "all.empty": "No readable Tasks yet.",
@@ -72,6 +72,8 @@ const app = {
   "boards.delete": "Delete Board",
   "boards.deleteConfirm":
     "Delete {name}? Its Threads, Tasks, Canvas, and Library become unavailable.",
+  "boards.description": "Description",
+  "boards.descriptionPlaceholder": "What this Board is for",
   "boards.edit": "Edit Board",
   "boards.empty": "No Boards yet.",
   "boards.empty.archived": "No archived Boards.",
@@ -192,6 +194,8 @@ const app = {
   "boot.slow": "On a slow connection, this can take a moment.",
   "bot.access.everyone": "Everyone in the Space",
   "bot.access.machine": "What this Computer allows is decided by its machine.",
+  "bot.access.native":
+    "This Bot runs natively on this computer. The execution policy in Settings → Personal Computers decides what asks.",
   "bot.access.mode": "Who may use it",
   "bot.access.named": "Named Users",
   "bot.access.named.empty": "The Space has no other User to name.",
@@ -363,7 +367,7 @@ const app = {
   "bot.model.picker": "Model and thinking level",
   "bot.model.pill": "Model {value}. Change the Model",
   "bot.model.saveFailed": "The Space did not save that Model choice.",
-  "bot.model.scope.deployment": "Deployment Hosted",
+  "bot.model.scope.deployment": "Deployment Models",
   "bot.model.scope.personal": "Personal Models",
   "bot.model.scope.space": "Space Providers",
   "bot.model.search": "Search Models or Providers",
@@ -385,6 +389,9 @@ const app = {
   "bot.settings.more": "More actions",
   "bot.settings.backHome": "Back to Bot settings",
   "bot.settings.picture": "Change picture",
+  "bot.settings.description": "Description",
+  "bot.settings.description.placeholder": "What this Bot is for",
+  "bot.settings.description.error": "The description was not saved. Try again.",
   "bot.settings.instructions": "Working instructions",
   "bot.settings.instructions.placeholder":
     "For example: give the conclusion first, then the sources.",
@@ -730,11 +737,10 @@ const app = {
   "chat.queue.waiting.many": "Waiting behind {count} requests",
   "chat.queue.waiting.one": "Waiting behind 1 request",
   "chat.quotaBanner.creditExhausted":
-    "Space Deployment credit is exhausted. Hosted Models and billed Hosted Computers stop until your deployment Operator adds credit.",
+    "Space Deployment credit is exhausted. Deployment Models and billed Hosted Computers stop until your deployment Operator adds credit.",
   "chat.quotaBanner.creditLow":
-    "Space Deployment credit is low: {remaining} remaining of {granted}. Hosted Models and billed Hosted Computers stop at zero.",
-  "chat.quotaBanner.creditPaused":
-    "Deployment hosted Models are paused by the deployment Operator.",
+    "Space Deployment credit is low: {remaining} remaining of {granted}. Deployment Models and billed Hosted Computers stop at zero.",
+  "chat.quotaBanner.creditPaused": "Deployment Models are paused by the deployment Operator.",
   "chat.quotaBanner.computeOwnerLimit":
     "This Hosted Computer is draining and will stop soon. Workspace files are kept.",
   "chat.quotaBanner.computePaused":
@@ -929,6 +935,8 @@ const app = {
   "group.new.close": "Close New Group",
   "group.new.create": "Create Group",
   "group.new.creating": "Creating…",
+  "group.new.description": "Description",
+  "group.new.descriptionPlaceholder": "What this Group is for",
   "group.new.name": "Group name",
   "group.new.nameHint": "Name this Group",
   "group.new.public": "Public to Everyone",
@@ -942,6 +950,13 @@ const app = {
   "group.role.manage": "Manage",
   "group.role.post": "Post",
   "group.role.read": "Read",
+  "group.settings.close": "Close Group settings",
+  "group.settings.description": "Description",
+  "group.settings.descriptionPlaceholder": "What this Group is for",
+  "group.settings.open": "Group settings",
+  "group.settings.save": "Save",
+  "group.settings.saving": "Saving…",
+  "group.settings.title": "Group settings",
   "group.thread.close": "Close Thread",
   "group.threads.empty": "No Threads yet.",
   "group.threads.label": "Threads",
@@ -1247,6 +1262,10 @@ const app = {
     "The installed plugin changed before the update could finish. Refresh and try again.",
   "plugins.updateAvailable": "Update available",
   "roster.account": "Account menu",
+  "roster.accountSecurity": "Account & security",
+  "roster.administration": "Administration",
+  "roster.invitations": "Invitations",
+  "roster.yourSpaces": "Your Spaces",
   "roster.accountFor": "Account menu for {name}",
   "roster.app": "Sent an app",
   "roster.empty.text": "A Bot appears here once one is created.",
@@ -1274,14 +1293,14 @@ const app = {
   "roster.readFailed": "This refresh did not finish.",
   "roster.role.admin": "Admin",
   "roster.role.member": "Member",
-  "roster.role.owner": "Owner",
+  "roster.role.owner": "Space Owner",
   "roster.settings": "Settings",
   "roster.shared": "Shared",
   "roster.sharedBy": "Shared by {name}",
   "roster.signOut": "Sign out",
   "roster.start": "Start a Chat",
   "roster.startChat": "Start a Chat with {name}",
-  "roster.workspaceNav": "Workspace navigation",
+  "roster.workspaceNav": "Space navigation",
   "runDetails.actionError": "The action details could not be loaded.",
   "runDetails.calls": "{count} calls",
   "runDetails.calls.one": "{count} call",
@@ -1423,7 +1442,7 @@ const app = {
   "settings.approvals.error": "The approval mode was not saved.",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Skip routine cards in a private Chat; app control, a full-access first run, a Group or unattended first use, and a tainted Run's durable writes still ask.",
+    "Skip routine cards in a private Chat; app control, a Local Computer's first use, and a tainted Run's durable writes still ask.",
   "settings.approvals.neverAsk.summary":
     "Routine private-Chat cards are skipped; app control and unattended first use still ask.",
   "settings.approvals.standard": "Standard",
@@ -1565,7 +1584,8 @@ const app = {
   "settings.computers.create.exclusiveHint": "Only one Bot can use this Computer.",
   "settings.computers.create.free": "Hosted Compute is free for this Space.",
   "settings.computers.create.name": "Name",
-  "settings.computers.create.rate": "Billed to this Space's hosted credit at {rate} while it runs.",
+  "settings.computers.create.rate":
+    "Billed against this Space's Deployment credit at {rate} while it runs.",
   "settings.computers.create.sharing": "Sharing",
   "settings.computers.create.sharedHint": "Any of your Bots can use this Computer.",
   "settings.computers.desktop.delete": "Delete",
@@ -1609,7 +1629,7 @@ const app = {
   "settings.computers.pair.commandHint": "Run this command on the Computer you want to add.",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
-    "Runs directly in a Chat or a single-owner private Group or standalone, unarchived Board you watch, when the Run read nothing external.",
+    "Runs routine mutations directly in a Chat or a single-owner private Group or standalone, unarchived Board you watch; reads and proven read-only shell pipelines stay direct.",
   "settings.computers.policy.askEvery": "Ask every time",
   "settings.computers.policy.askEvery.hint":
     "Reads run directly; each command and file write asks first.",
@@ -1726,12 +1746,12 @@ const app = {
   "settings.computers.ssh.workspace": "Default remote directory (optional)",
   "settings.computers.ssh.workspace.hint":
     "An absolute path such as /srv/app. Leave it empty to use the login directory.",
-  "settings.adminConsole": "Admin Console",
+  "settings.account.console": "Account & security in Console",
   "settings.general.members.title": "For every Member",
   "settings.general.pause.confirm": "Pause Automations",
   "settings.general.pause.hint":
     "Pause every Member's Automations? They resume when you turn Automations back on.",
-  "settings.general.readOnly": "Only the Owner and Admins can change these.",
+  "settings.general.readOnly": "Only the Space Owner and Admins can change these.",
   "settings.general.disablePersonal": "Disable personal models",
   "settings.general.spaceName": "Space name",
   "settings.general.spaceName.saved": "Space name saved",
@@ -1745,6 +1765,7 @@ const app = {
   "settings.invitations.hint":
     "Create invitation links to admit new Members. Only the Space Owner and Admins manage invitations.",
   "settings.invitations.active": "Active invitations",
+  "settings.invitations.status.declined": "Declined",
   "settings.invitations.status.expired": "Expired",
   "settings.invitations.status.pending": "Pending",
   "settings.invitations.status.revoked": "Revoked",
@@ -1754,11 +1775,11 @@ const app = {
   "settings.members.authenticator.reset.armed": "Confirm reset",
   "settings.members.authenticator.reset.done": "Authenticator reset",
   "settings.members.authenticator.reset.hint":
-    "This removes {name}'s Authenticator. They can add one again from Account.",
+    "This removes {name}'s Authenticator. They can add one again from Account & security.",
   "settings.members.count": "{count} people",
   "settings.members.count.one": "{count} person",
   "settings.members.impact.summary":
-    "Cleanup: {bots} owned Bots, {sharedBots} shared Bots, {standing} other Standing Work entries, {sharedPages} shared Pages moved read-only, {privatePages} private Pages deleted, {groups} Groups needing a successor.",
+    "Cleanup: {bots} owned Bots, {sharedBots} shared Bots, {standing} Automations other Members created, {sharedPages} shared Pages moved read-only, {privatePages} private Pages deleted, {groups} Groups needing a successor.",
   "settings.members.list": "Members",
   "settings.members.manage": "Manage",
   "settings.members.ownership": "Ownership",
@@ -1794,7 +1815,7 @@ const app = {
   "settings.models.config.thinkingInvalid": "Each level needs a whole number of at least 1024.",
   "settings.models.config.willReset": "Will reset on save",
   "settings.models.connected.count": "Connected ({count})",
-  "settings.models.credit.progress": "Hosted credit {remaining} of {granted}",
+  "settings.models.credit.progress": "Deployment credit {remaining} of {granted}",
   "settings.models.default": "Space default",
   "settings.models.default.empty": "No Model matches ‘{query}’.",
   "settings.models.default.none.text": "Choose a Model so every Bot can work.",
@@ -1802,11 +1823,11 @@ const app = {
   "settings.models.default.thinking": "Default reasoning: {level}.",
   "settings.models.default.title": "Default Model",
   "settings.models.deployment.hint":
-    "Managed by your deployment Operator and billed against this Space's hosted credit balance.",
+    "Managed by your deployment Operator and billed against this Space's Deployment credit balance.",
   "settings.models.deployment.paused":
-    "Hosted Models are currently paused by the deployment Operator.",
-  "settings.models.deployment.suspended": "Hosted Model access is suspended for this Space.",
-  "settings.models.deployment.title": "Deployment Hosted Models",
+    "Deployment Models are currently paused by the deployment Operator.",
+  "settings.models.deployment.suspended": "Deployment Model access is suspended for this Space.",
+  "settings.models.deployment.title": "Deployment Models",
   "settings.models.disable": "Pause this Model",
   "settings.models.disable.default": "The default Model cannot be paused",
   "settings.models.disable.named": "Pause {name}",
@@ -1860,6 +1881,9 @@ const app = {
   "settings.people.invite.cancel": "Cancel invitation",
   "settings.people.invite.created": "Invitation created",
   "settings.people.invite.done": "Done",
+  "settings.people.invite.email": "Email address",
+  "settings.people.invite.email.placeholder": "name@example.com",
+  "settings.people.invite.email.required": "Enter an email address.",
   "settings.people.invite.link": "Invitation link",
   "settings.people.invite.local":
     "A Local Space's link works only from a device that can reach this machine.",
@@ -1872,12 +1896,23 @@ const app = {
   "settings.people.invite.memberMulti": "It admits up to {max} Users as Members.",
   "settings.people.invite.memberUnlimited":
     "It admits any number of Users as Members until revoked or expired.",
+  "settings.people.invite.mode": "Invitation kind",
+  "settings.people.invite.mode.email": "By email",
+  "settings.people.invite.mode.link": "Shareable link",
+  "settings.people.invite.mode.username": "By username",
   "settings.people.invite.new": "New invitation",
   "settings.people.invite.note": "Note (optional)",
   "settings.people.invite.once": "This link is shown only once. Copy it before leaving this page.",
   "settings.people.invite.placeholder": "e.g. Design team",
   "settings.people.invite.revoke": "Revoke link",
+  "settings.people.invite.sent": "Invitation sent to {recipient}",
+  "settings.people.invite.sent.hint": "They can accept or decline it.",
+  "settings.people.invite.sent.title": "Invitation sent",
   "settings.people.invite.unnamed": "Invitation link",
+  "settings.people.invite.unnamed.recipient": "Invitation recipient",
+  "settings.people.invite.username": "Username",
+  "settings.people.invite.username.placeholder": "e.g. grace",
+  "settings.people.invite.username.required": "Enter a username.",
   "settings.people.invite.usesCount": "{used} / {max} used",
   "settings.people.invite.usesOne": "Single use",
   "settings.people.invite.usesUnlimited": "{used} used · Unlimited",
@@ -1886,6 +1921,8 @@ const app = {
   "settings.people.qr": "Invitation QR code",
   "settings.people.revoke": "Revoke",
   "settings.people.revoke.armed": "Confirm revoke",
+  "settings.people.revoke.direct.hint":
+    "Revoke the invitation to {name}? They will no longer be able to accept it.",
   "settings.people.revoke.done": "Invitation revoked",
   "settings.people.revoke.named": "Revoke {name}",
   "settings.people.revoke.named.hint":
@@ -1899,7 +1936,7 @@ const app = {
   "settings.people.transfer.hint":
     "This makes {name} the Space Owner. You become an Admin and keep access.",
   "settings.people.transfer.summary": "Transfer ownership",
-  "settings.people.transfer.to": "New Owner",
+  "settings.people.transfer.to": "New Space Owner",
   "settings.people.you": "(you)",
   "settings.personalModels.add": "Add Personal Provider",
   "settings.personalModels.disabled":
@@ -1907,9 +1944,20 @@ const app = {
   "settings.personalModels.empty": "No Personal Providers connected yet.",
   "settings.personalModels.hint":
     "Only your private Bots use these, and they do not count toward Space limits.",
+  "settings.preferences.app": "This app",
+  "settings.preferences.app.note":
+    "Saved by the app for every Space; kept across restarts and updates.",
   "settings.preferences.browser": "This browser only",
+  "settings.preferences.display": "Display",
+  "settings.preferences.display.note": "Kept by this view alone; may reset when the app reopens.",
   "settings.preferences.language": "Language",
+  "settings.preferences.language.system": "Follow system ({language})",
   "settings.preferences.synced": "Synced across all devices",
+  "settings.preferences.timeZone": "Time zone",
+  "settings.preferences.timeZone.follow": "Follow system",
+  "settings.preferences.timeZone.followSystem": "Follow system ({zone})",
+  "settings.preferences.timeZone.search": "Search region, time zone, or UTC offset…",
+  "settings.preferences.timeZone.systemSearch": "current system time zone",
   "settings.providers.add": "Add Provider",
   "settings.providers.addModel": "Add model",
   "settings.providers.addModel.done": "Models added.",
@@ -2058,7 +2106,7 @@ const app = {
   "settings.spaceUsage.unpricedWarning":
     "Unpriced Space models: {count}. Members with a monthly limit can’t use them.",
   "settings.accountAndSecurity": "Account & security",
-  "settings.membersAndInvitations": "Members & invites",
+  "settings.membersAndInvitations": "Members & invitations",
   "settings.title": "Settings",
   "settings.usage.byBot.title": "By Bot",
   "settings.usage.byComputer.title": "By Computer",

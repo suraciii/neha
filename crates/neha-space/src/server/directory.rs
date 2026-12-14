@@ -14,7 +14,8 @@ pub use crate::seam::{
 };
 use crate::space_backend::DepartureImpact;
 pub use neha_space_api::directory::{
-    SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
+    ReceivedInvitationCount, SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated,
+    SpaceDirectoryMember,
 };
 
 use super::{ApiError, Authed, SpaceServer};
@@ -26,6 +27,8 @@ pub(super) struct CreateInvitation {
     pub label: Option<String>,
     /// Optional use cap (`1` by default, `0` for unlimited).
     pub max_uses: Option<u32>,
+    /// The named recipient of a direct invitation: a normalized email or username.
+    pub recipient: Option<String>,
     /// The optional caller-supplied idempotency key.
     pub request_id: Option<String>,
 }
@@ -183,6 +186,11 @@ pub(super) async fn create_invitation(
     if let Some(request_id) = &request_id {
         validate_request_id(request_id)?;
     }
+    if request.recipient.is_some() && request.max_uses.is_some_and(|max_uses| max_uses != 1) {
+        return Err(ApiError::invalid_argument(
+            "a direct invitation admits exactly one Account",
+        ));
+    }
     Ok(Json(
         directory(&server)?
             .create_invitation(
@@ -192,11 +200,24 @@ pub(super) async fn create_invitation(
                 request
                     .max_uses
                     .unwrap_or(crate::seam::DEFAULT_SPACE_INVITATION_MAX_USES),
+                request.recipient.as_deref(),
                 request_id.as_deref(),
             )
             .await
             .map_err(directory_error)?,
     ))
+}
+
+/// Counts pending direct invitations addressed to the signed-in Account.
+pub(super) async fn received_invitation_count(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { session, .. }: Authed,
+) -> Result<Json<ReceivedInvitationCount>, ApiError> {
+    let pending_count = directory(&server)?
+        .received_invitation_count(&server.space_id, session.id)
+        .await
+        .map_err(directory_error)?;
+    Ok(Json(ReceivedInvitationCount { pending_count }))
 }
 
 /// Revokes one pending invitation in this Space.

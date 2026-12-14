@@ -562,12 +562,11 @@ impl SourceHost {
     }
 }
 
-/// Nullable additive Host v12 columns that an older stopped SQLite source may
-/// lack. When absent from the source, PostgreSQL receives `NULL` and backfills
-/// lazily on demand; when present, migration copies them faithfully.
-/// Host columns a pre-version source may lack without stopping the copy: the
-/// PostgreSQL target supplies each one's default.
-const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 6] = [
+/// Additive Host columns that an older stopped SQLite source may lack. When
+/// absent from the source, PostgreSQL supplies `NULL` or the mutable column's
+/// default and backfills lazily on demand; when present, migration copies them
+/// faithfully.
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 8] = [
     ("host_spaces", "directory_synced_seq"),
     ("space_members", "subject"),
     (
@@ -577,6 +576,8 @@ const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 6] = [
     ("host_deployment_config", "hosted_compute_paused"),
     ("host_deployment_config", "hosted_compute_rate_configured"),
     ("host_space_credits", "compute_spent_micro_usd"),
+    ("space_invitations", "recipient_identifier"),
+    ("space_invitations", "declined_at"),
 ];
 
 async fn build_host_plans(
@@ -627,8 +628,9 @@ async fn verify_target_versions(
     let (host_version, host_minimum) = read_target_version(connection, "host_schema").await?;
     let host_previous_ready = host_version == HOST_SCHEMA_VERSION
         || crate::postgres::host_v12_schema_present(connection).await?;
-    let host_schema_ready =
-        host_previous_ready && crate::postgres::host_v13_schema_present(connection).await?;
+    let host_schema_ready = host_previous_ready
+        && crate::postgres::host_v13_schema_present(connection).await?
+        && crate::postgres::host_v14_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -637,7 +639,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 44 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12 and 13 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 44 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, and 14 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,

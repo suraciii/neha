@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import ipaddress
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,6 +25,24 @@ except ModuleNotFoundError as error:
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = "neha-system"
 WORKERS = "neha-workers"
+EGRESS_PROXY_NAMESPACE = "neha-egress"
+EGRESS_PROXY_LABELS = {"app.kubernetes.io/name": "neha-egress-proxy"}
+EGRESS_PROXY_PORT = 3128
+EGRESS_COMPONENT = ROOT / "overlays" / "cluster" / "saas-egress-proxy"
+WORKER_LIMIT_RANGE = "neha-worker-limits"
+SUPERVISOR_WORKER_DEFAULTS = {
+    "NEHA_WORKER_STORAGE_SIZE": "5Gi",
+    "NEHA_WORKER_CPU_REQUEST": "250m",
+    "NEHA_WORKER_CPU_LIMIT": "2",
+    "NEHA_WORKER_MEMORY_REQUEST": "512Mi",
+    "NEHA_WORKER_MEMORY_LIMIT": "2Gi",
+    "NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT": "1Gi",
+}
+WORKER_RESOURCES = ("cpu", "memory", "ephemeral-storage")
+# Mirrors cleanup_resource_requirements() in neha-supervisor-k8s. The Rust unit
+# test owns the real shape; this audit models it for admission checks.
+CLEANUP_REQUESTS = {"cpu": "50m", "memory": "64Mi", "ephemeral-storage": "128Mi"}
+CLEANUP_LIMITS = {"cpu": "200m", "memory": "128Mi", "ephemeral-storage": "128Mi"}
 HOST_SECRETS = {
     "neha-database",
     "neha-gateway-secret",
@@ -31,17 +51,139 @@ HOST_SECRETS = {
 }
 
 
-def render(path: Path) -> list[dict[str, Any]]:
+def renderer() -> list[str]:
     kubectl = os.environ.get("KUBECTL") or shutil.which("kubectl")
     kustomize = os.environ.get("KUSTOMIZE") or shutil.which("kustomize")
     if kubectl:
-        command = [kubectl, "kustomize", str(path)]
-    elif kustomize:
-        command = [kustomize, "build", str(path)]
-    else:
-        raise SystemExit("kubectl or kustomize is required for the Cluster manifest audit")
+        return [kubectl, "kustomize"]
+    if kustomize:
+        return [kustomize, "build"]
+    raise SystemExit("kubectl or kustomize is required for the Cluster manifest audit")
+
+
+def render(path: Path, *, load_restrictor: bool = False) -> list[dict[str, Any]]:
+    command = renderer()
+    if load_restrictor:
+        command.extend(["--load-restrictor", "LoadRestrictionsNone"])
+    command.append(str(path))
     output = subprocess.check_output(command, text=True)
     return [document for document in yaml.safe_load_all(output) if document]
+
+
+def render_hardened_egress() -> list[dict[str, Any]]:
+    """Renders the Cluster overlay with the optional egress-hardening component.
+
+    Kustomize cannot make the component reference its own parent overlay, so it
+    renders from a temporary wrapper. A relative resource path keeps the real
+    overlay as the single source of truth.
+    """
+    with tempfile.TemporaryDirectory(prefix="neha-k8s-egress-") as temporary:
+        wrapper = Path(temporary)
+        (wrapper / "kustomization.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "apiVersion": "kustomize.config.k8s.io/v1beta1",
+                    "kind": "Kustomization",
+                    "resources": [os.path.relpath(ROOT / "overlays" / "cluster", wrapper)],
+                    "components": [os.path.relpath(EGRESS_COMPONENT, wrapper)],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return render(wrapper, load_restrictor=True)
+
+
+QUANTITY_SUFFIXES = {
+    "": 1.0,
+    "n": 1e-9,
+    "u": 1e-6,
+    "m": 1e-3,
+    "k": 1e3,
+    "M": 1e6,
+    "G": 1e9,
+    "T": 1e12,
+    "P": 1e15,
+    "E": 1e18,
+    "Ki": 1024.0,
+    "Mi": 1024.0**2,
+    "Gi": 1024.0**3,
+    "Ti": 1024.0**4,
+    "Pi": 1024.0**5,
+    "Ei": 1024.0**6,
+}
+QUANTITY_RE = re.compile(r"^\+?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)([A-Za-z]*[-+]?[0-9]*)$")
+QUANTITY_MAX_BASE = float(2**53)
+QUANTITY_MAX_DIGITS = 15
+
+
+def quantity_digits(text: str) -> int:
+    """Counts the significant decimal digits of a quantity's numeric part."""
+    digits = text.lstrip("+")
+    count = 0
+    leading = True
+    for character in digits:
+        if character == ".":
+            continue
+        if character not in "0123456789":
+            break
+        if leading and character == "0":
+            continue
+        leading = False
+        count += 1
+    return count
+
+
+def quantity(name: str, raw: Any) -> float:
+    """Parses one Kubernetes resource quantity into its base-unit value.
+
+    Values beyond 2^53 base units or with more than 15 significant decimal
+    digits are rejected: their ordering is no longer exact in a float, so a
+    request-versus-limit comparison could silently accept a wrong pair.
+    """
+    text = str(raw).strip()
+    match = QUANTITY_RE.fullmatch(text)
+    assert match, f"{name}={text!r} is not a Kubernetes resource quantity"
+    if quantity_digits(text) > QUANTITY_MAX_DIGITS:
+        raise AssertionError(
+            f"{name}={text!r} is outside the exactly comparable resource range "
+            f"(at most {QUANTITY_MAX_DIGITS} significant digits and 2^53 base units)"
+        )
+    number = float(match.group(1))
+    suffix = match.group(2)
+    if suffix in QUANTITY_SUFFIXES:
+        multiplier = QUANTITY_SUFFIXES[suffix]
+    else:
+        exponent = suffix[1:] if suffix[:1] in ("e", "E") else ""
+        assert exponent, f"{name}={text!r} is not a Kubernetes resource quantity"
+        try:
+            multiplier = 10.0 ** int(exponent)
+        except (ValueError, OverflowError) as error:
+            raise AssertionError(
+                f"{name}={text!r} is outside the exactly comparable resource range "
+                f"(at most {QUANTITY_MAX_DIGITS} significant digits and 2^53 base units)"
+            ) from error
+    value = number * multiplier
+    assert value > 0, f"{name}={text!r} must be positive"
+    assert value <= QUANTITY_MAX_BASE, (
+        f"{name}={text!r} is outside the exactly comparable resource range "
+        f"(at most {QUANTITY_MAX_DIGITS} significant digits and 2^53 base units)"
+    )
+    return value
+
+
+def audit_quantity_parser() -> None:
+    """Proves the quantity parser rejects values outside exact float ordering."""
+    for raw in ("9007199254740993", "9007199254740992", "1Ei"):
+        try:
+            quantity("TEST_QUANTITY", raw)
+        except AssertionError as error:
+            assert "TEST_QUANTITY" in str(error) and raw in str(error), str(error)
+        else:
+            raise AssertionError(
+                f"quantity {raw!r} must be rejected as outside the exact range"
+            )
+    for raw in ("2", "250m", "1.5Gi", "128Mi", "1"):
+        assert quantity("TEST_QUANTITY", raw) > 0, raw
 
 
 def load(path: Path) -> list[dict[str, Any]]:
@@ -216,6 +358,733 @@ def ingress_allows(
     return False
 
 
+def supervisor_worker_resources(settings: dict[str, Any]) -> dict[str, str]:
+    """Returns the Supervisor's effective Worker resource settings."""
+    resources = {}
+    for name in SUPERVISOR_WORKER_DEFAULTS:
+        assert name in settings, f"the Supervisor Deployment must set {name}"
+        resources[name] = value(settings[name])
+    return resources
+
+
+def supervisor_orphan_disconnect_seconds(settings: dict[str, Any]) -> int:
+    """Returns the configured Worker orphan-disconnect window."""
+    entry = settings.get("NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS")
+    assert entry is not None, (
+        "the Supervisor Deployment must set "
+        "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS"
+    )
+    raw = value(entry)
+    assert raw.isascii() and raw.isdigit() and 0 < int(raw) <= 2**64 - 1, (
+        "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS must be a positive number of "
+        f"seconds that fits u64, not {raw!r}"
+    )
+    return int(raw)
+
+
+def worker_container_limit_range(cluster: list[dict[str, Any]]) -> dict[str, Any]:
+    """Returns the Container LimitRange and checks its ordering invariants."""
+    limit_range = one(cluster, "LimitRange", WORKER_LIMIT_RANGE, WORKERS)
+    entries = [
+        entry for entry in limit_range["spec"]["limits"] if entry.get("type") == "Container"
+    ]
+    assert len(entries) == 1, "the Worker LimitRange must cover containers once"
+    entry = entries[0]
+    minimum = entry.get("min", {})
+    for resource in WORKER_RESOURCES:
+        for label in ("default", "defaultRequest", "max"):
+            assert resource in entry.get(label, {}), (
+                f"the Worker LimitRange {label} must set {resource}"
+            )
+        requested = quantity(
+            f"LimitRange defaultRequest {resource}", entry["defaultRequest"][resource]
+        )
+        default = quantity(f"LimitRange default {resource}", entry["default"][resource])
+        maximum = quantity(f"LimitRange max {resource}", entry["max"][resource])
+        assert 0 < requested <= default <= maximum, (
+            "the Worker LimitRange must satisfy 0 < defaultRequest <= default <= max "
+            f"for {resource}"
+        )
+        if resource in minimum:
+            floor = quantity(f"LimitRange min {resource}", minimum[resource])
+            assert 0 < floor <= requested, (
+                f"the Worker LimitRange min must not exceed defaultRequest for {resource}"
+            )
+    return entry
+
+
+def managed_container_shapes(
+    settings: dict[str, Any],
+) -> dict[str, dict[str, dict[str, str]]]:
+    """Returns the resource shapes the Supervisor writes for its managed Pods."""
+    resources = supervisor_worker_resources(settings)
+    return {
+        "Worker Pod": {
+            "requests": {
+                "cpu": resources["NEHA_WORKER_CPU_REQUEST"],
+                "memory": resources["NEHA_WORKER_MEMORY_REQUEST"],
+                "ephemeral-storage": resources["NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT"],
+            },
+            "limits": {
+                "cpu": resources["NEHA_WORKER_CPU_LIMIT"],
+                "memory": resources["NEHA_WORKER_MEMORY_LIMIT"],
+                "ephemeral-storage": resources["NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT"],
+            },
+        },
+        "cleanup Job": {
+            "requests": dict(CLEANUP_REQUESTS),
+            "limits": dict(CLEANUP_LIMITS),
+        },
+    }
+
+
+def assert_managed_shape_is_explicit(
+    shape: dict[str, dict[str, str]], label: str
+) -> None:
+    """Every managed container must declare all requests and limits itself.
+
+    A missing request would be filled from the LimitRange `defaultRequest`, so a
+    LimitRange change could silently create a request above the Pod's own limit.
+    """
+    for section in ("requests", "limits"):
+        values = shape.get(section, {})
+        for resource in WORKER_RESOURCES:
+            assert resource in values, (
+                f"the {label} must set {section}.{resource} explicitly so the "
+                "LimitRange defaults never fill a managed container"
+            )
+
+
+def container_admission(
+    label: str, shape: dict[str, dict[str, str]], entry: dict[str, Any]
+) -> None:
+    """Simulates LimitRanger defaulting and bounds for one container shape."""
+    defaults = entry["default"]
+    default_requests = entry["defaultRequest"]
+    maximum = entry["max"]
+    minimum = entry.get("min", {})
+    for resource in WORKER_RESOURCES:
+        request = shape.get("requests", {}).get(resource)
+        limit = shape.get("limits", {}).get(resource)
+        if request is None:
+            request = default_requests[resource]
+        if limit is None:
+            limit = defaults[resource]
+        request_value = quantity(f"{label} request {resource}", request)
+        limit_value = quantity(f"{label} limit {resource}", limit)
+        maximum_value = quantity(f"LimitRange max {resource}", maximum[resource])
+        assert request_value <= limit_value, (
+            f"{label} {resource}: request {request} exceeds limit {limit} "
+            "after LimitRange defaults"
+        )
+        assert limit_value <= maximum_value, (
+            f"{label} {resource}: limit {limit} exceeds the LimitRange max "
+            f"{maximum[resource]}"
+        )
+        if resource in minimum:
+            floor = quantity(f"LimitRange min {resource}", minimum[resource])
+            assert floor <= request_value and floor <= limit_value, (
+                f"{label} {resource}: request/limit is below the LimitRange min "
+                f"{minimum[resource]}"
+            )
+
+
+def assert_rejected(label: str, action: Any) -> None:
+    """Fails the audit when a negative control is accepted."""
+    try:
+        action()
+    except AssertionError:
+        return
+    raise AssertionError(
+        f"negative control {label!r} passed the audit; the check is vacuous"
+    )
+
+
+def audit_limit_range_negative_controls(
+    entry: dict[str, Any], shapes: dict[str, dict[str, dict[str, str]]]
+) -> None:
+    """Proves the admission simulation rejects realistic regressions in memory."""
+
+    def cleanup_without_requests() -> None:
+        shape = copy.deepcopy(shapes["cleanup Job"])
+        shape["requests"] = {}
+        container_admission("cleanup Job", shape, entry)
+
+    assert_rejected("cleanup Job without requests", cleanup_without_requests)
+
+    def cleanup_without_ephemeral_request() -> None:
+        shape = copy.deepcopy(shapes["cleanup Job"])
+        del shape["requests"]["ephemeral-storage"]
+        assert_managed_shape_is_explicit(shape, "cleanup Job")
+
+    assert_rejected(
+        "cleanup Job without an explicit ephemeral request",
+        cleanup_without_ephemeral_request,
+    )
+
+    raised = copy.deepcopy(entry)
+    raised["defaultRequest"]["ephemeral-storage"] = "1Gi"
+
+    def cleanup_inheriting_default_request() -> None:
+        shape = copy.deepcopy(shapes["cleanup Job"])
+        del shape["requests"]["ephemeral-storage"]
+        container_admission("cleanup Job", shape, raised)
+
+    assert_rejected(
+        "cleanup Job inheriting a defaultRequest above its limit",
+        cleanup_inheriting_default_request,
+    )
+
+    def worker_request_above_limit() -> None:
+        shape = copy.deepcopy(shapes["Worker Pod"])
+        shape["requests"]["cpu"] = "3"
+        container_admission("Worker Pod", shape, entry)
+
+    assert_rejected("Worker Pod request above its limit", worker_request_above_limit)
+
+    tightened = copy.deepcopy(entry)
+    tightened["max"]["memory"] = "1Gi"
+
+    def worker_limit_above_max() -> None:
+        container_admission("Worker Pod", copy.deepcopy(shapes["Worker Pod"]), tightened)
+
+    assert_rejected(
+        "Worker Pod limit above the LimitRange max", worker_limit_above_max
+    )
+
+
+def audit_worker_resource_boundaries(
+    cluster: list[dict[str, Any]], settings: dict[str, Any]
+) -> None:
+    """Checks the Worker LimitRange against the Supervisor's Worker settings."""
+    resources = supervisor_worker_resources(settings)
+    cpu_request = quantity("NEHA_WORKER_CPU_REQUEST", resources["NEHA_WORKER_CPU_REQUEST"])
+    cpu_limit = quantity("NEHA_WORKER_CPU_LIMIT", resources["NEHA_WORKER_CPU_LIMIT"])
+    memory_request = quantity(
+        "NEHA_WORKER_MEMORY_REQUEST", resources["NEHA_WORKER_MEMORY_REQUEST"]
+    )
+    memory_limit = quantity(
+        "NEHA_WORKER_MEMORY_LIMIT", resources["NEHA_WORKER_MEMORY_LIMIT"]
+    )
+    quantity("NEHA_WORKER_STORAGE_SIZE", resources["NEHA_WORKER_STORAGE_SIZE"])
+    quantity(
+        "NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT",
+        resources["NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT"],
+    )
+    assert cpu_request <= cpu_limit, (
+        "NEHA_WORKER_CPU_REQUEST must not exceed NEHA_WORKER_CPU_LIMIT"
+    )
+    assert memory_request <= memory_limit, (
+        "NEHA_WORKER_MEMORY_REQUEST must not exceed NEHA_WORKER_MEMORY_LIMIT"
+    )
+    supervisor_orphan_disconnect_seconds(settings)
+    assert_rejected(
+        "missing NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS",
+        lambda: supervisor_orphan_disconnect_seconds(
+            {
+                name: entry
+                for name, entry in settings.items()
+                if name != "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS"
+            }
+        ),
+    )
+    assert_rejected(
+        "non-positive NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS",
+        lambda: supervisor_orphan_disconnect_seconds(
+            {
+                **settings,
+                "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS": {
+                    "name": "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS",
+                    "value": "0",
+                },
+            }
+        ),
+    )
+
+    entry = worker_container_limit_range(cluster)
+    for variable, resource in (
+        ("NEHA_WORKER_CPU_LIMIT", "cpu"),
+        ("NEHA_WORKER_MEMORY_LIMIT", "memory"),
+        ("NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT", "ephemeral-storage"),
+    ):
+        limit = quantity(variable, resources[variable])
+        ceiling = quantity(f"LimitRange max {resource}", entry["max"][resource])
+        assert limit <= ceiling, f"{variable} exceeds the Worker LimitRange max"
+
+    shapes = managed_container_shapes(settings)
+    for label, shape in shapes.items():
+        assert_managed_shape_is_explicit(shape, label)
+        container_admission(label, shape, entry)
+    audit_limit_range_negative_controls(entry, shapes)
+
+
+def selector_key(selector: Any, label: str) -> tuple:
+    """Normalizes a label selector into a hashable key; rejects wildcards."""
+    if selector is None:
+        selector = {}
+    assert isinstance(selector, dict), f"{label} must be a mapping: {selector!r}"
+    assert set(selector) <= {"matchLabels", "matchExpressions"}, (
+        f"{label} has unsupported fields: {sorted(selector)}"
+    )
+    parts = []
+    match_labels = selector.get("matchLabels") or {}
+    assert isinstance(match_labels, dict), f"{label} matchLabels must be a mapping"
+    for key, entry in match_labels.items():
+        assert isinstance(entry, str), f"{label} matchLabels.{key} must be a string"
+        parts.append(("label", key, entry))
+    for expression in selector.get("matchExpressions") or []:
+        assert isinstance(expression, dict), f"{label} matchExpressions must be mappings"
+        assert set(expression) <= {"key", "operator", "values"}, (
+            f"{label} matchExpressions has unsupported fields: {sorted(expression)}"
+        )
+        operator = expression.get("operator")
+        assert operator in {"In", "NotIn", "Exists", "DoesNotExist"}, (
+            f"{label} matchExpressions operator {operator!r} is not allowed"
+        )
+        values = expression.get("values", [])
+        assert isinstance(values, list) and all(
+            isinstance(item, str) for item in values
+        ), f"{label} matchExpressions values must be strings"
+        parts.append(("expr", expression.get("key"), operator, tuple(sorted(values))))
+    key = tuple(sorted(parts))
+    assert key, f"{label} must not be a wildcard selector"
+    return key
+
+
+def labels_selector(labels: dict[str, str]) -> tuple:
+    return selector_key({"matchLabels": labels}, "expected selector")
+
+
+def in_selector(key: str, values: list[str]) -> tuple:
+    return selector_key(
+        {"matchExpressions": [{"key": key, "operator": "In", "values": values}]},
+        "expected selector",
+    )
+
+
+def peer_key(peer: Any, policy_namespace: str, label: str) -> tuple:
+    assert isinstance(peer, dict), f"{label} must be a mapping: {peer!r}"
+    assert set(peer) <= {"namespaceSelector", "podSelector", "ipBlock"}, (
+        f"{label} has unsupported fields: {sorted(peer)}"
+    )
+    if "ipBlock" in peer:
+        assert set(peer) == {"ipBlock"}, f"{label} ipBlock must stand alone"
+        block = peer["ipBlock"]
+        assert isinstance(block, dict) and set(block) <= {"cidr", "except"}, (
+            f"{label} ipBlock has unsupported fields: {block!r}"
+        )
+        assert "except" not in block, f"{label} ipBlock must not use except"
+        assert "cidr" in block, f"{label} ipBlock must name a cidr"
+        try:
+            network = ipaddress.ip_network(block["cidr"], strict=True)
+        except ValueError as error:
+            raise AssertionError(
+                f"{label} ipBlock cidr {block['cidr']!r} is not a network"
+            ) from error
+        assert network.prefixlen > 0, (
+            f"{label} ipBlock must name a specific proxy address, not a catch-all"
+        )
+        return ("ipblock", str(network))
+    pod = selector_key(peer.get("podSelector"), f"{label} podSelector")
+    if "namespaceSelector" in peer:
+        namespace = selector_key(peer["namespaceSelector"], f"{label} namespaceSelector")
+        return ("namespaced", namespace, pod)
+    return ("pod", policy_namespace, pod)
+
+
+def port_keys(ports: Any, label: str) -> frozenset:
+    assert isinstance(ports, list) and ports, f"{label} must list explicit ports"
+    keys = set()
+    for entry in ports:
+        assert isinstance(entry, dict), f"{label} port entries must be mappings: {entry!r}"
+        assert set(entry) <= {"protocol", "port"}, (
+            f"{label} port entry has unsupported fields: {sorted(entry)}"
+        )
+        protocol = entry.get("protocol", "TCP")
+        assert protocol in {"TCP", "UDP"}, f"{label} uses unsupported protocol {protocol!r}"
+        port = entry.get("port")
+        assert isinstance(port, int) and not isinstance(port, bool), (
+            f"{label} port {port!r} must be an integer"
+        )
+        keys.add((protocol, port))
+    return frozenset(keys)
+
+
+def egress_rule_key(rule: Any, policy_namespace: str, label: str) -> tuple:
+    assert isinstance(rule, dict), f"{label} must be a mapping"
+    assert set(rule) <= {"to", "ports"}, f"{label} has unsupported fields: {sorted(rule)}"
+    destinations = rule.get("to")
+    assert isinstance(destinations, list) and len(destinations) == 1, (
+        f"{label} must name exactly one destination peer"
+    )
+    return (
+        peer_key(destinations[0], policy_namespace, f"{label} to[0]"),
+        port_keys(rule.get("ports"), f"{label} ports"),
+    )
+
+
+def ingress_rule_key(rule: Any, policy_namespace: str, label: str) -> tuple:
+    assert isinstance(rule, dict), f"{label} must be a mapping"
+    assert set(rule) <= {"from", "ports"}, f"{label} has unsupported fields: {sorted(rule)}"
+    sources = rule.get("from")
+    assert isinstance(sources, list) and len(sources) == 1, (
+        f"{label} must name exactly one source peer"
+    )
+    return (
+        peer_key(sources[0], policy_namespace, f"{label} from[0]"),
+        port_keys(rule.get("ports"), f"{label} ports"),
+    )
+
+
+def worker_egress_whitelist() -> frozenset:
+    """The only destination and port shapes a Worker egress rule may have."""
+    dns_peer = (
+        "namespaced",
+        labels_selector({"kubernetes.io/metadata.name": "kube-system"}),
+        labels_selector({"k8s-app": "kube-dns"}),
+    )
+    gateway_peer = (
+        "namespaced",
+        labels_selector({"kubernetes.io/metadata.name": SYSTEM}),
+        labels_selector({"app.kubernetes.io/name": "neha-gateway"}),
+    )
+    proxy_peer = (
+        "namespaced",
+        labels_selector({"kubernetes.io/metadata.name": EGRESS_PROXY_NAMESPACE}),
+        labels_selector(EGRESS_PROXY_LABELS),
+    )
+    return frozenset(
+        {
+            (dns_peer, frozenset({("UDP", 53), ("TCP", 53)})),
+            (gateway_peer, frozenset({("TCP", 7337)})),
+            (proxy_peer, frozenset({("TCP", EGRESS_PROXY_PORT)})),
+        }
+    )
+
+
+def cluster_ingress_whitelist() -> frozenset:
+    """The only ingress shapes the Cluster overlay admits into neha-system."""
+    gateway = labels_selector({"app.kubernetes.io/name": "neha-gateway"})
+    space = labels_selector({"app.kubernetes.io/name": "neha-space"})
+    host = labels_selector({"app.kubernetes.io/name": "neha-host"})
+    supervisor = labels_selector({"app.kubernetes.io/name": "neha-supervisor-k8s"})
+    system = in_selector("app.kubernetes.io/name", ["neha-space", "neha-host"])
+    ingress_namespace = labels_selector({"kubernetes.io/metadata.name": "ingress-nginx"})
+    ingress_pod = labels_selector({"app.kubernetes.io/name": "ingress-nginx"})
+    workers_namespace = labels_selector({"kubernetes.io/metadata.name": WORKERS})
+    worker_pod = labels_selector({"neha.worker": "1"})
+    port_7337 = frozenset({("TCP", 7337)})
+    port_8787 = frozenset({("TCP", 8787)})
+    return frozenset(
+        {
+            (gateway, ("namespaced", ingress_namespace, ingress_pod), port_7337),
+            (gateway, ("namespaced", workers_namespace, worker_pod), port_7337),
+            (gateway, ("pod", SYSTEM, supervisor), port_7337),
+            (gateway, ("pod", SYSTEM, system), port_7337),
+            (space, ("pod", SYSTEM, host), port_7337),
+            (space, ("pod", SYSTEM, space), port_7337),
+            (supervisor, ("pod", SYSTEM, space), port_8787),
+            (system, ("pod", SYSTEM, gateway), port_7337),
+        }
+    )
+
+
+def validate_worker_egress(policies: list[dict[str, Any]]) -> None:
+    """Fail-closed: every Worker egress rule must be one allowed shape."""
+    allowed = worker_egress_whitelist()
+    proxy_ports = frozenset({("TCP", EGRESS_PROXY_PORT)})
+    worker_selector = labels_selector({"neha.worker": "1"})
+    for policy in policies:
+        if policy["metadata"].get("namespace") != WORKERS:
+            continue
+        name = policy["metadata"]["name"]
+        label = f"NetworkPolicy {WORKERS}/{name}"
+        spec = policy["spec"]
+        policy_types = spec.get("policyTypes", [])
+        assert isinstance(policy_types, list), f"{label} policyTypes must be a list"
+        assert set(policy_types) <= {"Ingress", "Egress"}, (
+            f"{label} has unknown policyTypes: {sorted(policy_types)}"
+        )
+        ingress = spec.get("ingress")
+        if ingress is not None:
+            assert isinstance(ingress, list) and not ingress, (
+                f"{label} must not define Worker ingress rules"
+            )
+        egress = spec.get("egress")
+        if egress is None:
+            continue
+        assert isinstance(egress, list), f"{label} egress must be a list"
+        if not egress:
+            continue
+        assert "Egress" in policy_types, (
+            f"{label} has egress rules without the Egress policy type"
+        )
+        assert selector_key(spec.get("podSelector"), f"{label} podSelector") == worker_selector, (
+            f"{label} must select only neha.worker=1 Pods"
+        )
+        for index, rule in enumerate(egress):
+            rule_label = f"{label} egress[{index}]"
+            peer, ports = egress_rule_key(rule, WORKERS, rule_label)
+            if peer[0] == "ipblock":
+                assert ports == proxy_ports, (
+                    f"{rule_label} may use ipBlock only as the Egress Proxy hop "
+                    f"on TCP {EGRESS_PROXY_PORT}"
+                )
+                continue
+            assert (peer, ports) in allowed, (
+                f"{rule_label} is not an allowed Worker egress destination/port"
+            )
+
+
+def validate_cluster_ingress(policies: list[dict[str, Any]]) -> None:
+    """Fail-closed: neha-system ingress rules must be one allowed shape."""
+    allowed = cluster_ingress_whitelist()
+    for policy in policies:
+        if policy["metadata"].get("namespace") != SYSTEM:
+            continue
+        name = policy["metadata"]["name"]
+        label = f"NetworkPolicy {SYSTEM}/{name}"
+        spec = policy["spec"]
+        ingress = spec.get("ingress")
+        if ingress is None:
+            continue
+        assert isinstance(ingress, list), f"{label} ingress must be a list"
+        if not ingress:
+            continue
+        policy_types = spec.get("policyTypes", [])
+        assert isinstance(policy_types, list) and "Ingress" in policy_types, (
+            f"{label} has ingress rules without the Ingress policy type"
+        )
+        destination = selector_key(spec.get("podSelector"), f"{label} podSelector")
+        for index, rule in enumerate(ingress):
+            rule_label = f"{label} ingress[{index}]"
+            peer, ports = ingress_rule_key(rule, SYSTEM, rule_label)
+            assert (destination, peer, ports) in allowed, (
+               f"{rule_label} is not an allowed neha-system ingress rule"
+            )
+
+
+def validate_default_deny(policies: list[dict[str, Any]]) -> None:
+    """Requires a catch-all default-deny in both audited namespaces.
+
+    NetworkPolicy is additive allow, so the allowlists only restrict what is
+    explicitly allowed; this policy is what denies everything else. Both
+    directions must be denied, the selector must cover every Pod, and the
+    policy itself must carry no allow rules.
+    """
+    for namespace in (WORKERS, SYSTEM):
+        policy = one(policies, "NetworkPolicy", "default-deny", namespace)
+        label = f"NetworkPolicy {namespace}/default-deny"
+        spec = policy["spec"]
+        selector = spec.get("podSelector")
+        assert selector is None or selector == {}, (
+            f"{label} must select every Pod with podSelector {{}}"
+        )
+        policy_types = spec.get("policyTypes", [])
+        assert isinstance(policy_types, list), f"{label} policyTypes must be a list"
+        for direction in ("Ingress", "Egress"):
+            assert direction in policy_types, f"{label} must deny {direction} traffic"
+        for field in ("ingress", "egress"):
+            rules = spec.get(field)
+            assert rules is None or rules == [], (
+                f"{label} must not carry {field} allow rules"
+            )
+
+
+def audit_worker_egress_negative_controls(policies: list[dict[str, Any]]) -> None:
+    """Proves the egress, ingress, and default-deny checks reject regressions."""
+
+    def allow_all_worker_egress() -> None:
+        mutated = copy.deepcopy(policies)
+        mutated.append(
+            {
+                "kind": "NetworkPolicy",
+                "metadata": {"name": "allow-anything", "namespace": WORKERS},
+                "spec": {
+                    "podSelector": {"matchLabels": {"neha.worker": "1"}},
+                    "policyTypes": ["Egress"],
+                    "egress": [{}],
+                },
+            }
+        )
+        validate_worker_egress(mutated)
+
+    assert_rejected("allow-all Worker egress rule", allow_all_worker_egress)
+
+    assert any(
+        policy["metadata"].get("namespace") == WORKERS
+        and policy["metadata"]["name"] == "allow-egress-proxy"
+        for policy in policies
+    ), "the negative-control fixture is missing allow-egress-proxy"
+    assert any(
+        policy["metadata"].get("namespace") == SYSTEM
+        and policy["metadata"]["name"] == "allow-workers"
+        for policy in policies
+    ), "the negative-control fixture is missing allow-workers"
+    for namespace in (WORKERS, SYSTEM):
+        assert any(
+            policy["metadata"].get("namespace") == namespace
+            and policy["metadata"]["name"] == "default-deny"
+            for policy in policies
+        ), f"the negative-control fixture is missing {namespace} default-deny"
+
+    def mutated_proxy_peer(peer: dict[str, Any]) -> list[dict[str, Any]]:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == WORKERS
+                and policy["metadata"]["name"] == "allow-egress-proxy"
+            ):
+                policy["spec"]["egress"][0]["to"] = [peer]
+        return mutated
+
+    def wildcard_proxy_selector() -> None:
+        validate_worker_egress(
+            mutated_proxy_peer({"namespaceSelector": {}, "podSelector": {}})
+        )
+
+    assert_rejected("wildcard Egress Proxy selector", wildcard_proxy_selector)
+
+    def catch_all_proxy_ipblock() -> None:
+        validate_worker_egress(mutated_proxy_peer({"ipBlock": {"cidr": "0.0.0.0/0"}}))
+
+    assert_rejected("catch-all Egress Proxy ipBlock", catch_all_proxy_ipblock)
+
+    def widened_system_ingress() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == SYSTEM
+                and policy["metadata"]["name"] == "allow-workers"
+            ):
+                policy["spec"]["ingress"][0]["from"] = [{"podSelector": {}}]
+        validate_cluster_ingress(mutated)
+
+    assert_rejected("widened neha-system ingress", widened_system_ingress)
+
+    def without_default_deny(namespace: str) -> list[dict[str, Any]]:
+        return [
+            policy
+            for policy in copy.deepcopy(policies)
+            if not (
+                policy["metadata"].get("namespace") == namespace
+                and policy["metadata"]["name"] == "default-deny"
+            )
+        ]
+
+    def missing_worker_default_deny() -> None:
+        validate_default_deny(without_default_deny(WORKERS))
+
+    assert_rejected("missing neha-workers default-deny", missing_worker_default_deny)
+
+    def missing_system_default_deny() -> None:
+        validate_default_deny(without_default_deny(SYSTEM))
+
+    assert_rejected("missing neha-system default-deny", missing_system_default_deny)
+
+    def worker_default_deny_ingress_only() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == WORKERS
+                and policy["metadata"]["name"] == "default-deny"
+            ):
+                policy["spec"]["policyTypes"] = ["Ingress"]
+        validate_default_deny(mutated)
+
+    assert_rejected(
+        "neha-workers default-deny without Egress", worker_default_deny_ingress_only
+    )
+
+    def narrowed_default_deny_selector() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == WORKERS
+                and policy["metadata"]["name"] == "default-deny"
+            ):
+                policy["spec"]["podSelector"] = {"matchLabels": {"neha.worker": "1"}}
+        validate_default_deny(mutated)
+
+    assert_rejected(
+        "narrowed neha-workers default-deny selector", narrowed_default_deny_selector
+    )
+
+    def default_deny_with_allow_rule() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == SYSTEM
+                and policy["metadata"]["name"] == "default-deny"
+            ):
+                policy["spec"]["egress"] = [{}]
+        validate_default_deny(mutated)
+
+    assert_rejected("default-deny carrying an allow rule", default_deny_with_allow_rule)
+
+
+def audit_worker_egress_proxy(egress: list[dict[str, Any]]) -> None:
+    """Checks that the SaaS hardening component fails closed for Worker traffic."""
+    gateway = one(egress, "Deployment", "neha-gateway", SYSTEM)
+    policies = [document for document in egress if document["kind"] == "NetworkPolicy"]
+    validate_default_deny(policies)
+    validate_worker_egress(policies)
+    validate_cluster_ingress(policies)
+    audit_worker_egress_negative_controls(policies)
+    worker = {
+        "kind": "Deployment",
+        "metadata": {"name": "neha-worker", "namespace": WORKERS},
+        "spec": {
+            "template": {
+                "metadata": {"labels": {"neha.worker": "1"}},
+                "spec": {"containers": []},
+            }
+        },
+    }
+    proxy = {
+        "kind": "Deployment",
+        "metadata": {"name": "neha-egress-proxy", "namespace": EGRESS_PROXY_NAMESPACE},
+        "spec": {"template": {"metadata": {"labels": EGRESS_PROXY_LABELS}, "spec": {}}},
+    }
+    dns = {
+        "kind": "Deployment",
+        "metadata": {"name": "kube-dns", "namespace": "kube-system"},
+        "spec": {
+            "template": {
+                "metadata": {"labels": {"k8s-app": "kube-dns"}},
+                "spec": {"containers": []},
+            }
+        },
+    }
+    worker_policies = [policy for policy in policies if selects(policy, worker)]
+    assert not any(
+        policy["metadata"]["name"] in {"allow-public-ipv4", "allow-public-ipv6"}
+        for policy in worker_policies
+    ), "the SaaS egress hardening must remove the public egress policies"
+    for destination, port in (
+        (dns, 53),
+        (gateway, 7337),
+        (proxy, EGRESS_PROXY_PORT),
+    ):
+        assert any(
+            egress_allows(policy, worker, destination=destination, port=port)
+            for policy in worker_policies
+        ), (
+            f"Workers lost their egress to {destination['metadata']['name']} "
+            f"on TCP {port}"
+        )
+    for port in (25, 465, 587):
+        for destination in (dns, gateway, proxy):
+            assert not any(
+                egress_allows(policy, worker, destination=destination, port=port)
+                for policy in worker_policies
+            ), f"the Worker egress policies must not permit SMTP on TCP {port}"
+    print(
+        "SaaS egress audit passed: Workers reach only DNS, the Gateway, and "
+        f"the Egress Proxy on TCP {EGRESS_PROXY_PORT}."
+    )
+
+
 def audit(
     cluster: list[dict[str, Any]], jobs: list[dict[str, Any]], multi_space: str
 ) -> None:
@@ -277,7 +1146,11 @@ def audit(
     for secret in host_secret_references(host):
         assert secret in HOST_SECRETS, f"Host Pods reference disallowed Secret {secret}"
 
+    audit_worker_resource_boundaries(cluster, supervisor_env)
+
     policies = [document for document in cluster if document["kind"] == "NetworkPolicy"]
+    validate_default_deny(policies)
+    validate_cluster_ingress(policies)
     workloads = [*deployments.values(), *jobs]
     for workload in workloads:
         container = pod_template(workload)["spec"]["containers"][0]
@@ -399,6 +1272,7 @@ def main() -> None:
         help="read cluster.yaml, cluster-single.yaml, and the migration Jobs",
     )
     args = parser.parse_args()
+    audit_quantity_parser()
     if args.rendered_dir:
         if yaml is None:
             raise SystemExit("PyYAML is required for the rendered Cluster manifest audit")
@@ -407,13 +1281,13 @@ def main() -> None:
         expand = load(args.rendered_dir / "cluster-expand.yaml")
         contract = load(args.rendered_dir / "cluster-contract.yaml")
     else:
-        renderer = (
+        available = (
             os.environ.get("KUBECTL")
             or shutil.which("kubectl")
             or os.environ.get("KUSTOMIZE")
             or shutil.which("kustomize")
         )
-        if yaml is None or not renderer:
+        if yaml is None or not available:
             print(
                 "skipped: Cluster manifest audit needs kubectl and PyYAML "
                 "(CI enforces it)"
@@ -434,9 +1308,11 @@ def main() -> None:
             cluster_single = load(rendered / "cluster-single.yaml")
             expand = load(rendered / "cluster-expand.yaml")
             contract = load(rendered / "cluster-contract.yaml")
+    egress = render_hardened_egress()
     audit(cluster, [*expand, *contract], "1")
     audit(cluster_single, [*expand, *contract], "0")
     audit_single_origin(cluster_single)
+    audit_worker_egress_proxy(egress)
 
 
 if __name__ == "__main__":

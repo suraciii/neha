@@ -64,12 +64,111 @@ pub struct DeploymentConfig {
     /// external sign-in, and the client shows nothing about it.
     #[serde(default)]
     pub external_providers: Vec<ExternalProviderView>,
+    /// What the Hosted Console may show on this deployment and for the
+    /// signed-in Account. Optional on the wire so an N-1 client still decodes;
+    /// a server that predates the field sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub console: Option<ConsoleCapabilities>,
     pub account: Option<HostAccount>,
 }
 
 /// The default for a server that predates the `password_login` field.
 fn password_login_default() -> bool {
     true
+}
+
+/// One top-level section of the Hosted Console.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ConsoleSection {
+    /// The Spaces the Account belongs to, and creating new ones.
+    Spaces,
+    /// Invitations the Account received.
+    Invitations,
+    /// The Account's own credentials, email, identities, sessions, and devices.
+    Account,
+    /// Deployment administration, for an Operator only.
+    Admin,
+}
+
+/// What the Hosted Console offers on one deployment and to one Account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConsoleCapabilities {
+    /// The section the Console opens on.
+    pub default_section: ConsoleSection,
+    /// The Space listing capability.
+    pub spaces: ConsoleSpacesCapability,
+    /// The received-invitations capability.
+    pub invitations: ConsoleInvitationsCapability,
+    /// The Account page capability.
+    pub account: ConsoleAccountCapability,
+    /// Deployment administration, present only for an Operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub administration: Option<ConsoleAdminCapabilities>,
+}
+
+/// The Spaces a Console shows and whether the Account may create one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConsoleSpacesCapability {
+    /// Whether the Console lists Spaces at all.
+    pub visible: bool,
+    /// Whether the Account may create a Space.
+    pub can_create: bool,
+}
+
+/// The invitations addressed to the Account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConsoleInvitationsCapability {
+    /// Whether the Console shows a received-invitations inbox.
+    pub received: bool,
+    /// Whether the Account may join a Space through an invitation link.
+    pub can_join_by_link: bool,
+    /// How many invitations wait for the Account.
+    pub pending_count: u32,
+}
+
+/// The Account's own security and session pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConsoleAccountCapability {
+    /// Whether the Account may manage its credentials.
+    pub credentials: bool,
+    /// Whether the Account may change its email address.
+    pub email: bool,
+    /// Whether the Account may manage its external identities.
+    pub external_identities: bool,
+    /// Whether the Account may list and revoke its sessions.
+    pub sessions: bool,
+    /// Whether the Account may list and revoke its devices.
+    pub devices: bool,
+}
+
+/// The deployment administration pages an Operator may open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ConsoleAdminCapabilities {
+    /// Whether the Operator may list Accounts.
+    pub accounts: bool,
+    /// Whether the Operator may change admission settings.
+    pub admission: bool,
+    /// Whether the Operator may manage Account invitations.
+    pub account_invitations: bool,
+    /// Whether the Operator may manage every Space.
+    pub spaces: bool,
+    /// Whether the Operator may configure hosted Models.
+    pub models: bool,
+    /// Whether the Operator may grant credits.
+    pub credits: bool,
+    /// Whether the Operator may manage hosted compute.
+    pub hosted_compute: bool,
+    /// Whether the Operator may read the system status.
+    pub system: bool,
 }
 
 /// One external identity provider the deployment offers.
@@ -274,10 +373,13 @@ pub struct InvitationsResponse {
 }
 
 /// One Space invitation and its one-time link, when the answer creates it.
+///
+/// A link invitation answers its shareable URL; a direct invitation has no URL
+/// to reveal, just like an idempotent replay.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct CreatedSpaceInvitation {
-    pub url: String,
+    pub url: Option<String>,
     pub invitation: HostSpaceInvitation,
 }
 
@@ -286,6 +388,46 @@ pub struct CreatedSpaceInvitation {
 #[ts(export_to = "host.ts")]
 pub struct SpaceInvitationsResponse {
     pub invitations: Vec<HostSpaceInvitationSummary>,
+}
+
+/// One Space invitation as its named recipient's inbox reports it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ReceivedSpaceInvitationView {
+    /// The invitation identifier.
+    pub id: Id,
+    /// The Space it admits the Account to.
+    pub space_id: Id,
+    /// The readable Space name.
+    pub space_name: String,
+    /// The Space's routing address.
+    pub space_address: String,
+    /// The inviting Account's display name.
+    pub inviter: String,
+    /// The role the invitation grants; always `member`.
+    pub role: String,
+    /// When the invitation was made, in Unix microseconds.
+    pub created_at: i64,
+    /// When it stops being valid, in Unix microseconds.
+    pub expires_at: i64,
+}
+
+/// The signed-in Account's received Space invitations.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ReceivedSpaceInvitationsResponse {
+    /// Every pending invitation addressed to this Account.
+    pub invitations: Vec<ReceivedSpaceInvitationView>,
+}
+
+/// The Space an Account joined and the URL that opens it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct ReceivedSpaceInvitationAccepted {
+    /// The Space the Account joined.
+    pub space: SpaceView,
+    /// The one-time handoff URL that opens the Space.
+    pub url: String,
 }
 
 /// The Deployment hosted Provider listing and its billing configuration.
@@ -389,6 +531,32 @@ pub struct SpaceInvitationComplete {
 #[ts(export_to = "host.ts")]
 pub struct UrlResponse {
     pub url: String,
+}
+
+/// Where a Space handoff should land the browser once the Space signs it in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum EnterDestination {
+    /// The Space's root page.
+    #[default]
+    Space,
+    /// The Space's Settings page.
+    Settings,
+}
+
+/// The optional body of a Space `enter` request.
+///
+/// An absent body and `{}` both mean the Space's root, so a client that
+/// predates the field keeps its old behavior. Unknown fields are refused so a
+/// misspelled destination never silently opens the root.
+#[derive(Clone, Copy, Debug, Default, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct EnterSpaceRequest {
+    /// Where the handoff should land; absent means the Space's root.
+    #[serde(default)]
+    pub destination: EnterDestination,
 }
 
 /// The QR link a desktop hands to a phone.

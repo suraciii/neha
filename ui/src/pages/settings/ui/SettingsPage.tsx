@@ -258,12 +258,6 @@ export default function SettingsPage(props: SettingsPageProps) {
           get catalog() {
             return props.state.catalog;
           },
-          get yourSpacesUrl() {
-            return props.state.yourSpacesUrl;
-          },
-          get accountUrl() {
-            return props.state.accountUrl;
-          },
           get users() {
             return props.state.users;
           },

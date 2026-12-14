@@ -1358,6 +1358,15 @@ fn remaining_event_kinds_have_representative_successful_delta_paths() {
         serde_json::json!({"group": group, "bot": bot, "subscription": "mentions"}),
     );
     push(
+        EventKind::GroupUpdated,
+        Author::User(owner),
+        serde_json::json!({
+            "group": group,
+            "name": "Research",
+            "description": "Long-running source gathering.",
+        }),
+    );
+    push(
         EventKind::GroupMemberRemoved,
         Author::User(owner),
         serde_json::json!({

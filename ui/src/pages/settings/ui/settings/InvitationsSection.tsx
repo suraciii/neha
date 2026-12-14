@@ -1,7 +1,12 @@
 import { createEffect, createMemo, createUniqueId, For, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
-import type { CreatedSpaceInvitation, SpaceInvitation } from "@/shared/api";
-import { locale, t } from "@/shared/i18n";
+import type {
+  CreatedSpaceInvitation,
+  DeploymentConfig,
+  SpaceInvitation,
+  SpaceInvitationKind,
+} from "@/shared/api";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -9,6 +14,7 @@ import Button from "@/shared/ui/Button";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { reachesOnlyLocally } from "../../model/reach";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
@@ -29,19 +35,50 @@ function normalized(value: string): string {
   return value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-// Names are built from the whole history, not only the pending rows the page
-// shows: adding a newer link must not renumber the ones already shared. Two
-// notes that differ only by case or by full-width characters collide after
-// NFKC, so each colliding row also carries its ordinal.
+// A newer Space names the kind; an older answer only has a recipient on a
+// direct invitation, so the recipient is the fallback signal.
+function invitationKind(invitation: SpaceInvitation): SpaceInvitationKind {
+  if (invitation.kind === "direct" || invitation.kind === "link") return invitation.kind;
+  return typeof invitation.recipient === "string" && invitation.recipient.trim() !== ""
+    ? "direct"
+    : "link";
+}
+
+// The status in the reader's words. Only a pending or declined direct
+// invitation reaches the list, and a declined row keeps its state so the
+// Admin sees that the recipient said no.
+function statusLabel(status: string): string {
+  switch (status) {
+    case "declined":
+      return t("settings.invitations.status.declined");
+    case "expired":
+      return t("settings.invitations.status.expired");
+    case "revoked":
+      return t("settings.invitations.status.revoked");
+    case "used":
+      return t("settings.invitations.status.used");
+    case "pending":
+      return t("settings.invitations.status.pending");
+    default:
+      return status;
+  }
+}
+
+// Names are built from the whole link history, not only the pending rows the
+// page shows: adding a newer link must not renumber the ones already shared.
+// Two notes that differ only by case or by full-width characters collide after
+// NFKC, so each colliding row also carries its ordinal. A direct invitation
+// names its own recipient and never enters this numbering.
 function invitationNames(invitationList: SpaceInvitation[], unnamed: string): Map<string, string> {
-  const ordered = [...invitationList].sort(
+  const links = invitationList.filter((invitation) => invitationKind(invitation) === "link");
+  const ordered = [...links].sort(
     (left, right) => left.created_at - right.created_at || left.id.localeCompare(right.id),
   );
   const ordinals = new Map<string, number>();
   ordered.forEach((invitation, index) => {
     ordinals.set(invitation.id, index + 1);
   });
-  const pending = invitationList.filter((invitation) => invitation.status === "pending");
+  const pending = links.filter((invitation) => invitation.status === "pending");
   const bases = new Map<string, string>();
   for (const invitation of pending) {
     const label = invitation.label?.trim() ?? "";
@@ -70,8 +107,13 @@ export default function InvitationsSection(
     invitations: SpaceInvitation[];
     status: SettingsReadStatus;
     busy: boolean;
+    deployment?: DeploymentConfig | null;
     onRefresh: () => Promise<void>;
-    onInvite: (label: string, maxUses?: number) => Promise<CreatedSpaceInvitation | null>;
+    onInvite: (
+      label: string,
+      maxUses?: number,
+      recipient?: string,
+    ) => Promise<CreatedSpaceInvitation | null>;
     onRevokeInvitation: (invitation: string) => Promise<boolean>;
   },
 ) {
@@ -82,6 +124,10 @@ export default function InvitationsSection(
     setComposing,
     inviteLabel,
     setInviteLabel,
+    inviteKind,
+    setInviteKind,
+    recipient,
+    setRecipient,
     maxUses,
     setMaxUses,
     armedRevoke,
@@ -89,8 +135,10 @@ export default function InvitationsSection(
   } = props.state;
   const noteId = createUniqueId();
   const usesId = createUniqueId();
+  const recipientId = createUniqueId();
   let inviteCode: HTMLElement | undefined;
   let labelInput: HTMLInputElement | undefined;
+  let recipientInput: HTMLInputElement | undefined;
   let startButton: HTMLButtonElement | undefined;
   let doneButton: HTMLButtonElement | undefined;
   const copyFeedback = createCopyFeedback({
@@ -109,17 +157,18 @@ export default function InvitationsSection(
   );
 
   // The form opens from the header action; the first keystroke belongs to the
-  // reader's own note, so focus lands there without an extra click.
+  // reader's own note, or to the recipient when the direct mode is chosen.
   createEffect(
-    () => composing(),
-    (open) => {
-      if (!open) return;
-      queueMicrotask(() => labelInput?.focus());
+    () => (composing() ? inviteKind() : null),
+    (kind) => {
+      if (kind === null) return;
+      queueMicrotask(() => (kind === "direct" ? recipientInput : labelInput)?.focus());
     },
   );
 
-  // Opening the form always starts at one person. The draft survives a phone's
-  // Back, but a use limit chosen on an earlier visit never carries over.
+  // Opening the form always starts at one person on a shareable link. The
+  // draft survives a phone's Back, but a use limit or recipient chosen on an
+  // earlier visit never carries over.
   createEffect(
     () => ({ shown: props.shown, composing: composing() }),
     (current) => {
@@ -140,7 +189,7 @@ export default function InvitationsSection(
   // Another Admin may revoke the link while it is on screen, or its last use
   // may land in the list. The secret is gone once the link is no longer
   // pending, so the answer folds back to the list instead of staying as a dead
-  // link.
+  // link. A direct invitation folds back the same way once it leaves pending.
   createEffect(
     () => ({
       answer: created(),
@@ -163,6 +212,10 @@ export default function InvitationsSection(
   );
 
   const pending = () => props.invitations.filter((invitation) => invitation.status === "pending");
+  // A declined direct invitation stays on the page so the Admin sees the
+  // outcome; it offers no revoke because it can no longer admit anyone.
+  const declined = () => props.invitations.filter((invitation) => invitation.status === "declined");
+  const listed = () => [...pending(), ...declined()];
   const createdInvitation = () => {
     const answer = created();
     if (answer === null) return null;
@@ -173,6 +226,7 @@ export default function InvitationsSection(
   const createdLink = () => {
     const answer = created();
     if (answer === null || typeof answer.url !== "string" || answer.url === "") return null;
+    if (invitationKind(answer.invitation) === "direct") return null;
     if (
       !props.invitations.some(
         (known) => known.id === answer.invitation.id && known.status === "pending",
@@ -180,6 +234,12 @@ export default function InvitationsSection(
     )
       return null;
     return answer.url;
+  };
+  const createdDirect = () => {
+    const answer = created();
+    if (answer === null) return null;
+    const live = createdInvitation() ?? answer.invitation;
+    return invitationKind(live) === "direct" ? live : null;
   };
   // The answer's own invitation may land before the list refreshes, so it
   // joins the naming pool until the list includes it.
@@ -191,9 +251,19 @@ export default function InvitationsSection(
     return [...props.invitations, answer.invitation];
   };
   const names = createMemo(() => invitationNames(namePool(), t("settings.people.invite.unnamed")));
-  const nameOf = (invitation: SpaceInvitation) =>
-    names().get(invitation.id) ??
-    `${t("settings.people.invite.unnamed")} ${ordinalLabel(undefined)}`;
+  const nameOf = (invitation: SpaceInvitation) => {
+    if (invitationKind(invitation) === "direct") {
+      const target = invitation.recipient?.trim() ?? "";
+      if (target !== "") return target;
+      const note = invitation.label?.trim() ?? "";
+      if (note !== "") return note;
+      return t("settings.people.invite.unnamed.recipient");
+    }
+    return (
+      names().get(invitation.id) ??
+      `${t("settings.people.invite.unnamed")} ${ordinalLabel(undefined)}`
+    );
+  };
   const expiry = (invitation: SpaceInvitation) => {
     const iso = new Date(Math.floor(invitation.expires_at / 1_000)).toISOString();
     return `${dayLabel(iso, locale())} · ${timeOfDay(iso)}`;
@@ -205,28 +275,64 @@ export default function InvitationsSection(
     if (cap > 1) return t("settings.people.invite.usesCount", { used, max: cap });
     return t("settings.people.invite.usesOne");
   };
-  const meta = (invitation: SpaceInvitation) =>
+  const linkMeta = (invitation: SpaceInvitation) =>
     `${usesLabel(invitation)} · ${t("settings.people.pending.expires", { time: expiry(invitation) })}`;
+  const directMeta = (invitation: SpaceInvitation) => {
+    const parts = [statusLabel(invitation.status)];
+    const note = invitation.label?.trim() ?? "";
+    if (note !== "") parts.push(note);
+    if (invitation.status === "pending") {
+      parts.push(t("settings.people.pending.expires", { time: expiry(invitation) }));
+    }
+    return parts.join(" · ");
+  };
+  const meta = (invitation: SpaceInvitation) =>
+    invitationKind(invitation) === "direct" ? directMeta(invitation) : linkMeta(invitation);
 
   const localReach = () => reachesOnlyLocally(location.hostname);
+  // The recipient field follows how this Deployment names a person: a Hosted
+  // Space asks for an email address, a Local Space for a username.
+  const asksForEmail = () => props.deployment?.require_email !== false;
+  const recipientLabel = () =>
+    t(asksForEmail() ? "settings.people.invite.email" : "settings.people.invite.username");
+  const recipientPlaceholder = () =>
+    t(
+      asksForEmail()
+        ? "settings.people.invite.email.placeholder"
+        : "settings.people.invite.username.placeholder",
+    );
+  const recipientRequired = (): MessageKey =>
+    asksForEmail()
+      ? "settings.people.invite.email.required"
+      : "settings.people.invite.username.required";
   const page = () => composing() || created() !== null;
   const heading = () => {
     if (composing()) return t("settings.people.invite.new");
-    if (created() !== null) return t("settings.people.invite.created");
+    if (created() !== null) {
+      return createdDirect() === null
+        ? t("settings.people.invite.created")
+        : t("settings.people.invite.sent.title");
+    }
     if (pending().length > 0) return t("settings.invitations.active");
     return t("settings.section.invitations");
   };
   const hasContent = () =>
     page() ||
-    pending().length > 0 ||
+    listed().length > 0 ||
     props.status === "error" ||
     props.status === "idle" ||
     props.status === "loading";
+  // The Local reach note explains a link, so it stays with the link mode and
+  // the link answer only.
+  const localLinkSurface = () =>
+    composing() ? inviteKind() === "link" : created() !== null && createdDirect() === null;
 
   function startComposing() {
     // Navigation stays available during a refresh. Only submission writes.
     props.onNote(null);
     setArmedRevoke(null);
+    setInviteKind("link");
+    setRecipient("");
     setMaxUses(1);
     setComposing(true);
   }
@@ -234,12 +340,27 @@ export default function InvitationsSection(
   function finish() {
     if (props.busy) return;
     setComposing(false);
+    setInviteKind("link");
+    setRecipient("");
     setMaxUses(1);
     setCreated(null);
     setArmedRevoke(null);
     copyFeedback.reset();
     props.onNote(null);
     queueMicrotask(() => startButton?.focus());
+  }
+
+  // Switching modes starts the other form empty: the two drafts never mix,
+  // the previous answer and error leave the page, and a use limit belongs to
+  // a link only.
+  function chooseKind(next: SpaceInvitationKind) {
+    if (inviteKind() === next) return;
+    setInviteKind(next);
+    setRecipient("");
+    setMaxUses(1);
+    setCreated(null);
+    copyFeedback.reset();
+    props.onNote(null);
   }
 
   createEffect(
@@ -277,7 +398,31 @@ export default function InvitationsSection(
     if (props.busy) return;
     copyFeedback.reset();
     props.onNote(null);
-    const answer = await props.onInvite(inviteLabel().trim(), maxUses());
+    const note = inviteLabel().trim();
+    if (inviteKind() === "direct") {
+      const target = recipient().trim();
+      if (target === "") {
+        props.onNote(recipientRequired());
+        return;
+      }
+      const answer = await props.onInvite(note, undefined, target);
+      if (answer === null) return;
+      setInviteLabel("");
+      setRecipient("");
+      // A direct invitation carries no secret link; its answer is the sent
+      // confirmation, so the live recipient is kept on the answer.
+      setCreated({
+        ...answer,
+        invitation: {
+          ...answer.invitation,
+          kind: "direct",
+          recipient: answer.invitation.recipient ?? target,
+        },
+      });
+      setComposing(false);
+      return;
+    }
+    const answer = await props.onInvite(note, maxUses());
     if (answer === null) return;
     setInviteLabel("");
     setMaxUses(1);
@@ -400,9 +545,49 @@ export default function InvitationsSection(
                 void invite();
               }}
             >
+              <div class="field">
+                <span class="field__label">{t("settings.people.invite.mode")}</span>
+                <SegmentedControl<SpaceInvitationKind>
+                  label={t("settings.people.invite.mode")}
+                  value={inviteKind()}
+                  disabled={props.busy}
+                  items={[
+                    { value: "link", label: t("settings.people.invite.mode.link") },
+                    {
+                      value: "direct",
+                      label: t(
+                        asksForEmail()
+                          ? "settings.people.invite.mode.email"
+                          : "settings.people.invite.mode.username",
+                      ),
+                    },
+                  ]}
+                  onChange={chooseKind}
+                />
+              </div>
+              <Show when={inviteKind() === "direct"}>
+                <Field label={recipientLabel()} forId={recipientId}>
+                  <Input
+                    id={recipientId}
+                    name="invite_recipient"
+                    type={asksForEmail() ? "email" : "text"}
+                    ref={(element) => {
+                      recipientInput = element;
+                    }}
+                    value={recipient()}
+                    placeholder={recipientPlaceholder()}
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck={false}
+                    disabled={props.busy}
+                    onInput={(event) => setRecipient(event.currentTarget.value)}
+                  />
+                </Field>
+              </Show>
               <Field label={t("settings.people.invite.note")} forId={noteId}>
                 <Input
                   id={noteId}
+                  name="invite_note"
                   ref={(element) => {
                     labelInput = element;
                   }}
@@ -412,19 +597,22 @@ export default function InvitationsSection(
                   onInput={(event) => setInviteLabel(event.currentTarget.value)}
                 />
               </Field>
-              <Field label={t("settings.people.invite.maxUses")} forId={usesId}>
-                <Select
-                  id={usesId}
-                  value={String(maxUses())}
-                  disabled={props.busy}
-                  onChange={(event) => setMaxUses(Number(event.currentTarget.value))}
-                >
-                  <option value="1">{t("settings.people.invite.maxUses.one")}</option>
-                  <option value="10">{t("settings.people.invite.maxUses.ten")}</option>
-                  <option value="50">{t("settings.people.invite.maxUses.fifty")}</option>
-                  <option value="0">{t("settings.people.invite.maxUses.unlimited")}</option>
-                </Select>
-              </Field>
+              <Show when={inviteKind() === "link"}>
+                <Field label={t("settings.people.invite.maxUses")} forId={usesId}>
+                  <Select
+                    id={usesId}
+                    name="invite_max_uses"
+                    value={String(maxUses())}
+                    disabled={props.busy}
+                    onChange={(event) => setMaxUses(Number(event.currentTarget.value))}
+                  >
+                    <option value="1">{t("settings.people.invite.maxUses.one")}</option>
+                    <option value="10">{t("settings.people.invite.maxUses.ten")}</option>
+                    <option value="50">{t("settings.people.invite.maxUses.fifty")}</option>
+                    <option value="0">{t("settings.people.invite.maxUses.unlimited")}</option>
+                  </Select>
+                </Field>
+              </Show>
               <Button type="submit" variant="primary" disabled={props.busy}>
                 <Icon name="plus" size="sm" />
                 {props.busy ? t("common.working") : t("settings.people.invite")}
@@ -502,41 +690,69 @@ export default function InvitationsSection(
             )}
           </Show>
 
-          <Show when={!composing() && created() === null && pending().length > 0}>
-            <div class="rows">
-              <For each={pending()}>
-                {(invitation) => (
-                  <div class="row settings-invite">
-                    <span class="settings-invites__row-icon">
-                      <Icon name="link" size="sm" />
+          <Show when={createdDirect()}>
+            {(invitation) => (
+              <section class="invite" aria-label={t("settings.people.invite.sent.title")}>
+                <div class="invite__details">
+                  <div class="settings-invites__result-head">
+                    <span class="settings-invites__result-icon">
+                      <Icon name="send" size="lg" />
                     </span>
                     <span class="row__text">
-                      <span class="row__name">{nameOf(invitation)}</span>
-                      <span class="row__meta">{meta(invitation)}</span>
+                      <span class="row__name">{nameOf(invitation())}</span>
+                      <span class="row__meta">{directMeta(invitation())}</span>
                     </span>
-                    <InlineConfirm
-                      armed={armedRevoke() === invitation.id}
-                      label={t("settings.people.revoke")}
-                      actionClass="btn btn--ghost"
-                      ariaLabel={t("settings.people.revoke.named", {
-                        name: nameOf(invitation),
-                      })}
-                      confirmLabel={t("settings.people.revoke.armed")}
-                      hint={t("settings.people.revoke.named.hint", {
-                        name: nameOf(invitation),
-                      })}
-                      disabled={props.busy}
-                      onArm={() => setArmedRevoke(invitation.id)}
-                      onCancel={() => setArmedRevoke(null)}
-                      onConfirm={() => revoke(invitation.id)}
-                    />
                   </div>
-                )}
+                  <p class="panel__note">
+                    {t("settings.people.invite.sent", { recipient: nameOf(invitation()) })}
+                  </p>
+                  <p class="panel__note">{t("settings.people.invite.sent.hint")}</p>
+                </div>
+              </section>
+            )}
+          </Show>
+
+          <Show when={!composing() && created() === null && listed().length > 0}>
+            <div class="rows">
+              <For each={listed()}>
+                {(invitation) => {
+                  const direct = () => invitationKind(invitation) === "direct";
+                  const name = () => nameOf(invitation);
+                  return (
+                    <div class="row settings-invite">
+                      <span class="settings-invites__row-icon">
+                        <Icon name={direct() ? "send" : "link"} size="sm" />
+                      </span>
+                      <span class="row__text">
+                        <span class="row__name">{name()}</span>
+                        <span class="row__meta">{meta(invitation)}</span>
+                      </span>
+                      <Show when={invitation.status === "pending"}>
+                        <InlineConfirm
+                          armed={armedRevoke() === invitation.id}
+                          label={t("settings.people.revoke")}
+                          actionClass="btn btn--ghost"
+                          ariaLabel={t("settings.people.revoke.named", { name: name() })}
+                          confirmLabel={t("settings.people.revoke.armed")}
+                          hint={
+                            direct()
+                              ? t("settings.people.revoke.direct.hint", { name: name() })
+                              : t("settings.people.revoke.named.hint", { name: name() })
+                          }
+                          disabled={props.busy}
+                          onArm={() => setArmedRevoke(invitation.id)}
+                          onCancel={() => setArmedRevoke(null)}
+                          onConfirm={() => revoke(invitation.id)}
+                        />
+                      </Show>
+                    </div>
+                  );
+                }}
               </For>
             </div>
           </Show>
 
-          <Show when={localReach() && (composing() || created() !== null)}>
+          <Show when={localReach() && localLinkSurface()}>
             <p class="panel__note">{t("settings.people.invite.local")}</p>
           </Show>
         </section>

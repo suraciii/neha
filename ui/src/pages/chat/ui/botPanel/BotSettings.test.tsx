@@ -48,6 +48,7 @@ function renderPanel(options: Options = {}) {
       error={null}
       onClose={() => {}}
       onRename={options.onRename ?? answer}
+      onDescription={answer}
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
       onPrimaryBot={options.onPrimaryBot ?? answer}

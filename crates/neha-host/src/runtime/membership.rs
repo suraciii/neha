@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::time::Timestamp;
+use neha_host_api::routes::EnterDestination;
 
 use super::{
     HANDOFF_TTL, HostAccount, HostError, HostSession, HostSpaceMember, Hosting, HostingError,
@@ -24,6 +25,12 @@ const CLUSTER_MEMBER_PROVISION_RETRY: std::time::Duration = std::time::Duration:
 /// The interval at which a still-cold Owner is woken again while entry waits.
 #[cfg(feature = "postgres")]
 const CLUSTER_MEMBER_PROVISION_REWAKE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The only handoff destination a Space page understands. The URL carries a
+/// closed constant, never anything built from request input.
+const HANDOFF_SETTINGS_QUERY: &str = "to=settings";
+/// The Space page a settings handoff lands on.
+const SETTINGS_PATH: &str = "/settings/general";
 
 impl Hosting {
     /// Lets a non-Owner Member leave one Space and disposes of that Space's
@@ -784,6 +791,20 @@ impl Hosting {
         id: Id,
         local_name: Option<&str>,
     ) -> Result<String, HostingError> {
+        self.enter_space_to(account, session, id, local_name, EnterDestination::Space)
+            .await
+    }
+
+    /// Enters a Space, landing the browser on the page the caller chose once
+    /// the Space has signed it in.
+    pub async fn enter_space_to(
+        self: &Arc<Self>,
+        account: &HostAccount,
+        session: &HostSession,
+        id: Id,
+        local_name: Option<&str>,
+        destination: EnterDestination,
+    ) -> Result<String, HostingError> {
         let space = self
             .cp
             .store
@@ -863,7 +884,12 @@ impl Hosting {
             self.cp.policy.address_mode,
             neha_space::config::AddressMode::SingleOrigin { .. }
         ) {
-            return Ok(self.cp.shared_space_origin(&space.address));
+            let origin = self.cp.shared_space_origin(&space.address);
+            let origin = origin.trim_end_matches('/');
+            return Ok(match destination {
+                EnterDestination::Space => origin.to_owned(),
+                EnterDestination::Settings => format!("{origin}{SETTINGS_PATH}"),
+            });
         }
         let code = store::random_token();
         let hash = store::hash_token(&code);
@@ -874,10 +900,16 @@ impl Hosting {
             .create_handoff(&hash, id, account.id, session.id, expires)
             .await?;
 
-        Ok(format!(
-            "{}/__auth?code={code}",
-            self.cp.shared_space_origin(&space.address)
-        ))
+        let origin = self.cp.shared_space_origin(&space.address);
+        let origin = origin.trim_end_matches('/');
+        Ok(match destination {
+            // The default stays one `code` parameter, so a Space Pod that
+            // predates the destination field never sees a URL it cannot read.
+            EnterDestination::Space => format!("{origin}/__auth?code={code}"),
+            EnterDestination::Settings => {
+                format!("{origin}/__auth?code={code}&{HANDOFF_SETTINGS_QUERY}")
+            }
+        })
     }
 
     /// Creates the local Member for one host Account, translating the only

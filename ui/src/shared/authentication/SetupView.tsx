@@ -18,6 +18,10 @@ export default function SetupView(props: SetupViewProps) {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const hosted = () => props.config?.require_email === true;
+  // A multi-Space Deployment sets up the Deployment's first Operator; a
+  // single-Space one sets up that Space.
+  const title = () =>
+    t(props.config?.ux_mode === "multi" ? "auth.setup.title.deployment" : "auth.setup.title.space");
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
@@ -50,7 +54,7 @@ export default function SetupView(props: SetupViewProps) {
   }
 
   return (
-    <AuthShell title={t("auth.setup.title")} hint={t("auth.setup.hint")}>
+    <AuthShell title={title()} hint={t("auth.setup.hint")}>
       <Show when={tokenDraft().trim() === ""}>
         <p class="form__error" role="alert">
           {t("auth.setup.missingToken")}

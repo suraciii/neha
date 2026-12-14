@@ -19,7 +19,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Plugin | Supporting | Adding MCP tools and Skills to Bots, and distributing them | Plugin: Plugin, the Space's Skills, MCP server |
 | Model access | Generic | Choosing what a Bot thinks with | Model access: Provider (Personal, Space, Deployment), Model |
 | Billing | Supporting | Metering what a Space and its Members consume, and settling who pays | Billing: Model and Compute usage ledgers, Compute session, Deployment credit, Space Member quota, Hourly rate |
-| Client, CLI | Generic | Reaching a Space from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
+| Client, CLI | Generic | Reaching Spaces and Deployments from anywhere | Delivery layer, not a context: no aggregates; conforms to the Command surface |
 
 A Grant is not one context's aggregate: each resource owns the Grants over it, and Identity supplies the Accounts and roles they name.
 
@@ -78,6 +78,10 @@ _Avoid_: installation, instance, site
 **Control Plane**:
 The authority that owns a Deployment's Accounts, credentials, Sessions, invitations, admission policy, Space directory, Deployment Providers, Space credit balances, and Deployment usage ledger. Each Space owns its business data and delegates identity, Membership changes, and Deployment Model execution and debits to the Control Plane.
 _Avoid_: host server, identity service, deployment root
+
+**Console**:
+The Control Plane's browser surface for every Account on a Hosted Deployment: its Spaces, received Space invitations, Account and security settings, and—for an Operator—Deployment administration.
+_Avoid_: admin console, host app, host pages, deployment root, root view, account portal, space client (use Space view)
 
 **Account**:
 A User's sign-in identity in a Deployment's Control Plane. One Account signs in to every Space the User belongs to, and Hosted Deployments identify it by email while Local Deployments identify it by username.
@@ -164,8 +168,8 @@ A one-time link an Operator makes on a multi-Space Deployment to admit one Accou
 _Avoid_: quota invitation, quota link, deployment invitation, invite, invite link, referral
 
 **Space invitation**:
-A link a Space Owner or Admin makes to admit one Account by default—or up to a configured use limit, including unlimited until expiry or revocation—as a Member of that Space. Every Deployment offers it in the Space's Settings, and it grants no Space quota.
-_Avoid_: invitation (unqualified), member invite, join link, invite, invite link, referral
+An invitation a Space Owner or Admin makes to admit one Account as a Member of that Space, held either by a link or by a specific Account identifier. A link admits one Account by default, or up to a configured use limit including unlimited until expiry or revocation, while a direct invitation admits only the Account it names and appears in that Account's received invitations; every Deployment offers both in the Space's Settings, and neither grants a Space quota or makes its recipient an Operator or Admin.
+_Avoid_: invitation (unqualified), member invite, join link, invite, invite link, directed invitation, targeted invitation, referral
 
 **Local ticket**:
 The short-lived, one-use ticket that binds one User, one host-native Space, and one Space start, so a Local Computer sharing direct loopback and host configuration pairs without a code. The Space offers it only to a signed-in User's direct loopback request or as a file for the Space Owner, keeps only its digest, and grants ownership to the named User.

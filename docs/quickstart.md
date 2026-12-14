@@ -54,7 +54,7 @@ The browser keeps the Host Session in an HttpOnly cookie shared by the Control P
 
 The browser client is served from `ui/dist`, `<executable-dir>/ui`, or `<prefix>/share/neha/ui`. `neha serve` finds it automatically, or takes `--ui <directory>` or `NEHA_UI_DIR`.
 
-The sign-in page has a language switch for English and Simplified Chinese. After sign-in, choose the language in Settings → Personal → Preferences. The choice persists in the browser and does not change the record.
+The sign-in page has a language switch for English and Simplified Chinese. After sign-in, choose the language and time zone in Settings → Personal → Preferences. Both default to following the device, can be pinned at any time, and return to following the system when you choose Follow system. The choice belongs to the client, not the Space record; Neha Desktop keeps it across restarts and updates.
 
 ## Join as the Space Owner from the CLI
 
@@ -128,9 +128,11 @@ target/debug/neha bot primary set "$BOT_ID"
 CHAT_ID=$(target/debug/neha bot show "$BOT_ID" | awk '/^  Chat: / {print $2; exit}')
 ```
 
-`neha bot list` prints each Bot's id, name, its sharing, and the Chat you have with it, or `-` when you have none. `neha bot show` prints that Chat too. The commands above keep the ids in the shell for the rest of this guide, and make Scout your Primary Bot.
+`neha bot list` prints each Bot's id, name, its one-line description when set, its sharing, and the Chat you have with it, or `-` when you have none. `neha bot show` prints that Chat and description too. The commands above keep the ids in the shell for the rest of this guide, and make Scout your Primary Bot.
 
 A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking off|minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
+
+`neha bot create <name> --description "..."` gives a new Bot a one-line statement of what it does; `neha bot set <bot> --description "..."` changes it and `--clear-description` removes it. The Space refuses an empty description.
 
 The initial Neha Bot can manage the Bots and Groups you own. Other Bots start with that capability off; `neha bot set <bot> --manage-bots on|off` changes it. A write asks for Approval, and the tools never read another Bot's private Chat or Memory.
 
@@ -249,7 +251,7 @@ Select the Bot's name in the Chat header to open its overview. On wide screens i
 
 Drag a divider beside the roster or the overview to resize the columns; double-click a divider to restore its width, and this browser remembers the widths.
 
-**Settings → Personal → Preferences** groups theme, language and Run details for this browser separately from sending and approval choices that follow you across devices. Choose System to follow the device's theme or pick Light or Dark. Open a preference to compare its options before changing it.
+**Settings → Personal → Preferences** groups theme, language, time zone and Run details for this browser separately from sending and approval choices that follow you across devices. In Neha Desktop, language and time zone move to **This app** because the app keeps them across restarts, port changes, and updates; **Display** holds theme and Run details for the current view. Choose **Follow system** to use the device's language or time zone, or **System** for the theme. Open a preference to compare its options before changing it, and search the time zone picker by region, zone name, or UTC offset.
 
 The roster offers New Bot. Name the Bot there, choose its shape and color if you want more than the name's picture, and pick its Computer: the choice defaults to your Default Computer and lists the Local Computers you paired; one that is offline cannot be picked.
 
@@ -293,7 +295,7 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-An Admin opens Settings → Space → Members & invites and chooses **Invite member**, or creates the invitation from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
+An Admin opens Settings → Space → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
 
 ```bash
 target/debug/neha invitation create
@@ -312,7 +314,7 @@ The invited person opens the link in an app or a browser, chooses a username and
 
 On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its settings page, or with `neha bot rename`. The Space Owner or an Admin can turn off **Create a Bot for new Members** in Settings → Space → General, so joining creates no Bot.
 
-The Space Owner can make the new Member an Admin in Settings → Space → Members & invites. Open that Member's actions and confirm the role change, or use the CLI:
+The Space Owner can make the new Member an Admin in Settings → Space → Members & invitations. Open that Member's actions and confirm the role change, or use the CLI:
 
 ```bash
 target/debug/neha user list

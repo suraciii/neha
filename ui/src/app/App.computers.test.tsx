@@ -2,7 +2,7 @@ import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
-import { mobile, renderApp } from "@/test/view";
+import { mobile, openSettingsSection, renderApp } from "@/test/view";
 import {
   anyPanelText,
   button,
@@ -28,6 +28,27 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 }));
 
 type View = Awaited<ReturnType<typeof openSettings>>;
+
+// The Account section and its terminal sign-in live in Settings only on a Local
+// Deployment; a Hosted one manages them in the Console. Remote Access is on,
+// because a loopback-only Space hides the credential forms.
+function localApp(): View {
+  return renderApp({
+    deployment: {
+      deployment_mode: "local",
+      address_mode: "single_origin",
+      require_email: false,
+      connect_enabled: true,
+    },
+  });
+}
+
+async function openLocalSettings(section = "Account"): Promise<View> {
+  const view = localApp();
+  await openSettingsSection(view, section);
+  await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+  return view;
+}
 
 // The list the Computers page opens on: one row for each machine this account
 // can still use.
@@ -243,7 +264,7 @@ describe("App computer management", () => {
     await openBotTab(view, "computer");
     await waitFor(() =>
       expect(anyPanelText(view, "What it may do")).toContain(
-        "What this Computer allows is decided by its machine.",
+        "This Bot runs natively on this computer. The execution policy in Settings → Personal Computers decides what asks.",
       ),
     );
     await drain();
@@ -393,7 +414,7 @@ describe("App computer management", () => {
     expect(view.baseElement.textContent).not.toContain("Change limits");
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     // A Member reads Personal Computers, not Space Computers or its inventory.
-    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(10);
+    expect(view.baseElement.querySelectorAll(".settings__item")).toHaveLength(9);
     expect(
       settingsSection(view, "Personal Computers", "computers").getAttribute("aria-current"),
     ).toBe("page");
@@ -943,9 +964,9 @@ describe("terminal sign-in", () => {
   useView();
 
   it("opens terminal sign-in from Account in place and holds no code field", async () => {
-    const view = await openSettings("Account");
+    const view = await openLocalSettings("Account");
 
-    expect(element(view, ".settings-section__title").textContent).toBe("Account");
+    expect(element(view, ".settings-section__title").textContent).toBe("Account & security");
     expect(view.baseElement.querySelector('input[name="device_code"]')).toBeNull();
     expect(() => button(view, "Approve sign-in")).toThrow();
     flush(() => fireEvent.click(button(view, "Show sign-in command")));
@@ -962,7 +983,7 @@ describe("terminal sign-in", () => {
   });
 
   it("enters the workspace when Back leaves the device page", async () => {
-    const view = await openSettings("Account");
+    const view = await openLocalSettings("Account");
     flush(() => fireEvent.click(button(view, "Enter a code")));
     await waitFor(() => expect(view.baseElement.querySelector(".terminal-approval")).toBeTruthy());
 
@@ -986,7 +1007,7 @@ describe("terminal sign-in", () => {
 
   it("keeps the workspace before the device page in phone history", async () => {
     mobile();
-    const view = await openSettings("Account");
+    const view = await openLocalSettings("Account");
     const before = history.length;
     flush(() => fireEvent.click(button(view, "Enter a code")));
     await waitFor(() => expect(view.baseElement.querySelector(".terminal-approval")).toBeTruthy());
@@ -1025,7 +1046,7 @@ describe("terminal sign-in", () => {
 
   it("opens terminal approval before the workspace and loads it before Sessions", async () => {
     history.replaceState(null, "", "/device?code=ABCD-2345");
-    const view = renderApp();
+    const view = localApp();
 
     await waitFor(() =>
       expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
@@ -1065,7 +1086,7 @@ describe("terminal sign-in", () => {
     }
     await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
     await waitFor(() => expect(space.asked).toContain("session_list"));
-    expect(element(view, ".settings-section__title").textContent).toBe("Account");
+    expect(element(view, ".settings-section__title").textContent).toBe("Account & security");
     expect(view.baseElement.querySelector(".terminal-approval")).toBeNull();
     expect(space.asked).toContain("bot_list");
     expect(space.asked).toContain("chat_list");
@@ -1077,7 +1098,11 @@ describe("terminal sign-in", () => {
 
   it("leaves Settings closed when the workspace read after approval fails", async () => {
     history.replaceState(null, "", "/device?code=ABCD-2345");
-    const view = renderApp();
+    // A Local Space keeps account management inline in Settings; a Hosted
+    // Account's Manage in Sessions opens the Console instead.
+    const view = renderApp({
+      deployment: { deployment_mode: "local", address_mode: "single_origin" },
+    });
     await waitFor(() =>
       expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
     );

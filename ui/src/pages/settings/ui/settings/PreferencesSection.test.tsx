@@ -1,8 +1,9 @@
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalMode } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
+import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/timeZone";
 import PreferencesSection from "./PreferencesSection";
 
 function renderSection(
@@ -28,8 +29,33 @@ function choose(view: ReturnType<typeof renderSection>, label: string | RegExp) 
   flush(() => fireEvent.click(view.getByRole("button", { name: label })));
 }
 
+function timeZonePopover(): HTMLElement {
+  const element = document.querySelector<HTMLElement>(".time-zone-picker__popover");
+  if (!element) throw new Error("no time zone popover");
+  return element;
+}
+
+// Stands in for the desktop shell's preload bridge: its presence is what
+// moves language and time zone into the app's own scope.
+function installDesktopBridge(): () => void {
+  const previous = Object.getOwnPropertyDescriptor(window, "nehaDesktop");
+  Object.defineProperty(window, "nehaDesktop", {
+    configurable: true,
+    writable: true,
+    value: { getPreferences: async () => null },
+  });
+  return () => {
+    if (previous) Object.defineProperty(window, "nehaDesktop", previous);
+    else Reflect.deleteProperty(window, "nehaDesktop");
+  };
+}
+
 afterEach(() => {
-  setLocale("en-US");
+  cleanup();
+  flush(() => applyDesktopLocale(null, "en-US"));
+  setTimeZonePreference("system");
+  localStorage.clear();
+  Reflect.deleteProperty(window, "nehaDesktop");
 });
 
 describe("PreferencesSection", () => {
@@ -90,5 +116,109 @@ describe("PreferencesSection", () => {
     expect(selected.getByRole("button", { name: /Approvals/ }).textContent).toContain(
       "standard rules apply for now",
     );
+  });
+
+  it("groups choices by where they survive in the app and in a browser", () => {
+    const restore = installDesktopBridge();
+    try {
+      const desktop = renderSection(async () => true);
+      expect(desktop.getByRole("heading", { name: "This app" })).toBeTruthy();
+      expect(desktop.getByText(/Saved by the app for every Space/)).toBeTruthy();
+      expect(desktop.getByRole("heading", { name: "Display" })).toBeTruthy();
+      expect(desktop.getByText(/may reset when the app reopens/)).toBeTruthy();
+      expect(desktop.getByRole("heading", { name: "Synced across all devices" })).toBeTruthy();
+      expect(desktop.queryByRole("heading", { name: "This browser only" })).toBeNull();
+
+      // Language and time zone share the group the app itself persists.
+      const appGroup = desktop
+        .getByRole("heading", { name: "This app" })
+        .closest(".settings-group");
+      expect(appGroup?.textContent).toContain("Language");
+      expect(appGroup?.textContent).toContain("Time zone");
+      expect(desktop.getByRole("button", { name: "Time zone" })).toBeTruthy();
+      desktop.unmount();
+    } finally {
+      restore();
+    }
+
+    const browser = renderSection(async () => true);
+    expect(browser.getByRole("heading", { name: "This browser only" })).toBeTruthy();
+    expect(browser.getByRole("heading", { name: "Synced across all devices" })).toBeTruthy();
+    expect(browser.queryByRole("heading", { name: "This app" })).toBeNull();
+    expect(browser.queryByRole("heading", { name: "Display" })).toBeNull();
+  });
+
+  it("keeps the browser grouping for an older desktop shell without getPreferences", () => {
+    const previous = Object.getOwnPropertyDescriptor(window, "nehaDesktop");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      writable: true,
+      value: { setLocale: async () => ({ ok: true }) },
+    });
+    try {
+      const view = renderSection(async () => true);
+      expect(view.getByRole("heading", { name: "This browser only" })).toBeTruthy();
+      expect(view.queryByRole("heading", { name: "This app" })).toBeNull();
+      expect(view.queryByRole("heading", { name: "Display" })).toBeNull();
+    } finally {
+      if (previous) Object.defineProperty(window, "nehaDesktop", previous);
+      else Reflect.deleteProperty(window, "nehaDesktop");
+    }
+  });
+
+  it("offers follow-system, English, and Chinese and follows the resolved system language", () => {
+    // A Chinese device with an explicit English interface: the follow-system
+    // option names what the device resolves to, not the page's language.
+    flush(() => applyDesktopLocale(null, "zh-CN"));
+    flush(() => setLocalePreference("en-US"));
+
+    const view = renderSection(async () => true);
+    const select = view.getByRole("combobox", { name: "Language" }) as HTMLSelectElement;
+    expect(select.value).toBe("en-US");
+    expect(select.options[0]?.textContent).toBe("Follow system (简体中文)");
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      "system",
+      "en-US",
+      "zh-CN",
+    ]);
+
+    flush(() => fireEvent.change(select, { target: { value: "system" } }));
+    expect(localePreference()).toBe("system");
+    expect(locale()).toBe("zh-CN");
+    expect(localStorage.getItem("neha.locale")).toBeNull();
+
+    flush(() => fireEvent.change(select, { target: { value: "en-US" } }));
+    expect(localePreference()).toBe("en-US");
+    expect(locale()).toBe("en-US");
+    expect(localStorage.getItem("neha.locale")).toBe("en-US");
+
+    flush(() => fireEvent.change(select, { target: { value: "zh-CN" } }));
+    expect(localePreference()).toBe("zh-CN");
+    expect(locale()).toBe("zh-CN");
+  });
+
+  it("pins a time zone from the row and restores following the system", async () => {
+    const view = renderSection(async () => true);
+    const trigger = view.getByRole<HTMLButtonElement>("button", { name: "Time zone" });
+    expect(trigger.textContent).toMatch(/^Follow system \(/);
+
+    flush(() => fireEvent.click(trigger));
+    const search = within(timeZonePopover()).getByPlaceholderText(
+      "Search region, time zone, or UTC offset…",
+    );
+    flush(() => fireEvent.input(search, { target: { value: "Shanghai" } }));
+    flush(() =>
+      fireEvent.click(within(timeZonePopover()).getByRole("option", { name: /Asia\/Shanghai/ })),
+    );
+    expect(timeZonePreference()).toBe("Asia/Shanghai");
+    expect(trigger.textContent).toBe("Asia/Shanghai · UTC+08:00");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+    flush(() => fireEvent.click(trigger));
+    flush(() =>
+      fireEvent.click(within(timeZonePopover()).getByRole("option", { name: /Follow system/ })),
+    );
+    expect(timeZonePreference()).toBe("system");
+    expect(trigger.textContent).toMatch(/^Follow system \(/);
   });
 });

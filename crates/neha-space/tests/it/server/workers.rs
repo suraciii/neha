@@ -365,6 +365,7 @@ async fn a_reset_follows_the_run_not_the_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,

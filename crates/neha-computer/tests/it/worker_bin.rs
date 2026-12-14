@@ -1,10 +1,11 @@
-//! The Worker binary: the multicall entry point and a Bot's five CLI commands.
+//! The Worker binary: the multicall entry point and a Bot's CLI commands.
 //!
 //! The test runs the real `neha-worker` executable against a local HTTP server
-//! that records what the Bot's shell sends. It covers the five commands a
+//! that records what the Bot's shell sends. It covers the commands a
 //! Hosted Worker's scoped Bot shell provides — `library list`, `file get`,
-//! `chat send --file`, `page get`, and `page save` (see `specs/client/cli.md`)
-//! — and the worker daemon entry, which must ask for the container's
+//! `chat send --file`, `page get`, `page save`, `board read`, `task list`,
+//! `task get`, `thread read`, and `guide` (see `specs/client/cli.md`) — and the worker
+//! daemon entry, which must ask for the container's
 //! environment before it connects anywhere.
 
 use std::collections::HashMap;
@@ -25,6 +26,16 @@ const STUB_FILE_ID: &str = "0190a5d0-0000-7000-8000-000000000001";
 const STUB_CHAT_ID: &str = "0190a5d0-0000-7000-8000-000000000002";
 /// The Bot the stub Space records as the upload's author.
 const STUB_BOT_ID: &str = "0190a5d0-0000-7000-8000-000000000003";
+/// The Task the stub Space lists and reads.
+const STUB_TASK_ID: &str = "0190a5d0-0000-7000-8000-000000000004";
+/// The Thread the stub Space reads.
+const STUB_THREAD_ID: &str = "0190a5d0-0000-7000-8000-000000000005";
+/// A Thread whose answer left out older Messages by count.
+const STUB_COUNT_TRUNCATED_THREAD_ID: &str = "0190a5d0-0000-7000-8000-000000000006";
+/// A Thread whose answer was cut by the byte bound.
+const STUB_BYTE_TRUNCATED_THREAD_ID: &str = "0190a5d0-0000-7000-8000-000000000007";
+/// A Task whose Thread tail was cut by the byte bound.
+const STUB_BYTE_TRUNCATED_TASK_ID: &str = "0190a5d0-0000-7000-8000-000000000008";
 
 /// One request the stub Space received.
 #[derive(Clone, Debug)]
@@ -153,6 +164,20 @@ fn answer(request: &Request) -> Vec<u8> {
                 .to_string()
                 .into_bytes(),
             )
+        } else if request.path.starts_with("/api/bot/board") && request.method == "GET" {
+            ("application/json", board_read().to_string().into_bytes())
+        } else if request.path.starts_with("/api/bot/tasks/") && request.method == "GET" {
+            (
+                "application/json",
+                task_read(&request.path).to_string().into_bytes(),
+            )
+        } else if request.path.starts_with("/api/bot/tasks") && request.method == "GET" {
+            ("application/json", task_list().to_string().into_bytes())
+        } else if request.path.starts_with("/api/bot/threads/") && request.method == "GET" {
+            (
+                "application/json",
+                thread_read(&request.path).to_string().into_bytes(),
+            )
         } else if request.path.starts_with("/api/bot/pages/") && request.method == "GET" {
             (
                 "text/html; charset=utf-8",
@@ -210,6 +235,113 @@ fn file_summary() -> Value {
         "at": "2026-01-01T00:00:00Z",
         "seq": "1",
     })
+}
+
+/// The Board answer the stub Space returns for `board read`.
+fn board_read() -> Value {
+    json!({
+        "container": "board",
+        "id": STUB_CHAT_ID,
+        "name": "Launch",
+        "description": "Release coordination",
+        "owner": STUB_BOT_ID,
+        "archived": false,
+        "canvas": {
+            "revision": 2,
+            "content": "# Launch\nship it",
+            "updated_at": "2026-01-01T00:00:00Z",
+        },
+        "library": {"pages": [], "files": [file_summary()]},
+    })
+}
+
+/// One Task as the stub Space's pull endpoints return it.
+fn stub_task() -> Value {
+    json!({
+        "task": STUB_TASK_ID,
+        "group": STUB_CHAT_ID,
+        "thread": STUB_THREAD_ID,
+        "owner": STUB_BOT_ID,
+        "state": "ready",
+        "assignee": STUB_BOT_ID,
+        "claimed_by": null,
+        "tags": ["ops"],
+        "needs": [],
+        "created": "2026-01-01T00:00:00Z",
+    })
+}
+
+/// One Thread Message as the stub Space's pull endpoints return it.
+fn stub_message(text: &str, seq: &str) -> Value {
+    json!({
+        "id": STUB_THREAD_ID,
+        "chat": STUB_CHAT_ID,
+        "author": {"kind": "bot", "id": STUB_BOT_ID},
+        "acting": null,
+        "text": text,
+        "file": null,
+        "at": "2026-01-01T00:00:00Z",
+        "seq": seq,
+        "run": null,
+        "runs": [],
+        "mentions": [],
+        "all_bots": false,
+    })
+}
+
+/// The answer to `task list`.
+fn task_list() -> Value {
+    json!({"tasks": [stub_task()], "total": 1})
+}
+
+/// The answer to `task get`.
+fn task_read(path: &str) -> Value {
+    if path.contains(STUB_BYTE_TRUNCATED_TASK_ID) {
+        // The byte bound kept fewer Messages than the requested tail.
+        return json!({
+            "task": stub_task(),
+            "messages": [stub_message("m0", "1"), stub_message("m1", "2")],
+            "truncated": true,
+        });
+    }
+    json!({"task": stub_task(), "messages": [stub_message("the task root", "7")]})
+}
+
+/// The answer to `thread read`.
+fn thread_read(path: &str) -> Value {
+    let tail = query_value(path, "tail")
+        .and_then(|tail| tail.parse::<usize>().ok())
+        .unwrap_or(20);
+    if path.contains(STUB_COUNT_TRUNCATED_THREAD_ID) {
+        // A count-truncated answer holds exactly the requested tail.
+        let messages = (0..tail).map(stub_message_at).collect::<Vec<_>>();
+        return json!({"thread": STUB_COUNT_TRUNCATED_THREAD_ID, "messages": messages, "truncated": true});
+    }
+    if path.contains(STUB_BYTE_TRUNCATED_THREAD_ID) {
+        // The byte bound kept fewer Messages than the requested tail.
+        return json!({
+            "thread": STUB_BYTE_TRUNCATED_THREAD_ID,
+            "messages": [stub_message("m0", "1"), stub_message("m1", "2")],
+            "truncated": true,
+        });
+    }
+    json!({"thread": STUB_THREAD_ID, "messages": [stub_message("the task root", "7")]})
+}
+
+/// One short Message for the index-th row of a generated tail.
+fn stub_message_at(index: usize) -> Value {
+    stub_message(&format!("m{index}"), &format!("{}", index + 1))
+}
+
+/// Reads one query value from a request path.
+fn query_value<'a>(path: &'a str, name: &str) -> Option<&'a str> {
+    path.split_once('?')?
+        .1
+        .split('&')
+        .find_map(|pair| match pair.split_once('=') {
+            Some((key, value)) if key == name => Some(value),
+            _ => None,
+        })
 }
 
 /// Clears the Worker's environment while keeping the operating system's.
@@ -403,6 +535,33 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
     assert!(save.path.contains("title=Report"), "{}", save.path);
     assert!(save.path.contains("command="), "{}", save.path);
 
+    // The one positional path is the same save, and the help names `--file`
+    // as the recommended form.
+    let output = run_bot_command(
+        &workspace,
+        &stub.url,
+        chat,
+        &["page", "save", &page.to_string_lossy(), "--title", "Report"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("Saved Page"),
+        "{}",
+        stdout(&output)
+    );
+    let requests = stub.requests();
+    let positional = requests
+        .iter()
+        .rfind(|request| request.path.starts_with("/api/bot/pages") && request.method == "POST")
+        .expect("the positional Page save");
+    assert_eq!(positional.body, b"<html>report</html>");
+    assert!(
+        positional.path.contains("title=Report"),
+        "{}",
+        positional.path
+    );
+
     // `--page <id>` appends a version and sends no title.
     let existing = Id::new();
     let output = run_bot_command(
@@ -485,6 +644,178 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
 }
 
 #[tokio::test]
+async fn the_worker_binary_pulls_a_bots_board_tasks_and_thread() {
+    let stub = StubSpace::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let chat = Id::new();
+
+    // `neha board read` prints the Container, its Canvas, and the Library summary.
+    let output = run_bot_command(home.path(), &stub.url, chat, &["board", "read"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("Board") && text.contains("Launch"), "{text}");
+    assert!(text.contains("Release coordination"), "{text}");
+    assert!(text.contains("Canvas: revision 2"), "{text}");
+    assert!(text.contains("# Launch\nship it"), "{text}");
+    assert!(text.contains("notes.txt"), "{text}");
+    let requests = stub.requests();
+    let board = requests
+        .iter()
+        .find(|request| request.path.starts_with("/api/bot/board"))
+        .expect("the Board read");
+    assert_eq!(board.method, "GET");
+    assert!(board.path.contains("include_canvas=true"), "{}", board.path);
+
+    // `--no-canvas --json` leaves the body out and prints the same answer.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["board", "read", "--no-canvas", "--json"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let parsed: Value = serde_json::from_str(&stdout(&output)).expect("valid Board JSON");
+    assert_eq!(parsed["name"], json!("Launch"));
+    let requests = stub.requests();
+    let last = requests.last().expect("the second Board read");
+    assert!(last.path.contains("include_canvas=false"), "{}", last.path);
+
+    // `task list` and `task get` read the Container's Tasks and their Thread tail.
+    let output = run_bot_command(home.path(), &stub.url, chat, &["task", "list"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains(STUB_TASK_ID),
+        "{}",
+        stdout(&output)
+    );
+    assert!(stdout(&output).contains("ready"), "{}", stdout(&output));
+
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["task", "get", STUB_TASK_ID, "--tail", "3", "--json"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let parsed: Value = serde_json::from_str(&stdout(&output)).expect("valid Task JSON");
+    assert_eq!(parsed["task"]["state"], json!("ready"));
+    assert_eq!(parsed["messages"][0]["text"], json!("the task root"));
+    let requests = stub.requests();
+    let task = requests
+        .iter()
+        .find(|request| request.path.starts_with("/api/bot/tasks/"))
+        .expect("the Task read");
+    assert_eq!(task.path, format!("/api/bot/tasks/{STUB_TASK_ID}?tail=3"));
+
+    // `thread read` prints the same Message lines without a JSON answer.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["thread", "read", STUB_THREAD_ID],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("[7] Bot: the task root"),
+        "{}",
+        stdout(&output)
+    );
+
+    // The `--before-seq` cursor reaches the Space as `before_seq`.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &[
+            "thread",
+            "read",
+            STUB_THREAD_ID,
+            "--tail",
+            "5",
+            "--before-seq",
+            "42",
+        ],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let requests = stub.requests();
+    let paged = requests.last().expect("the paged Thread read");
+    assert!(
+        paged
+            .path
+            .starts_with(&format!("/api/bot/threads/{STUB_THREAD_ID}?")),
+        "{}",
+        paged.path
+    );
+    assert!(paged.path.contains("tail=5"), "{}", paged.path);
+    assert!(paged.path.contains("before_seq=42"), "{}", paged.path);
+}
+
+#[tokio::test]
+async fn the_worker_binary_prints_the_pull_truncation_notice() {
+    let stub = StubSpace::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let chat = Id::new();
+
+    // A count-truncated answer holds the requested tail; raising --tail is a
+    // valid way forward, and --before-seq pages further back.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["thread", "read", STUB_COUNT_TRUNCATED_THREAD_ID],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("older Messages omitted"), "{text}");
+    assert!(text.contains("raise --tail"), "{text}");
+    assert!(text.contains("--before-seq"), "{text}");
+
+    // A byte-capped answer holds fewer Messages than the requested tail;
+    // raising --tail cannot get past the bound, so the notice never says it.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["thread", "read", STUB_BYTE_TRUNCATED_THREAD_ID],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("byte bound"), "{text}");
+    assert!(!text.contains("raise --tail"), "{text}");
+    assert!(text.contains("--before-seq"), "{text}");
+
+    // `task get` prints the same notice for its Thread tail.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["task", "get", STUB_BYTE_TRUNCATED_TASK_ID, "--tail", "5"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("byte bound"), "{text}");
+    assert!(!text.contains("raise --tail"), "{text}");
+
+    // The help names the recommended Page file form and the Thread cursor.
+    let output = run_binary(Path::new(BIN), &["thread", "read", "--help"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = stdout(&output);
+    assert!(help.contains("--before-seq <seq>"), "{help}");
+    let output = run_binary(Path::new(BIN), &["page", "save", "--help"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = stdout(&output);
+    assert!(help.contains("--file <path>"), "{help}");
+    assert!(help.contains("positional"), "{help}");
+}
+
+#[tokio::test]
 async fn a_double_dash_sends_help_as_literal_caption_text() {
     let stub = StubSpace::start().await;
     let home = tempfile::tempdir().unwrap();
@@ -554,6 +885,16 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
         &["library", "--help"][..],
         &["library", "list", "--help"][..],
         &["library", "list", "-h"][..],
+        &["board", "--help"][..],
+        &["board", "read", "--help"][..],
+        &["task", "--help"][..],
+        &["task", "list", "--help"][..],
+        &["task", "get", "-h"][..],
+        &["thread", "--help"][..],
+        &["thread", "read", "--help"][..],
+        &["guide", "--help"][..],
+        &["guide", "-h"][..],
+        &["guide", "help"][..],
     ] {
         let output = run_binary(Path::new(BIN), arguments).await;
         assert!(
@@ -566,6 +907,42 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
             text.contains("neha") && !text.contains("Hosted Computer worker"),
             "{arguments:?} printed no usage: {text}"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_worker_binary_prints_the_guides_without_a_container_environment() {
+    // A Bot shell may read a guide before it has a token, and an SSH Computer
+    // has no Space-facing environment at all: the bodies are compiled in, so a
+    // clean environment still prints them and no request reaches a Space.
+    let output = run_binary(Path::new(BIN), &["guide"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let listed = stdout(&output);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(lines.len(), neha::guides::GUIDES.len());
+    for (line, guide) in lines.iter().zip(neha::guides::GUIDES) {
+        assert_eq!(*line, format!("{} — {}", guide.name, guide.description));
+    }
+
+    for guide in neha::guides::GUIDES {
+        let output = run_binary(Path::new(BIN), &["guide", guide.name]).await;
+        assert!(output.status.success(), "{}", stderr(&output));
+        let mut expected = guide.body.to_owned();
+        if !expected.ends_with('\n') {
+            expected.push('\n');
+        }
+        assert_eq!(stdout(&output), expected, "{}", guide.name);
+    }
+
+    // An unknown or unprefixed name is refused with every name a Bot may ask
+    // for; the prefix is part of the contract.
+    for name in ["neha:missing", "collaboration"] {
+        let output = run_binary(Path::new(BIN), &["guide", name]).await;
+        assert!(!output.status.success(), "{name} was accepted");
+        let error = stderr(&output);
+        for guide in neha::guides::GUIDES {
+            assert!(error.contains(guide.name), "{name}: {error}");
+        }
     }
 }
 

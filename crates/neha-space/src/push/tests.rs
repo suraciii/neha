@@ -65,6 +65,7 @@ fn state() -> (State, Id, Id, Id, Id) {
     state.bots.insert(
         bot,
         BotView {
+            description: None,
             id: bot,
             owner: user,
             access: neha::record::BotAccess::OwnerOnly,
@@ -1191,6 +1192,7 @@ async fn a_group_question_notices_its_acting_member() {
     state.groups.insert(
         chat,
         crate::state::GroupView {
+            description: None,
             id: chat,
             owner: user,
             name: "Team".to_owned(),
@@ -1394,6 +1396,7 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     state.groups.insert(
         group,
         crate::state::GroupView {
+            description: None,
             id: group,
             owner,
             name: "Team".to_owned(),
@@ -1715,6 +1718,7 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
     state.groups.insert(
         group,
         crate::state::GroupView {
+            description: None,
             id: group,
             owner,
             name: "Team".to_owned(),
@@ -2132,6 +2136,7 @@ fn board_state() -> (State, Id, Id, Id, Id, Id) {
     state.boards.insert(
         board,
         BoardView {
+            description: None,
             board,
             owner,
             name: "Launch".to_owned(),
@@ -2192,6 +2197,7 @@ fn group_task_state() -> (State, Id, Id, Id, Id, Id, Id) {
     state.groups.insert(
         group,
         GroupView {
+            description: None,
             id: group,
             owner,
             name: "Team".to_owned(),

@@ -141,7 +141,9 @@ function isOnline(target: Window): boolean {
 
 function isHostPage(target: Window): boolean {
   const doc = target.document ?? (typeof document !== "undefined" ? document : undefined);
-  return doc?.documentElement?.classList?.contains("host-page") === true;
+  const classes = doc?.documentElement?.classList;
+  // The page is the Console now; an old deployment may still serve the Host one.
+  return classes?.contains("console-page") === true || classes?.contains("host-page") === true;
 }
 
 function canRecordPreloadReload(target: Window, now: number): boolean {

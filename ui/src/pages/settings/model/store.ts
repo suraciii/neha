@@ -45,8 +45,6 @@ export type SessionsStatus = SettingsReadStatus;
 export interface SettingsState {
   // The Control Plane's capabilities are the only source for deployment mode.
   deployment: DeploymentConfig | null;
-  yourSpacesUrl: string | null;
-  accountUrl: string | null;
   // The Settings surface: every vendor the catalog knows, the cache state, and
   // the Vault entries the signed-in User holds.
   vendors: CatalogVendor[];
@@ -118,8 +116,6 @@ export interface SettingsState {
 export function emptySettingsState(): SettingsState {
   return {
     deployment: null,
-    yourSpacesUrl: null,
-    accountUrl: null,
     vendors: [],
     catalog: null,
     vault: [],

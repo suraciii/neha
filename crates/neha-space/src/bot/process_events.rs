@@ -1338,6 +1338,7 @@ mod tests {
         sweep,
     };
     use crate::bot::process_sessions::LaunchSecrets;
+    use crate::commands::fixtures::TestSpace;
 
     /// Opens one disposable Space and returns its plane.
     async fn space() -> (
@@ -2290,7 +2291,12 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_expired_hosted_process_and_its_secrets_are_reaped() {
-        let (_dir, running, plane) = space().await;
+        // The live server starts a 250ms background sweep. That sweep races
+        // this case's explicit sweep, and can remove the row before the test
+        // stores its secrets, leaving them behind. Exercise the same plane
+        // stores through the command fixture, without the periodic sweeper.
+        let space = TestSpace::open().await;
+        let plane = Arc::clone(&space.plane);
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -2393,6 +2399,5 @@ mod tests {
             "a fresh tombstone keeps the final exit readable"
         );
         delete_launch_secrets(&plane.secrets, computer, "live").await;
-        running.shutdown().await;
     }
 }

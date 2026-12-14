@@ -38,7 +38,7 @@ mod data {
         GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved,
         GroupCreated, GroupDeleted, GroupGrantRevoked, GroupGrantSet, GroupMemberAdded,
         GroupMemberRef, GroupMemberRemoved, GroupPrincipal, GroupRole, GroupStateChanged,
-        MAX_GROUP_CANVAS_BYTES,
+        GroupUpdated, MAX_GROUP_CANVAS_BYTES,
     };
     pub use question::{
         QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput, QuestionRequested,
@@ -71,20 +71,20 @@ pub use data::{
     BoardGrantRevoked, BoardGrantSet, BoardUpdated, Caution, CredentialExpired, GroupBoardSet,
     GroupBotSubscription, GroupBotSubscriptionSet, GroupCanvasSaved, GroupCreated, GroupDeleted,
     GroupGrantRevoked, GroupGrantSet, GroupMemberAdded, GroupMemberRef, GroupMemberRemoved,
-    GroupPrincipal, GroupRole, GroupStateChanged, MAX_BOARD_CANVAS_BYTES, MAX_GROUP_CANVAS_BYTES,
-    MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES, MAX_STANDING_NAME_BYTES,
-    MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES, MIN_STANDING_INTERVAL_SECONDS, PlanEntry,
-    PlanState, QuestionDecided, QuestionDecision, QuestionExpired, QuestionInput,
-    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
-    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
-    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
-    ShellOutput, SkippedCall, StandingDaily, StandingMonthly, StandingOutcome, StandingSchedule,
-    StandingSkipReason, StandingTrigger, StandingWatch, StandingWeekday, StandingWeekly,
-    StandingWorkAdded, StandingWorkAutoPaused, StandingWorkFingerprint, StandingWorkFired,
-    StandingWorkRemoved, StandingWorkStopped, StandingWorkUpdate, SubagentAnswered, TakeoverAnswer,
-    TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered, VaultDeclined,
-    VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
-    parse_standing_time,
+    GroupPrincipal, GroupRole, GroupStateChanged, GroupUpdated, MAX_BOARD_CANVAS_BYTES,
+    MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES, MAX_RESUME_INSTRUCTION_BYTES,
+    MAX_STANDING_NAME_BYTES, MAX_STANDING_PROMPT_BYTES, MAX_TAKEOVER_TEXT_BYTES,
+    MIN_STANDING_INTERVAL_SECONDS, PlanEntry, PlanState, QuestionDecided, QuestionDecision,
+    QuestionExpired, QuestionInput, QuestionRequested, RecordedCall, RunAccess, RunComputerAccess,
+    RunContext, RunFinished, RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason,
+    RunResumed, RunStarted, RunStatus, RunSteered, RunStep, RunWaitReason, RunWaiting,
+    ScreenControl, ScreenControlAction, ShellOutput, SkippedCall, StandingDaily, StandingMonthly,
+    StandingOutcome, StandingSchedule, StandingSkipReason, StandingTrigger, StandingWatch,
+    StandingWeekday, StandingWeekly, StandingWorkAdded, StandingWorkAutoPaused,
+    StandingWorkFingerprint, StandingWorkFired, StandingWorkRemoved, StandingWorkStopped,
+    StandingWorkUpdate, SubagentAnswered, TakeoverAnswer, TaskCreated, TaskState, TaskStateChanged,
+    TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested,
+    VaultSaved, VaultUpdated, VaultUsed, parse_standing_time,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -264,6 +264,7 @@ impl EventKind {
             | Self::GroupBotSubscriptionSet
             | Self::GroupBoardSet
             | Self::GroupCanvasSaved
+            | Self::GroupUpdated
             | Self::BoardCreated
             | Self::BoardUpdated
             | Self::BoardGrantSet
@@ -525,10 +526,19 @@ impl EventKind {
             Self::ComputerGrantRemoved => EventData::ComputerGrantRemoved(decode(data)?),
             Self::LocalExecutionPolicySet => EventData::LocalExecutionPolicySet(decode(data)?),
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
-            Self::GroupCreated => EventData::GroupCreated(decode(data)?),
+            Self::GroupCreated => {
+                let data: GroupCreated = decode(data)?;
+                data.validate()?;
+                EventData::GroupCreated(data)
+            }
             Self::GroupMemberAdded => EventData::GroupMemberAdded(decode(data)?),
             Self::GroupMemberRemoved => EventData::GroupMemberRemoved(decode(data)?),
             Self::GroupDeleted => EventData::GroupDeleted(decode(data)?),
+            Self::GroupUpdated => {
+                let data: GroupUpdated = decode(data)?;
+                data.validate()?;
+                EventData::GroupUpdated(data)
+            }
             Self::GroupGrantSet => {
                 let data: GroupGrantSet = decode(data)?;
                 data.validate()?;
@@ -550,8 +560,16 @@ impl EventKind {
             Self::TaskCreated => EventData::TaskCreated(decode(data)?),
             Self::TaskUpdated => EventData::TaskUpdated(decode(data)?),
             Self::TaskStateChanged => EventData::TaskStateChanged(decode(data)?),
-            Self::BoardCreated => EventData::BoardCreated(decode(data)?),
-            Self::BoardUpdated => EventData::BoardUpdated(decode(data)?),
+            Self::BoardCreated => {
+                let data: BoardCreated = decode(data)?;
+                data.validate()?;
+                EventData::BoardCreated(data)
+            }
+            Self::BoardUpdated => {
+                let data: BoardUpdated = decode(data)?;
+                data.validate()?;
+                EventData::BoardUpdated(data)
+            }
             Self::BoardGrantSet => {
                 let data: BoardGrantSet = decode(data)?;
                 data.validate()?;
@@ -839,6 +857,7 @@ impl EventKind {
             | Self::GroupGrantRevoked
             | Self::GroupBotSubscriptionSet
             | Self::GroupBoardSet
+            | Self::GroupUpdated
             | Self::BoardCreated
             | Self::BoardUpdated
             | Self::BoardGrantSet
@@ -1454,6 +1473,13 @@ pub struct ProviderRemoved {
 /// The largest instructions text a Bot may hold, in UTF-8 bytes.
 pub const MAX_INSTRUCTIONS_BYTES: usize = 4 * 1024;
 
+/// The largest discovery description a Bot, Board, or Group may hold, in characters.
+///
+/// A description is one short line another Bot or a client reads before it
+/// decides what to open. It is an index, not a document: the full truth stays
+/// behind a permission-checked pull.
+pub const MAX_DESCRIPTION_CHARS: usize = 280;
+
 /// The data of `neha.bot.created`.
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
 #[ts(export_to = "record.ts")]
@@ -1491,6 +1517,9 @@ pub struct BotCreated {
     /// The lasting instructions its owner gave it; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// A one-line description of what it does; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// The data of `neha.bot.moved`.
@@ -1592,6 +1621,12 @@ pub struct BotUpdated {
     /// Whether it goes back to having no instructions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_instructions: bool,
+    /// Its new one-line description; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether it goes back to having no description.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_description: bool,
     /// Retired coding-agent CLI login bridges from historical records.
     ///
     /// Current writes never emit this field; old `neha.bot.updated` records
@@ -1602,16 +1637,18 @@ pub struct BotUpdated {
 }
 
 impl BotCreated {
-    /// Checks the instructions a creation carries.
+    /// Checks the instructions and description a creation carries.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        validate_instructions(self.instructions.as_deref(), false)
+        validate_instructions(self.instructions.as_deref(), false)?;
+        validate_description(self.description.as_deref(), false)
     }
 }
 
 impl BotUpdated {
-    /// Checks the instructions an update sets or clears.
+    /// Checks the instructions and description an update sets or clears.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        validate_instructions(self.instructions.as_deref(), self.clear_instructions)
+        validate_instructions(self.instructions.as_deref(), self.clear_instructions)?;
+        validate_description(self.description.as_deref(), self.clear_description)
     }
 }
 
@@ -1633,6 +1670,41 @@ fn validate_instructions(instructions: Option<&str>, clear: bool) -> Result<(), 
     if text.len() > MAX_INSTRUCTIONS_BYTES {
         return Err(EventDataError::Data(format!(
             "a Bot's instructions hold at most {MAX_INSTRUCTIONS_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks one optional discovery description.
+///
+/// A description is one line of ordinary text. It never carries a newline or
+/// another control character because peers read it in a one-line index, and an
+/// empty string would index nothing at all: clearing goes through the entity's
+/// own `clear_description` flag.
+pub fn validate_description(description: Option<&str>, clear: bool) -> Result<(), EventDataError> {
+    if clear && description.is_some() {
+        return Err(EventDataError::Data(
+            "an update sets or clears its description, not both".to_owned(),
+        ));
+    }
+    let Some(text) = description else {
+        return Ok(());
+    };
+    if text.trim().is_empty() {
+        return Err(EventDataError::Data(
+            "a description cannot be empty; clear it instead".to_owned(),
+        ));
+    }
+    if text.chars().any(|character| {
+        character.is_control() || character == '\u{2028}' || character == '\u{2029}'
+    }) {
+        return Err(EventDataError::Data(
+            "a description is one line without control characters".to_owned(),
+        ));
+    }
+    if text.chars().count() > MAX_DESCRIPTION_CHARS {
+        return Err(EventDataError::Data(format!(
+            "a description holds at most {MAX_DESCRIPTION_CHARS} characters"
         )));
     }
     Ok(())

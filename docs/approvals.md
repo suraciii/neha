@@ -8,7 +8,7 @@ A Bot on a Hosted Computer runs its sandbox actions without asking: shell comman
 
 A Bot on a Local Computer runs commands and file tools natively as the machine's operating-system user. It has that user's `PATH` and installed tools, so `git`, `node`, `python`, and an installed coding agent work as they do in a terminal there. [Computers](computer.md#the-execution-policy) covers the policy and what still protects the machine.
 
-Each Local Computer has an execution policy that its owner sets in Settings or with `neha computer policy`. **Allow** runs routine commands and writes directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board whose Run read nothing external. **Ask first** asks once for each Bot on the machine; that Bot then runs like Allow. **Ask every** lets reads run and asks before each execution or write. **Paused** refuses new actions and leaves the pairing connected.
+Each Local Computer has an execution policy that its owner sets in Settings or with `neha computer policy`. **Allow** runs routine mutations directly in the owner's attended Chat or single-owner private Group or standalone, unarchived Board; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct. **Ask first** asks once for each Bot on the machine; that Bot then runs like Allow. **Ask every** lets reads run and asks before each execution or write. **Paused** refuses new actions and leaves the pairing connected.
 
 The first action on an unallowed machine asks once; its owner can choose **Always allow all my Bots on this computer** to record consent. The owner can change the policy or pause the machine in Settings at any time.
 
@@ -255,7 +255,7 @@ review_timeout = "10s"
 
 An Automation Run reviews with its Standing Work prompt as the User's request. Settings shows a quiet note when Auto review is selected but the Space has no active review model, and `neha preference show` says the same.
 
-You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine decision: an MCP write you have not allowed for good, a Space management write in a Run you did not start or a tainted Run, a tainted command, write, or script on a Local Computer, and an execution or write under Ask every that no Allow rule covers. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
+You choose Auto review in Settings or with `neha preference approval-mode auto`. The review runs only where Standard would raise a card for a routine decision: an MCP write you have not allowed for good, a Space management write in a Run you did not start or a tainted Run, a tainted mutating command, write, or script on a Local Computer, and an execution or write under Ask every that no Allow rule covers. When the review allows it, the action runs and no card is written. When the review asks, the card appears with the reviewer's one-sentence reason. A timeout, a Provider error, or a malformed answer keeps the card.
 
 A read-only tool from a server the Run already reached through a successful call is not reviewed again; a failed or timed-out call leaves the server untrusted, so its next read-only call is reviewed again. The first call to a new server during a tainted Run is reviewed once.
 

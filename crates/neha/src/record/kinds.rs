@@ -134,6 +134,8 @@ event_kinds! {
         ChatCreated(super::ChatCreated) => "neha.chat.created",
         /// A Group was created.
         GroupCreated(super::GroupCreated) => "neha.group.created",
+        /// A Group's Owner changed its name or discovery description.
+        GroupUpdated(super::GroupUpdated) => "neha.group.updated",
         /// A User or Bot joined a Group.
         GroupMemberAdded(super::GroupMemberAdded) => "neha.group.member_added",
         /// A User or Bot left a Group.

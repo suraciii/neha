@@ -192,6 +192,15 @@ describe("the Hosted Space chip", () => {
     flush(() =>
       fireEvent.click(view.baseElement.querySelector<HTMLElement>(".spacechip-wrap .spacechip")!),
     );
+    // The chip links to the Console's Your Spaces, and never offers the Admin
+    // Console: Administration belongs to the account menu.
+    const yourSpaces = [
+      ...view.baseElement.querySelectorAll<HTMLAnchorElement>("a[role='menuitem']"),
+    ];
+    expect(
+      yourSpaces.find((known) => known.textContent?.trim() === "Your Spaces")?.getAttribute("href"),
+    ).toBe("https://neha.test/console/spaces");
+    expect(view.baseElement.textContent).not.toContain("Administration");
     const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
       (known) => known.textContent?.trim() === "Space settings",
     );
@@ -220,7 +229,7 @@ describe("Subdomain Space sign-out", () => {
     flush(() => fireEvent.click(signOut!));
 
     await waitFor(() => expect(logoutSpace).toHaveBeenCalledOnce());
-    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/your-spaces"));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces"));
   });
 });
 

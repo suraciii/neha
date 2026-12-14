@@ -61,6 +61,9 @@ heartbeat, before the database lease expires.
   Worker PVCs, or another StorageClass name set in `NEHA_WORKER_STORAGE_CLASS`.
 - A sandboxed Worker `RuntimeClass` such as Kata Containers or gVisor. The
   baseline names it `kata`; set `NEHA_WORKER_RUNTIME_CLASS` to the installed name.
+- Worker nodes whose kubelet sets `podPidsLimit: 2048`. See
+  [Worker resource boundaries](#worker-resource-boundaries) for the production
+  baseline and the Supervisor's resource knobs.
 
 Create these PostgreSQL roles before the first migration Job. Replace every
 password with a secret from your secret manager.
@@ -139,6 +142,72 @@ spec:
           port: 443
 ```
 
+## Worker resource boundaries
+
+The Supervisor sets a hard resource boundary on every Worker and cleanup Job.
+The values are environment variables on the `neha-supervisor` Deployment, so
+they stay deployment configuration and never become Worker input.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `NEHA_WORKER_STORAGE_SIZE` | `5Gi` | Capacity of each new Worker PVC |
+| `NEHA_WORKER_CPU_REQUEST` | `250m` | Worker CPU request |
+| `NEHA_WORKER_CPU_LIMIT` | `2` | Worker CPU limit |
+| `NEHA_WORKER_MEMORY_REQUEST` | `512Mi` | Worker memory request |
+| `NEHA_WORKER_MEMORY_LIMIT` | `2Gi` | Worker memory limit |
+| `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | `1Gi` | Worker ephemeral-storage limit |
+
+The Supervisor refuses to start when a value is not a positive Kubernetes
+quantity, when a request exceeds its own limit, or when a value is outside the
+exactly comparable range (at most 15 significant decimal digits and at most
+`2^53` base units: CPU cores, bytes, or ephemeral bytes). A missing variable
+keeps the default, so a deployment that sets none still starts. What it sees
+differ from the previous release: Worker Pods now carry explicit requests and
+limits, cleanup Jobs a light quota, and `neha-workers` a LimitRange; each new
+Worker PVC defaults to `5Gi` instead of `10Gi`. The Supervisor never resizes an
+existing PVC. The production StorageClass must allow volume expansion
+(`allowVolumeExpansion: true`) to grow a workspace later.
+
+Every managed Pod writes all three resources as explicit requests and limits,
+so the namespace LimitRange defaults never fill one:
+
+| Container | requests | limits |
+| --- | --- | --- |
+| Worker | cpu `NEHA_WORKER_CPU_REQUEST`, memory `NEHA_WORKER_MEMORY_REQUEST`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` | cpu `NEHA_WORKER_CPU_LIMIT`, memory `NEHA_WORKER_MEMORY_LIMIT`, ephemeral-storage `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` |
+| reset cleanup Job | cpu 50m, memory 64Mi, ephemeral-storage 128Mi | cpu 200m, memory 128Mi, ephemeral-storage 128Mi |
+
+The Worker's ephemeral-storage request equals its limit, so any valid
+`NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT` keeps request ≤ limit; CPU and memory
+requests below their limits keep Worker Pods in the `Burstable` QoS class
+instead of `BestEffort`. Limits cap CPU, memory, and ephemeral storage. The
+memory-backed `/tmp` and `/dev/shm` emptyDir volumes (256Mi each) count inside
+the Worker memory limit. The reset Job gets its own lightweight quota so it
+does not reserve a Worker-sized scheduling slot.
+
+`deploy/k8s/base/limit-range.yaml` installs the `neha-worker-limits` LimitRange
+in `neha-workers`. Its `Container` `default` (limits) matches the Worker table
+above, its `defaultRequest` is cpu 250m, memory 512Mi, and ephemeral-storage
+128Mi, and its `max` is the hard ceiling for one container. The Supervisor's
+managed Pods always set requests and limits themselves; `default` and
+`defaultRequest` apply only to external or temporary Pods an operator schedules
+in `neha-workers`. An external Pod whose limit is below `defaultRequest` while
+its matching request is omitted is rejected at admission, so set both
+explicitly for such a Pod. Raising a `NEHA_WORKER_*_LIMIT` above `max` makes
+Worker Pod creation fail, so raise the LimitRange in the same change. Set each
+Worker node's kubelet `podPidsLimit` to `2048`: it bounds forks inside one
+Worker while leaving room for a browser and a toolchain.
+
+`deploy/k8s/tests/audit.py` checks that the Supervisor variables are valid
+Kubernetes quantities and stay within the LimitRange ceiling, and simulates
+LimitRanger admission for both the Worker Pod and the cleanup Job shapes.
+
+These boundaries apply to Worker Pods created after the upgrade. A Worker that
+is already running keeps its previous resource shape until it stops; the
+Supervisor rebuilds a stopped Worker whose resources differ on its next wake,
+so no existing Workspace is lost and no running Worker is replaced under a
+Bot. Stop a long-lived `always_on` Worker once after the upgrade if it must
+pick up the new limits.
+
 ## Deploy
 
 1. Build the Server image. The Cluster Dockerfile includes the PostgreSQL and
@@ -178,6 +247,57 @@ spec:
 Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
+
+## SaaS egress hardening (optional)
+
+The default Cluster overlay gives Workers public IPv4 and IPv6 egress plus DNS
+and the Gateway. A public SaaS that must stop abuse from Worker network traffic
+can compose the optional
+[`saas-egress-proxy`](../deploy/k8s/overlays/cluster/saas-egress-proxy/)
+component instead:
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deploy/k8s/overlays/cluster
+components:
+  - deploy/k8s/overlays/cluster/saas-egress-proxy
+```
+
+The component deletes `allow-public-ipv4` and `allow-public-ipv6` and adds
+`allow-egress-proxy`, leaving Workers with DNS (TCP/UDP 53), the Gateway (TCP
+7337), and one Egress Proxy on TCP 3128. The proxy is operator-provided; the
+component ships only the NetworkPolicy. Reverting is removing the `components:`
+entry and re-applying the Cluster overlay.
+
+A NetworkPolicy sees addresses and ports, never SMTP or HTTP, so the Egress
+Proxy or NAT Gateway enforces the anti-abuse policy: block SMTP submission
+ports TCP 25, 465, and 587; apply per-tenant connection-count and bandwidth
+limits; give hosted Workers egress IPs distinct from the business main site;
+and log each connection with the `neha.computer` Pod label.
+
+The Worker egress allowlist is fixed: DNS 53, Gateway TCP 7337, and the Egress
+Proxy on TCP 3128. `deploy/k8s/tests/audit.py` validates every Worker egress
+rule fail-closed: an empty or omitted destination or port list, a wildcard
+selector, a non-TCP protocol (except DNS), a port range or `endPort`, any other
+port, or any other destination rejects the render. An `ipBlock` peer is
+accepted only as the Egress Proxy hop on TCP 3128 and must name a specific
+network; catch-all ranges fail. For a NAT Gateway or proxy VM instead of a Pod
+proxy, replace the peer in `worker-egress-proxy-policy.yaml` with the gateway's
+specific `ipBlock` and keep TCP 3128; every other `ipBlock` egress is rejected.
+The audit also fails closed on `neha-system` ingress rules, so the Gateway and
+Space allowances (including `allow-workers`) cannot be widened.
+
+Both `neha-workers` and `neha-system` must keep a `default-deny` NetworkPolicy
+that selects every Pod (`podSelector: {}`), lists both `Ingress` and `Egress`
+in `policyTypes`, and carries no allow rules. `NetworkPolicy` is additive
+allow, so removing either policy or either direction would silently open
+everything the allowlists do not mention, and the audit rejects that render.
+
+`deploy/k8s/tests/audit.py` renders the composed overlay and asserts that
+Workers keep only those three destinations and that no rule permits a direct
+internet `ipBlock` or an SMTP port.
 
 ## External sign-in
 
@@ -369,7 +489,7 @@ NEHA_CHAOS_DRY_RUN=1 NEHA_CHAOS_SINGLE_SPACE=1 deploy/k8s/chaos.sh
 The PostgreSQL/S3 process suite from `just test-chaos` separately proves that
 the real N-1 binary opens the database after expand.
 
-## PostgreSQL schema 40 and Host schema 13
+## PostgreSQL schema 40 and Host schema 14
 
 Space schema 39 retires and drops the 7 unused Space-local identity tables
 (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`,
@@ -402,7 +522,7 @@ schema 38 binary can still purge an expired Space by direct `DELETE`.
 After the expand Job, roll out the schema 40 Pods, wait for every N-1 Space Pod
 to exit, and run the contract Job to drop the 7 retired Space-local identity
 tables (and any lingering `space_snapshots` table) and advance the physical and
-minimum reader versions to Space 40 / Host 13.
+minimum reader versions to Space 40 / Host 14.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
@@ -416,22 +536,25 @@ schema 40 expand Job before you start schema 40 Pods. A Pod that starts without
 the owner URL refuses admission when required schema 37, 38, or 40 objects are
 missing and names `migrate-schema --expand` as the repair.
 
-The same expand Job prepares Host schema 13 without advancing an existing Host
+The same expand Job prepares Host schema 14 without advancing an existing Host
 baseline. Host schema 12 added `host_passkeys`, `host_authenticators`, and
 `host_device_logins`, plus the Hosted Compute billing columns on
 `host_deployment_config` and `host_space_credits` and the
 `host_deployment_compute_usage` table. Host schema 13 adds
-`host_account_identities`, the link table an external sign-in reads and writes;
-`neha migrate-db` copies those three identity tables, the compute ledger, and
-the identity links from the SQLite Host database to their PostgreSQL targets.
+`host_account_identities`, the link table an external sign-in reads and writes.
+Host schema 14 adds `space_invitations.recipient_identifier` and
+`declined_at` with a partial recipient index, so a Space invitation may name
+one Account as well as carry a reusable link; `neha migrate-db` copies those
+three identity tables, the compute ledger, the identity links, and both new
+invitation columns from the SQLite Host database to their PostgreSQL targets.
 
 | Host state after expand | Host `version` | Host `min_reader_version` |
 | --- | --- | --- |
-| Fresh baseline | 13 | 13 |
-| Existing Host schema 12 baseline | 12 | 12 |
-| Existing Host schema 11 baseline with schema 12 objects | 11 | 11 |
+| Fresh baseline | 14 | 14 |
+| Existing Host schema 13 baseline | 13 | 13 |
+| Existing Host schema 12 baseline with schema 13 and 14 objects | 12 | 12 |
 
-Expand accepts Space versions 38 through 40 and Host versions 11 through 13. It
+Expand accepts Space versions 38 through 40 and Host versions 12 through 14. It
 changes no physical version, global minimum reader version, or per-Space
 `meta.min_reader_version`.
 
@@ -447,22 +570,22 @@ Run the contract Job only after every N-1 Space and Host Pod has exited.
 `neha migrate-schema --contract` verifies all expanded objects are present and
 no active N-1 Space Pod heartbeats, drops the 7 retired Space-local identity
 tables and any lingering `space_snapshots` table, and advances `neha_schema` to
-40/40, `host_schema` to 13/13, and every Space's `meta.min_reader_version` to
+40/40, `host_schema` to 14/14, and every Space's `meta.min_reader_version` to
 40. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
 from then on the guard is the only event-deletion path. Both Jobs need
 `NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust; the
 contract Job refuses to run without it instead of reporting a finalized rollout
 whose runtime role can still mutate `events`.
 
-An N Pod also refuses an unexpanded Host schema 12 database and a Host schema
-11 database without its schema 12 objects. After expand, the Host 12/min12 or
-Host 11/min11 rows stay unchanged through repeated N Pod startups until the
-contract Job advances them to 13/13.
+An N Pod also refuses an unexpanded Host schema 13 database and a Host schema
+12 database without its schema 13 and 14 objects. After expand, the Host
+13/min13 or Host 12/min12 rows stay unchanged through repeated N Pod startups
+until the contract Job advances them to 14/14.
 
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
-13/13, so an older Host binary cannot bypass a seed created by the new build.
-A fresh Host 13 deployment, or a deployment whose contract has completed,
+14/14, so an older Host binary cannot bypass a seed created by the new build.
+A fresh Host 14 deployment, or a deployment whose contract has completed,
 permits enrollment.
 
 PostgreSQL has no `proj_messages_fts` table. Schema 37 does not install
@@ -758,15 +881,15 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 40/min40 baseline with Host 13/min13,
+The target must be a fresh/current Space 40/min40 baseline with Host 14/min14,
 or an expanded Space 39/min39 baseline that already has the schema 37, schema
-38, and schema 40 objects. An expanded Host 12/min12 baseline, or an expanded Host
-11/min11 baseline that already has the Host schema 12 and 13 objects, is also
-accepted. Other version matrices are refused before any row moves. The
+38, and schema 40 objects. An expanded Host 13/min13 baseline, or an expanded
+Host 12/min12 baseline that already has the Host schema 12, 13, and 14 objects,
+is also accepted. Other version matrices are refused before any row moves. The
 per-Space `meta.min_reader_version` follows the target Space matrix.
 
-A source Host with a confirmed Authenticator requires a fresh Host 13/13
-target. Dry-run, migration, and resume refuse expanded Host 11/11 or 12/12
+A source Host with a confirmed Authenticator requires a fresh Host 14/14
+target. Dry-run, migration, and resume refuse expanded Host 12/12 or 13/13
 before any target write; otherwise an older Host binary could serve the copied
 seed with password-only sign-in.
 

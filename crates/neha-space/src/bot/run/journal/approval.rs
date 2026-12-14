@@ -1007,9 +1007,11 @@ fn plan_approval_bound_with_taint(
         // solo conversation. Its stored Allow rules still decide; otherwise
         // the mutation asks, and a configured reviewer may judge it.
         if !attended {
-            // Nothing a Run nobody is watching answers may persist: the
-            // consent, first use, or rule it asks for covers this one action,
-            // so a wake cannot mint trust for the next one.
+            // A Run nobody is watching never takes the Allow policy, and a
+            // rule or review card it raises carries no lasting range, so a
+            // wake cannot mint trust for the next one. The first-use card is
+            // different: it asks whether this Bot may run on the machine at
+            // all, and the owner's own answer records that consent.
             if first_use {
                 let lasting = (run.acting == computer_view.owner)
                     .then_some(ApprovalScope::LocalComputer { computer });
@@ -1701,7 +1703,7 @@ mod tests {
                     acting: self.acting,
                     skills: String::new(),
                     unavailable_mcps: Vec::new(),
-                    prerequisite_previews: HashMap::new(),
+                    prerequisite_evidence: HashMap::new(),
                     runtime: self.space.plane.runtime.clone(),
                 },
                 history_cursors: Vec::new(),

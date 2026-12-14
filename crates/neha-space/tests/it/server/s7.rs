@@ -92,6 +92,7 @@ async fn a_chat_drives_an_installed_coding_cli_to_build_verify_and_deliver_a_sma
         &mut socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Tiny app".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),

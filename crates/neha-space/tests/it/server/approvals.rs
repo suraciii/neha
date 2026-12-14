@@ -2582,6 +2582,7 @@ async fn never_ask_keeps_a_first_local_use_in_a_group() {
             &mut local.socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![local.bot],

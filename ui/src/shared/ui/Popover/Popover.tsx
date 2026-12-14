@@ -51,12 +51,14 @@ export default function Popover(props: PopoverProps) {
     const anchor = untrack(() => props.anchor);
     if (!element || !anchor) return;
     const box = anchor.getBoundingClientRect();
-    // Apply the viewport cap before measuring: a first-frame wider panel would
-    // otherwise flash at the wrong place and re-wrap one frame later.
-    element.style.maxWidth = `${Math.min(
-      props.maxWidth ?? Number.POSITIVE_INFINITY,
-      window.innerWidth - gutter * 2,
-    )}px`;
+    // Apply the viewport caps before measuring: a first-frame wider panel
+    // would otherwise flash at the wrong place and re-wrap one frame later.
+    // A caller's min-width yields to the viewport, or the panel would spill
+    // past the gutter on a phone.
+    const available = Math.max(0, window.innerWidth - gutter * 2);
+    if (props.minWidth) element.style.minWidth = `${Math.min(props.minWidth, available)}px`;
+    else element.style.removeProperty("min-width");
+    element.style.maxWidth = `${Math.min(props.maxWidth ?? Number.POSITIVE_INFINITY, available)}px`;
     const rect = element.getBoundingClientRect();
     const width = rect.width || element.offsetWidth;
     const height = rect.height || element.offsetHeight;
@@ -159,7 +161,14 @@ export default function Popover(props: PopoverProps) {
           onKeyDown={props.onKeyDown}
           onFocusOut={props.onFocusOut}
           style={{
-            "min-width": props.minWidth ? `${props.minWidth}px` : undefined,
+            "min-width": props.minWidth
+              ? `${Math.min(
+                  props.minWidth,
+                  typeof window === "undefined"
+                    ? props.minWidth
+                    : Math.max(0, window.innerWidth - gutter * 2),
+                )}px`
+              : undefined,
             "max-width": `${Math.min(
               props.maxWidth ?? Number.POSITIVE_INFINITY,
               typeof window === "undefined"

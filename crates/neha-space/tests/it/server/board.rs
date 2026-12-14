@@ -14,6 +14,7 @@ async fn create_group_with_bot(socket: &mut Socket, bot: Id, users: Vec<Id>) -> 
         socket,
         Id::new(),
         CommandCall::GroupCreate(GroupCreate {
+            description: None,
             name: "Board Ops".to_owned(),
             users,
             bots: vec![bot],
@@ -34,6 +35,7 @@ async fn standalone_board(
         socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Board Ops".to_owned(),
             users: Vec::new(),
             bots,
@@ -44,6 +46,49 @@ async fn standalone_board(
     )
     .await;
     id_of(&created["board"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_board_update_is_refused_without_recording_anything() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let board = standalone_board(&mut socket, Vec::new(), Vec::new(), Vec::new()).await;
+
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
+            board,
+            name: None,
+            claimants: None,
+            tags: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err((ErrorCode::InvalidArgument, ref message))
+                if message.contains("a Board update changes")
+        ),
+        "an update that names no field is refused: {refused:?}"
+    );
+
+    let events = live_record(&running).await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::BoardUpdated
+                && event.data["board"] == json!(board)),
+        "the refusal records no BoardUpdated event"
+    );
+    let shown = command(&mut socket, Id::new(), CommandCall::BoardShow { board }).await;
+    assert_eq!(shown["name"], json!("Board Ops"));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -424,8 +469,15 @@ fn task_states(events: &[Event]) -> Vec<&str> {
 
 /// Waits for every Subagent Run of one Conversation and returns them in start
 /// order.
+/// Polling budget for a test that waits on a live server.
+///
+/// A loaded CI runner can take longer than five seconds to settle. This is a
+/// hang guard, not a latency budget; a passing case returns as soon as it sees
+/// the expected state.
+const WAIT_STEPS: usize = 3_000;
+
 async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id> {
-    for _ in 0..500 {
+    for _ in 0..WAIT_STEPS {
         {
             let state = running.test_fields().state.read().unwrap();
             let mut runs = state
@@ -461,7 +513,7 @@ async fn wait_for_subagents(running: &Running, chat: Id, count: usize) -> Vec<Id
 
 /// Waits for the Task to reach `state` and returns it.
 async fn wait_task_state(socket: &mut Socket, task: Id, state: &str) -> Value {
-    for _ in 0..500 {
+    for _ in 0..WAIT_STEPS {
         let shown = task_show(socket, task).await;
         if shown["state"] == json!(state) {
             return shown;
@@ -1149,6 +1201,8 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,
@@ -1222,6 +1276,8 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,
@@ -1365,6 +1421,7 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
             &mut owner_socket,
             Id::new(),
             CommandCall::BoardCreate {
+                description: None,
                 name: "Shared Board".to_owned(),
                 users: Vec::new(),
                 bots: Vec::new(),
@@ -1605,7 +1662,7 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
 
     let children = wait_for_subagents(&running, group, 2).await;
     let mut approvals = Vec::new();
-    for _ in 0..500 {
+    for _ in 0..WAIT_STEPS {
         let pending = approvals_in(&mut socket, None)
             .await
             .into_iter()
@@ -1756,6 +1813,8 @@ async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
         &mut socket,
         Id::new(),
         CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
             board: claimant_board,
             name: None,
             claimants: Some(vec![bot]),
@@ -1781,6 +1840,8 @@ async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
         &mut socket,
         Id::new(),
         CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
             board: tag_board,
             name: None,
             claimants: None,
@@ -1963,6 +2024,8 @@ async fn a_replayed_bot_deletion_schedules_only_the_boards_it_changed() {
         &mut socket,
         Id::new(),
         CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
             board: unrelated,
             name: None,
             claimants: Some(vec![other]),
@@ -2061,6 +2124,7 @@ async fn a_legacy_attached_board_still_honors_its_tag_filter() {
             &mut socket,
             Id::new(),
             CommandCall::BoardCreate {
+                description: None,
                 name: "Legacy Board".to_owned(),
                 users: Vec::new(),
                 bots: Vec::new(),
@@ -2139,6 +2203,8 @@ async fn a_committed_board_update_wakes_its_task_when_the_retry_runs() {
     neha_space::test_support::commands::fail_board_schedule_for_test(board);
     let command_id = Id::new();
     let update = || CommandCall::BoardUpdate {
+        description: None,
+        clear_description: false,
         board,
         name: None,
         claimants: Some(vec![bot]),
@@ -3424,6 +3490,7 @@ async fn create_group_with_bots(socket: &mut Socket, bots: Vec<Id>, users: Vec<I
         socket,
         Id::new(),
         CommandCall::GroupCreate(GroupCreate {
+            description: None,
             name: "Board Ops".to_owned(),
             users,
             bots,
@@ -4396,6 +4463,7 @@ async fn a_departing_member_releases_the_task_they_own_on_another_users_bot() {
             &mut owner_socket,
             Id::new(),
             CommandCall::BoardCreate {
+                description: None,
                 name: "Shared Board".to_owned(),
                 users: Vec::new(),
                 bots: Vec::new(),
@@ -4510,6 +4578,7 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
             &mut member_socket,
             Id::new(),
             CommandCall::BotCreate(BotCreate {
+                description: None,
                 name: "Member Bot".to_owned(),
                 computer: None,
                 thinking: None,
@@ -4648,6 +4717,7 @@ async fn shared_board(running: &Running, owner_socket: &mut Socket, member_id: I
             owner_socket,
             Id::new(),
             CommandCall::BoardCreate {
+                description: None,
                 name: "Shared Board".to_owned(),
                 users: Vec::new(),
                 bots: Vec::new(),

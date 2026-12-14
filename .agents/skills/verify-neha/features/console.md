@@ -1,0 +1,162 @@
+# Console
+
+## Sub-features
+
+- `console-entry`: A Hosted Deployment's Control Plane surface. Single-origin Hosted opens its default Space view at `/` and reaches the Console from the Space Account menu; multi-Space Hosted opens `/console/spaces` at the root domain.
+- `your-spaces`: **Your Spaces** (`/console/spaces`) lists the Account's Spaces with **Open** and **Space settings**, **Create Space** while the quota has room, **Leave Space** for a non-owner Member, and **Delete Space** for an owner.
+- `console-invitations`: **Invitations** (`/console/invitations`) lists **Received invitations** with Space name, inviter, Member role, expiry, **Accept**, and **Decline**; on a multi-Space Deployment it also joins a Space from a pasted invitation link. Console navigation and the Space Account menu show the pending count, and an unverified Account is asked to verify its email before invitations appear.
+- `account-security`: **Account & security** (`/console/account`) owns email, password, passkeys, external sign-in, Authenticator, Sessions, and device connections on Hosted; Local keeps the same panel inline in Settings → Personal.
+- `administration`: **Administration** (`/console/admin` and `/console/admin/<tab>`) is visible only to an Operator; every other Account gets **Operator access required** at the direct address, and the Control Plane still authorizes each administrative request.
+- `legacy-paths`: `/admin*`, `/account`, and `/your-spaces` replace their address with the Console page while keeping the query and fragment; they are not user entry points.
+
+## How to get to it (user POV)
+
+- **Local**: no Console. `/` opens the Local Space view, and `/console*`, `/admin*`, `/account`, and `/your-spaces` load the Space shell, which rewrites the address to `/`. The Account menu shows **Settings** and **Sign out**; Settings → Personal → **Account & security** holds the account panel inline.
+- **Single-origin Hosted** (Standalone or Cluster with one Space): `/` opens the default Space view. Its Account menu lists **Account & security** (`/console/account`), **Your Spaces** (`/console/spaces`), **Invitations** (`/console/invitations`, with the pending count), and **Administration** for an Operator (`/console/admin`). A bare `/console` opens `/console/account`, and the Console keeps **Back to <Space name>**. Space Settings links to **Account & security** in the Console instead of repeating the forms.
+- **Multi-Space Hosted**: the root domain opens `/console/spaces`. The Console navigation lists those same sections; a Space card's **Open** enters the Space view and **Space settings** opens that Space's settings.
+- **Invitations**: the page opens on **Received invitations** (Space name, "From {inviter} · {role} · Expires {time}", **Accept** and **Decline**), then **Join with an invitation link** only when the deployment allows link joining. Single-origin Hosted shows the inbox without the link form; a Local Deployment has neither.
+- **Pending count**: Console navigation and the Space Account menu show a count beside **Invitations** while invitations wait. Accepting or declining updates the count at once; a subdomain Space reads it from its own origin, while single-origin Hosted uses the Console configuration.
+- **Unverified email**: with email delivery configured, an unverified Account sees **Verify your email address before accepting Space invitations. Invitations stay hidden until then.** with a link to **Account & security**, and no rows. The API answers `403 email_unverified`; no invitation detail is leaked.
+- **Non-Operator**: no Administration link appears, and `/console/admin` renders **Operator access required**. Hiding a section is presentation only; the Control Plane refuses the administrative request as well.
+- **EN and ZH observation points** at 1440px and 390px:
+  - Navigation labels are Console / Your Spaces / Invitations / Account & security / Administration in EN and 控制台 / 你的 Space / 邀请 / 账号与安全 / 部署管理 in ZH.
+  - The Invitations count badge is named **Invitations, {count} pending** in EN and **邀请，{count} 个待处理** in ZH; the inbox heading is **Received invitations** in EN and **收到的邀请** in ZH.
+  - At 1440px the section content sits beside a left navigation column; at 390px navigation becomes a top row, and no Console page scrolls horizontally.
+  - The active section stays marked in both viewports, and changing language keeps the current URL and the same section content.
+  - Local shows no Console navigation or Console link in either viewport or language; **Account & security** stays inside Settings.
+  - A Space card keeps **Open** visible at both viewports; lifecycle actions stay in the card's overflow menu.
+
+## Driving it with control-neha
+
+The Local baseline runs today:
+
+```bash
+STATE=/tmp/neha-verify-state.json
+EVIDENCE=/tmp/neha-verify-console
+
+node .agents/skills/verify-neha/control-neha.mjs launch --state "$STATE" --with-mock-model
+node .agents/skills/verify-neha/control-neha.mjs setup-owner --state "$STATE"
+node .agents/skills/verify-neha/control-neha.mjs smoke --state "$STATE" --evidence-dir "$EVIDENCE" --server-only
+
+# Local has no Console: the Control Plane advertises none, and every Console or
+# legacy path serves the Space shell rather than console.html.
+ORIGIN=$(node -p 'require(process.argv[1]).origin' "$STATE")
+curl -fsS "$ORIGIN/api/host/config" | node -e 'let raw="";process.stdin.on("data",(chunk)=>raw+=chunk).on("end",()=>{const config=JSON.parse(raw);if(config.deployment_mode!=="local"||config.console!=null){console.error("Local must not advertise a Console");process.exit(1)}})'
+for path in /console /console/spaces /console/invitations /console/account /console/admin /admin /account /your-spaces; do
+  curl -fsS "$ORIGIN$path" | grep -q 'name="neha-client" content="space"' || { echo "Local $path did not serve the Space shell"; exit 1; }
+done
+
+node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
+```
+
+Observed success: `proof.json` reports `checks.hostConfig.deploymentMode === "local"`, the config probe exits 0, and every path in the loop serves the Space shell marker.
+
+Hosted walkthrough. `launch --hosted` starts a Standalone Deployment on `localhost` and, unless `NEHA_DATABASE_URL` is set, a disposable PostgreSQL container (Docker required); `setup-owner --username` sends the email a Hosted Account signs in with:
+
+```bash
+STATE=/tmp/neha-verify-hosted.json
+EVIDENCE=/tmp/neha-verify-console-hosted
+BIN=.agents/skills/verify-neha/control-neha.mjs
+
+node "$BIN" launch --state "$STATE" --hosted single --port 7337
+node "$BIN" setup-owner --state "$STATE" --username owner@example.test
+ORIGIN=http://localhost:7337
+COOKIE=$(node -p 'require(process.argv[1]).owner.cookie' "$STATE")
+
+# A single-origin Hosted Console opens on Account, offers no link joining, and
+# carries Administration for the Operator that setup created.
+curl -fsS -H "Cookie: $COOKIE" "$ORIGIN/api/host/config" | node -e '
+  let raw = "";
+  process.stdin.on("data", (chunk) => (raw += chunk)).on("end", () => {
+    const config = JSON.parse(raw);
+    const ok =
+      config.deployment_mode === "standalone" &&
+      config.console?.default_section === "account" &&
+      config.console.spaces.can_create === false &&
+      config.console.invitations.can_join_by_link === false &&
+      config.console.invitations.received === true &&
+      config.console.invitations.pending_count === 0 &&
+      config.console.administration != null;
+    if (!ok) { console.error("unexpected single-origin Console capabilities"); process.exit(1); }
+  });
+'
+curl -fsS -H "Cookie: $COOKIE" "$ORIGIN/api/host/space-invitations/received" | grep -q '"invitations":\[\]' || { echo "expected an empty received inbox"; exit 1; }
+for path in /console /console/invitations /console/spaces /console/account /console/admin /admin /account /your-spaces; do
+  curl -fsS "$ORIGIN$path" | grep -q 'class="console-page"' || { echo "$path did not serve the Console shell"; exit 1; }
+done
+# The Space keeps its own pages: /settings* is the Space shell, not the Console.
+curl -fsS "$ORIGIN/settings/general" | grep -q 'name="neha-client" content="space"' || { echo "/settings left the Space"; exit 1; }
+node "$BIN" teardown --state "$STATE"
+```
+
+Multi-Space walkthrough:
+
+```bash
+STATE=/tmp/neha-verify-multi.json
+node "$BIN" launch --state "$STATE" --hosted multi --port 7338
+node "$BIN" setup-owner --state "$STATE" --username owner@example.test
+node "$BIN" create-space --state "$STATE" --name Work --address work
+ROOT=http://localhost:7338
+SPACE=http://work.localhost:7338
+```
+
+The browser run then proves what HTTP cannot: open `$ROOT/`, confirm the address becomes `/console/spaces`; open `$ROOT/console/account` and sign in as the Owner; open the Space at `$SPACE`, and in its Account menu choose **Account & security** (`$ROOT/console/account`), **Your Spaces** (`$ROOT/console/spaces`), and for an Operator **Administration** (`$ROOT/console/admin`). In the Console, the **Work** card's **Space settings** must land on `$SPACE/settings/general`, and the phone's system Back must return to the Space's Chat root. A second Account without an Operator role sees no Administration link, and `$ROOT/console/admin` renders **Operator access required**.
+
+Assert the contract directly too:
+
+- Single-origin Hosted `/api/host/config` returns `console.default_section === "account"`, `console.spaces.can_create === false`, `console.invitations.can_join_by_link === false`, and `console.invitations.received === true`.
+- Multi-Space Hosted root `/api/host/config` returns `console.default_section === "spaces"`, `console.spaces.can_create === true`, and `console.administration` only when the caller is an Operator.
+- `POST $ROOT/api/host/spaces/<id>/enter` with `{"destination":"settings"}` answers a URL that ends in `/settings/general` on single-origin and carries exactly one extra `to=settings` parameter on the Space's `__auth` handoff.
+
+Direct invitations need a second Account and two separate sessions. Create the second Account first through an Account invitation or open registration, and on a deployment with email delivery verify its email. Sign in as the Owner at `$ROOT`, open `$SPACE`'s Settings → Space → Members & invitations, choose **By email**, and create a direct invitation for `member@example.test` (or use the Space API with the Space's own cookie). Then sign in as `member@example.test` and keep its **root** cookie apart from the Owner's:
+
+```bash
+# Space side: the direct row names its recipient and has no link or token.
+curl -fsS -H "Cookie: $SPACE_COOKIE" "$SPACE/api/space/invitations"
+
+# Recipient side: root cookie, not a Space cookie. Cookies ignore ports, so
+# keep each origin's session separate and never reuse the Owner's cookie.
+curl -fsS -H "Cookie: $MEMBER_ROOT_COOKIE" "$ROOT/api/host/space-invitations/received"
+# -> {"invitations":[{"id":"...","space_name":"Work","space_address":"work","inviter":"...","role":"...","created_at":...,"expires_at":...}]}
+curl -fsS -X POST -H "Cookie: $MEMBER_ROOT_COOKIE" -H 'Content-Type: application/json' -d '{}' "$ROOT/api/host/space-invitations/received/<id>/accept"
+# -> {"space":{...},"url":"..."}; the page assigns url to enter the Space.
+# or, on another invitation:
+curl -fsS -X POST -H "Cookie: $MEMBER_ROOT_COOKIE" -H 'Content-Type: application/json' -d '{}' "$ROOT/api/host/space-invitations/received/<id>/decline"
+# -> 204 No Content; the row disappears and the count drops.
+```
+
+With a Space cookie for an Account that already belongs to a Space, the Account menu count is read from that Space's origin; it is `1` while an invitation to another Space waits and `0` once answered:
+
+```bash
+curl -fsS -H "Cookie: $MEMBER_SPACE_COOKIE" "$SPACE/api/space/invitations/received-count"
+# -> {"pending_count":1} while a direct invitation to another Space waits
+```
+
+In the browser, an Account that already belongs to a Space sees the **Invitations** count in that Space's Account menu, and the Console navigation shows the same badge; after **Accept** the Space opens and the pending count clears. The CLI reads the same inbox from a root sign-in; `NEHA_CREDENTIAL` keeps that sign-in apart from other terminals:
+
+```bash
+NEHA_CREDENTIAL=/tmp/neha-recipient-cred.json neha login --url "$ROOT" --name member@example.test
+NEHA_CREDENTIAL=/tmp/neha-recipient-cred.json neha invitation received --json
+NEHA_CREDENTIAL=/tmp/neha-recipient-cred.json neha invitation accept <id>
+```
+
+Pair the live run with UI and Rust contract checks:
+
+```bash
+pnpm --dir ui exec vitest run src/pages/console/ui/ConsoleApp.test.tsx src/pages/console/ui/ConsoleApp.deployment.test.tsx
+cargo nextest run --locked --all-features -p neha-host console
+cargo nextest run --locked --all-features -p neha routing
+```
+
+## Gotchas
+
+- Local serves `index.html` for `/console*`, `/console.html`, and `/host.html` by design, so an HTTP 200 proves nothing. Assert the `neha-client="space"` marker and the missing `console` capability in `/api/host/config`; the Space client normalizes those addresses back to `/`.
+- `control-neha.mjs` refuses state, homes, and evidence paths inside the repository; keep them under `/tmp/`.
+- The Space service worker must treat `/console` and `/console/*` as server-owned; a Console page restored from a Space shell cache is a bug, not a passing offline check.
+- `/console` and `/` become a section only after `/api/host/config` answers; the requested section is canonicalized before authentication finishes so a sign-in round trip returns to it.
+- The Console inbox reads the deployment-root cookie; a subdomain Space cookie does not authenticate `/api/host/space-invitations/received`. Cookies ignore ports, so keep root and Space sessions on their own origins.
+- `can_join_by_link: false` on single-origin Hosted hides only the paste-link form; the received inbox still renders and the Account menu still shows its count.
+- An unverified Account's received GET is `403 email_unverified`, not an empty list; never report an empty inbox without checking email verification.
+- A direct invitation has no token and no link; revoking a pending one stops it from being offered, and a declined one cannot be revoked.
+- Legacy redirects must preserve `?oauth_pending=` and `#` fragments, including the external sign-in callback that used to return to `/account`.
+- Browser mode requires `pnpm --dir scripts/e2e install --frozen-lockfile`; missing Playwright exits non-zero rather than degrading to `--server-only`.

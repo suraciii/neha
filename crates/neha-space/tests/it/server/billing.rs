@@ -182,6 +182,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         &mut member_ws,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Private Bot".to_owned(),
             model: Some(personal_model_id),
             computer: None,
@@ -197,6 +198,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
     // A claimant can work on a private Board, but must never become a shared
     // Board's worker through a later Grant, even without a Bot Grant.
     let claimant_board = |public| CommandCall::BoardCreate {
+        description: None,
         name: "Personal work".to_owned(),
         users: Vec::new(),
         bots: Vec::new(),
@@ -249,6 +251,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         &mut member_ws,
         Id::new(),
         CommandCall::GroupCreate(GroupCreate {
+            description: None,
             name: "Blocked Group".to_owned(),
             users: Vec::new(),
             bots: vec![personal_bot_id],
@@ -271,6 +274,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         &mut member_ws,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Space Bot".to_owned(),
             model: Some(space_model_id),
             computer: None,
@@ -848,6 +852,7 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
         &mut member_ws,
         Id::new(),
         CommandCall::GroupCreate(GroupCreate {
+            description: None,
             name: "Board Group".to_owned(),
             users: Vec::new(),
             bots: vec![member_bot_id],
@@ -860,6 +865,7 @@ async fn unpriced_space_model_blocked_under_finite_limit_and_board_task_does_not
         &mut member_ws,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Work".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),

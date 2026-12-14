@@ -14,6 +14,7 @@ const {
   isDirectSubdomainOf,
   nextAfterRemoval,
   savedRootFor,
+  singleOriginRootFor,
   savedViews,
   normalizeExternalOrigin,
   needsSpaceRestart,
@@ -22,6 +23,7 @@ const {
   probeUrl,
   isSpaceCookie,
   isHostCookie,
+  isConsolePath,
   isRootEntryPath,
   mergeCatalog,
   readModel,
@@ -29,6 +31,7 @@ const {
   rememberedRemoteUrl,
   rootHandoff,
   rootNavigationAllowed,
+  rootReturnAllowed,
   rename,
   remoteLocalComputer,
   serialize,
@@ -36,6 +39,7 @@ const {
   setRemoteBootstrap,
   setRemoteLocalComputer,
   setQuitOnClose,
+  setTimeZone,
   settledRemoteUrl,
   spaceEntries,
   spaceLabel,
@@ -90,6 +94,23 @@ test("Remote Access is off with fixed defaults and old files read them", () => {
   ]) {
     assert.deepEqual(readModel(body).remoteAccess, emptyRemoteAccess(), JSON.stringify(body));
   }
+});
+
+test("a saved SingleOrigin Console address reads back as the Space origin", () => {
+  const model = readModel({
+    version: 3,
+    remotes: [{ url: "https://neha.example.com/console/account", addressMode: "single_origin" }],
+  });
+  assert.equal(model.remotes[0].url, "https://neha.example.com/");
+  assert.equal(model.remotes[0].addressMode, "single_origin");
+
+  // A Subdomain Space's own path is untouched; only a shared-origin Console
+  // address is normalized.
+  const subdomain = readModel({
+    version: 3,
+    remotes: [{ url: "https://work.example.com/console/account" }],
+  });
+  assert.equal(subdomain.remotes[0].url, "https://work.example.com/console/account");
 });
 
 test("Remote Access settings round-trip through the saved file", () => {
@@ -357,11 +378,94 @@ test("recognizes the SingleOrigin Host cookie and deployment-root entries", () =
   assert.equal(isHostCookie("neha_host"), true);
   assert.equal(isHostCookie("__Host-neha_host"), true);
   assert.equal(isHostCookie("neha_space_abc"), false);
-  for (const path of ["/space-invite", "/invite", "/setup", "/login", "/reset", "/device"]) {
+  for (const path of [
+    "/space-invite",
+    "/invite",
+    "/setup",
+    "/login",
+    "/reset",
+    "/device",
+    "/console",
+    "/console/spaces",
+    "/admin",
+    "/admin/accounts",
+    "/account",
+    "/your-spaces",
+  ]) {
     assert.equal(isRootEntryPath(path), true, path);
   }
   assert.equal(isRootEntryPath("/chat"), false);
   assert.equal(isRootEntryPath("/space-invite/"), false);
+  assert.equal(isRootEntryPath("/console-other"), false);
+});
+
+test("recognizes only the Console's own paths, with strict segment boundaries", () => {
+  for (const path of [
+    "/console",
+    "/console/",
+    "/console/spaces",
+    "/console/admin/accounts",
+    "/admin",
+    "/admin/",
+    "/admin/accounts",
+    "/account",
+    "/account/",
+    "/your-spaces",
+    "/console.html",
+    "/host.html",
+  ]) {
+    assert.equal(isConsolePath(path), true, path);
+  }
+  for (const path of [
+    "/",
+    "/chat",
+    "/settings",
+    "/settings/general",
+    "/console-other",
+    "/administrator",
+    "/account-extra",
+    "/your-spaces-extra",
+    "/space-invite",
+  ]) {
+    assert.equal(isConsolePath(path), false, path);
+  }
+});
+
+test("a SingleOrigin Space shares its Console origin, a Subdomain Space does not", () => {
+  const model = {
+    ...emptyModel(),
+    remotes: [
+      { url: "https://neha.example.com/", addressMode: "single_origin" },
+      { url: "https://acme.example.com/", addressMode: "subdomain", rootOrigin: "https://example.com" },
+      { url: "https://legacy.example.com/" },
+    ],
+  };
+  assert.equal(
+    singleOriginRootFor(model, "https://neha.example.com"),
+    "https://neha.example.com",
+  );
+  assert.equal(singleOriginRootFor(model, "https://acme.example.com"), null);
+  assert.equal(singleOriginRootFor(model, "https://legacy.example.com"), null);
+  assert.equal(singleOriginRootFor(model, LOCAL_KEY), null);
+
+  assert.equal(
+    rootReturnAllowed(model, "https://neha.example.com", "https://neha.example.com"),
+    true,
+  );
+  assert.equal(
+    rootReturnAllowed(model, "https://example.com", "https://acme.example.com"),
+    true,
+  );
+  assert.equal(
+    rootReturnAllowed(model, "https://example.com", "https://neha.example.com"),
+    false,
+  );
+  assert.equal(
+    rootReturnAllowed(model, "https://neha.example.com", "https://acme.example.com"),
+    false,
+  );
+  assert.equal(rootReturnAllowed(model, "https://example.com", "https://legacy.example.com"), false);
+  assert.equal(rootReturnAllowed(model, "https://neha.example.com", LOCAL_KEY), false);
 });
 
 test("recognizes only direct single-label subdomains of an explicit deployment root", () => {
@@ -575,13 +679,29 @@ test("a root view follows only one same-deployment Space handoff code", () => {
     key: "https://acme.example.com",
     url: "https://acme.example.com/__auth?code=one-time",
   });
+  assert.deepEqual(
+    rootHandoff(root, "https://acme.example.com/__auth?code=one-time&to=settings"),
+    {
+      key: "https://acme.example.com",
+      url: "https://acme.example.com/__auth?code=one-time&to=settings",
+    },
+  );
   for (const target of [
     "https://acme.example.com/__auth",
     "https://acme.example.com/__auth?code=",
     "https://acme.example.com/__auth?code=%20",
     "https://acme.example.com/__auth?code=one&code=two",
+    "https://acme.example.com/__auth?to=settings",
+    "https://acme.example.com/__auth?code=one&to=other",
+    "https://acme.example.com/__auth?code=one&to=",
+    "https://acme.example.com/__auth?code=one&to=Settings",
+    "https://acme.example.com/__auth?code=one&to=settings&to=settings",
+    "https://acme.example.com/__auth?code=one&state=two",
+    "https://acme.example.com/__auth?code=one&&to=settings",
+    "https://acme.example.com/__auth?code=one&to=settings&",
     "https://acme.example.com/__auth?code=one#fragment",
     "https://acme.example.com/__auth?code=one#",
+    "https://acme.example.com/__auth?code=one&to=settings#fragment",
     "https://user@acme.example.com/__auth?code=one",
     "https://acme.example.com/__auth/",
     "https://studio.other.example/__auth?code=one",
@@ -1025,4 +1145,46 @@ test("v3 model persists allowlisted locale and rejects unknown values", () => {
 
   assert.equal(setLocale(saved, "fr-FR").locale, "zh-CN");
   assert.equal(readModel({ ...wire, locale: "fr-FR" }).locale, null);
+
+  // null restores "follow the system" and omits the key again.
+  const following = setLocale(saved, null);
+  assert.equal(following.locale, null);
+  assert.equal("locale" in serialize(following), false);
+  assert.equal(readModel(serialize(following)).locale, null);
+});
+
+test("v3 model persists the time zone and keeps aliases under their modern names", () => {
+  const fresh = emptyModel();
+  assert.equal(fresh.timeZone, null);
+  assert.equal("timeZone" in serialize(fresh), false);
+
+  const saved = setTimeZone(fresh, "asia/shanghai");
+  assert.equal(saved.timeZone, "Asia/Shanghai", "case is normalized to the IANA spelling");
+  const wire = serialize(saved);
+  assert.equal(wire.timeZone, "Asia/Shanghai");
+  assert.deepEqual(readModel(wire).timeZone, "Asia/Shanghai");
+
+  // A v3 file written before the field existed reads as "follow this computer".
+  const legacy = readModel({ version: 3, remotes: [] });
+  assert.equal(legacy.timeZone, null);
+  assert.equal("timeZone" in serialize(legacy), false);
+
+  for (const value of ["EST5EDT", "GMT", "America/Ciudad_Juarez"]) {
+    assert.equal(setTimeZone(fresh, value).timeZone, value, value);
+  }
+  assert.equal(setTimeZone(fresh, "EST5EDT").timeZone, "EST5EDT");
+  assert.equal(setTimeZone(fresh, "asia/kolkata").timeZone, "Asia/Kolkata");
+  assert.equal(setTimeZone(fresh, "europe/kyiv").timeZone, "Europe/Kyiv");
+  assert.equal(setTimeZone(fresh, "Etc/UTC").timeZone, "UTC");
+
+  // An invalid name keeps the saved choice and never reaches the file.
+  for (const value of ["+08:00", "-05:00", "SystemV/EST5", "Not/A_Zone", "", "UTC+8"]) {
+    assert.equal(setTimeZone(saved, value).timeZone, "Asia/Shanghai", value);
+    assert.equal(readModel({ ...wire, timeZone: value }).timeZone, null, value);
+  }
+
+  const following = setTimeZone(saved, null);
+  assert.equal(following.timeZone, null);
+  assert.equal("timeZone" in serialize(following), false);
+  assert.equal(readModel(serialize(following)).timeZone, null);
 });

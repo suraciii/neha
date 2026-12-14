@@ -54,17 +54,17 @@ function isTrustedPage(sender) {
 }
 
 /**
- * Whether an event comes from the main frame of a trusted `neha:` page.
+ * Whether the event's frame is its webContents' main frame.
  *
  * The frame itself is required: no fallback to the webContents URL (a
  * subframe's message must not borrow its page's identity), and its routing
- * and process must be those of the webContents' main frame. The frame's own
- * URL must be this shell's `neha:` scheme and `ui` host.
+ * and process must be those of the webContents' main frame. Electron copies
+ * the main frame's identity onto a frame that was recreated, so equal ids
+ * count as the same frame.
  */
-function isTrustedUiSender(event) {
-  if (!ctx.isTrustedPage(event.sender)) return false;
+function isMainFrameSender(event) {
   const frame = event.senderFrame;
-  if (!frame || typeof frame.url !== "string") return false;
+  if (!frame) return false;
   if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
   const mainFrame = event.sender.mainFrame;
   if (!mainFrame) return false;
@@ -79,12 +79,41 @@ function isTrustedUiSender(event) {
       frame.routingId === mainFrame.routingId;
     if (!sameProcess || !sameRouting) return false;
   }
+  return true;
+}
+
+/**
+ * Whether an event comes from the main frame of a trusted `neha:` page.
+ *
+ * The frame's own URL must be this shell's `neha:` scheme and `ui` host.
+ */
+function isTrustedUiSender(event) {
+  if (!ctx.isTrustedPage(event.sender)) return false;
+  if (typeof event.senderFrame?.url !== "string") return false;
+  if (!isMainFrameSender(event)) return false;
   try {
-    const parsed = new URL(frame.url);
+    const parsed = new URL(event.senderFrame.url);
     return parsed.protocol === `${ctx.UI_SCHEME}:` && parsed.hostname === "ui";
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether an event comes from the main frame of one of this shell's Spaces.
+ *
+ * Fail-closed: the sender must be a Space this shell created, and the event
+ * must name that page's own main frame. A missing `senderFrame` or `mainFrame`,
+ * a destroyed frame, and a subframe (different routing id) all refuse, so an
+ * iframe cannot borrow its page's preferences bridge.
+ */
+function isSpaceMainFrameSender(event) {
+  return ctx.keyOf(event.sender) !== null && isMainFrameSender(event);
+}
+
+/** The one check every preference handler applies before reading or writing. */
+function isPreferenceSender(event) {
+  return isTrustedUiSender(event) || isSpaceMainFrameSender(event);
 }
 
 /** Updater IPC is trusted-page-only and still checks the sender frame's scheme. */
@@ -275,17 +304,32 @@ function registerIpc() {
     ctx.closePicker();
   });
 
+  // The language and time zone are this computer's settings, so only the
+  // trusted pages and a Space's main frame may read or change them. A disk
+  // failure is reported as a refusal instead of an uncaught IPC rejection.
+  ipcMain.handle(CHANNELS.getPreferences, (event) => {
+    if (!isPreferenceSender(event)) return null;
+    return ctx.preferencesView();
+  });
+
   ipcMain.handle(CHANNELS.setLocale, (event, locale, options) => {
-    const trusted = ctx.isTrustedPage(event.sender);
-    const spaceKey = trusted ? null : ctx.keyOf(event.sender);
-    if (!trusted && spaceKey === null) return { ok: false };
-    const safeLocale = validLocale(locale);
-    if (safeLocale === null) return { ok: false };
-    if (options?.initial === true && validLocale(ctx.model?.locale) !== null) {
-      return { ok: true, locale: ctx.effectiveLocale() };
+    if (!isPreferenceSender(event)) return { ok: false };
+    try {
+      return ctx.setLocale(locale, options);
+    } catch (error) {
+      ctx.log("the interface language could not be saved:", error?.message || String(error));
+      return { ok: false };
     }
-    ctx.setLocale(safeLocale);
-    return { ok: true, locale: ctx.effectiveLocale() };
+  });
+
+  ipcMain.handle(CHANNELS.setTimeZone, (event, timeZone) => {
+    if (!isPreferenceSender(event)) return { ok: false };
+    try {
+      return ctx.setTimeZone(timeZone);
+    } catch (error) {
+      ctx.log("the time zone could not be saved:", error?.message || String(error));
+      return { ok: false };
+    }
   });
 
   // A Space page's own narrow methods.

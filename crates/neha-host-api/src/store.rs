@@ -178,6 +178,18 @@ pub struct HostSpace {
     pub directory_synced_seq: Option<Seq>,
 }
 
+/// Whether a Space invitation is a reusable link or addresses one recipient.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceInvitationKind {
+    /// A reusable link anyone holding its token may open.
+    #[default]
+    Link,
+    /// An invitation addressed to one named Account.
+    Direct,
+}
+
 /// One invitation to join a Space, without its token.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
@@ -204,14 +216,26 @@ pub struct HostSpaceInvitation {
     pub max_uses: u32,
     /// How many Accounts have consumed this invitation so far.
     pub use_count: u32,
+    /// The normalized email or username a direct invitation addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recipient: Option<String>,
+    /// When the recipient declined it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub declined_at: Option<i64>,
+    /// Whether it is a reusable link or a direct invitation.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub kind: SpaceInvitationKind,
 }
 
 /// The lifecycle of one Space invitation.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceInvitationStatus {
-    /// Unused, unrevoked, and unexpired.
+    /// Unused, unrevoked, unexpired, and not declined.
     Pending,
     /// Consumed by an Account.
     Used,
@@ -219,6 +243,8 @@ pub enum SpaceInvitationStatus {
     Expired,
     /// Withdrawn by the Space Owner.
     Revoked,
+    /// Declined by its named recipient.
+    Declined,
 }
 
 /// The Owner-facing metadata of one Space invitation, without its token.
@@ -245,12 +271,31 @@ pub struct HostSpaceInvitationSummary {
     pub use_count: u32,
     /// The invitation's current lifecycle.
     pub status: SpaceInvitationStatus,
+    /// The normalized email or username a direct invitation addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recipient: Option<String>,
+    /// When the recipient declined it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub declined_at: Option<i64>,
+    /// Whether it is a reusable link or a direct invitation.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub kind: SpaceInvitationKind,
 }
 
 impl HostSpaceInvitation {
     /// Returns whether this invitation has reached its use cap.
+    ///
+    /// A direct invitation admits exactly one Account, so it is exhausted as
+    /// soon as that Account consumed it; a link keeps its finite or unlimited
+    /// use count.
     #[must_use]
     pub fn is_exhausted(&self) -> bool {
+        if self.kind == SpaceInvitationKind::Direct {
+            return self.used_at.is_some();
+        }
         self.used_at.is_some() || (self.max_uses > 0 && self.use_count >= self.max_uses)
     }
 
@@ -259,6 +304,8 @@ impl HostSpaceInvitation {
     pub fn status(&self, now: i64) -> SpaceInvitationStatus {
         if self.revoked_at.is_some() {
             SpaceInvitationStatus::Revoked
+        } else if self.declined_at.is_some() {
+            SpaceInvitationStatus::Declined
         } else if self.is_exhausted() {
             SpaceInvitationStatus::Used
         } else if self.expires_at <= now {

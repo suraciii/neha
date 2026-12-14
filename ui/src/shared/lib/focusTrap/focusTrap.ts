@@ -73,6 +73,22 @@ export function firstFocusable(panel: HTMLElement | undefined): HTMLElement | un
   return tabStops(panel)[0];
 }
 
+/**
+ * Moves the keyboard to the next tab stop after `from`, or the previous one
+ * when `backwards`. A surface that unmounts on Tab (a portaled menu, whose
+ * panel sits at the end of the body) would otherwise send the keyboard to the
+ * document's first control instead of the control beside its trigger.
+ */
+export function moveFocusFrom(from: HTMLElement, backwards = false): void {
+  // The same stop list a modal walks, so a named radio group stays one stop
+  // and Tab enters it where the browser would.
+  const stops = tabStops(document.body);
+  const at = stops.indexOf(from);
+  if (at === -1) return;
+  const step = backwards ? -1 : 1;
+  stops[(at + step + stops.length) % stops.length]?.focus();
+}
+
 /** Holds the keyboard in `trap` until the answer is called. */
 export function holdFocusIn(trap: FocusTrap): () => void {
   activeTraps.push(trap);

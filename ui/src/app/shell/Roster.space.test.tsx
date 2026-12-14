@@ -8,6 +8,7 @@ import { setLocale } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
 import { space } from "@/test/fakeSpace";
+import type { ConsoleLinks } from "./consoleLinks";
 import Roster from "./Roster";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -123,6 +124,40 @@ function menuItem(view: ReturnType<typeof render>, label: string): HTMLElement {
   return found;
 }
 
+// The Console pages the App hands a Hosted Space's account menu.
+function hostedLinks(overrides: Partial<ConsoleLinks> = {}): ConsoleLinks {
+  return {
+    account: "https://neha.test/console/account",
+    spaces: "https://neha.test/console/spaces",
+    invitations: "https://neha.test/console/invitations",
+    invitationsPending: 0,
+    admin: "https://neha.test/console/admin",
+    ...overrides,
+  };
+}
+
+function accountTrigger(view: ReturnType<typeof render>): HTMLButtonElement {
+  const found = view.container.querySelector<HTMLButtonElement>(".roster__account");
+  if (!found) throw new Error("no account trigger");
+  return found;
+}
+
+function accountMenu(view: ReturnType<typeof render>): HTMLElement {
+  const found = view.baseElement.querySelector<HTMLElement>(".action-menu");
+  if (!found) throw new Error("no account menu");
+  return found;
+}
+
+// Opening the account menu and reading its items in the order the reader sees.
+function openAccountMenu(view: ReturnType<typeof render>): HTMLElement[] {
+  flush(() => fireEvent.click(accountTrigger(view)));
+  return [...accountMenu(view).querySelectorAll<HTMLElement>('[role="menuitem"]')];
+}
+
+function accountLabels(items: HTMLElement[]): (string | undefined)[] {
+  return items.map((item) => item.textContent?.trim());
+}
+
 afterEach(() => {
   cleanup();
   forgetShortcutLayers();
@@ -228,10 +263,16 @@ describe("the roster's Hosted Space chip", () => {
 
     flush(() => fireEvent.click(hostedChip(view)));
     expect(hostedChip(view).getAttribute("aria-expanded")).toBe("true");
-    expect(hostedMenu(view).textContent).toContain("work.neha.test · Owner");
+    expect(hostedMenu(view).textContent).toContain("work.neha.test · Space Owner");
     // Your Spaces leads to this deployment's root, not to a list the page
     // could read from another origin.
     expect(menuItem(view, "Your Spaces").getAttribute("href")).toBe("https://neha.test");
+    // Administration lives in the account menu, so the chip never repeats it.
+    expect(
+      [...hostedMenu(view).querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      ),
+    ).toEqual(["Your Spaces", "Join a Space", "Space settings"]);
     // The menu opens on its first action.
     await waitFor(() => expect(document.activeElement).toBe(menuItem(view, "Your Spaces")));
   });
@@ -630,33 +671,97 @@ describe("the New menu", () => {
       "An offline or unreachable Computer cannot take a new Bot yet.",
     );
   });
+});
 
-  it("shows Admin Console link to Hosted Operators in Space chip or Standalone account menu", () => {
-    hostedLocation("work.neha.test");
-    const multiView = render(() => (
-      <Roster
-        {...base}
-        hostedSpace={{ name: "Work", yourSpacesUrl: "https://neha.test/your-spaces" }}
-        adminUrl="https://neha.test/admin"
-      />
-    ));
-    flush(() => fireEvent.click(hostedChip(multiView)));
-    const chipLink = menuItem(multiView, "Admin Console") as HTMLAnchorElement;
-    expect(chipLink.getAttribute("href")).toBe("https://neha.test/admin");
-    expect(chipLink.getAttribute("target")).toBe("_blank");
-    cleanup();
+// The account menu is the one way from a Space to the Console's pages on a
+// Hosted Deployment. A Local Deployment has no Console and keeps Settings and
+// Sign out alone.
+describe("the roster's account menu", () => {
+  it("sends a Hosted Account to the Console's pages", async () => {
+    const view = render(() => roster({ consoleLinks: hostedLinks() }));
+    const items = openAccountMenu(view);
 
-    const singleView = render(() => (
-      <Roster {...base} hostedSpace={null} adminUrl="https://team.neha.test/admin" />
-    ));
-    const accountTrigger =
-      singleView.container.querySelector<HTMLButtonElement>(".roster__account");
-    if (!accountTrigger) throw new Error("missing account trigger");
-    flush(() => fireEvent.click(accountTrigger));
-    const menuLink = singleView.baseElement.querySelector<HTMLAnchorElement>(
-      '.action-menu a[href="https://team.neha.test/admin"]',
+    expect(accountLabels(items)).toEqual([
+      "Account & security",
+      "Your Spaces",
+      "Invitations",
+      "Administration",
+      "Space settings",
+      "Sign out",
+    ]);
+    expect(items.map((item) => item.getAttribute("href"))).toEqual([
+      "https://neha.test/console/account",
+      "https://neha.test/console/spaces",
+      "https://neha.test/console/invitations",
+      "https://neha.test/console/admin",
+      null,
+      null,
+    ]);
+    // No invitation waits, so the Invitations item carries no count.
+    expect(accountMenu(view).querySelector(".action-menu__count")).toBeNull();
+    // The menu opens on its first action.
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+
+    // Choosing a Console page closes the menu behind the navigation.
+    const yourSpaces = items[1];
+    if (!yourSpaces) throw new Error("no Your Spaces item");
+    yourSpaces.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    flush(() => fireEvent.click(yourSpaces));
+    expect(view.baseElement.querySelector(".action-menu")).toBeNull();
+  });
+
+  it("leaves out the Console pages this deployment does not offer", () => {
+    const view = render(() =>
+      roster({ consoleLinks: hostedLinks({ invitations: null, admin: null }) }),
     );
-    expect(menuLink?.textContent?.trim()).toBe("Admin Console");
-    expect(menuLink?.getAttribute("target")).toBe("_blank");
+    expect(accountLabels(openAccountMenu(view))).toEqual([
+      "Account & security",
+      "Your Spaces",
+      "Space settings",
+      "Sign out",
+    ]);
+  });
+
+  it("shows the pending invitation count on the Invitations item", () => {
+    const view = render(() => roster({ consoleLinks: hostedLinks({ invitationsPending: 2 }) }));
+    const items = openAccountMenu(view);
+
+    const invitations = items.find((item) => item.getAttribute("href")?.endsWith("/invitations"));
+    if (!invitations) throw new Error("no Invitations item");
+    expect(invitations.getAttribute("aria-label")).toBe("Invitations, 2 pending");
+    const count = invitations.querySelector(".action-menu__count");
+    expect(count?.textContent).toBe("2");
+    expect(count?.getAttribute("aria-hidden")).toBe("true");
+    // The count never leaks into the visible label of another item.
+    expect(accountLabels(items)).toEqual([
+      "Account & security",
+      "Your Spaces",
+      "Invitations2",
+      "Administration",
+      "Space settings",
+      "Sign out",
+    ]);
+  });
+
+  it("keeps Local Settings and Sign out alone", () => {
+    const onSettings = vi.fn();
+    const onSignOut = vi.fn();
+    const view = render(() => roster({ consoleLinks: null, onSettings, onSignOut }));
+
+    const items = openAccountMenu(view);
+    expect(accountLabels(items)).toEqual(["Settings", "Sign out"]);
+    expect(accountMenu(view).querySelector('a[href*="/console/"]')).toBeNull();
+    expect(accountMenu(view).querySelector(".action-menu__count")).toBeNull();
+
+    const settings = items[0];
+    if (!settings) throw new Error("no Settings item");
+    flush(() => fireEvent.click(settings));
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    expect(view.baseElement.querySelector(".action-menu")).toBeNull();
+
+    const signOut = openAccountMenu(view)[1];
+    if (!signOut) throw new Error("no Sign out item");
+    flush(() => fireEvent.click(signOut));
+    expect(onSignOut).toHaveBeenCalledTimes(1);
   });
 });

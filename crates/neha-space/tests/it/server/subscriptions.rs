@@ -105,6 +105,7 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -160,6 +161,7 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Live".to_owned(),
             computer: None,
             thinking: None,
@@ -187,6 +189,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -340,6 +343,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "After tail".to_owned(),
             computer: None,
             thinking: None,
@@ -464,6 +468,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -580,6 +585,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -732,6 +738,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -814,6 +821,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
             serde_json::to_string(&ClientFrame::Command {
                 id: Id::new(),
                 command: CommandCall::BotCreate(BotCreate {
+                    description: None,
                     name: "Live".to_owned(),
                     computer: None,
                     thinking: None,
@@ -966,6 +974,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
         &mut sender,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -1165,6 +1174,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: Some(ThinkingLevel::High),
@@ -1203,6 +1213,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,
@@ -1252,6 +1264,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,
@@ -1287,6 +1301,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot,
             name: None,
@@ -1442,13 +1458,14 @@ async fn event_payloads_follow_the_readers_capabilities() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_picture_update_reaches_shared_readers_without_private_fields() {
+async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     let (_dir, running, invite) = running().await;
     let (mut owner, token) = admin(&running, &invite).await;
     let created = command(
         &mut owner,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -1478,6 +1495,8 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
         &[
             neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
             neha::surface::BOT_RESPONSE_CAPABILITY,
+            neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
+            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
         ],
     )
     .await;
@@ -1487,6 +1506,8 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
         &[
             neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
             neha::surface::BOT_RESPONSE_CAPABILITY,
+            neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
+            neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
         ],
     )
     .await;
@@ -1496,6 +1517,8 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
 
     let update = |value, response_mode| {
         CommandCall::BotUpdate(BotUpdate {
+            description: None,
+            clear_description: false,
             bot,
             picture: Some(neha::surface::BotPicture::Dice {
                 colour: neha::surface::BotPictureColour::Cyan,
@@ -1561,6 +1584,79 @@ async fn a_picture_update_reaches_shared_readers_without_private_fields() {
             "response_mode": "all",
         })
     );
+
+    // A description update reaches the same shared readers; the instructions
+    // that share the record stay with the owner.
+    let describe = |description, clear_description, instructions| {
+        CommandCall::BotUpdate(BotUpdate {
+            description,
+            clear_description,
+            bot,
+            picture: None,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            response_mode: None,
+            manage_bots: None,
+
+            instructions,
+            clear_instructions: false,
+            computer: None,
+        })
+    };
+    command(
+        &mut owner,
+        Id::new(),
+        describe(
+            Some("Runs the parser.".to_owned()),
+            false,
+            Some("Keep answers short.".to_owned()),
+        ),
+    )
+    .await;
+    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
+    let _: LegacyBotUpdated = legacy_data(&event);
+    assert_eq!(
+        event.data,
+        json!({"bot": bot}),
+        "a reader without the capability reads no description"
+    );
+    let event = next_live_event(&mut current, EventKind::BotUpdated).await;
+    assert_eq!(
+        event.data,
+        json!({"bot": bot, "description": "Runs the parser."}),
+        "the User of the Bot reads the description, not the instructions"
+    );
+    let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
+    assert_eq!(
+        event.data,
+        json!({
+            "bot": bot,
+            "description": "Runs the parser.",
+            "instructions": "Keep answers short.",
+        }),
+        "the owner keeps the instructions that share the record"
+    );
+
+    // A clear reaches them the same way.
+    command(&mut owner, Id::new(), describe(None, true, None)).await;
+    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
+    let _: LegacyBotUpdated = legacy_data(&event);
+    assert_eq!(event.data, json!({"bot": bot}));
+    let event = next_live_event(&mut current, EventKind::BotUpdated).await;
+    assert_eq!(event.data, json!({"bot": bot, "clear_description": true}));
+    let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
+    assert_eq!(event.data, json!({"bot": bot, "clear_description": true}));
 
     owner.close(None).await.unwrap();
     legacy.close(None).await.unwrap();

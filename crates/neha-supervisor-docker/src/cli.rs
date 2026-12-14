@@ -22,6 +22,7 @@ use crate::config::{
     DEFAULT_BRIDGE_PORT, DEFAULT_INTERNAL_NETWORK, DEFAULT_NETWORK, DEFAULT_PORT,
     DEFAULT_PUBLIC_NETWORK, DEFAULT_SPACE_URL, DEFAULT_SPACES_DIR, DEFAULT_STANDALONE_IMAGE,
     DEFAULT_VOLUME_PREFIX, DEFAULT_WORKSPACES_DIR, default_image, parse_bind,
+    parse_orphan_disconnect,
 };
 use crate::{Config, EgressMode, Resources, RuntimeMode, StandaloneConfig, StorageBackend};
 
@@ -136,6 +137,11 @@ pub struct Supervisor {
     /// `/dev/shm` per Worker, such as 256m.
     #[arg(long, env = "NEHA_WORKER_SHM_SIZE", default_value = "256m")]
     pub shm_size: String,
+    /// Seconds a Worker may stay disconnected from every Space before it ends
+    /// itself (`NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS`); unset forwards nothing
+    /// and lets the Worker keep its own default.
+    #[arg(long, env = "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS")]
+    pub orphan_disconnect_seconds: Option<String>,
     /// The Docker endpoint; defaults to probing the well-known sockets.
     #[arg(long, env = "DOCKER_HOST")]
     pub docker_host: Option<String>,
@@ -232,13 +238,16 @@ pub fn config(command: Supervisor) -> Result<Config, String> {
                 .map_err(|_| format!("{value:?} is not an IP address"))
         })
         .transpose()?;
-    let resources = Resources::parse(
+    let mut resources = Resources::parse(
         command.cpus,
         &command.memory,
         command.pids,
         &command.shm_size,
     )
     .map_err(|error| error.to_string())?;
+    resources.orphan_disconnect_seconds =
+        parse_orphan_disconnect(command.orphan_disconnect_seconds.as_deref())
+            .map_err(|error| error.to_string())?;
     let image = command.image.unwrap_or_else(|| match mode {
         RuntimeMode::Local => default_image(),
         RuntimeMode::Standalone => DEFAULT_STANDALONE_IMAGE.to_owned(),

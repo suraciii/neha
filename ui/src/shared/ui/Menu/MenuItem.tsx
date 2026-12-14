@@ -1,0 +1,101 @@
+import Icon, { type IconName } from "@/shared/ui/Icon";
+import { useMenu } from "./MenuPanel";
+
+export interface MenuItemProps {
+  label: string;
+  ariaLabel?: string;
+  /** The keyboard shortcut a reader can press instead, as the platform spells it. */
+  ariaKeyshortcuts?: string;
+  icon?: IconName;
+  /** A trailing mark, such as the one an external link carries. */
+  iconEnd?: IconName;
+  /** A trailing count, such as the invitations waiting for the Account. */
+  count?: number;
+  danger?: boolean;
+  disabled?: boolean;
+  class?: string;
+  href?: string;
+  target?: string;
+  rel?: string;
+  onSelect?: () => void;
+  [key: `data-${string}`]: string | boolean | undefined;
+}
+
+function dataAttrs(props: MenuItemProps): Record<string, string | boolean | undefined> {
+  const result: Record<string, string | boolean | undefined> = {};
+  for (const key of Object.keys(props)) {
+    if (key.startsWith("data-")) {
+      Object.defineProperty(result, key, {
+        enumerable: true,
+        get: () => props[key as `data-${string}`],
+      });
+    }
+  }
+  return result;
+}
+
+// One row of a menu: a button or a link in the shared menu grammar. The row
+// closes the menu before it acts, so a control the action opens reads the
+// trigger as its opener.
+export default function MenuItem(props: MenuItemProps) {
+  const menu = useMenu();
+  const className = [
+    "action-menu__item",
+    props.danger ? "action-menu__item--danger" : "",
+    props.class ?? "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const content = (
+    <>
+      {props.icon ? <Icon name={props.icon} size="sm" /> : null}
+      {props.label}
+      {props.count !== undefined && props.count > 0 ? (
+        <span class="action-menu__count" aria-hidden="true">
+          {props.count}
+        </span>
+      ) : null}
+      {props.iconEnd ? <Icon name={props.iconEnd} size="sm" /> : null}
+    </>
+  );
+
+  if (props.href !== undefined) {
+    return (
+      <a
+        {...dataAttrs(props)}
+        class={className}
+        role="menuitem"
+        href={props.href}
+        target={props.target}
+        rel={props.rel}
+        aria-label={props.ariaLabel}
+        aria-keyshortcuts={props.ariaKeyshortcuts}
+        aria-disabled={props.disabled ? "true" : undefined}
+        onClick={(event) => {
+          if (props.disabled) {
+            event.preventDefault();
+            return;
+          }
+          menu.choose(() => props.onSelect?.());
+        }}
+      >
+        {content}
+      </a>
+    );
+  }
+
+  return (
+    <button
+      {...dataAttrs(props)}
+      class={className}
+      type="button"
+      role="menuitem"
+      aria-label={props.ariaLabel}
+      aria-keyshortcuts={props.ariaKeyshortcuts}
+      disabled={props.disabled}
+      onClick={() => menu.choose(() => props.onSelect?.())}
+    >
+      {content}
+    </button>
+  );
+}

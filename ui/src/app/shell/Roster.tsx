@@ -29,13 +29,15 @@ import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
-import { compareBotIds } from "@/shared/lib/domain";
+import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
+import type { ConsoleLinks } from "./consoleLinks";
 import { GroupRow, NewGroupSheet } from "./Groups";
 import HostedSpaceChip from "./HostedSpaceChip";
 import NewBotForm from "./NewBotForm";
@@ -143,6 +145,7 @@ interface RosterProps {
     computer?: string,
     picture?: BotPicture,
     instructions?: string,
+    description?: string,
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat, waiting?: AttentionEntry) => void;
@@ -152,7 +155,10 @@ interface RosterProps {
     users: string[],
     bots: string[],
     isPublic: boolean,
+    description?: string,
   ) => Promise<string | null>;
+  // Opens the one Group's settings sheet: its name and description.
+  onGroupSettings?: (group: Group) => void;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
   // Reads the Computers a new Bot may work on, before the form offers them.
@@ -176,8 +182,9 @@ interface RosterProps {
   hostedSpace?: { name: string | null; yourSpacesUrl: string } | null;
   // Opens Settings on this Space's Space group, from the Hosted chip.
   onSpaceSettings?: () => void;
-  // Admin Console URL for Hosted Deployment Operators (absent for Local or non-Operators).
-  adminUrl?: string | null;
+  // The Console pages the account menu links to on a Hosted Space; null on a
+  // Local Space, whose account menu keeps Settings and Sign out alone.
+  consoleLinks?: ConsoleLinks | null;
   onSignOut: () => void;
   notificationBusy: (scope: NotificationScope) => boolean;
   notificationMuted: (scope: NotificationScope) => boolean;
@@ -207,6 +214,9 @@ export default function Roster(props: RosterProps) {
   const [residentMenuCount, setResidentMenuCount] = createSignal(0);
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
   const [botMenuAnchor, setBotMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
+  // One Group's row menu at a time, anchored to the many-dot trigger beside it.
+  const [groupMenu, setGroupMenu] = createSignal<string | null>(null);
+  const [groupMenuAnchor, setGroupMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [botMuteError, setBotMuteError] = createSignal(false);
   const [botPrimaryError, setBotPrimaryError] = createSignal(false);
 
@@ -584,6 +594,17 @@ export default function Roster(props: RosterProps) {
     }
   }
 
+  function openGroupMenu(group: Group, trigger: HTMLElement) {
+    closePeek();
+    setGroupMenuAnchor(trigger);
+    setGroupMenu(group.id);
+  }
+
+  function closeGroupMenu() {
+    setGroupMenu(null);
+    setGroupMenuAnchor(undefined);
+  }
+
   async function setPrimary(bot: Bot) {
     setBotPrimaryError(false);
     const openedFor = botMenu();
@@ -730,7 +751,6 @@ export default function Roster(props: RosterProps) {
               name={hosted().name}
               yourSpacesUrl={hosted().yourSpacesUrl}
               role={roleLabel()}
-              adminUrl={props.adminUrl}
               onSettings={() => props.onSpaceSettings?.()}
             />
           )}
@@ -787,8 +807,8 @@ export default function Roster(props: RosterProps) {
           <Show when={naming()}>
             <NewBotForm
               computers={props.computers}
-              onCreate={(name, computer, picture, instructions) =>
-                props.onCreateBot(name, computer, picture, instructions)
+              onCreate={(name, computer, picture, instructions, description) =>
+                props.onCreateBot(name, computer, picture, instructions, description)
               }
               onCancel={() => {
                 setNaming(false);
@@ -1244,24 +1264,61 @@ export default function Roster(props: RosterProps) {
               </Show>
               <For each={props.groups ?? []}>
                 {(group) => (
-                  <GroupRow
-                    group={group}
-                    account={props.account}
-                    bots={props.bots}
-                    users={props.users ?? []}
-                    active={chatSurfaceActive() && props.activeGroup?.id === group.id}
-                    status={props.groupStatuses?.[group.id] ?? "idle"}
-                    progress={props.groupProgress?.[group.id]}
-                    preview={props.previews[group.id]}
-                    unread={props.unread[group.id] === true}
-                    waitingOn={props.groupWaitingOn?.(group)}
-                    onOpen={() =>
-                      props.onGroup?.(
-                        group,
-                        props.attention.find((entry) => entry.conversation?.id === group.id),
-                      )
-                    }
-                  />
+                  <div class="roster__item" data-group-item={group.id}>
+                    <GroupRow
+                      group={group}
+                      account={props.account}
+                      bots={props.bots}
+                      users={props.users ?? []}
+                      active={chatSurfaceActive() && props.activeGroup?.id === group.id}
+                      status={props.groupStatuses?.[group.id] ?? "idle"}
+                      progress={props.groupProgress?.[group.id]}
+                      preview={props.previews[group.id]}
+                      unread={props.unread[group.id] === true}
+                      waitingOn={props.groupWaitingOn?.(group)}
+                      onOpen={() =>
+                        props.onGroup?.(
+                          group,
+                          props.attention.find((entry) => entry.conversation?.id === group.id),
+                        )
+                      }
+                    />
+                    <Show when={props.onGroupSettings && canManageGroup(group, props.account)}>
+                      <button
+                        class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
+                        type="button"
+                        data-group-menu={group.id}
+                        aria-label={t("group.more", { name: group.name })}
+                        aria-haspopup="menu"
+                        aria-expanded={groupMenu() === group.id ? "true" : "false"}
+                        onClick={(event) => {
+                          if (groupMenu() === group.id) {
+                            closeGroupMenu();
+                            return;
+                          }
+                          openGroupMenu(group, event.currentTarget);
+                        }}
+                      >
+                        <Icon name="more" />
+                      </button>
+                    </Show>
+                    <MenuPanel
+                      anchor={groupMenuAnchor()}
+                      open={groupMenu() === group.id}
+                      onClose={() => closeGroupMenu()}
+                      align="start"
+                      minWidth={200}
+                      maxWidth={248}
+                      label={t("group.more", { name: group.name })}
+                    >
+                      <MenuItem
+                        icon="gear"
+                        label={t("group.settings.open")}
+                        data-group-settings={group.id}
+                        onSelect={() => props.onGroupSettings?.(group)}
+                      />
+                    </MenuPanel>
+                  </div>
                 )}
               </For>
             </Show>
@@ -1283,8 +1340,7 @@ export default function Roster(props: RosterProps) {
         <RosterAccountMenu
           accountName={props.account.display_name}
           role={roleLabel()}
-          hasHostedSpace={props.hostedSpace != null}
-          adminUrl={props.adminUrl}
+          consoleLinks={props.consoleLinks}
           onSettings={props.onSettings}
           onSignOut={props.onSignOut}
           onOpenChange={noteResidentMenu}
@@ -1306,8 +1362,8 @@ export default function Roster(props: RosterProps) {
           account={props.account}
           users={props.users ?? []}
           bots={props.bots}
-          onCreate={(name, users, bots, isPublic) =>
-            props.onCreateGroup?.(name, users, bots, isPublic) ??
+          onCreate={(name, users, bots, isPublic, description) =>
+            props.onCreateGroup?.(name, users, bots, isPublic, description) ??
             Promise.resolve(t("error.generic"))
           }
           onClose={closeNewGroup}

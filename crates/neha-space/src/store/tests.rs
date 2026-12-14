@@ -201,6 +201,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"group": Id::new(), "owner": user, "name": "Group"}),
         ),
+        EventKind::GroupUpdated => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"group": Id::new(), "description": "Research"}),
+        ),
         EventKind::GroupMemberAdded => EventDraft::new(
             kind,
             Author::User(user),

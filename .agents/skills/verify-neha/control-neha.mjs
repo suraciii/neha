@@ -251,12 +251,17 @@ const COMMAND_FLAGS = {
   doctor: { bools: new Set(), values: new Set(["binary", "ui", "chromium"]), passthrough: false },
   launch: {
     bools: new Set(["with-mock-model"]),
-    values: new Set(["state", "binary", "ui", "home", "port"]),
+    values: new Set(["state", "binary", "ui", "home", "port", "hosted"]),
     passthrough: false,
   },
   "setup-owner": {
     bools: new Set(),
     values: new Set(["state", "username", "password"]),
+    passthrough: false,
+  },
+  "create-space": {
+    bools: new Set(),
+    values: new Set(["state", "name", "address"]),
     passthrough: false,
   },
   cli: {
@@ -532,7 +537,7 @@ async function cmdDoctor(flags) {
   process.exit(readyServerOnly ? 0 : 1);
 }
 
-async function launchServeProcess({ binary, ui, home, logDir, port }) {
+async function launchServeProcess({ binary, ui, home, logDir, port, hosted, databaseUrl, databaseInitUrl }) {
   mkdirSync(logDir, { recursive: true });
   const stdoutPath = join(logDir, "serve.stdout.log");
   const stderrPath = join(logDir, "serve.stderr.log");
@@ -541,6 +546,22 @@ async function launchServeProcess({ binary, ui, home, logDir, port }) {
   const outFd = openSync(stdoutPath, "a");
   const errFd = openSync(stderrPath, "a");
   let spawnError = null;
+  const hostedEnv =
+    hosted === undefined
+      ? {}
+      : {
+          NEHA_DEPLOYMENT_MODE: "standalone",
+          NEHA_DOMAIN: "localhost",
+          NEHA_PUBLIC_URL: `http://localhost:${port}`,
+          NEHA_PG_RUNTIME_ROLE: "neha_runtime",
+          NEHA_PG_GATEWAY_ROLE: "neha_gateway",
+          ...(databaseUrl === undefined ? {} : { NEHA_DATABASE_URL: databaseUrl }),
+          ...(databaseInitUrl === undefined ? {} : { NEHA_PG_INIT_DATABASE_URL: databaseInitUrl }),
+          ...(hosted === "multi" ? { NEHA_MULTI_SPACE: "1" } : {}),
+        };
+  if (hosted !== undefined && !/^\d+$/.test(String(port))) {
+    fail("launch --hosted needs an explicit --port");
+  }
   const child = spawn(binary, ["serve", "--port", String(port), "--ui", ui], {
     detached: true,
     env: {
@@ -549,6 +570,7 @@ async function launchServeProcess({ binary, ui, home, logDir, port }) {
       NEHA_ENV: "production",
       NEHA_LOG: "warn",
       NEHA_LOG_FORMAT: "text",
+      ...hostedEnv,
     },
     stdio: ["ignore", outFd, errFd],
   });
@@ -560,7 +582,7 @@ async function launchServeProcess({ binary, ui, home, logDir, port }) {
   const readSinceStart = (filePath, offset) =>
     existsSync(filePath) ? readFileSync(filePath).subarray(offset).toString("utf8") : "";
 
-  let origin = null;
+  let origin = hosted === undefined ? null : `http://localhost:${port}`;
   let setupUrl = null;
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
@@ -574,11 +596,31 @@ async function launchServeProcess({ binary, ui, home, logDir, port }) {
     const setupMatch = /Setup: (http:\/\/\S+)/.exec(text);
     if (setupMatch) setupUrl = setupMatch[1];
     const originMatch = /(?:Local browser|Open in a browser): (http:\/\/\S+)/.exec(text);
-    if (originMatch) {
-      origin = originMatch[1].replace(/\/+$/, "");
+    if (originMatch && hosted === undefined) origin = originMatch[1].replace(/\/+$/, "");
+    // A subdomain deployment writes the one-time Operator token to a file and
+    // prints how to use it; answer with the same URL shape the browser opens.
+    if (hosted === "multi" && setupUrl === null && existsSync(join(home, "host", "operator-token"))) {
+      const token = readFileSync(join(home, "host", "operator-token"), "utf8").trim();
+      if (token !== "") setupUrl = `${origin}/setup#${token}`;
+    }
+    if (origin !== null) {
       try {
         const probe = await httpRequest(origin, "/api/host/config");
         if (probe.status === 200) {
+          // The one-time setup line is printed just after the listener opens;
+          // read it once more so a hosted run records the Operator entry.
+          if (hosted !== undefined && setupUrl === null) {
+            for (let attempt = 0; attempt < 20 && setupUrl === null; attempt += 1) {
+              const finalText = readSinceStart(stdoutPath, stdoutStartOffset);
+              const finalSetup = /Setup: (http:\/\/\S+)/.exec(finalText);
+              if (finalSetup) setupUrl = finalSetup[1];
+              else await delay(100);
+            }
+            if (setupUrl === null && existsSync(join(home, "host", "operator-token"))) {
+              const token = readFileSync(join(home, "host", "operator-token"), "utf8").trim();
+              if (token !== "") setupUrl = `${origin}/setup#${token}`;
+            }
+          }
           return { pid: child.pid, origin, setupUrl, stdoutPath, stderrPath };
         }
       } catch {
@@ -591,6 +633,52 @@ async function launchServeProcess({ binary, ui, home, logDir, port }) {
   const stderr = readSinceStart(stderrPath, stderrStartOffset);
   const stdout = readSinceStart(stdoutPath, stdoutStartOffset);
   fail(`neha serve did not become ready within 60s\nstdout:\n${stdout}\nstderr:\n${stderr}`);
+}
+
+// A Hosted Deployment runs on PostgreSQL. Start a disposable one on an
+// ephemeral loopback port so a verification run needs no preconfigured database.
+async function launchVerifyPostgres(logDir) {
+  mkdirSync(logDir, { recursive: true });
+  const container = `neha-verify-pg-${process.pid}-${Date.now().toString(36)}`;
+  const started = await runCommand("docker", [
+    "run", "-d", "--name", container,
+    "--tmpfs", "/var/lib/postgresql/data:rw,size=2g",
+    "-e", "POSTGRES_USER=postgres", "-e", "POSTGRES_PASSWORD=postgres", "-e", "POSTGRES_DB=neha",
+    "-p", "127.0.0.1::5432", "postgres:17-alpine",
+  ]);
+  if (started.exitCode !== 0) {
+    fail(`a Hosted verification run needs Docker for its disposable PostgreSQL: ${started.stderr.trim()}`);
+  }
+  try {
+    const deadline = Date.now() + 60_000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      const probe = await runCommand("docker", ["exec", container, "pg_isready", "-U", "neha", "-d", "neha"]);
+      if (probe.exitCode === 0) { ready = true; break; }
+      await delay(1000);
+    }
+    if (!ready) fail("the disposable PostgreSQL did not become ready within 60s");
+    // The Deployment refuses a superuser or BYPASSRLS runtime role; the Space
+    // tables are owned by a plain login role.
+    const createRole = await runCommand("docker", [
+      "exec", container, "psql", "-U", "postgres", "-d", "neha", "-v", "ON_ERROR_STOP=1", "-c",
+      "CREATE ROLE neha_runtime LOGIN PASSWORD 'neha_runtime' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+      + " CREATE ROLE neha_gateway LOGIN PASSWORD 'neha_gateway' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;",
+    ]);
+    if (createRole.exitCode !== 0) fail(`could not create the verification role: ${createRole.stderr.trim()}`);
+    const mapped = await runCommand("docker", ["port", container, "5432"]);
+    const line = mapped.stdout.trim().split("\n").find((entry) => entry.includes(":")) ?? "";
+    const port = line.slice(line.lastIndexOf(":") + 1);
+    if (!/^\d+$/.test(port)) fail(`could not read the disposable PostgreSQL port: ${mapped.stdout.trim()}`);
+    return {
+      container,
+      url: `postgres://neha_runtime:neha_runtime@127.0.0.1:${port}/neha`,
+      initUrl: `postgres://postgres:postgres@127.0.0.1:${port}/neha`,
+    };
+  } catch (error) {
+    await runCommand("docker", ["rm", "-f", container]);
+    throw error;
+  }
 }
 
 async function launchMockModel(logDir) {
@@ -653,21 +741,44 @@ async function cmdLaunch(flags) {
   const logDir = assertSafeDisposableDir(`${home}-logs`, "logDir");
   mkdirSync(logDir, { recursive: true });
   const port = flags.port ?? "0";
+  const hosted = flags.hosted;
+  if (hosted !== undefined && hosted !== "single" && hosted !== "multi") {
+    fail("--hosted takes 'single' or 'multi'");
+  }
+  if (hosted !== undefined && port === "0") {
+    fail("launch --hosted needs an explicit --port");
+  }
 
   let mock = { mockPid: null, mockUrl: null, mockPort: null };
   if (flags["with-mock-model"]) {
     mock = await launchMockModel(logDir);
   }
+  let postgres = { container: null, url: null, initUrl: null };
+  if (hosted !== undefined && !process.env.NEHA_DATABASE_URL) {
+    postgres = await launchVerifyPostgres(logDir);
+  }
   let serve;
   try {
-    serve = await launchServeProcess({ binary, ui, home, logDir, port });
+    serve = await launchServeProcess({
+      binary,
+      ui,
+      home,
+      logDir,
+      port,
+      hosted,
+      databaseUrl: process.env.NEHA_DATABASE_URL ?? postgres.url ?? undefined,
+      databaseInitUrl: process.env.NEHA_PG_INIT_DATABASE_URL ?? postgres.initUrl ?? undefined,
+    });
   } catch (error) {
     if (mock.mockPid) await stopPid(mock.mockPid, "mock-model");
+    if (postgres.container) await runCommand("docker", ["rm", "-f", postgres.container]);
     throw error;
   }
 
   const state = {
     pid: serve.pid,
+    hosted: hosted ?? null,
+    postgresContainer: postgres.container,
     mockPid: mock.mockPid,
     origin: serve.origin,
     setupUrl: serve.setupUrl,
@@ -691,9 +802,15 @@ async function doSetupOwner(state, username, password) {
   const url = new URL(state.setupUrl);
   const token = decodeURIComponent(url.hash.replace(/^#/, ""));
   if (!token) fail("setupUrl carries no one-time setup token");
+  // A Hosted Deployment identifies its Accounts by email; a Local one by
+  // username. The caller passes the address in --username for a Hosted run.
+  const identifier =
+    state.hosted === null
+      ? { username }
+      : { email: username.includes("@") ? username : `${username}@example.test` };
   const setup = await httpRequest(state.origin, "/api/host/setup", {
     method: "POST",
-    body: { token, username, password },
+    body: { token, ...identifier, display_name: "Verify Owner", password },
   });
   if (setup.status !== 200 || setup.json?.id === undefined) {
     fail(`owner setup failed (${setup.status}): ${setup.text}`);
@@ -703,7 +820,12 @@ async function doSetupOwner(state, username, password) {
   if (me.status !== 200 || me.json?.id !== setup.json.id) {
     fail(`/api/host/me did not match setup owner (${me.status}): ${me.text}`);
   }
-  return { accountId: setup.json.id, username, password, cookie };
+  return {
+    accountId: setup.json.id,
+    username: state.hosted === null ? username : identifier.email,
+    password,
+    cookie,
+  };
 }
 
 async function cmdSetupOwner(flags) {
@@ -720,6 +842,34 @@ async function cmdSetupOwner(flags) {
     accountId: owner.accountId,
     username: owner.username,
     origin: state.origin,
+  }, null, 2)}\n`);
+}
+
+async function cmdCreateSpace(flags) {
+  const statePath = assertOutsideRepo(flags.state ?? DEFAULT_STATE, "--state");
+  const state = readState(statePath);
+  if (!state.owner?.cookie) fail("create-space needs the Owner from 'setup-owner' first");
+  const name = String(flags.name ?? "Work");
+  const body = { name, ...(flags.address === undefined ? {} : { address: String(flags.address) }) };
+  const created = await httpRequest(state.origin, "/api/host/spaces", {
+    method: "POST",
+    body,
+    cookie: state.owner.cookie,
+  });
+  const taken = created.status === 403 && /address is taken/.test(created.text);
+  if (created.status !== 200 && created.status !== 201 && created.status !== 409 && !taken) {
+    fail(`Space creation failed (${created.status}): ${created.text}`);
+  }
+  const spaces = await httpRequest(state.origin, "/api/host/spaces", {
+    cookie: state.owner.cookie,
+  });
+  const list = spaces.json?.spaces ?? [];
+  state.spaces = list;
+  writeJsonSecure(statePath, state);
+  process.stdout.write(`${JSON.stringify({
+    ok: true,
+    created: created.json ?? null,
+    spaces: list.map((space) => ({ id: space.id, address: space.address, name: space.name })),
   }, null, 2)}\n`);
 }
 
@@ -924,6 +1074,10 @@ async function cmdTeardown(flags) {
   const stopped = [];
   if (state.pid) stopped.push(await stopPid(state.pid, "neha-serve"));
   if (state.mockPid) stopped.push(await stopPid(state.mockPid, "mock-model"));
+  if (state.postgresContainer) {
+    const removed = await runCommand("docker", ["rm", "-f", state.postgresContainer]);
+    stopped.push({ label: "postgres", container: state.postgresContainer, status: removed.exitCode === 0 ? "removed" : "missing" });
+  }
 
   let homeRemoved = false;
   if (!flags["keep-home"] && state.home) {
@@ -949,7 +1103,7 @@ async function cmdTeardown(flags) {
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   if (!command || !COMMAND_FLAGS[command]) {
-    fail("usage: control-neha.mjs <doctor|launch|setup-owner|cli|smoke|teardown> [flags]");
+    fail("usage: control-neha.mjs <doctor|launch|setup-owner|create-space|cli|smoke|teardown> [flags]");
   }
   const { flags } = parseFlags(rest, command);
   switch (command) {
@@ -961,6 +1115,9 @@ async function main() {
       break;
     case "setup-owner":
       await cmdSetupOwner(flags);
+      break;
+    case "create-space":
+      await cmdCreateSpace(flags);
       break;
     case "cli":
       await cmdCli(flags);
@@ -976,7 +1133,7 @@ async function main() {
       await runMockModelServer(resolve(flags["port-file"]));
       break;
     default:
-      fail("usage: control-neha.mjs <doctor|launch|setup-owner|cli|smoke|teardown> [flags]");
+      fail("usage: control-neha.mjs <doctor|launch|setup-owner|create-space|cli|smoke|teardown> [flags]");
   }
 }
 

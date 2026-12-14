@@ -19,6 +19,7 @@ interface BoardFormSheetProps {
 // Bots that may claim Tasks, its labels, and whether every User can read it.
 export default function BoardFormSheet(props: BoardFormSheetProps) {
   const [name, setName] = createSignal("");
+  const [description, setDescription] = createSignal("");
   const [users, setUsers] = createSignal<string[]>([]);
   const [bots, setBots] = createSignal<string[]>([]);
   const [claimants, setClaimants] = createSignal<string[]>([]);
@@ -64,6 +65,7 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
     try {
       const result = await props.commands.command("board_create", {
         name: name().trim(),
+        ...(description().trim() === "" ? {} : { description: description().trim() }),
         users: users(),
         bots: bots(),
         claimants: claimants(),
@@ -104,6 +106,19 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
           required
           value={name()}
           onInput={(event) => setName(event.currentTarget.value)}
+        />
+      </label>
+
+      <label class="field">
+        <span class="field__label">{t("boards.description")}</span>
+        <input
+          class="input"
+          name="board_description"
+          type="text"
+          maxlength={280}
+          value={description()}
+          placeholder={t("boards.descriptionPlaceholder")}
+          onInput={(event) => setDescription(event.currentTarget.value)}
         />
       </label>
 

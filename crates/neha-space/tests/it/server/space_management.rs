@@ -3,20 +3,33 @@
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
-use neha::record::{ApprovalMode, Event, EventKind, GroupPrincipal, GroupRole};
+use neha::record::{ApprovalMode, Event, EventKind, GroupPrincipal, GroupRole, PageAccess};
 use neha::seq::Seq;
 use neha::surface::CommandCall;
 use neha_loop::tools::{
     SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
     SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
-    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_ROUTE_TO_BOARD,
-    SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT,
+    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_READ_CONTEXT,
+    SPACE_ROUTE_TO_BOARD, SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP,
 };
 use serde_json::{Value, json};
 
 use super::*;
 
 use neha::surface::{GroupCreate, MessageSend};
+
+/// The error one failed management tool recorded.
+fn action_error(events: &[Event], run: Id, tool: &str) -> String {
+    events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::ActionFinished
+                && event.data["run"] == json!(run)
+                && event.data["tool"] == json!(tool)
+        })
+        .and_then(|event| event.data["error"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("run {run} recorded no {tool} error"))
+}
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -116,6 +129,8 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                description: None,
+                clear_description: false,
                 picture: None,
                 bot: self.bot,
                 name: None,
@@ -157,6 +172,8 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                description: None,
+                clear_description: false,
                 picture: None,
                 bot: self.bot,
                 name: None,
@@ -927,6 +944,8 @@ async fn a_local_run_also_waits_for_management_approval() {
         &mut local.socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             picture: None,
             bot: local.bot,
             name: None,
@@ -1131,6 +1150,7 @@ async fn another_group_writer_cannot_answer_a_management_approval() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Project".to_owned(),
             users: vec![eve],
             bots: vec![fixture.bot],
@@ -1336,6 +1356,7 @@ async fn granting_a_role_or_adding_a_human_still_asks() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Project".to_owned(),
             users: Vec::new(),
             bots: vec![fixture.bot],
@@ -1424,6 +1445,7 @@ async fn never_ask_keeps_a_group_space_management_write() {
             &mut fixture.socket,
             Id::new(),
             CommandCall::GroupCreate(GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.bot],
@@ -1508,6 +1530,7 @@ async fn a_group_raises_the_routine_create_bot_card() {
             &mut fixture.socket,
             Id::new(),
             CommandCall::GroupCreate(GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.bot],
@@ -1591,6 +1614,7 @@ async fn a_tainted_group_management_card_answers_only_its_acting_user() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
             name: "Project".to_owned(),
             users: vec![eve],
             bots: vec![fixture.bot],
@@ -1699,6 +1723,7 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
             SPACE_CREATE_BOARD,
             json!({
                 "name": "Launch",
+                "description": "Launch survey notes",
                 "canvas": "# Launch spec",
                 "tasks": [{"text": "Ship it", "tags": ["build"]}],
             }),
@@ -1829,6 +1854,7 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
         .find(|row| row["board"] == json!(board))
         .expect("the Board is listed");
     assert_eq!(row["name"], "Launch");
+    assert_eq!(row["description"], "Launch survey notes");
     assert_eq!(row["archived"], false);
     assert_eq!(row["tasks"]["total"], 3);
     assert_eq!(row["tasks"]["blocked"], 1);
@@ -1839,9 +1865,18 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
     assert!(row["claimants"].as_array().unwrap().is_empty());
     let read: Value = serde_json::from_str(&read).unwrap();
     assert_eq!(read["board"]["name"], "Launch");
+    assert_eq!(read["board"]["description"], "Launch survey notes");
     assert_eq!(read["canvas"]["revision"], 1);
     assert_eq!(read["canvas"]["content"], "# Launch spec");
     assert_eq!(read["tasks_total"], 3);
+    assert!(
+        read["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|task| task.get("root_message").is_none()),
+        "a Task row never guesses from its root Message: {read}"
+    );
     assert!(
         read["tasks"].as_array().unwrap().iter().any(|task| {
             task["task"] == json!(blocked_task) && task["state"] == json!("blocked")
@@ -1849,6 +1884,32 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
     );
     assert!(read["library"]["pages"].as_array().unwrap().is_empty());
     assert!(read["library"]["files"].as_array().unwrap().is_empty());
+
+    // include_canvas=false keeps the metadata and drops the Canvas body so a
+    // survey never floods the Model's window with the whole document.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_READ_BOARD,
+                json!({"board": board, "include_canvas": false}),
+            ),
+            text("surveyed metadata"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "survey", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let read = action_output(&fixture.events().await, run, SPACE_READ_BOARD);
+    assert!(
+        !read.contains("# Launch spec"),
+        "include_canvas=false leaked the Canvas body: {read}"
+    );
+    let read: Value = serde_json::from_str(&read).unwrap();
+    assert!(read.get("canvas").is_none(), "{read}");
+    assert_eq!(read["board"]["name"], "Launch");
+    assert_eq!(read["tasks_total"], 3);
 
     // Routing appends a note twice and creates a Task, all without a card.
     fixture
@@ -1896,7 +1957,12 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
         .reprovide(vec![
             tool(
                 SPACE_UPDATE_BOARD,
-                json!({"board": board, "name": "Launch 2", "archived": true}),
+                json!({
+                    "board": board,
+                    "name": "Launch 2",
+                    "description": "Archived launch survey",
+                    "archived": true,
+                }),
             ),
             text("archived"),
         ])
@@ -1919,6 +1985,7 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
     )
     .await;
     assert_eq!(shown["name"], "Launch 2");
+    assert_eq!(shown["description"], "Archived launch survey");
     assert_eq!(shown["archived"], true);
 
     // The archived Board stays in the survey with its archive state.
@@ -2336,6 +2403,7 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Shared work".to_owned(),
             users: Vec::new(),
             bots: vec![shared_bot],
@@ -2419,12 +2487,356 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_board_description_commits_no_grant() {
+    let mut fixture = Fixture::new(vec![]).await;
+    fixture.set_manage(true).await;
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Launch".to_owned(),
+            description: None,
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_BOARD,
+                json!({
+                    "board": board,
+                    "grants": [{"principal": {"kind": "bot", "id": fixture.bot}, "role": "post"}],
+                    "description": "two\nlines",
+                }),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "grant the bot and set a description",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let error = action_error(&fixture.events().await, run, SPACE_UPDATE_BOARD);
+    assert!(
+        error.contains("description") || error.contains("one line"),
+        "the invalid description is refused before the Grant: {error}"
+    );
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardShow { board },
+    )
+    .await;
+    assert!(
+        shown["members"].as_array().is_none_or(|members| members
+            .iter()
+            .all(|member| member["member"]["id"] != json!(fixture.bot))),
+        "no Bot Grant landed: {shown}"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_page_is_missing_from_space_context_and_the_pull_library() {
+    let mut fixture = Fixture::new(vec![]).await;
+    fixture.set_manage(true).await;
+    let owner = {
+        let state = fixture.running.test_fields().state.read().unwrap();
+        state.bots[&fixture.bot].owner
+    };
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Launch".to_owned(),
+            description: Some("Launch survey notes".to_owned()),
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+
+    // Eve owns the Page; the Primary Bot's owner reads it through the Board.
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let eve_token = session["token"].as_str().unwrap();
+    let mut eve_socket = open_socket(&fixture.running, eve_token).await;
+    for principal in [
+        GroupPrincipal::User { id: eve },
+        GroupPrincipal::Bot { id: fixture.bot },
+    ] {
+        command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::BoardGrantSet {
+                board,
+                principal,
+                role: GroupRole::Post,
+            },
+        )
+        .await;
+    }
+    let page_run = fixture.running.queue_run_for_test(fixture.bot, board, eve);
+    let page_token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot: fixture.bot,
+            chat: board,
+            run: page_run,
+            acting: eve,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let page: Value = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", fixture.running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Q3 report".to_owned()),
+        ])
+        .bearer_auth(&page_token)
+        .body("<h1>Q3</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(page["page"].clone()).unwrap();
+
+    // The Board read reaches the body while the Page is shared with the Board.
+    fixture
+        .reprovide(vec![
+            tool(SPACE_READ_CONTEXT, json!({"board": board, "page": page})),
+            text("read the page"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "read the page", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let output = action_output(&fixture.events().await, run, SPACE_READ_CONTEXT);
+    assert!(output.contains("Q3 report"), "{output}");
+    assert!(output.contains("<h1>Q3</h1>"), "{output}");
+
+    // The Page's owner narrows it to themselves; the Board read now answers
+    // exactly what an unknown Page answers, and the Library drops it.
+    command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::PageSharing {
+            page,
+            access: PageAccess::OwnerOnly,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_READ_CONTEXT, json!({"board": board, "page": page})),
+            text("read again"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "read the page again",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        action_error(&fixture.events().await, run, SPACE_READ_CONTEXT).contains("no such Page")
+    );
+
+    let pull_run = fixture
+        .running
+        .queue_run_for_test(fixture.bot, board, owner);
+    let pull_token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot: fixture.bot,
+            chat: board,
+            run: pull_run,
+            acting: owner,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let read: Value = reqwest::Client::new()
+        .get(format!("{}/api/bot/board", fixture.running.url()))
+        .bearer_auth(&pull_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        read["library"]["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != json!(page)),
+        "a narrowed Page leaves the pull Library: {read}"
+    );
+
+    eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_primary_bot_reads_one_task_thread_and_refuses_an_unknown_page() {
+    let mut fixture = Fixture::new(vec![]).await;
+    fixture.set_manage(true).await;
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Launch".to_owned(),
+            description: Some("Launch survey notes".to_owned()),
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "Ship the parser".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::TaskShow { task },
+    )
+    .await;
+    let thread: Id = serde_json::from_value(shown["thread"].clone()).unwrap();
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: board,
+            text: "Build log: green".to_owned(),
+            file: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: Some(thread),
+            in_flight_mode: None,
+            app_context: Vec::new(),
+        }),
+    )
+    .await;
+
+    // The Board read exposes neither the root Message nor a guess at it; the
+    // dedicated read pulls the Thread's real Messages on demand.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_READ_CONTEXT,
+                json!({"board": board, "thread": thread, "tail": 5}),
+            ),
+            text("read the thread"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "read the thread", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let output = action_output(&fixture.events().await, run, SPACE_READ_CONTEXT);
+    assert!(output.contains("Ship the parser"), "{output}");
+    assert!(output.contains("Build log: green"), "{output}");
+    let read: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(read["board"], json!(board));
+    assert_eq!(read["thread"], json!(thread));
+    assert_eq!(read["truncated"], false);
+
+    // A Page the Board does not own answers as an unknown Page does.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_READ_CONTEXT,
+                json!({"board": board, "page": Id::new()}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "read a page", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        action_error(&fixture.events().await, run, SPACE_READ_CONTEXT).contains("no such Page")
+    );
+
+    // The schema wants exactly one of thread and page.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_READ_CONTEXT,
+                json!({"board": board, "thread": thread, "page": Id::new()}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "read both", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        action_error(&fixture.events().await, run, SPACE_READ_CONTEXT)
+            .contains("exactly one Thread or one Page")
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn routing_a_task_to_a_group_is_refused_without_a_message() {
     let mut fixture = Fixture::new(vec![text("unused")]).await;
     let created = command(
         &mut fixture.socket,
         Id::new(),
         CommandCall::GroupCreate(GroupCreate {
+            description: None,
             name: "Team".to_owned(),
             users: Vec::new(),
             bots: vec![fixture.bot],
@@ -2494,6 +2906,7 @@ async fn deleting_a_board_the_user_cannot_read_reads_as_missing() {
         &mut eve_socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Eve private".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
@@ -2564,6 +2977,7 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BoardCreate {
+            description: None,
             name: "Partial".to_owned(),
             users: Vec::new(),
             bots: Vec::new(),
@@ -2578,6 +2992,8 @@ async fn a_later_step_failure_reports_and_wakes_what_committed() {
         &mut fixture.socket,
         Id::new(),
         CommandCall::BoardUpdate {
+            description: None,
+            clear_description: false,
             board,
             name: None,
             claimants: Some(vec![worker]),
@@ -2958,5 +3374,275 @@ async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
         1,
         "only the seeded rule exists; no card became a lasting rule"
     );
+    fixture.shutdown().await;
+}
+
+/// A `BotUpdate` that only touches management capability or the description.
+fn bot_update_call(bot: Id, manage_bots: Option<bool>, description: Option<&str>) -> CommandCall {
+    CommandCall::BotUpdate(neha::surface::BotUpdate {
+        description: description.map(str::to_owned),
+        clear_description: false,
+        picture: None,
+        bot,
+        name: None,
+        full_access: None,
+        full_access_consent: None,
+        grants: None,
+        grant_add: None,
+        read_grants: None,
+        read_grant_add: None,
+        read_grant_remove: None,
+        grant_remove: None,
+        model: None,
+        thinking: None,
+        reset_model: false,
+        reset_thinking: false,
+        response_mode: None,
+        manage_bots,
+        instructions: None,
+        clear_instructions: false,
+        computer: None,
+    })
+}
+
+/// Signs in a second member, enables management on the Bot she owns, and
+/// returns her account, socket, and the Chat her Runs start from.
+async fn managing_member(fixture: &Fixture, name: &str) -> (Id, Socket, Id) {
+    let session = join(&fixture.running, "", name, "correct horse battery").await;
+    let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let token = session["token"].as_str().unwrap().to_owned();
+    let mut socket = open_socket(&fixture.running, &token).await;
+    let bots = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    let primary = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["primary"] == json!(true))
+        .expect("a member gets a primary Bot");
+    let bot: Id = serde_json::from_value(primary["id"].clone()).unwrap();
+    let chat: Id = serde_json::from_value(primary["viewer_chat"].clone()).unwrap();
+    command(
+        &mut socket,
+        Id::new(),
+        bot_update_call(bot, Some(true), None),
+    )
+    .await;
+    (account, socket, chat)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_description_round_trips_through_create_and_update() {
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_CREATE_GROUP,
+            json!({"name": "Release", "description": "Reviews release decisions"}),
+        ),
+        text("created"),
+    ])
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a group", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let group = group_named(&mut fixture.socket, "Release").await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group },
+    )
+    .await;
+    assert_eq!(shown["description"], "Reviews release decisions");
+
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "description": "Owns release decisions"}),
+            ),
+            text("updated"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "update it", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group },
+    )
+    .await;
+    assert_eq!(shown["description"], "Owns release decisions");
+
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "clear_description": true}),
+            ),
+            text("cleared"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "clear it", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group },
+    )
+    .await;
+    assert!(
+        shown.get("description").is_none(),
+        "clearing removes the description: {shown}"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_boards_hides_an_unusable_claimants_description() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        bot_update_call(fixture.bot, None, Some("Owns release checks")),
+    )
+    .await;
+    let (eve, mut eve_socket, eve_chat) = managing_member(&fixture, "Eve").await;
+
+    // Ada's private Bot claims a Board shared with Eve. The Board's own
+    // description follows the Board's read Grant; the claimant's does not.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_CREATE_BOARD,
+                json!({
+                    "name": "Shared work",
+                    "description": "Cross-team planning",
+                    "users": [eve],
+                    "claimants": [fixture.bot],
+                }),
+            ),
+            text("created"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "share", None).await);
+    let approval = approval_for_run(&mut fixture.socket, run).await;
+    let approval: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let created = action_output(&fixture.events().await, run, SPACE_CREATE_BOARD);
+    let board = board_of(&created);
+
+    // The owner sees the claimant's discovery description.
+    fixture
+        .reprovide(vec![tool(SPACE_LIST_BOARDS, json!({})), text("listed")])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "list", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let listed = action_output(&fixture.events().await, run, SPACE_LIST_BOARDS);
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let row = listed["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["board"] == json!(board))
+        .expect("the owner lists the Board");
+    assert_eq!(row["description"], "Cross-team planning");
+    let claimant = &row["claimants"][0];
+    assert_eq!(claimant["id"], json!(fixture.bot));
+    assert!(
+        claimant["name"].is_string(),
+        "the owner sees the claimant: {claimant}"
+    );
+    assert_eq!(claimant["description"], "Owns release checks");
+
+    // A member who can read the Board but cannot use its claimant Bot learns
+    // neither the claimant's name nor its description.
+    fixture
+        .reprovide(vec![tool(SPACE_LIST_BOARDS, json!({})), text("listed")])
+        .await;
+    let run = run_of(&submit(&mut eve_socket, eve_chat, "survey", None).await);
+    assert_eq!(wait_run(&mut eve_socket, run).await["status"], "succeeded");
+    let listed = action_output(&fixture.events().await, run, SPACE_LIST_BOARDS);
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    let row = listed["boards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["board"] == json!(board))
+        .expect("the member reads the shared Board's row");
+    assert_eq!(row["description"], "Cross-team planning");
+    let claimant = &row["claimants"][0];
+    assert_eq!(claimant["id"], json!(fixture.bot));
+    assert!(
+        claimant["name"].is_null(),
+        "an unusable Bot keeps no name: {claimant}"
+    );
+    assert!(
+        claimant.get("description").is_none(),
+        "an unusable Bot's description never leaks: {claimant}"
+    );
+    eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updating_a_group_requires_manage() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (eve, mut eve_socket, eve_chat) = managing_member(&fixture, "Eve").await;
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupCreate(GroupCreate {
+            description: None,
+            name: "Project".to_owned(),
+            users: vec![eve],
+            bots: Vec::new(),
+            public: false,
+        }),
+    )
+    .await;
+    let group: Id = serde_json::from_value(created["group"].clone()).unwrap();
+
+    // Eve holds Post in this Group, so her Space management tools are offered
+    // and this write is refused by the Group's own authority.
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_UPDATE_GROUP,
+                json!({"group": group, "description": "Eve's group"}),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut eve_socket, eve_chat, "rename it", None).await);
+    assert_eq!(wait_run(&mut eve_socket, run).await["status"], "succeeded");
+    let refused = action_output(&fixture.events().await, run, SPACE_UPDATE_GROUP);
+    assert!(
+        refused.contains("only a Group manager changes it"),
+        "a non-manager is refused: {refused}"
+    );
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::GroupShow { group },
+    )
+    .await;
+    assert!(
+        shown.get("description").is_none(),
+        "a refused update writes nothing: {shown}"
+    );
+    eve_socket.close(None).await.unwrap();
     fixture.shutdown().await;
 }

@@ -25,6 +25,7 @@ mod chats;
 mod computer;
 mod connect;
 mod deployment;
+mod guide;
 mod mcp;
 #[cfg(feature = "postgres")]
 mod migrate_db;
@@ -317,6 +318,8 @@ enum Top {
         #[command(subcommand)]
         command: skill::SkillCommand,
     },
+    /// Print a built-in guide, or list them.
+    Guide(#[command(flatten)] guide::Guide),
     /// Connect an MCP server or list the servers you may see.
     Mcp {
         #[command(subcommand)]
@@ -353,6 +356,8 @@ pub fn run() -> Result<()> {
         Top::Computer {
             command: CaptureScreen,
         } => Ok(LocalScreen::from_environment().capture_requested_pictures()?),
+        // The guides are compiled in, so this needs neither runtime.
+        Top::Guide(command) => guide::run(command),
         _ => run_command(cli),
     }
 }
@@ -439,6 +444,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::StandingWork { command } => standing_work::standing_work(command).await,
         Top::Rule { command } => approvals::rule(command).await,
         Top::Skill { command } => skill::run(command).await,
+        Top::Guide(command) => guide::run(command),
         Top::Mcp { command } => mcp::run(command).await,
         Top::Vault { command } => vault::run(command).await,
         Top::Plugin { command } => plugin::run(command).await,

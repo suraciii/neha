@@ -13,6 +13,7 @@ pub mod error;
 pub mod event;
 pub mod file;
 pub mod folder;
+pub mod guides;
 pub mod id;
 pub mod memory;
 pub mod record;

@@ -34,6 +34,7 @@ const ROLES: GroupRole[] = ["read", "post", "manage"];
 // without restoring the Board's scheduling.
 export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   const [name, setName] = createSignal(props.board().name);
+  const [description, setDescription] = createSignal(props.board().description ?? "");
   const [claimants, setClaimants] = createSignal<string[]>([...props.board().claimants]);
   const [tags, setTags] = createSignal(props.board().tags.join(", "));
   const [busy, setBusy] = createSignal(false);
@@ -117,16 +118,24 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (name().trim() === "") return;
+    const trimmedDescription = description().trim();
+    const heldDescription = props.board().description ?? "";
     const saved = await apply(() =>
       props.commands.command("board_update", {
         board: props.board().board,
         name: name().trim(),
+        ...(trimmedDescription === heldDescription
+          ? {}
+          : trimmedDescription === ""
+            ? { clear_description: true }
+            : { description: trimmedDescription }),
         claimants: claimants(),
         tags: taskTags(tags()),
       }),
     );
     if (saved) {
       setName(name().trim());
+      setDescription(trimmedDescription);
       setTags(taskTags(tags()).join(", "));
     }
   }
@@ -204,6 +213,19 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             value={name()}
             disabled={busy()}
             onInput={(event) => setName(event.currentTarget.value)}
+          />
+        </label>
+        <label class="field">
+          <span class="field__label">{t("boards.description")}</span>
+          <input
+            class="input"
+            name="settings_description"
+            type="text"
+            maxlength={280}
+            value={description()}
+            disabled={busy()}
+            placeholder={t("boards.descriptionPlaceholder")}
+            onInput={(event) => setDescription(event.currentTarget.value)}
           />
         </label>
         <fieldset class="board-settings__choices">

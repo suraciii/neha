@@ -14,9 +14,10 @@ use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{
-    ClientFrame, CommandCall, FileSummary, MCP_OAUTH_CLIENT_CAPABILITY,
-    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MODEL_PRICING_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
-    PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
+    ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY, FileSummary,
+    MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MODEL_PRICING_CAPABILITY,
+    PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
+    VAULT_SECURE_FORMS_CAPABILITY,
 };
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
@@ -1017,6 +1018,95 @@ impl BotSession {
             .context("the Space's answer does not describe a Library")
     }
 
+    /// Reads the Board or Group this Bot's shell is bound to.
+    pub async fn board_read(
+        &self,
+        include_canvas: bool,
+    ) -> Result<neha_space::commands::responses::BotBoardReadResult> {
+        let response = accepted(
+            self.request(reqwest::Method::GET, format!("{}/api/bot/board", self.url))
+                .query(&[("include_canvas", include_canvas)])
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe a Board")
+    }
+
+    /// Lists the Tasks in the Container this Bot's shell is bound to.
+    pub async fn task_list(&self) -> Result<neha_space::commands::responses::BotTaskListResult> {
+        let response = accepted(
+            self.request(reqwest::Method::GET, format!("{}/api/bot/tasks", self.url))
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe Tasks")
+    }
+
+    /// Reads one Task and the tail of its Thread.
+    pub async fn task_get(
+        &self,
+        task: Id,
+        tail: usize,
+    ) -> Result<neha_space::commands::responses::BotTaskReadResult> {
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/tasks/{task}", self.url),
+            )
+            .query(&[("tail", tail)])
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe a Task")
+    }
+
+    /// Reads the tail of one Thread in the Container this Bot's shell is bound to.
+    pub async fn thread_read(
+        &self,
+        thread: Id,
+        tail: usize,
+        before_seq: Option<neha::seq::Seq>,
+    ) -> Result<neha_space::commands::responses::BotThreadReadResult> {
+        let mut query = vec![("tail", tail.to_string())];
+        if let Some(seq) = before_seq {
+            query.push(("before_seq", seq.to_string()));
+        }
+        let response = accepted(
+            self.request(
+                reqwest::Method::GET,
+                format!("{}/api/bot/threads/{thread}", self.url),
+            )
+            .query(&query)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context(SPACE_UNREACHABLE)?,
+        )
+        .await?;
+        response
+            .json()
+            .await
+            .context("the Space's answer does not describe a Thread")
+    }
+
     /// Downloads one Page of the token's Conversation or Board Library.
     pub async fn download_page(&self, page: Id) -> Result<(Option<String>, Vec<u8>)> {
         let response = accepted(
@@ -1490,14 +1580,7 @@ async fn connect(credential: &Credential) -> Result<Socket> {
         .send(Message::Text(
             serde_json::to_string(&ClientFrame::Hello {
                 version: PROTOCOL_VERSION,
-                capabilities: vec![
-                    STANDING_WORK_CAPABILITY.to_owned(),
-                    MODEL_PRICING_CAPABILITY.to_owned(),
-                    MCP_OAUTH_CLIENT_CAPABILITY.to_owned(),
-                    MCP_SERVER_AUTH_REQUIRED_CAPABILITY.to_owned(),
-                    VAULT_SECURE_FORMS_CAPABILITY.to_owned(),
-                    PROCESS_EVENTS_CAPABILITY.to_owned(),
-                ],
+                capabilities: hello_capabilities(),
                 time_zone: None,
                 release: None,
             })?
@@ -1599,9 +1682,37 @@ pub mod test_support {
     }
 }
 
+/// The capabilities the CLI names when it opens its event socket.
+///
+/// A capability is the client's promise that it decodes the fields and kinds
+/// that capability added; the Space withholds those from a client that does
+/// not name it.
+fn hello_capabilities() -> Vec<String> {
+    vec![
+        STANDING_WORK_CAPABILITY.to_owned(),
+        MODEL_PRICING_CAPABILITY.to_owned(),
+        MCP_OAUTH_CLIENT_CAPABILITY.to_owned(),
+        MCP_SERVER_AUTH_REQUIRED_CAPABILITY.to_owned(),
+        VAULT_SECURE_FORMS_CAPABILITY.to_owned(),
+        PROCESS_EVENTS_CAPABILITY.to_owned(),
+        ENTITY_DESCRIPTION_CAPABILITY.to_owned(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BotSession, write_private};
+    use super::{BotSession, hello_capabilities, write_private};
+
+    #[test]
+    fn the_cli_hello_names_the_entity_description_capability() {
+        let capabilities = hello_capabilities();
+        assert!(
+            capabilities
+                .iter()
+                .any(|capability| capability == neha::surface::ENTITY_DESCRIPTION_CAPABILITY),
+            "the Hello carries the description capability: {capabilities:?}"
+        );
+    }
 
     #[test]
     fn a_bot_request_names_the_public_host_when_the_deployment_gives_one() {

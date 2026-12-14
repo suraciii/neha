@@ -13,6 +13,7 @@ mod auto_review;
 mod auxiliary;
 mod billing;
 mod board;
+mod bot_pull;
 mod bots;
 mod command_replay;
 mod compaction;
@@ -1302,6 +1303,7 @@ async fn hosted_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -2364,21 +2366,25 @@ fn legacy_data<T: serde::de::DeserializeOwned>(event: &neha::record::Event) -> T
 }
 
 /// Reads the live subscription until it delivers the named event.
+///
+/// The deadline is a hang guard, not a latency budget: a loaded nextest run can
+/// schedule a delivery well past five seconds. It wraps the whole read loop, so
+/// heartbeats cannot keep resetting it.
 async fn next_live_event(
     socket: &mut Socket,
     kind: neha::record::EventKind,
 ) -> neha::record::Event {
-    loop {
-        let frame =
-            tokio::time::timeout(std::time::Duration::from_secs(5), next_frame(socket, None))
-                .await
-                .expect("the subscription keeps sending");
-        match frame {
-            ServerFrame::Event { event } if event.kind == kind => return event,
-            ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
-            other => panic!("unexpected frame waiting for {kind:?}: {other:?}"),
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            match next_frame(socket, None).await {
+                ServerFrame::Event { event } if event.kind == kind => return event,
+                ServerFrame::Event { .. } | ServerFrame::Heartbeat { .. } => {}
+                other => panic!("unexpected frame waiting for {kind:?}: {other:?}"),
+            }
         }
-    }
+    })
+    .await
+    .expect("the subscription delivers a live event")
 }
 
 /// Reads the live subscription until it delivers one Bot's create.
@@ -2451,6 +2457,7 @@ async fn create_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -2678,6 +2685,7 @@ fn add_bot(name: &str, computer: Option<Id>) -> CommandCall {
 
 fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
     CommandCall::BotCreate(BotCreate {
+        description: None,
         name: name.to_owned(),
         computer,
         thinking: None,
@@ -3474,6 +3482,8 @@ fn bot_update(
     grant_remove: Option<&str>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         name: None,
@@ -4228,6 +4238,14 @@ async fn connect_worker_with_screen(
     computer: Id,
     supports_screen: Option<bool>,
 ) -> Socket {
+    // A strictly lazy Space asks its Supervisor for a Worker only for demand.
+    // This fixture stands in for the demand a screen or Run would create, then
+    // releases it once the channel is up: the test observes the same Worker
+    // with no demand as before.
+    let server = neha_space::test_support::server::server_for_test(running);
+    let worker =
+        neha_space::test_support::server::worker_runtime(&server).expect("the Space runs workers");
+    worker.wake(computer).await.unwrap();
     let mut token = None;
     for _ in 0..500 {
         token = tokens
@@ -4266,6 +4284,7 @@ async fn connect_worker_with_screen(
     )
     .await;
 
+    worker.clear_hold(computer);
     socket
 }
 
@@ -6036,6 +6055,7 @@ fn long_text(prefix: &str, chars: usize) -> String {
 
 fn bot_create() -> CommandCall {
     CommandCall::BotCreate(BotCreate {
+        description: None,
         name: "Scout".to_owned(),
         computer: None,
         thinking: None,

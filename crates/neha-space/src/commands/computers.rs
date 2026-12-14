@@ -2730,11 +2730,183 @@ pub(crate) fn computer_admin_inventory(
     })
 }
 
+/// Whether a forced stop of one Computer ends this Run.
+///
+/// A Run that works the Computer holds the Worker's demand: it started there,
+/// or it is using the Computer through a Computer Grant and its Action has not
+/// finished. A Run that waits for the Computer's screen is the wait the stop
+/// releases: no lease will settle it once the screen is gone, so it ends with
+/// the screen. Every other wait (an answer, a Vault request) holds no demand and
+/// resumes on its own, so the stop leaves it alone.
+fn force_stop_ends_run(run: &crate::state::RunView, computer: Id) -> bool {
+    match run.status {
+        crate::state::RunStatus::Running => {
+            run.computer == Some(computer)
+                || run
+                    .actions
+                    .iter()
+                    .any(|action| !action.finished && action.computer == Some(computer))
+        }
+        crate::state::RunStatus::Waiting => run
+            .waiting
+            .as_ref()
+            .is_some_and(|waiting| waiting.computer == Some(computer)),
+        crate::state::RunStatus::Queued
+        | crate::state::RunStatus::Succeeded
+        | crate::state::RunStatus::Failed
+        | crate::state::RunStatus::Cancelled => false,
+    }
+}
+
+/// Reads the Runs a forced stop of one Computer ends, in record order.
+///
+/// The projection names a Run's Computer and its unfinished Actions, but a Run
+/// keeps the Worker's demand for a whole turn: after its last Action finished
+/// it still holds the guard that would wake the Worker again, and a Run using
+/// the Computer through a Computer Grant never names it at all. The runtime's
+/// demand table is the only evidence of that hold, so its Runs are added by id.
+/// A Run with no live projection is already gone, and a waiting Run has
+/// released its demand, so neither is added.
+fn runs_a_force_stop_ends(
+    context: &CommandContext<'_>,
+    state: &crate::state::State,
+    computer: Id,
+) -> Vec<crate::state::RunView> {
+    let mut runs = state
+        .runs
+        .values()
+        .filter(|run| force_stop_ends_run(run, computer))
+        .cloned()
+        .collect::<Vec<_>>();
+    if let Some(worker) = context.worker {
+        for run in worker.demanding_runs(computer) {
+            let Some(view) = state.runs.get(&run) else {
+                continue;
+            };
+            if view.status != crate::state::RunStatus::Running
+                || runs.iter().any(|known| known.id == run)
+            {
+                continue;
+            }
+            runs.push(view.clone());
+        }
+    }
+    runs.sort_by_key(|run| run.seq);
+    runs
+}
+
+/// Ends the Runs a forced stop of one Computer ends, before the stop.
+///
+/// It follows the Run stop path the departure cleanup uses, scoped to one
+/// Computer. It takes the Runs' admission and gate locks, so it must run before
+/// the caller takes the Computer's lifecycle lock: holding that lock while a
+/// Run's admission is awaited would nest the two lock families in the reverse
+/// of the documented order.
+///
+/// The Runs are re-read under their gates, so a Run that ended or stopped
+/// using this Computer while this waited is not ended again. Returns the Bots
+/// whose pumps must wake to observe the end.
+async fn stop_computer_runs(
+    context: &CommandContext<'_>,
+    computer: Id,
+) -> Result<Vec<Id>, ApiError> {
+    // A caller that spawned a task must have entered a command root: admits
+    // and gates are ranked, and a task outside a root would take them
+    // unchecked.
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    debug_assert!(
+        crate::commands::in_lock_order_root(),
+        "the Computer stop path must enter a command root before taking admits"
+    );
+    let (runs, bots) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let runs = runs_a_force_stop_ends(context, &state, computer);
+        let mut bots = runs.iter().map(|run| run.bot).collect::<Vec<_>>();
+        bots.sort_unstable();
+        bots.dedup();
+        (runs, bots)
+    };
+    if runs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut admits = Vec::with_capacity(bots.len());
+    for bot in &bots {
+        admits.push(context.runs.admit(*bot).await);
+    }
+    let mut gates = Vec::with_capacity(bots.len());
+    for bot in &bots {
+        gates.push(context.runs.gate(*bot).await);
+    }
+    let runs = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        runs_a_force_stop_ends(context, &state, computer)
+            .into_iter()
+            .filter(|run| bots.contains(&run.bot))
+            .collect::<Vec<_>>()
+    };
+    if runs.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The cancelled ends and the commands they settle commit together, so a
+    // retry of this stop reads one end rather than a half-stopped set.
+    let mut drafts = Vec::new();
+    let mut confirmations = Vec::new();
+    for run in &runs {
+        let (mut ended, confirmation) = stop_end_events(context, run)?;
+        confirmations.extend(maybe_settle_legacy_command(
+            run.settles_command,
+            run.command,
+            confirmation,
+        ));
+        drafts.append(&mut ended);
+    }
+    let mut identity = Vec::new();
+    for run in &runs {
+        identity.extend_from_slice(run.id.as_uuid().as_bytes());
+    }
+    // The key names the final set: a second force stop of the same Runs is the
+    // same write, and one whose set changed is a different write.
+    let command = Id::from_deterministic(
+        0,
+        &[
+            b"computer-force-stop-runs",
+            computer.as_uuid().as_bytes(),
+            &identity,
+        ],
+    );
+    let stopped = runs.iter().map(|run| run.id).collect::<Vec<_>>();
+    append_confirming(
+        context.store,
+        command,
+        format!("computer-force-stop-runs:{computer}"),
+        drafts,
+        Some(json!({"computer": computer, "runs": stopped})),
+        confirmations,
+    )
+    .await?;
+    let mut bots = runs.iter().map(|run| run.bot).collect::<Vec<_>>();
+    bots.sort_unstable();
+    bots.dedup();
+    for run in &runs {
+        context.runs.release_first_use_for_run(run.id);
+    }
+    Ok(bots)
+}
+
 /// Stops any Hosted Computer's worker for a Space Owner or Admin.
 ///
 /// This is the escape hatch for a worker that must go down even while a run or
-/// a watcher still holds it. It records nothing: the lifecycle manager owns
-/// the worker's later state, and a force stop is not a fact the record keeps.
+/// a watcher still holds it. The active Runs on the Computer end first, then
+/// the screens and the reconnect grace a User holds, then its background
+/// processes; the Worker stops only once nothing keeps it demanded, so the
+/// force stop cannot be undone by its own demand. The lifecycle manager owns
+/// the Worker's later state.
 pub(crate) async fn computer_admin_stop(
     context: &CommandContext<'_>,
     account: &Account,
@@ -2769,7 +2941,15 @@ pub(crate) async fn computer_admin_stop(
             "this Space keeps Desktops awake",
         ));
     }
+    // The Run cancel path takes the Run queue's admission and gate locks, so
+    // it runs before the Computer's lifecycle lock is held: the two lock
+    // families must never be nested the other way round.
+    let queued = stop_computer_runs(context, computer).await?;
     let _lifecycle = worker.lock_lifecycle(computer).await;
+    // A viewer or a reconnect grace still holding this Computer's screen is
+    // demand the manager would read as work; the desktop is going away, so the
+    // screen goes with it. No Run waits on it: they ended above.
+    context.screens.release_computer(computer);
     if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
         cleanup.computer(computer).await;
     }
@@ -2789,7 +2969,10 @@ pub(crate) async fn computer_admin_stop(
             context.worker,
             context.compute_meter(),
         )}),
-        queued: Vec::new(),
+        // The pumps wake after the command answers, so a cancelled Run
+        // observes its end without the stop holding the lifecycle lock while
+        // it waits.
+        queued,
         events: Vec::new(),
     })
 }
@@ -4427,5 +4610,356 @@ mod tests {
         .expect("Space B must not wait on Space A's reset claim")
         .unwrap();
         assert_eq!(outcome_b.result["computer"], json!(computer_b));
+    }
+
+    /// Seeds one Bot, its Chat, and one started Run of that Chat.
+    fn started_run(computer: Id, bot: Id, chat: Id, run: Id, owner: Id) -> Vec<EventDraft> {
+        let data = json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": Id::new(),
+            "message": Id::new(),
+        });
+        // A seed records no command row, so the Run's end may settle none.
+        let mut queued = data.clone();
+        queued["settles_command"] = json!(false);
+        vec![
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": format!("Bot {bot}"),
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued).acting(owner),
+            EventDraft::new(EventKind::RunStarted, Author::Bot(bot), data).acting(owner),
+        ]
+    }
+
+    /// A Worker runtime whose Supervisor records every Computer it is asked to
+    /// stop, and the task serving it.
+    #[allow(clippy::type_complexity)]
+    async fn stopping_worker() -> (
+        Arc<std::sync::Mutex<Vec<String>>>,
+        Arc<crate::workers::WorkerRuntime>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::Router;
+        use axum::http::StatusCode;
+        use axum::routing::post;
+
+        let stops = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorder = Arc::clone(&stops);
+        let supervisor = Router::new().route(
+            "/v1/workers/{computer}/stop",
+            post(
+                move |axum::extract::Path(computer): axum::extract::Path<String>| {
+                    let recorder = Arc::clone(&recorder);
+                    async move {
+                        recorder.lock().unwrap().push(computer);
+                        StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let supervisor_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, supervisor).await;
+        });
+        let worker = crate::workers::WorkerRuntime::with_http(
+            crate::workers::WorkerConfig::for_test(
+                format!("http://{address}"),
+                "supervisor-token",
+                false,
+                std::time::Duration::from_secs(1),
+            ),
+            Arc::new(reqwest::Client::new()),
+        )
+        .unwrap();
+        (stops, worker, supervisor_task)
+    }
+
+    /// Creates one shared Hosted Computer this Space owns.
+    async fn shared_computer(space: &TestSpace, owner: &Account, name: &str) -> Id {
+        let created = computer_create(
+            &space.context(),
+            owner,
+            Id::new(),
+            format!("create-{name}"),
+            neha::surface::ComputerCreate {
+                name: name.to_owned(),
+                sharing: ComputerSharing::Shared,
+            },
+        )
+        .await
+        .unwrap();
+        serde_json::from_value(created.result["id"].clone()).unwrap()
+    }
+
+    /// A forced stop ends the work that would wake the Computer again: the
+    /// active Run, a Run waiting for its screen, the screens a viewer holds or
+    /// may reconnect to, and every demand signal the manager reads before it
+    /// starts a Worker. A Run waiting for an answer holds no demand and resumes
+    /// on its own, so the stop leaves it alone.
+    #[tokio::test]
+    async fn a_forced_stop_ends_the_runs_and_screens_that_would_wake_the_computer() {
+        let (space, owner) = computer_space().await;
+        // Shared, so several Bots can work the same Computer.
+        let computer = shared_computer(&space, &owner, "Box").await;
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let screen_bot = Id::new();
+        let screen_chat = Id::new();
+        let screen_run = Id::new();
+        let approval_bot = Id::new();
+        let approval_chat = Id::new();
+        let approval_run = Id::new();
+        let approval = Id::new();
+        let mut drafts = started_run(computer, bot, chat, run, owner.id);
+        drafts.extend(started_run(
+            computer,
+            screen_bot,
+            screen_chat,
+            screen_run,
+            owner.id,
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunWaiting,
+                Author::Bot(screen_bot),
+                json!({"run": screen_run, "reason": "control", "computer": computer}),
+            )
+            .acting(owner.id),
+        );
+        drafts.extend(started_run(
+            computer,
+            approval_bot,
+            approval_chat,
+            approval_run,
+            owner.id,
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::ApprovalRequested,
+                Author::Bot(approval_bot),
+                json!({
+                    "approval": approval,
+                    "run": approval_run,
+                    "bot": approval_bot,
+                    "computer": computer,
+                    "chat": approval_chat,
+                    "acting": owner.id,
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "true"},
+                    "summary": "shell: true",
+                    "reason": "rule",
+                    "rule": null,
+                    "lasting_scope": null,
+                    "cautions": ["not_undoable"],
+                }),
+            )
+            .acting(owner.id),
+        );
+        space
+            .record(Id::new(), "force-stop-runs", drafts, json!({}))
+            .await;
+        // A User holds this Computer's screen, and another viewer watches it:
+        // both are demand the manager would keep the Worker for.
+        let screens = &space.plane.screens;
+        let held = screens.open(computer, bot, owner.id);
+        screens.claim(&held.session).expect("the screen is free");
+        let watching = screens.open(computer, bot, Id::new());
+
+        let (stops, worker, supervisor_task) = stopping_worker().await;
+
+        let outcome = crate::commands::command_root(computer_admin_stop(
+            &space.context_with_worker(&worker),
+            &owner,
+            computer,
+        ))
+        .await
+        .unwrap();
+        supervisor_task.abort();
+
+        assert_eq!(
+            worker.phase(computer),
+            WorkerPhase::Asleep,
+            "the Worker is reported asleep once its stop answers"
+        );
+        assert!(
+            outcome.committed.is_none(),
+            "the stop answer itself commits no event"
+        );
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            [computer.to_string()],
+            "the Supervisor is asked to stop the Worker exactly once"
+        );
+        {
+            let state = space.plane.state.read().unwrap();
+            assert!(
+                !state.runs.contains_key(&run),
+                "the Run working the Computer no longer holds the projection"
+            );
+            assert!(
+                !state.runs.contains_key(&screen_run),
+                "the Run waiting for the released screen ends with it"
+            );
+            assert_eq!(
+                state.runs[&approval_run].status,
+                crate::state::RunStatus::Waiting,
+                "a Run waiting for an answer holds no demand and stays"
+            );
+            assert_eq!(state.runs[&approval_run].approval, Some(approval));
+        }
+        let mut ended = Vec::new();
+        for event in space
+            .plane
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1000)
+            .await
+            .unwrap()
+            .events
+        {
+            if event.kind == EventKind::RunFinished {
+                assert_eq!(event.data["status"], json!("cancelled"));
+                ended.push(event.data["run"].clone());
+            }
+        }
+        assert_eq!(ended, [json!(run), json!(screen_run)]);
+        let mut queued = vec![bot, screen_bot];
+        queued.sort_unstable();
+        assert_eq!(outcome.queued, queued, "only the ended Runs' Bots wake");
+        assert!(*held.cancelled.borrow(), "the controlling viewer ends");
+        assert!(*watching.cancelled.borrow(), "the watching viewer ends");
+        assert!(screens.held_on(computer).is_empty());
+        assert!(
+            screens
+                .watched_bots()
+                .iter()
+                .all(|(known, _)| *known != computer),
+            "no viewer keeps watching a stopped Computer"
+        );
+        assert!(
+            !crate::space::workers::computer_active(
+                screens,
+                worker.has_run_demand(computer),
+                computer,
+            ),
+            "the manager reads no demand, so the stopped Computer cannot wake itself"
+        );
+    }
+
+    /// A Run that finished its last Action still holds the Worker's demand for
+    /// the rest of its turn, and a Run using the Computer through a Computer
+    /// Grant never names it in the projection. Ending the stop's own demand
+    /// means ending those Runs too; another Computer's demanding Run is not
+    /// this stop's.
+    #[tokio::test]
+    async fn a_forced_stop_ends_a_run_that_only_holds_the_demand() {
+        let (space, owner) = computer_space().await;
+        let target = shared_computer(&space, &owner, "Target").await;
+        let other = shared_computer(&space, &owner, "Other").await;
+        let (bot_a, chat_a, run_a) = (Id::new(), Id::new(), Id::new());
+        let (bot_demand, chat_demand, run_demand) = (Id::new(), Id::new(), Id::new());
+        let (bot_other, chat_other, run_other) = (Id::new(), Id::new(), Id::new());
+        let mut drafts = started_run(target, bot_a, chat_a, run_a, owner.id);
+        drafts.extend(started_run(
+            other,
+            bot_demand,
+            chat_demand,
+            run_demand,
+            owner.id,
+        ));
+        drafts.extend(started_run(
+            other, bot_other, chat_other, run_other, owner.id,
+        ));
+        space
+            .record(Id::new(), "force-stop-demand", drafts, json!({}))
+            .await;
+
+        let (stops, worker, supervisor_task) = stopping_worker().await;
+        // The Run using the target finished its last Action but keeps the
+        // turn's demand, exactly like a Run using it through a Grant.
+        let demand = worker.acquire_run_demand(target, run_demand, owner.id);
+        let elsewhere = worker.acquire_run_demand(other, run_other, owner.id);
+
+        crate::commands::command_root(computer_admin_stop(
+            &space.context_with_worker(&worker),
+            &owner,
+            target,
+        ))
+        .await
+        .unwrap();
+        supervisor_task.abort();
+
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            [target.to_string()],
+            "only the stopped Computer reaches the Supervisor"
+        );
+        {
+            let state = space.plane.state.read().unwrap();
+            assert!(
+                !state.runs.contains_key(&run_a),
+                "a Run working the Computer ends with the stop"
+            );
+            assert!(
+                !state.runs.contains_key(&run_demand),
+                "a Run that only holds the demand ends with the stop"
+            );
+            assert_eq!(
+                state.runs[&run_other].status,
+                crate::state::RunStatus::Running,
+                "another Computer's demanding Run is not this stop's"
+            );
+        }
+        let mut ended = Vec::new();
+        for event in space
+            .plane
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1000)
+            .await
+            .unwrap()
+            .events
+        {
+            if event.kind == EventKind::RunFinished {
+                assert_eq!(event.data["status"], json!("cancelled"));
+                ended.push(event.data["run"].clone());
+            }
+        }
+        assert_eq!(ended, [json!(run_a), json!(run_demand)]);
+        assert!(
+            worker.has_run_demand(other),
+            "the other Computer's demand is untouched"
+        );
+        // The cancelled Run's own task would drop the guard; the test holds it.
+        drop(demand);
+        assert!(!worker.has_run_demand(target));
+        assert!(
+            !crate::space::workers::computer_active(
+                &space.plane.screens,
+                worker.has_run_demand(target),
+                target,
+            ),
+            "the manager reads no demand, so the stopped Computer cannot wake itself"
+        );
+        drop(elsewhere);
     }
 }

@@ -102,6 +102,23 @@ Returning to a Space, including a successful handoff, syncs the Account catalog
 and refreshes **Your Spaces** and **Spaces**. A failed return leaves both
 unchanged.
 
+## Language and time zone
+
+The interface language and the time zone used for dates are saved in
+`desktop-space.json` beside the Space list. Until either is saved, the app
+follows this computer: the interface uses the first supported language in the
+system's preference order (Simplified Chinese or English), and dates use the
+system time zone.
+
+Changing either in Settings → Personal → Preferences saves it for the app, not
+for one Space, so a restart, an update, or a new random port for the Local Space
+keeps the choice, and the native menus, tray, and every Space view agree. Choose
+**Follow system** in either row to drop the saved value and follow the computer
+again.
+
+Theme and Run details are not in `desktop-space.json`; each Space view keeps its
+own choice for them.
+
 ## Local Computer
 
 Starting the bundled Local Space starts this computer's Local Computer, which

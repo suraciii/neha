@@ -3,6 +3,8 @@
 // record is the Space's; a pin is this browser's preference and writes nothing.
 
 import type { FileSummary, PageSummary } from "@/shared/api";
+import { zonedDayNumber } from "@/shared/lib/format";
+import { effectiveTimeZone } from "@/shared/lib/timeZone";
 
 // The four narrowings the Library offers. Shared names the Pages the caller
 // reads as someone other than their owner; it never names a File.
@@ -76,27 +78,19 @@ function newestFirst(left: LibraryItem, right: LibraryItem): number {
   return itemKey(left).localeCompare(itemKey(right));
 }
 
-// The local midnight that starts a day.
-function startOfDay(now: Date): Date {
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-}
-
-// The local midnight that starts the viewer's week. The week starts on Monday,
-// as the calendars most of the interface's locales draw it.
-function startOfWeek(now: Date): Date {
-  const start = startOfDay(now);
-  const sinceMonday = (start.getDay() + 6) % 7;
-  start.setDate(start.getDate() - sinceMonday);
-  return start;
+// The day's place in a Monday-first week: Monday 0 through Sunday 6.
+function weekdayOrdinal(day: number): number {
+  return (((day + 3) % 7) + 7) % 7;
 }
 
 // The groups the Library draws for one list of items. A pinned item appears in
 // the pinned group and nowhere else; the rest fall into Today, This week, and
-// Older by the viewer's local clock, newest first.
+// Older by the viewer's zone, newest first.
 export function groupLibrary(
   items: LibraryItem[],
   pins: ReadonlySet<string>,
   now: Date = new Date(),
+  tz: string = effectiveTimeZone(),
 ): LibraryGroup[] {
   const pinned: LibraryItem[] = [];
   const rest: LibraryItem[] = [];
@@ -105,8 +99,10 @@ export function groupLibrary(
     else rest.push(item);
   }
 
-  const today = startOfDay(now).getTime();
-  const week = startOfWeek(now).getTime();
+  // Calendar-day numbers, not midnights: a DST day is 23 or 25 hours long and
+  // would otherwise shift the day and week boundaries.
+  const today = zonedDayNumber(now, tz);
+  const week = today - weekdayOrdinal(today);
   const buckets: Record<Exclude<LibraryGroupId, "pinned">, LibraryItem[]> = {
     today: [],
     week: [],
@@ -114,8 +110,15 @@ export function groupLibrary(
   };
   for (const item of rest) {
     const time = itemTime(item);
-    if (time >= today) buckets.today.push(item);
-    else if (time >= week) buckets.week.push(item);
+    // A time the record cannot parse sorts as the oldest rather than reaching
+    // the formatter as an invalid date.
+    if (!Number.isFinite(time)) {
+      buckets.older.push(item);
+      continue;
+    }
+    const day = zonedDayNumber(new Date(time), tz);
+    if (day >= today) buckets.today.push(item);
+    else if (day >= week) buckets.week.push(item);
     else buckets.older.push(item);
   }
 

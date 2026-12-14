@@ -38,6 +38,7 @@ use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
 use crate::store::ProjectedStore;
+use crate::workers::DemandKind;
 
 use super::recovery::CommandRecovery;
 use super::runtime::{RedactingRuntime, VaultReasoningRedactor};
@@ -159,6 +160,7 @@ pub(crate) async fn finish_quiet_run(
     let shared = computer_view
         .as_ref()
         .is_some_and(|view| view.sharing == neha::record::ComputerSharing::Shared);
+    let hosted_worker = kind.as_deref() == Some("hosted") && links.hosted_workers();
     let inner = match (kind.as_deref(), links.hosted_workers()) {
         (Some("ssh"), _) => {
             // An SSH Computer is dialed by this process: no channel, no local
@@ -252,7 +254,7 @@ pub(crate) async fn finish_quiet_run(
             acting: pending.acting,
             skills: String::new(),
             unavailable_mcps: Vec::new(),
-            prerequisite_previews: HashMap::new(),
+            prerequisite_evidence: HashMap::new(),
             runtime: deps.plane.runtime.clone(),
         },
         // A quiet check runs one recorded command and never enters the model
@@ -438,6 +440,23 @@ pub(crate) async fn finish_quiet_run(
         }
         Err(error) => return Err(quiet_error(error)),
     }
+    // A quiet check that reaches the machine is demand for its Worker, but it
+    // is not interactive work. Registering Watcher demand before the Computer
+    // call fixes the Run's kind, so the bind's ordinary interactive acquire
+    // merges into this entry and the short Watcher idle window survives the
+    // check. The guard is kept until the check's outcome is written.
+    let _watcher_demand = if refused.is_none() && hosted_worker {
+        deps.plane.worker_runtime.as_ref().map(|worker| {
+            worker.acquire_run_demand_of_kind(
+                pending.computer,
+                pending.run,
+                pending.acting,
+                DemandKind::Watcher,
+            )
+        })
+    } else {
+        None
+    };
     let result = match refused {
         Some(reason) => neha_computer::ActionResult::failed(reason),
         None => match parsed {
@@ -624,12 +643,12 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let links: &ComputerLinks = &plane.links;
 
-    let prerequisite_previews =
-        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
+    let prerequisite_evidence =
+        crate::bot::run::load_prerequisite_evidence(store, state, pending.run).await;
     let (history_snapshot, history) = {
         let (snapshot, state_guard) = load_history_snapshot(store, state, pending.run).await?;
         let history =
-            build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_previews);
+            build_history_from_snapshot(&snapshot, &state_guard, &pending, &prerequisite_evidence);
         (snapshot, history)
     };
     let history_cursors =
@@ -649,6 +668,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         instructions_only,
         screens_offered(state, &pending, links),
         Some(pending.chat.id()),
+        Some(pending.run),
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent);
@@ -673,7 +693,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
             acting: pending.acting,
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
-            prerequisite_previews,
+            prerequisite_evidence,
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors: history_cursors.clone(),
@@ -948,8 +968,8 @@ pub(crate) async fn finish_run_with(
             }
         }
     };
-    let prerequisite_previews =
-        crate::bot::run::load_prerequisite_previews(store, state, pending.run).await;
+    let prerequisite_evidence =
+        crate::bot::run::load_prerequisite_evidence(store, state, pending.run).await;
     let log = RunLog {
         plane: plane.as_ref(),
         deps,
@@ -969,7 +989,7 @@ pub(crate) async fn finish_run_with(
             acting: pending.acting,
             skills: offered.skills.clone(),
             unavailable_mcps: offered.unavailable_mcps.clone(),
-            prerequisite_previews,
+            prerequisite_evidence,
             runtime: deps.plane.runtime.clone(),
         },
         history_cursors,
@@ -1049,6 +1069,7 @@ pub(crate) async fn offered_tools(
     instructions_only: bool,
     screens: crate::bot::run::ScreenOffer,
     chat: Option<Id>,
+    run: Option<Id>,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
@@ -1058,6 +1079,8 @@ pub(crate) async fn offered_tools(
         acting,
         instructions_only,
         screens,
+        run,
+        chat,
         &CommandMcp {
             blobs,
             security,

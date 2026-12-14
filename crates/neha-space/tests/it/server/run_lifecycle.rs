@@ -1255,6 +1255,7 @@ async fn a_steer_from_another_conversation_or_user_queues() {
             &mut socket,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: Vec::new(),
                 bots: vec![bot],

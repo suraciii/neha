@@ -3,6 +3,133 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn descriptions_round_trip_through_bot_board_and_group_commands() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, _url, invite) = serve(&home);
+    let invite = invite.expect("a fresh Space prints an invitation");
+    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
+
+    // A Bot's description shows in `bot show` and `bot list`, changes, and clears.
+    let created = run(
+        &home,
+        &credential,
+        &["bot", "create", "Scout", "--description", "Keeps the queue"],
+    );
+    let bot = first_word(&field(&created, "Created Bot "));
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(shown.contains("description: Keeps the queue"), "{shown}");
+    let listed = run(&home, &credential, &["bot", "list"]);
+    assert!(listed.contains("Keeps the queue"), "{listed}");
+    run(
+        &home,
+        &credential,
+        &["bot", "set", &bot, "--description", "Runs the release"],
+    );
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(shown.contains("description: Runs the release"), "{shown}");
+    run(
+        &home,
+        &credential,
+        &["bot", "set", &bot, "--clear-description"],
+    );
+    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(!shown.contains("description:"), "{shown}");
+
+    // A Board's description shows in `board show` and `board list`.
+    let board = first_word(&field(
+        &run(
+            &home,
+            &credential,
+            &[
+                "board",
+                "create",
+                "--name",
+                "Launch",
+                "--description",
+                "Release coordination",
+            ],
+        ),
+        "Created Board ",
+    ))
+    .trim_end_matches('.')
+    .to_owned();
+    let shown = run(&home, &credential, &["board", "show", &board]);
+    assert!(
+        shown.contains("description: Release coordination"),
+        "{shown}"
+    );
+    let listed = run(&home, &credential, &["board", "list"]);
+    assert!(listed.contains("Release coordination"), "{listed}");
+    run(
+        &home,
+        &credential,
+        &[
+            "board",
+            "update",
+            &board,
+            "--description",
+            "Release and rollout",
+        ],
+    );
+    let shown = run(&home, &credential, &["board", "show", &board]);
+    assert!(
+        shown.contains("description: Release and rollout"),
+        "{shown}"
+    );
+    run(
+        &home,
+        &credential,
+        &["board", "update", &board, "--clear-description"],
+    );
+    let shown = run(&home, &credential, &["board", "show", &board]);
+    assert!(!shown.contains("description:"), "{shown}");
+
+    // A Group's description shows in `group show` and `group list`; `group edit`
+    // changes the name and description together.
+    let group = first_word(&field(
+        &run(
+            &home,
+            &credential,
+            &["group", "create", "Project", "--description", "Planning"],
+        ),
+        "Created Group ",
+    ));
+    let shown = run(&home, &credential, &["group", "show", &group]);
+    assert!(shown.contains("description: Planning"), "{shown}");
+    let listed = run(&home, &credential, &["group", "list"]);
+    assert!(listed.contains("Planning"), "{listed}");
+    run(
+        &home,
+        &credential,
+        &[
+            "group",
+            "edit",
+            &group,
+            "--name",
+            "Launch room",
+            "--description",
+            "Planning and rollout",
+        ],
+    );
+    let shown = run(&home, &credential, &["group", "show", &group]);
+    assert!(
+        shown.contains("Launch room") && shown.contains("description: Planning and rollout"),
+        "{shown}"
+    );
+    run(
+        &home,
+        &credential,
+        &["group", "edit", &group, "--clear-description"],
+    );
+    let shown = run(&home, &credential, &["group", "show", &group]);
+    assert!(!shown.contains("description:"), "{shown}");
+
+    drop(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn task_board_and_grant_cli_round_trip() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use tokio::sync::{OnceCell, watch};
+use tokio::sync::watch;
 
 use neha::id::Id;
 use neha_computer::screen_driver::ScreenCommand;
@@ -17,7 +17,9 @@ use neha_computer::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, HostFrame, Picture, ToolOutput,
 };
 
-use crate::computer_link::{Answer, ComputerLink, ComputerLinks, PictureBytes};
+use crate::computer_link::{
+    Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, RequestAttempt,
+};
 use crate::wait_window::WaitWindow;
 use crate::workers::{RunDemandGuard, WorkerRuntime};
 
@@ -110,20 +112,24 @@ impl RemoteConnector {
     /// Binds the first live channel or explains why this turn cannot.
     async fn bind(&self) -> Result<(Arc<ComputerLink>, Option<RunDemandGuard>), String> {
         if !self.hosted {
-            let link = self.links.link(self.computer).ok_or_else(|| {
-                let name = self
-                    .state
-                    .read()
-                    .ok()
-                    .and_then(|state| {
-                        state
-                            .computers
-                            .get(&self.computer)
-                            .map(|view| view.name.clone())
-                    })
-                    .unwrap_or_else(|| self.computer.to_string());
-                format!("{name} is offline, so nothing can run there now")
-            })?;
+            let link = self
+                .links
+                .link(self.computer)
+                .filter(|link| !link.is_closed())
+                .ok_or_else(|| {
+                    let name = self
+                        .state
+                        .read()
+                        .ok()
+                        .and_then(|state| {
+                            state
+                                .computers
+                                .get(&self.computer)
+                                .map(|view| view.name.clone())
+                        })
+                        .unwrap_or_else(|| self.computer.to_string());
+                    format!("{name} is offline, so nothing can run there now")
+                })?;
             return Ok((link, None));
         }
         let worker = self
@@ -132,6 +138,7 @@ impl RemoteConnector {
             .ok_or_else(|| "this Space does not run managed Desktops".to_owned())?;
         // A Worker already online is hot: hold demand for this turn and go.
         if let Some(link) = self.links.link(self.computer)
+            && !link.is_closed()
             && worker.draining_reason(self.computer).is_none()
         {
             if let Some((outcome, message)) = self.stopped_or_inactive() {
@@ -322,6 +329,7 @@ impl RemoteConnector {
                 return Err("the Computer did not come online in time".to_owned());
             }
             if let Some(link) = self.links.link(self.computer)
+                && !link.is_closed()
                 && worker.draining_reason(self.computer).is_none()
             {
                 self.record("ready", started.elapsed().as_millis() as u64);
@@ -586,14 +594,39 @@ pub(crate) fn secret_screen_version_refusal(version: u32) -> Option<String> {
     ))
 }
 
+/// One live channel this runtime sends over, with the demand that keeps its
+/// Computer awake.
+struct BoundLink {
+    /// The channel itself.
+    link: Arc<ComputerLink>,
+    /// The Run demand that keeps a Hosted Worker up between actions.
+    demand: Option<RunDemandGuard>,
+}
+
+impl BoundLink {
+    /// Gives up this channel and the Run demand it held.
+    ///
+    /// The demand is held for its `Drop`: releasing it here, rather than with
+    /// this runtime, lets a Worker that the Run can no longer reach stop at
+    /// once.
+    fn release(self) {
+        drop(self.demand);
+    }
+}
+
 /// A runtime whose work runs on a real Computer.
 pub struct RemoteRuntime {
-    /// The first live channel this runtime bound, with its Run demand.
+    /// The live channel this runtime sends over, with its Run demand.
     ///
     /// A ready runtime fills it in `new`; a lazy one fills it on the first
-    /// Computer call. `get_or_try_init` does not cache a failed bind, so a
-    /// Local Computer that comes online later can still be reached.
-    link: OnceCell<(Arc<ComputerLink>, Option<RunDemandGuard>)>,
+    /// Computer call. The fast path reads it under a short `std::sync::RwLock`,
+    /// so `channel_version` stays synchronous and an open channel is used
+    /// without waiting. A closed one is replaced on the slow path, which takes
+    /// `rebind_lock` and never holds a `std::sync::RwLock` guard across an
+    /// `.await`.
+    link: std::sync::RwLock<Option<BoundLink>>,
+    /// Serializes the binds that create or replace the channel.
+    rebind_lock: tokio::sync::Mutex<()>,
     /// The authority that binds the first channel, when this runtime is lazy.
     connector: Option<Arc<RemoteConnector>>,
     /// Memoized bind failure for a Hosted Computer within this Run, preventing
@@ -643,10 +676,9 @@ impl RemoteRuntime {
     /// Builds a runtime over a live channel.
     #[must_use]
     pub fn new(link: Arc<ComputerLink>, bot: Id, ids: Arc<AtomicU64>, timeout: Duration) -> Self {
-        let cell = OnceCell::new();
-        let _ = cell.set((link, None));
         Self {
-            link: cell,
+            link: std::sync::RwLock::new(Some(BoundLink { link, demand: None })),
+            rebind_lock: tokio::sync::Mutex::new(()),
             connector: None,
             hosted_bind_failure: std::sync::Mutex::new(None),
             bot,
@@ -682,7 +714,8 @@ impl RemoteRuntime {
         timeout: Duration,
     ) -> Self {
         Self {
-            link: OnceCell::new(),
+            link: std::sync::RwLock::new(None),
+            rebind_lock: tokio::sync::Mutex::new(()),
             connector: Some(connector),
             hosted_bind_failure: std::sync::Mutex::new(None),
             bot,
@@ -699,44 +732,120 @@ impl RemoteRuntime {
         }
     }
 
+    /// Returns the bound channel, whether or not it can still take frames.
+    fn bound_link(&self) -> Option<Arc<ComputerLink>> {
+        self.link
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|bound| Arc::clone(&bound.link))
+    }
+
+    /// Returns the bound channel while it can still take frames.
+    fn live_link(&self) -> Option<Arc<ComputerLink>> {
+        self.link
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|bound| !bound.link.is_closed())
+            .map(|bound| Arc::clone(&bound.link))
+    }
+
+    /// Replaces the bound channel and hands back the old one, so its demand is
+    /// released after the write lock is gone.
+    fn replace_link(&self, bound: BoundLink) -> Option<BoundLink> {
+        self.link
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(bound)
+    }
+
+    /// Takes the bound channel out when it closed, so its Run demand is
+    /// released now instead of with this runtime.
+    fn take_dead_link(&self) -> Option<BoundLink> {
+        let mut slot = self
+            .link
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|bound| bound.link.is_closed()) {
+            slot.take()
+        } else {
+            None
+        }
+    }
+
+    /// Returns the Hosted bind failure this Run already recorded.
+    fn memoized_bind_failure(&self) -> Option<String> {
+        self.hosted_bind_failure.lock().ok()?.clone()
+    }
+
     /// Returns the live channel, binding it once when this runtime is lazy.
+    ///
+    /// The fast path reads the bound channel and returns it while it can still
+    /// take frames. A closed channel is replaced on the slow path only: the
+    /// rebind lock bounds concurrent binds, the new channel and its demand
+    /// exist before the old ones drop, and a failed rebind releases the dead
+    /// channel's demand instead of keeping its Computer awake.
     async fn ensure_link(&self) -> Result<Arc<ComputerLink>, String> {
         if self
             .connector
             .as_ref()
             .is_some_and(|connector| connector.hosted)
-            && let Ok(failed) = self.hosted_bind_failure.lock()
-            && let Some(reason) = failed.as_ref()
+            && let Some(reason) = self.memoized_bind_failure()
         {
-            return Err(reason.clone());
+            return Err(reason);
         }
-        let (link, _) = self
-            .link
-            .get_or_try_init(|| async {
-                let connector = self
-                    .connector
-                    .as_ref()
-                    .ok_or_else(|| "this runtime has no Computer".to_owned())?;
+        if let Some(link) = self.live_link() {
+            return Ok(link);
+        }
+        if self.connector.is_none() {
+            // A ready runtime keeps sending over the channel it was built
+            // with: one that closed answers `Gone`, as it did before it could
+            // be rebound.
+            return self
+                .bound_link()
+                .ok_or_else(|| "this runtime has no Computer".to_owned());
+        }
+        let _rebind = self.rebind_lock.lock().await;
+        // A caller that waited for the rebind may find it already done.
+        if let Some(link) = self.live_link() {
+            return Ok(link);
+        }
+        if let Some(reason) = self.memoized_bind_failure() {
+            return Err(reason);
+        }
+        let connector = self
+            .connector
+            .as_ref()
+            .ok_or_else(|| "this runtime has no Computer".to_owned())?;
+        match connector.bind().await {
+            Ok((link, demand)) => {
+                // The new demand exists before the old one drops, so the
+                // Worker never sees this Run's demand fall to zero between two
+                // actions.
+                if let Some(previous) = self.replace_link(BoundLink {
+                    link: Arc::clone(&link),
+                    demand,
+                }) {
+                    previous.release();
+                }
+                Ok(link)
+            }
+            Err(reason) => {
+                // The dead channel's demand only kept a Worker that is already
+                // gone up: releasing it now lets its Computer stop instead of
+                // staying awake for a Run that can no longer reach it.
+                if let Some(dead) = self.take_dead_link() {
+                    dead.release();
+                }
                 if connector.hosted
-                    && let Ok(failed) = self.hosted_bind_failure.lock()
-                    && let Some(reason) = failed.as_ref()
+                    && let Ok(mut failed) = self.hosted_bind_failure.lock()
                 {
-                    return Err(reason.clone());
+                    *failed = Some(reason.clone());
                 }
-                match connector.bind().await {
-                    Ok(bound) => Ok(bound),
-                    Err(reason) => {
-                        if connector.hosted
-                            && let Ok(mut failed) = self.hosted_bind_failure.lock()
-                        {
-                            *failed = Some(reason.clone());
-                        }
-                        Err(reason)
-                    }
-                }
-            })
-            .await?;
-        Ok(Arc::clone(link))
+                Err(reason)
+            }
+        }
     }
 
     /// Binds this runtime's Computer channel before a caller re-checks the
@@ -762,7 +871,11 @@ impl RemoteRuntime {
     /// speaking an older version cannot receive one.
     #[must_use]
     pub fn channel_version(&self) -> Option<u32> {
-        self.link.get().map(|(link, _)| link.channel_version())
+        self.link
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|bound| bound.link.channel_version())
     }
 
     /// Binds the live channel when this runtime is lazy and returns the channel
@@ -895,10 +1008,6 @@ impl RemoteRuntime {
             );
             let id = self.next_id();
             let mut access = self.access.clone();
-            let link = match self.ensure_link().await {
-                Ok(link) => link,
-                Err(reason) => return ActionResult::failed(reason),
-            };
             // Only a shell and a skill script run a command that can read the
             // Vault's values: a File or screen action would carry a secret it
             // can never use.
@@ -913,72 +1022,111 @@ impl RemoteRuntime {
             } else {
                 (Vec::new(), Vec::new())
             };
-            // A lazy bind learns the channel version only now. Refuse file
-            // credentials an older channel would silently drop instead of
-            // recording a Vault use that never reached the Computer.
-            if !secret_files.is_empty()
-                && action_accepts_vault_delivery(&action)
-                && link.channel_version() < neha_computer::channel::SECRET_FILES_VERSION
-            {
-                return ActionResult::failed(format!(
-                    "this Computer speaks channel version {}, which cannot receive the Vault file credential(s) this action needs; update the Computer to version {} and reconnect it, then try again",
-                    link.channel_version(),
-                    neha_computer::channel::SECRET_FILES_VERSION
-                ));
-            }
-            // Re-check after `ensure_link()` in case the Computer reconnected
-            // on an older channel between dispatch preparation and bind: never
-            // serialize plaintext secret bytes onto a `< v16` channel.
-            if matches!(
-                &action,
-                Action::Screen {
-                    command: ScreenCommand::TypeSecret { .. } | ScreenCommand::AppTypeSecret { .. }
+            // A channel that closed before the frame left moves the action to
+            // the replacement channel. A frame that may have run is never
+            // replayed, so the action gets at most one such retry.
+            let mut rebinds = 0u8;
+            let answer = loop {
+                let link = match self.ensure_link().await {
+                    Ok(link) => link,
+                    Err(reason) => return ActionResult::failed(reason),
+                };
+                // A lazy bind learns the channel version only now. Refuse file
+                // credentials an older channel would silently drop instead of
+                // recording a Vault use that never reached the Computer.
+                if !secret_files.is_empty()
+                    && action_accepts_vault_delivery(&action)
+                    && link.channel_version() < neha_computer::channel::SECRET_FILES_VERSION
+                {
+                    return ActionResult::failed(format!(
+                        "this Computer speaks channel version {}, which cannot receive the Vault file credential(s) this action needs; update the Computer to version {} and reconnect it, then try again",
+                        link.channel_version(),
+                        neha_computer::channel::SECRET_FILES_VERSION
+                    ));
                 }
-            ) && let Some(reason) = secret_screen_version_refusal(link.channel_version())
-            {
-                return ActionResult::failed(reason);
-            }
-            // Take a one-shot grant only once the bind and the channel
-            // version check passed: a failed bind must not consume it.
-            if let Ok(mut once) = self.once_grant.lock()
-                && let Some(folder) = once.take()
-            {
-                access.write_roots.push(folder);
-            }
-            if let Ok(mut once) = self.once_read_grant.lock()
-                && let Some(folder) = once.take()
-            {
-                access.read_roots.push(folder);
-            }
-            let answer = tokio::time::timeout(
-                self.timeout,
-                link.act_screen(
-                    id,
-                    self.bot,
-                    action,
-                    self.working_dir.as_deref(),
-                    &access,
-                    &env,
-                    &secret_files,
-                    screen_generation,
-                ),
-            )
-            .await;
+                // Re-check after `ensure_link()` in case the Computer
+                // reconnected on an older channel between dispatch
+                // preparation and bind: never serialize plaintext secret
+                // bytes onto a `< v16` channel.
+                if matches!(
+                    &action,
+                    Action::Screen {
+                        command: ScreenCommand::TypeSecret { .. }
+                            | ScreenCommand::AppTypeSecret { .. }
+                    }
+                ) && let Some(reason) = secret_screen_version_refusal(link.channel_version())
+                {
+                    return ActionResult::failed(reason);
+                }
+                // Take a one-shot grant only once the bind and the channel
+                // version check passed: a failed bind must not consume it, and
+                // a retry of the same action must not take it twice.
+                if rebinds == 0 {
+                    if let Ok(mut once) = self.once_grant.lock()
+                        && let Some(folder) = once.take()
+                    {
+                        access.write_roots.push(folder);
+                    }
+                    if let Ok(mut once) = self.once_read_grant.lock()
+                        && let Some(folder) = once.take()
+                    {
+                        access.read_roots.push(folder);
+                    }
+                }
+                let answer = tokio::time::timeout(
+                    self.timeout,
+                    link.act_screen_attempt(
+                        id,
+                        self.bot,
+                        action.clone(),
+                        self.working_dir.as_deref(),
+                        &access,
+                        &env,
+                        &secret_files,
+                        screen_generation,
+                    ),
+                )
+                .await;
+                match answer {
+                    Ok(RequestAttempt::NotSentClosed)
+                        if self.connector.is_some() && rebinds == 0 =>
+                    {
+                        // Nothing ran on the old channel: bind the
+                        // replacement and send the same action on it once.
+                        rebinds += 1;
+                    }
+                    other => break other,
+                }
+            };
             // The picture belongs to the answer it arrived with, so no later
             // request can be credited with it. A cancelled or timed-out answer
             // carries none: its slot is cleared for the action that failed.
             let (result, picture) = match answer {
-                Ok(Answer::ActionResult { result, picture }) => (result, picture),
-                Ok(Answer::Bytes(_)) => (
+                Ok(RequestAttempt::Answered(Answer::ActionResult { result, picture })) => {
+                    (result, picture)
+                }
+                Ok(RequestAttempt::Answered(Answer::Bytes(_))) => (
                     ActionResult::failed("the Computer answered an action with bytes"),
                     None,
                 ),
-                Ok(Answer::Failed(message)) => (ActionResult::failed(message), None),
-                Ok(Answer::Gone(message)) => (
+                Ok(RequestAttempt::Answered(Answer::Failed(message))) => {
+                    (ActionResult::failed(message), None)
+                }
+                Ok(RequestAttempt::Answered(Answer::Gone(message))) => (
                     ActionResult {
                         status: ActionStatus::Unknown,
                         output: ToolOutput::full(message.clone()),
                         error: Some(message),
+                    },
+                    None,
+                ),
+                // No channel could take a frame that never left, so the
+                // action's outcome is unknown and it is not sent again.
+                Ok(RequestAttempt::NotSentClosed) => (
+                    ActionResult {
+                        status: ActionStatus::Unknown,
+                        output: ToolOutput::full(OFFLINE.to_owned()),
+                        error: Some(OFFLINE.to_owned()),
                     },
                     None,
                 ),
@@ -1186,15 +1334,22 @@ impl RemoteRuntime {
         let answer =
             tokio::time::timeout(timeout, link.request_authorized(id, frame, authorize)).await;
         match answer {
-            Ok(Answer::ActionResult { result, .. }) => result,
-            Ok(Answer::Bytes(_)) => {
+            Ok(RequestAttempt::Answered(Answer::ActionResult { result, .. })) => result,
+            Ok(RequestAttempt::Answered(Answer::Bytes(_))) => {
                 ActionResult::failed("the Computer answered a process call with bytes")
             }
-            Ok(Answer::Failed(message)) => ActionResult::failed(message),
-            Ok(Answer::Gone(message)) => ActionResult {
+            Ok(RequestAttempt::Answered(Answer::Failed(message))) => ActionResult::failed(message),
+            Ok(RequestAttempt::Answered(Answer::Gone(message))) => ActionResult {
                 status: ActionStatus::Unknown,
                 output: ToolOutput::full(message.clone()),
                 error: Some(message),
+            },
+            // The frame never left, and a process call is not replayed: the
+            // call's outcome is the same unknown as a channel that went away.
+            Ok(RequestAttempt::NotSentClosed) => ActionResult {
+                status: ActionStatus::Unknown,
+                output: ToolOutput::full(OFFLINE.to_owned()),
+                error: Some(OFFLINE.to_owned()),
             },
             Err(_) => ActionResult {
                 status: ActionStatus::TimedOut,

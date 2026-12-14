@@ -22,8 +22,22 @@ describe("Authenticator settings", () => {
 
   const secret = "JBSWY3DPEHPK3PXP";
 
+  // The Account section lives in Settings only on a Local Deployment; a Hosted
+  // one manages the same credentials in the Console. Remote Access is on,
+  // because a loopback-only Space hides the credential forms.
+  function localApp() {
+    return renderApp({
+      deployment: {
+        deployment_mode: "local",
+        address_mode: "single_origin",
+        require_email: false,
+        connect_enabled: true,
+      },
+    });
+  }
+
   async function openSettings(section = "Account") {
-    const view = renderApp();
+    const view = localApp();
     await openSettingsSection(view, section);
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     return view;
@@ -143,20 +157,5 @@ describe("Authenticator settings", () => {
     await waitFor(() => expect(document.activeElement).toBe(button(view, "Add an Authenticator")));
     expect(space.sent).toEqual([{ code: "123456" }]);
     expect(space.frames.filter((frame) => frame.name === "user_list").length).toBeGreaterThan(1);
-  });
-
-  it("shows the read-only Authenticator indicator in Members without a reset control", async () => {
-    space.account.is_admin = false;
-    space.account.role = "member";
-    space.users = space.users.map((user) =>
-      user.id === "u2"
-        ? { ...user, authenticator: true }
-        : user.id === space.account.id
-          ? { ...user, role: "member" }
-          : user,
-    );
-    const view = await openSettings("Members");
-    await waitFor(() => expect(panelText(view, "Members")).toContain("Authenticator on"));
-    expect(maybeButton(view, "Reset Authenticator")).toBeNull();
   });
 });

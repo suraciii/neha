@@ -81,6 +81,7 @@ fn group(state: &mut State, owner: Id) -> Id {
     state.groups.insert(
         id,
         GroupView {
+            description: None,
             id,
             owner,
             name: "Team".to_owned(),

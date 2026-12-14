@@ -4,6 +4,7 @@ import type {
   Computer,
   CreatedSpaceInvitation,
   DepartureImpact,
+  SpaceInvitationKind,
   SshAuthKind,
   SshProbeResult,
 } from "@/shared/api";
@@ -157,6 +158,10 @@ export function createInvitationsSectionState() {
   // signals keep what the User typed when they move to another section.
   const [composing, setComposing] = createSignal(false);
   const [inviteLabel, setInviteLabel] = createSignal("");
+  // A new form starts on the shareable link; switching to a direct invitation
+  // keeps the two drafts apart so a recipient never leaks into a link request.
+  const [inviteKind, setInviteKind] = createSignal<SpaceInvitationKind>("link");
+  const [recipient, setRecipient] = createSignal("");
   const [maxUses, setMaxUses] = createSignal<number>(1);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
   return {
@@ -166,6 +171,10 @@ export function createInvitationsSectionState() {
     setComposing,
     inviteLabel,
     setInviteLabel,
+    inviteKind,
+    setInviteKind,
+    recipient,
+    setRecipient,
     maxUses,
     setMaxUses,
     armedRevoke,

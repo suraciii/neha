@@ -18,6 +18,7 @@ export interface ShellContext {
   beginLocalComputerPairing?: (controller: any, origin: any, request: any) => Promise<any>;
   beginRemoteConnect?: (url: any) => Promise<any>;
   binaryPath?: () => any;
+  broadcastPreferencesChanged?: () => any;
   broadcastUpdaterState?: () => any;
   handleDesktopLink?: (url: any) => any;
   markDesktopLinkReady?: () => any;
@@ -85,7 +86,7 @@ export interface ShellContext {
   openLocalSpace?: () => Promise<any>;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
-  openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
+  openRoot?: (value: any, url?: any, returnKey?: any, options?: { rememberRoot?: boolean }) => Promise<any>;
   openRootHandoff?: (handoff: any, rootOrigin?: any) => Promise<any>;
   openSavedSpace?: () => Promise<any>;
   pairingCancelled?: (controller: any) => any;
@@ -94,6 +95,12 @@ export interface ShellContext {
   pairingState?: (controller: any) => any;
   pickerBounds?: (width: any, height: any) => any;
   pickerRoot?: () => any;
+  preferencesView?: () => {
+    locale: "en-US" | "zh-CN" | null;
+    timeZone: string | null;
+    systemLocale: "en-US" | "zh-CN";
+    systemTimeZone: string | null;
+  };
   pushAttention?: () => any;
   quiesce?: () => Promise<any>;
   readLimited?: (response: any, limit: any) => Promise<any>;
@@ -101,6 +108,7 @@ export interface ShellContext {
   recoverLocalSpaceAfterAbortedInstall?: () => any;
   refreshPicker?: () => any;
   refreshSpaceLists?: () => any;
+  refreshSystemLocale?: () => any;
   remoteAccessStatus?: () => any;
   remoteAccessView?: () => any;
   registerIpc?: () => any;
@@ -117,14 +125,21 @@ export interface ShellContext {
   resumeLocalComputer?: () => any;
   retryDriverInstallation?: () => any;
   returnToRootSpace?: () => Promise<any>;
+  returnToRootSpaceAt?: (url: any) => Promise<any>;
   rootForSender?: (sender: any) => any;
   runLocalComputer?: (controller: any, spaceUrl: any) => any;
   runPairing?: (controller: any, spaceUrl: string, ticketFile: string, signal: AbortSignal) => Promise<boolean>;
   selectionFile?: () => any;
   sessionCookieName?: (origin: any) => any;
   sessionIsLive?: (session: any) => any;
-  setLocale?: (locale: any) => any;
+  setLocale?: (
+    locale: "en-US" | "zh-CN" | null,
+    options?: { initial?: boolean },
+  ) => { ok: boolean; locale?: "en-US" | "zh-CN" };
   setRemoteAccess?: (config: any) => Promise<any>;
+  setTimeZone?: (
+    timeZone: string | null,
+  ) => { ok: boolean; timeZone?: string | null; systemTimeZone?: string | null };
   setControllerStatus?: (controller: any, status: any) => any;
   setOnline?: (entry: any, online: any) => any;
   settleEntry?: (entry: any, url: any) => any;
@@ -154,6 +169,7 @@ export interface ShellContext {
   stopSpace?: () => any;
   syncCatalog?: (force?: boolean) => any;
   syncCatalogNow?: () => Promise<any>;
+  systemLocale?: () => "en-US" | "zh-CN";
   testRemoteAccess?: (origin?: any) => Promise<any>;
   ticketFileFor?: (origin: any) => any;
   turnOffRemoteAccess?: () => Promise<any>;
@@ -201,6 +217,7 @@ export interface ShellContext {
   driverTasksRunning?: any;
   lastCatalogSync?: any;
   launcherView?: any;
+  lastSystemLocale?: any;
   localListening?: any;
   localOrigin?: any;
   localRecoveryTask?: any;

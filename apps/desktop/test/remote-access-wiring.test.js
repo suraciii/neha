@@ -497,8 +497,20 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
   }
   const main = loadMain(t, { Tray: RecordingTray });
   const loads = [];
-  const spaceSender = { isDestroyed: () => false };
-  const rootSender = { isDestroyed: () => false };
+  const spaceFrame = {
+    url: "http://neha-abc.localhost:7337/",
+    processId: 21,
+    routingId: 3,
+    isDestroyed: () => false,
+  };
+  const rootFrame = {
+    url: "https://example.com/",
+    processId: 22,
+    routingId: 4,
+    isDestroyed: () => false,
+  };
+  const spaceSender = { isDestroyed: () => false, mainFrame: spaceFrame };
+  const rootSender = { isDestroyed: () => false, mainFrame: rootFrame };
   const unknownSender = { isDestroyed: () => false };
   main.context.__loads = loads;
   main.context.__spaceSender = spaceSender;
@@ -525,6 +537,7 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
           setBounds: () => {},
           webContents: {
             isDestroyed: () => false,
+            send: () => {},
             loadURL: async (url) => __loads.push(url),
           },
         };
@@ -539,7 +552,9 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
 
     // Reject root views, unknown senders, and non-allowlisted locales.
     assert.deepEqual(
-      JSON.parse(JSON.stringify(handler({ sender: rootSender }, "zh-CN"))),
+      JSON.parse(
+        JSON.stringify(handler({ sender: rootSender, senderFrame: rootFrame }, "zh-CN")),
+      ),
       { ok: false },
     );
     assert.deepEqual(
@@ -547,13 +562,17 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
       { ok: false },
     );
     assert.deepEqual(
-      JSON.parse(JSON.stringify(handler({ sender: spaceSender }, "fr-FR"))),
+      JSON.parse(
+        JSON.stringify(handler({ sender: spaceSender, senderFrame: spaceFrame }, "fr-FR")),
+      ),
       { ok: false },
     );
 
     // Explicit switch to zh-CN persists and refreshes tray + menu immediately.
     assert.deepEqual(
-      JSON.parse(JSON.stringify(handler({ sender: spaceSender }, "zh-CN"))),
+      JSON.parse(
+        JSON.stringify(handler({ sender: spaceSender, senderFrame: spaceFrame }, "zh-CN")),
+      ),
       { ok: true, locale: "zh-CN" },
     );
     const saved = JSON.parse(
@@ -568,7 +587,11 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
 
     // Initial bootstrap sync from another origin must not overwrite an explicit saved choice.
     assert.deepEqual(
-      JSON.parse(JSON.stringify(handler({ sender: spaceSender }, "en-US", { initial: true }))),
+      JSON.parse(
+        JSON.stringify(
+          handler({ sender: spaceSender, senderFrame: spaceFrame }, "en-US", { initial: true }),
+        ),
+      ),
       { ok: true, locale: "zh-CN" },
     );
     assert.equal(trays[0].menu[0].label, "打开 Neha");

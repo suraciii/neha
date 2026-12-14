@@ -4,11 +4,14 @@ import type { BotGrantsKey } from "./messages/en/botGrants";
 import type { ChatActionsKey } from "./messages/en/chatActions";
 import type { ChatGrantsKey } from "./messages/en/chatGrants";
 import type { ChatTargetKey } from "./messages/en/chatTarget";
+import type { ConsoleKey } from "./messages/en/console";
 import type { CoreKey } from "./messages/en/core";
-import type { HostKey } from "./messages/en/host";
 import type { SettingsGrantsKey } from "./messages/en/settingsGrants";
 
 export type Locale = "en-US" | "zh-CN";
+
+// What the reader chose: a fixed language, or System to follow the device.
+export type LocalePreference = "system" | Locale;
 
 // Every supported interface language in its own native script so a User can
 // always recognize their own language inside a dropdown regardless of which
@@ -20,7 +23,7 @@ export const SUPPORTED_LOCALES: readonly { value: Locale; nativeLabel: string }[
 export type MessageKey =
   | CoreKey
   | AppKey
-  | HostKey
+  | ConsoleKey
   | BotGrantsKey
   | ChatActionsKey
   | ChatGrantsKey
@@ -28,14 +31,14 @@ export type MessageKey =
   | SettingsGrantsKey;
 
 // The client's copy is split by surface as well as by language. The shared
-// catalog belongs to every entry point; the main Space and Host catalogs load
+// catalog belongs to every entry point; the main Space and Console catalogs load
 // only in the entries that render them. A page that renders a surface fetches
 // its own language's chunk, so the desktop and Spaces pages never download the
 // other language or the main client's copy.
 export type CatalogDomain =
   | "core"
   | "app"
-  | "host"
+  | "console"
   | "botGrants"
   | "chatActions"
   | "chatGrants"
@@ -54,9 +57,9 @@ const loaders: Record<CatalogDomain, Record<Locale, () => Promise<CatalogModule>
     "en-US": () => import("./messages/en/app"),
     "zh-CN": () => import("./messages/zh/app"),
   },
-  host: {
-    "en-US": () => import("./messages/en/host"),
-    "zh-CN": () => import("./messages/zh/host"),
+  console: {
+    "en-US": () => import("./messages/en/console"),
+    "zh-CN": () => import("./messages/zh/console"),
   },
   botGrants: {
     "en-US": () => import("./messages/en/botGrants"),
@@ -97,28 +100,58 @@ function storedLocale(): Locale | null {
   }
 }
 
-function initialLocale(): Locale {
-  const stored = storedLocale();
-  if (stored) return stored;
-  const language = typeof navigator === "undefined" ? "" : navigator.language;
-  return language.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
+function matchSupportedLocale(value: string | null | undefined): Locale | null {
+  if (typeof value !== "string") return null;
+  const lower = value.trim().toLowerCase();
+  if (lower === "zh" || lower.startsWith("zh-") || lower.startsWith("zh_")) return "zh-CN";
+  if (lower === "en" || lower.startsWith("en-") || lower.startsWith("en_")) return "en-US";
+  return null;
 }
 
-let activeLocale: Locale = initialLocale();
+// The device's own preference, in the order the browser lists it. A browser
+// whose first language the client does not translate keeps looking rather than
+// falling straight to English.
+export function detectBrowserLocale(): Locale {
+  const languages =
+    typeof navigator === "undefined"
+      ? []
+      : Array.isArray(navigator.languages) && navigator.languages.length > 0
+        ? navigator.languages
+        : typeof navigator.language === "string"
+          ? [navigator.language]
+          : [];
+  for (const language of languages) {
+    const matched = matchSupportedLocale(language);
+    if (matched !== null) return matched;
+  }
+  return "en-US";
+}
+
+const stored = storedLocale();
+const [systemLocale, setSystemLocale] = createSignal<Locale>(detectBrowserLocale());
+const [localePreference, setLocalePreferenceSignal] = createSignal<LocalePreference>(
+  stored ?? "system",
+);
+let activeLocale: Locale = stored ?? systemLocale();
 const [locale, setLocaleSignal] = createSignal<Locale>(activeLocale);
 // Moves when a language's chunk lands, so a view that rendered before the
 // chunk arrived re-reads the copy it shows.
 const [catalogVersion, setCatalogVersion] = createSignal(0);
 
-function syncDesktopLocale(value: Locale, initial = false) {
-  if (typeof window === "undefined") return;
-  const bridge = (
-    window as Window & {
-      nehaDesktop?: {
-        setLocale?: (locale: string, options?: { initial?: boolean }) => Promise<unknown> | void;
-      };
-    }
-  ).nehaDesktop;
+// The shell's locale bridge, read structurally so this module never imports
+// the desktop module (which reads this one back).
+type DesktopLocaleBridge = {
+  setLocale?: (locale: string | null, options?: { initial?: boolean }) => Promise<unknown> | void;
+  getPreferences?: () => Promise<unknown> | unknown;
+};
+
+function desktopBridge(): DesktopLocaleBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { nehaDesktop?: DesktopLocaleBridge }).nehaDesktop;
+}
+
+function syncDesktopLocale(value: Locale | null, initial = false) {
+  const bridge = desktopBridge();
   if (typeof bridge?.setLocale !== "function") return;
   try {
     const result = bridge.setLocale(value, initial ? { initial: true } : undefined);
@@ -130,6 +163,22 @@ function syncDesktopLocale(value: Locale, initial = false) {
   }
 }
 
+function saveStoredLocale(value: Locale) {
+  try {
+    localStorage.setItem(STORAGE_KEY, value);
+  } catch {
+    // A browser that blocks storage still switches for this page.
+  }
+}
+
+function removeStoredLocale() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // A browser that blocks storage has nothing to remove.
+  }
+}
+
 function applyLanguage(value: Locale) {
   if (typeof document !== "undefined") {
     document.documentElement.lang = value;
@@ -138,11 +187,18 @@ function applyLanguage(value: Locale) {
 
 applyLanguage(locale());
 {
+  // An older shell can only be told the locale this page already stored, and
+  // only before it learns to answer getPreferences. A shell that can read the
+  // saved preference is the authority: pushing a stale per-origin value here
+  // would overwrite the reader's choice on another Space.
+  const bridge = desktopBridge();
   const initialStored = storedLocale();
-  if (initialStored) syncDesktopLocale(initialStored, true);
+  const legacyShell =
+    typeof bridge?.setLocale === "function" && typeof bridge.getPreferences !== "function";
+  if (initialStored && legacyShell) syncDesktopLocale(initialStored, true);
 }
 
-export { locale };
+export { locale, localePreference, systemLocale };
 
 // What the entry point renders. Remembering it lets a language switch load the
 // same surfaces in the new language.
@@ -168,6 +224,15 @@ export async function useCatalogs(...domains: CatalogDomain[]): Promise<void> {
   setCatalogVersion((version) => version + 1);
 }
 
+// Adds one more surface's copy after the entry chose its own catalogs, and
+// keeps it on a language switch. The Space entry loads the Console this way
+// only when a rolling upgrade hands it a Console page.
+export async function useCatalog(domain: CatalogDomain): Promise<void> {
+  if (!usedDomains.includes(domain)) usedDomains = [...usedDomains, domain];
+  await loadDomain(activeLocale, domain);
+  setCatalogVersion((version) => version + 1);
+}
+
 // Test-only full preload of both languages; the catalog split would otherwise
 // make a test depend on which entry point it renders.
 export async function loadAllCatalogs(language: Locale): Promise<void> {
@@ -176,7 +241,7 @@ export async function loadAllCatalogs(language: Locale): Promise<void> {
       [
         "core",
         "app",
-        "host",
+        "console",
         "botGrants",
         "chatActions",
         "chatGrants",
@@ -205,14 +270,40 @@ export function applyRequestedLocale(value: Locale) {
   activateLocale(value);
 }
 
-export function setLocale(value: Locale) {
-  try {
-    localStorage.setItem(STORAGE_KEY, value);
-  } catch {
-    // A browser that blocks storage still switches for this page.
+// The reader chose a language, or System to follow the device. The shell is
+// told the choice so its menus, tray, and native dialogs move with the page.
+export function setLocalePreference(value: LocalePreference): void {
+  if (value === "system") {
+    removeStoredLocale();
+    setLocalePreferenceSignal("system");
+    syncDesktopLocale(null);
+    activateLocale(systemLocale());
+    return;
   }
+  saveStoredLocale(value);
+  setLocalePreferenceSignal(value);
   syncDesktopLocale(value);
   activateLocale(value);
+}
+
+export function setLocale(value: Locale) {
+  setLocalePreference(value);
+}
+
+// Applies the desktop's authoritative preference. This page only reads it:
+// answering over IPC would race the shell and overwrite a choice made in
+// another window. The local origin copy is kept in step so the next opening
+// paints the same language before this module runs.
+export function applyDesktopLocale(saved: Locale | null, nextSystemLocale?: Locale): void {
+  // Read the new system value from the argument: a signal written in this same
+  // call is not visible to a reader until the surrounding update flushes.
+  const system = nextSystemLocale ?? systemLocale();
+  if (nextSystemLocale !== undefined) setSystemLocale(nextSystemLocale);
+  const fixed = saved === "en-US" || saved === "zh-CN" ? saved : null;
+  setLocalePreferenceSignal(fixed ?? "system");
+  if (fixed === null) removeStoredLocale();
+  else saveStoredLocale(fixed);
+  activateLocale(fixed ?? system);
 }
 
 export function toggleLocale() {

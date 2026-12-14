@@ -1,12 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { ApprovalMode, InFlightMode } from "@/shared/api";
 import {
   type Locale,
-  locale,
+  type LocalePreference,
+  localePreference,
   type MessageKey,
   SUPPORTED_LOCALES,
-  setLocale,
+  setLocalePreference,
+  systemLocale,
   t,
 } from "@/shared/i18n";
 import { runDetailsEnabled, setRunDetailsEnabled } from "@/shared/lib/runDetails";
@@ -17,6 +19,7 @@ import DetailRow from "@/shared/ui/DetailRow";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import TimeZonePicker from "./TimeZonePicker";
 import "./SettingsGroup.css";
 
 const SENDING_CHOICES: Record<
@@ -76,6 +79,12 @@ const APPROVAL_CHOICES: Record<
   },
 };
 const APPROVAL_ORDER: ApprovalMode[] = ["standard", "never_ask", "auto"];
+
+// The language name in its own script, so a reader recognizes a system
+// language the interface does not currently show.
+function nativeLabel(value: Locale): string {
+  return SUPPORTED_LOCALES.find((item) => item.value === value)?.nativeLabel ?? value;
+}
 
 // A choice with consequences stays collapsed to its confirmed value. The
 // summary is a real button so the whole row opens with a pointer or a keyboard,
@@ -142,6 +151,12 @@ export default function PreferencesSection(props: {
     },
   );
 
+  // The desktop shell keeps language and time zone in its own file, away from
+  // any Space origin, so the page states that scope only when it is running in
+  // the app.
+  const desktop = () =>
+    typeof window !== "undefined" && typeof window.nehaDesktop?.getPreferences === "function";
+
   let approvalGroup: HTMLDivElement | undefined;
 
   const sendingChoice = () => SENDING_CHOICES[props.inFlightMode];
@@ -176,128 +191,199 @@ export default function PreferencesSection(props: {
     }
   }
 
-  return (
-    <Show when={props.shown}>
-      <section class="settings-section">
-        <h2 class="settings-section__title">{t("settings.section.preferences")}</h2>
+  function appearanceRow() {
+    return (
+      <DetailRow label={t("settings.appearance.choices")} class="detail-row--inline">
+        <SegmentedControl<ThemePreference>
+          label={t("settings.appearance.choices")}
+          value={themePreference()}
+          items={THEME_CHOICES.map((choice) => ({
+            value: choice.value,
+            label: t(choice.label),
+            icon: choice.icon,
+          }))}
+          onChange={setTheme}
+        />
+      </DetailRow>
+    );
+  }
 
+  function languageRow() {
+    return (
+      <DetailRow label={t("settings.preferences.language")} class="detail-row--inline">
+        <select
+          class="input input--sm select--inline"
+          name="language"
+          aria-label={t("settings.preferences.language")}
+          value={localePreference()}
+          onChange={(event) => setLocalePreference(event.currentTarget.value as LocalePreference)}
+        >
+          <option value="system">
+            {t("settings.preferences.language.system", {
+              language: nativeLabel(systemLocale()),
+            })}
+          </option>
+          <For each={SUPPORTED_LOCALES}>
+            {(item) => (
+              <option value={item.value} lang={item.value}>
+                {item.nativeLabel}
+              </option>
+            )}
+          </For>
+        </select>
+      </DetailRow>
+    );
+  }
+
+  function timeZoneRow() {
+    return (
+      <DetailRow label={t("settings.preferences.timeZone")} class="detail-row--inline">
+        <TimeZonePicker />
+      </DetailRow>
+    );
+  }
+
+  function runDetailsRow() {
+    return (
+      <CheckRow
+        label={t("settings.runDetails.label")}
+        name="run_details"
+        checked={runDetailsEnabled()}
+        status={
+          runDetailsEnabled() ? t("settings.general.state.on") : t("settings.general.state.off")
+        }
+        onChange={setRunDetailsEnabled}
+      />
+    );
+  }
+
+  function syncedGroup() {
+    return (
+      <div class="settings-group">
+        <h3 class="settings-group__title">{t("settings.preferences.synced")}</h3>
+
+        <Fold
+          label={t("settings.sending.choices")}
+          value={t(sendingChoice().label)}
+          open={sendingOpen()}
+          onToggle={() => setSendingOpen(!sendingOpen())}
+        >
+          <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
+            <For each={SENDING_ORDER}>
+              {(mode) => (
+                <Radio
+                  class="row settings-choice"
+                  name="in_flight_mode"
+                  value={mode}
+                  checked={props.inFlightMode === mode}
+                  disabled={props.busy}
+                  onChange={() => void chooseInFlightMode(mode)}
+                >
+                  <span class="settings-choice__icon">
+                    <Icon name={SENDING_CHOICES[mode].icon} size="sm" />
+                  </span>
+                  <span class="row__text">
+                    <span class="row__name">{t(SENDING_CHOICES[mode].label)}</span>
+                    <span class="row__meta">{t(SENDING_CHOICES[mode].hint)}</span>
+                  </span>
+                </Radio>
+              )}
+            </For>
+          </div>
+          <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
+        </Fold>
+
+        <Fold
+          label={t("settings.approvals.choices")}
+          note={approvalsOpen() ? undefined : approvalSummary()}
+          value={t(approvalChoice().label)}
+          open={approvalsOpen()}
+          onToggle={() => setApprovalsOpen(!approvalsOpen())}
+        >
+          <div
+            ref={approvalGroup}
+            class="rows"
+            role="radiogroup"
+            aria-label={t("settings.approvals.choices")}
+          >
+            <For each={APPROVAL_ORDER}>
+              {(mode) => (
+                <Radio
+                  class="row settings-choice"
+                  name="approval_mode"
+                  value={mode}
+                  checked={props.approvalMode === mode}
+                  disabled={props.busy}
+                  onChange={() => void chooseApprovalMode(mode)}
+                >
+                  <span class="settings-choice__icon">
+                    <Icon name={APPROVAL_CHOICES[mode].icon} size="sm" />
+                  </span>
+                  <span class="row__text">
+                    <span class="row__name">{t(APPROVAL_CHOICES[mode].label)}</span>
+                    <span class="row__meta">{hintOf(mode)}</span>
+                  </span>
+                </Radio>
+              )}
+            </For>
+          </div>
+          <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
+        </Fold>
+      </div>
+    );
+  }
+
+  function browserGroups() {
+    return (
+      <>
         <div class="settings-group">
           <h3 class="settings-group__title">{t("settings.preferences.browser")}</h3>
           <div class="rows">
-            <DetailRow label={t("settings.appearance.choices")} class="detail-row--inline">
-              <SegmentedControl<ThemePreference>
-                label={t("settings.appearance.choices")}
-                value={themePreference()}
-                items={THEME_CHOICES.map((choice) => ({
-                  value: choice.value,
-                  label: t(choice.label),
-                  icon: choice.icon,
-                }))}
-                onChange={setTheme}
-              />
-            </DetailRow>
-            <DetailRow label={t("settings.preferences.language")} class="detail-row--inline">
-              <select
-                class="input input--sm select--inline"
-                name="language"
-                aria-label={t("settings.preferences.language")}
-                value={locale()}
-                onChange={(event) => setLocale(event.currentTarget.value as Locale)}
-              >
-                <For each={SUPPORTED_LOCALES}>
-                  {(item) => (
-                    <option value={item.value} lang={item.value}>
-                      {item.nativeLabel}
-                    </option>
-                  )}
-                </For>
-              </select>
-            </DetailRow>
-            <CheckRow
-              label={t("settings.runDetails.label")}
-              name="run_details"
-              checked={runDetailsEnabled()}
-              status={
-                runDetailsEnabled()
-                  ? t("settings.general.state.on")
-                  : t("settings.general.state.off")
-              }
-              onChange={setRunDetailsEnabled}
-            />
+            {appearanceRow()}
+            {languageRow()}
+            {timeZoneRow()}
+            {runDetailsRow()}
+          </div>
+        </div>
+        {syncedGroup()}
+      </>
+    );
+  }
+
+  function appGroups() {
+    return (
+      <>
+        <div class="settings-group">
+          <h3 class="settings-group__title">{t("settings.preferences.app")}</h3>
+          <p class="settings-group__note">{t("settings.preferences.app.note")}</p>
+          <div class="rows">
+            {languageRow()}
+            {timeZoneRow()}
           </div>
         </div>
 
         <div class="settings-group">
-          <h3 class="settings-group__title">{t("settings.preferences.synced")}</h3>
-
-          <Fold
-            label={t("settings.sending.choices")}
-            value={t(sendingChoice().label)}
-            open={sendingOpen()}
-            onToggle={() => setSendingOpen(!sendingOpen())}
-          >
-            <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
-              <For each={SENDING_ORDER}>
-                {(mode) => (
-                  <Radio
-                    class="row settings-choice"
-                    name="in_flight_mode"
-                    value={mode}
-                    checked={props.inFlightMode === mode}
-                    disabled={props.busy}
-                    onChange={() => void chooseInFlightMode(mode)}
-                  >
-                    <span class="settings-choice__icon">
-                      <Icon name={SENDING_CHOICES[mode].icon} size="sm" />
-                    </span>
-                    <span class="row__text">
-                      <span class="row__name">{t(SENDING_CHOICES[mode].label)}</span>
-                      <span class="row__meta">{t(SENDING_CHOICES[mode].hint)}</span>
-                    </span>
-                  </Radio>
-                )}
-              </For>
-            </div>
-            <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
-          </Fold>
-
-          <Fold
-            label={t("settings.approvals.choices")}
-            note={approvalsOpen() ? undefined : approvalSummary()}
-            value={t(approvalChoice().label)}
-            open={approvalsOpen()}
-            onToggle={() => setApprovalsOpen(!approvalsOpen())}
-          >
-            <div
-              ref={approvalGroup}
-              class="rows"
-              role="radiogroup"
-              aria-label={t("settings.approvals.choices")}
-            >
-              <For each={APPROVAL_ORDER}>
-                {(mode) => (
-                  <Radio
-                    class="row settings-choice"
-                    name="approval_mode"
-                    value={mode}
-                    checked={props.approvalMode === mode}
-                    disabled={props.busy}
-                    onChange={() => void chooseApprovalMode(mode)}
-                  >
-                    <span class="settings-choice__icon">
-                      <Icon name={APPROVAL_CHOICES[mode].icon} size="sm" />
-                    </span>
-                    <span class="row__text">
-                      <span class="row__name">{t(APPROVAL_CHOICES[mode].label)}</span>
-                      <span class="row__meta">{hintOf(mode)}</span>
-                    </span>
-                  </Radio>
-                )}
-              </For>
-            </div>
-            <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
-          </Fold>
+          <h3 class="settings-group__title">{t("settings.preferences.display")}</h3>
+          <p class="settings-group__note">{t("settings.preferences.display.note")}</p>
+          <div class="rows">
+            {appearanceRow()}
+            {runDetailsRow()}
+          </div>
         </div>
+        {syncedGroup()}
+      </>
+    );
+  }
+
+  // Only the scope the page actually runs in is built, so a browser never
+  // mounts the desktop rows and the app never mounts the browser group.
+  const groups = createMemo(() => (desktop() ? appGroups() : browserGroups()));
+
+  return (
+    <Show when={props.shown}>
+      <section class="settings-section">
+        <h2 class="settings-section__title">{t("settings.section.preferences")}</h2>
+        {groups()}
       </section>
     </Show>
   );

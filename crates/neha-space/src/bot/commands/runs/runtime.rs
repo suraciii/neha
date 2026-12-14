@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha::record::EventKind;
@@ -17,13 +18,15 @@ use neha_loop::model::ReasoningCapture;
 use neha_loop::run::Runtime;
 use neha_loop::tools::TransferFileCall;
 use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
 use crate::bot::process_sessions::LaunchSecrets;
+use crate::bot::run::journal::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 use crate::bot::run::{
     ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog, RunRuntime,
 };
+use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
@@ -949,6 +952,26 @@ impl RedactingRuntime<'_> {
             .unwrap_or_default()
     }
 
+    /// Marks the Computer interactive because a Run registered a background
+    /// process on it.
+    ///
+    /// A background process is work a person can follow: when the Run that
+    /// started it ends, the Computer keeps the interactive idle window rather
+    /// than the short one a silent check gets.
+    fn mark_background_interactive(&self, computer: Id) {
+        let runtime = self
+            .plane
+            .as_ref()
+            .and_then(|plane| plane.worker_runtime.as_ref())
+            .or_else(|| {
+                self.deps
+                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
+            });
+        if let Some(runtime) = runtime {
+            runtime.mark_interactive(computer);
+        }
+    }
+
     /// Scrubs one process answer through its session's withheld tail.
     ///
     /// A session's answer is scrubbed with the rules it started under plus the
@@ -1023,6 +1046,10 @@ impl RedactingRuntime<'_> {
                     &reply.session,
                     Some(launch.clone()),
                 );
+                // The process now outlives this action: from here the Desktop
+                // is doing work a person can follow, so it keeps the
+                // interactive idle window once the Run ends.
+                self.mark_background_interactive(computer);
                 let command = match call {
                     neha_computer::ProcessCall::Start { command, .. } => command.as_str(),
                     _ => "",
@@ -1529,10 +1556,38 @@ impl RedactingRuntime<'_> {
                 .state
                 .read()
                 .map_err(|_| "the Space state is locked".to_owned())?;
-            state
-                .skill_named(self.bot, name)
-                .cloned()
-                .ok_or_else(|| format!("the Bot has no skill named {name:?}"))?
+            state.skill_named(self.bot, name).cloned()
+        };
+        // A user Skill keeps its name; only when it is absent does the
+        // read-only embedded guide with the same reserved name answer.
+        let Some(skill) = skill else {
+            let guide = {
+                let state = self
+                    .state
+                    .read()
+                    .map_err(|_| "the Space state is locked".to_owned())?;
+                let chat = state.runs.get(&self.run).map(|run| run.chat);
+                neha::guides::get(name).filter(|guide| {
+                    crate::bot::run::guide_visible(
+                        &state,
+                        self.bot,
+                        self.acting,
+                        Some(self.run),
+                        chat,
+                        guide.name,
+                    )
+                })
+            };
+            let Some(guide) = guide else {
+                return Err(format!("the Bot has no skill named {name:?}"));
+            };
+            if reference.is_some() {
+                return Err(format!("the guide {name:?} has no references"));
+            }
+            return Ok(format!(
+                "# {}\n\n{}\n\n{}",
+                guide.name, guide.description, guide.body
+            ));
         };
         if let Some(reference) = reference {
             let file = skill
@@ -3482,7 +3537,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     let Some(log) = self.log.as_ref() else {
                         return Ok(ActionResult::failed("the Group run is gone".to_owned()));
                     };
-                    match log.handoff_to_bot(self.groups, &to, text).await {
+                    match handoff_to_bot(log, self.groups, &to, text).await {
                         Ok((target, value)) => {
                             if let Some(deps) = self.deps {
                                 deps.plane.runs.enqueue_deps(deps, target);
@@ -3792,6 +3847,82 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
             .ok()
             .and_then(|mut aside| aside.take())
     }
+}
+
+/// Records a Handoff from this Run to another Bot in the same Thread.
+///
+/// The target resolves from the Group's Bot members, so the Model names
+/// either a Bot id or its exact Group Bot name. A target that does not
+/// resolve refuses the call as a tool result and records no Message.
+///
+/// Returns the resolved target with the tool result the Model reads.
+async fn handoff_to_bot(
+    log: &RunLog<'_>,
+    groups: &GroupLocks,
+    to: &str,
+    text: String,
+) -> Result<(Id, Value), LoopError> {
+    let target = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let members = group_bot_members(&state, log.chat)?;
+        resolve_handoff_target(&members, log.bot, to).map_err(LoopError::Record)?
+    };
+    // A Handoff writes a Message, so it admits like every other write.
+    // The dispatched action already checked the acting Member.
+    let context = log.plane.context(Id::new());
+    crate::commands::admit_write_gate(&context, log.acting, true, false)
+        .await
+        .map_err(|error| LoopError::Record(error.to_string()))?;
+    let runtime = log.plane.runtime.clone();
+    let token = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let mut runtime = runtime
+            .lock()
+            .map_err(|_| LoopError::Record("the runtime state is locked".to_owned()))?;
+        let token = crate::state::BotToken {
+            bot: log.bot,
+            chat: log.chat,
+            run: log.run,
+            acting: log.acting,
+            subagent: None,
+            expires: Instant::now() + Duration::from_secs(60),
+        };
+        runtime
+            .issue_run_token(&state, token.clone())
+            .ok_or_else(|| LoopError::Record("the run is no longer active".to_owned()))?;
+        token
+    };
+    crate::commands::bot_handoff_message(
+        crate::commands::HandoffDeps {
+            store: log.store(),
+            state: log.state(),
+            runtime: &runtime,
+            groups,
+            runs: log.runs(),
+        },
+        crate::commands::HandoffRequest {
+            token: &token,
+            chat: log.chat,
+            to: target,
+            text,
+            file: None,
+        },
+        Id::new(),
+        log.standing().limits.max_thread_handoffs,
+    )
+    .await
+    .map(|outcome| {
+        let mut result = outcome.result;
+        result["note"] = json!(HANDOFF_NOTE);
+        (target, result)
+    })
+    .map_err(|error| LoopError::Record(error.to_string()))
 }
 
 impl RunActionRuntime for RedactingRuntime<'_> {
@@ -4291,7 +4422,7 @@ mod tests {
                 acting: panel.owner,
                 skills: String::new(),
                 unavailable_mcps: Vec::new(),
-                prerequisite_previews: HashMap::new(),
+                prerequisite_evidence: HashMap::new(),
                 runtime: panel.space.plane.runtime.clone(),
             },
             history_cursors: Vec::new(),
@@ -4572,7 +4703,7 @@ mod tests {
                 acting: owner,
                 skills: String::new(),
                 unavailable_mcps: Vec::new(),
-                prerequisite_previews: HashMap::new(),
+                prerequisite_evidence: HashMap::new(),
                 runtime: space.plane.runtime.clone(),
             },
             history_cursors: Vec::new(),

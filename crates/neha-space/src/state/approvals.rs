@@ -273,10 +273,10 @@ where
     if allow {
         if reason == ApprovalReason::FirstUseLocal {
             // The card's recorded range decides what the answer keeps. A card
-            // that offered none — an unattended Run's card, or a legacy one
-            // written before the field existed — covers this Run only, so a
-            // wake cannot mint trust for the next one. A solo owner's card
-            // records the Bot-level first use.
+            // that offered none — an unattended rule or review card, or a
+            // legacy one written before the field existed — covers this Run
+            // only, so a wake cannot mint trust for the next one. A solo
+            // owner's first-use card records the Bot-level first use.
             let offered = state
                 .approvals()
                 .find(|view| view.approval == data.approval)
