@@ -1525,6 +1525,17 @@ export default function ComputersSection(
 
   function renderRenameEditor(computer: Computer) {
     const local = renameLocal();
+    // The field's own hint and error, so the control names what a reader must
+    // know and what went wrong; a rename field has no hint of its own.
+    const inputId = `computer-rename-${computer.id}`;
+    const hintId = `${inputId}-hint`;
+    const errorId = `${inputId}-error`;
+    // Kept lazy: reading the failure here would make the whole editor a
+    // tracked expression, and a refusal would replace the field the reader is
+    // typing in instead of updating it.
+    const failed = () => local && aliasFailed();
+    const describedBy = () =>
+      [local ? hintId : null, failed() ? errorId : null].filter((id): id is string => id !== null);
     return (
       <Show when={renaming() === computer.id}>
         <fieldset
@@ -1539,16 +1550,20 @@ export default function ComputersSection(
             label={
               local ? t("settings.computers.alias.label") : t("settings.computers.rename.name")
             }
-            forId={`computer-rename-${computer.id}`}
+            forId={inputId}
             hint={local ? t("settings.computers.alias.hint") : undefined}
-            error={local && aliasFailed() ? t("settings.computers.alias.failed") : undefined}
+            hintId={local ? hintId : undefined}
+            error={failed() ? t("settings.computers.alias.failed") : undefined}
+            errorId={failed() ? errorId : undefined}
           >
             <Input
               ref={setRenameInput}
-              id={`computer-rename-${computer.id}`}
+              id={inputId}
               name="computer_rename"
               maxlength={64}
               value={renameDraft()}
+              ariaInvalid={failed()}
+              ariaDescribedBy={describedBy().length > 0 ? describedBy().join(" ") : undefined}
               onInput={(event) => setRenameDraft(event.currentTarget.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter") return;
