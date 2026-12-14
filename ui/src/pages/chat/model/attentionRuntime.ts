@@ -1,0 +1,188 @@
+// The approvals and Questions one Chat page answers. A decision or expiry can
+// arrive before its list read, so the page keeps the event until the Card
+// appears and then applies it over any older projection. The Space decides who
+// may answer a Group's request; this page never derives that rule.
+
+import type { StoreSetter } from "solid-js";
+import type {
+  Approval,
+  ApprovalAudienceView,
+  Commands,
+  QuestionDecision,
+  QuestionView,
+} from "@/shared/api";
+import { approvalConversation } from "@/shared/lib/approvals";
+import { isOlderSeq } from "@/shared/lib/seq";
+import { applyQuestionEvent, mergeQuestions, type QuestionEvent } from "./questions";
+import type { RuntimeEpochs } from "./runtimeEpochs";
+import type { ChatState } from "./store";
+import { answerApproval, forgetAttention } from "./store";
+
+export interface AttentionDeps {
+  commands: Commands;
+  epochs: RuntimeEpochs;
+  chat: ChatState;
+  setChatState: StoreSetter<ChatState>;
+  updateChat(patch: Partial<ChatState>): void;
+  updateShell(patch: { error?: unknown }): void;
+  isGroupConversation(id: string): boolean;
+  answerGroupApproval(approval: string, allowed: boolean): void;
+  isFollowing(run: string): boolean;
+  resumeRun(run: string): void;
+}
+
+export interface AttentionRuntime {
+  readQuestions(conversation: string): Promise<QuestionView[] | null>;
+  noteQuestionEvent(id: string, event: QuestionEvent): void;
+  noteApprovalEvent(id: string, event: { seq: string; decided?: boolean; expired?: boolean }): void;
+  applyDecision(approval: string, run: string, allowed: boolean, seq?: string): void;
+  applyQuestionEvents(): void;
+  adoptQuestions(questions: QuestionView[]): void;
+  applyApprovalEvents(): void;
+  decideApproval(
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+    lasting: boolean,
+  ): Promise<void>;
+  decideQuestion(question: QuestionView, decision: QuestionDecision): Promise<void>;
+  allowAllApprovals(cards: Approval[]): Promise<void>;
+}
+
+export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
+  // Terminal events can arrive before their Card's list read. Keep the event
+  // until the Card appears, then apply it over any older pending projection.
+  const questionEvents = new Map<string, QuestionEvent>();
+  const approvalEvents = new Map<string, { seq: string; decided?: boolean; expired?: boolean }>();
+
+  function readQuestions(conversation: string): Promise<QuestionView[] | null> {
+    return deps.commands.command("question_list", { conversation }).catch(() => null);
+  }
+
+  function noteQuestionEvent(id: string, event: QuestionEvent): void {
+    questionEvents.set(id, event);
+  }
+
+  function noteApprovalEvent(
+    id: string,
+    event: { seq: string; decided?: boolean; expired?: boolean },
+  ): void {
+    approvalEvents.set(id, event);
+  }
+
+  // Applies a decision the page heard about. Either answer lets the Run work
+  // again: a deny rejects the waiting action alone, and the Run continues.
+  function applyDecision(approval: string, run: string, allowed: boolean, seq?: string): void {
+    answerApproval(deps.setChatState, approval, allowed, seq);
+    deps.answerGroupApproval(approval, allowed);
+    if (!deps.isFollowing(run)) return;
+    deps.resumeRun(run);
+  }
+
+  function applyQuestionEvents(): void {
+    if (questionEvents.size === 0) return;
+    deps.setChatState((draft) => {
+      for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
+    });
+  }
+
+  function adoptQuestions(questions: QuestionView[]): void {
+    deps.setChatState((draft) => {
+      draft.questions = mergeQuestions(questions, draft.questions);
+      for (const [id, event] of questionEvents) applyQuestionEvent(draft.questions, id, event);
+    });
+  }
+
+  function applyApprovalEvents(): void {
+    if (approvalEvents.size === 0) return;
+    deps.setChatState((draft) => {
+      for (const [id, event] of approvalEvents) {
+        const apply = (card: Approval) => {
+          if (isOlderSeq(event.seq, card.seq)) return;
+          if (event.decided !== undefined) card.decided = event.decided;
+          if (event.expired) card.expired = true;
+          card.seq = event.seq;
+        };
+        for (const card of draft.approvals) if (card.approval === id) apply(card);
+        for (const cards of Object.values(draft.groupApprovals)) {
+          for (const card of cards) {
+            if (card.approval !== id) continue;
+            if ("run" in card) apply(card);
+            else if (event.expired) card.expired = true;
+          }
+        }
+        const pending = draft.pending[id];
+        if (pending) apply(pending);
+      }
+    });
+  }
+
+  // Answers one approval. The card waits for the Space and keeps the verdict.
+  async function decideApproval(
+    approval: Approval | ApprovalAudienceView,
+    allow: boolean,
+    lasting: boolean,
+  ): Promise<void> {
+    if (deps.chat.deciding) return;
+    const generation = deps.epochs.run();
+    deps.updateChat({ deciding: approval.approval });
+    deps.updateShell({ error: null });
+    try {
+      const decision = await deps.commands.command("approval_decide", {
+        approval: approval.approval,
+        allow,
+        lasting: deps.isGroupConversation(approvalConversation(approval)) ? false : lasting,
+      });
+      if (generation !== deps.epochs.run()) return;
+      if (decision.status === "expired") forgetAttention(deps.setChatState, decision.approval);
+      else applyDecision(decision.approval, decision.run, decision.status === "allowed");
+    } catch (reason) {
+      if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
+    } finally {
+      if (generation === deps.epochs.run()) deps.updateChat({ deciding: null });
+    }
+  }
+
+  // Sends one Question answer. The Record's decision event updates the Card;
+  // the page does not invent an answer while the command is in flight.
+  async function decideQuestion(question: QuestionView, decision: QuestionDecision): Promise<void> {
+    if (deps.chat.decidingQuestion) return;
+    const generation = deps.epochs.run();
+    deps.updateChat({ decidingQuestion: question.question });
+    deps.updateShell({ error: null });
+    try {
+      await deps.commands.command("question_decide", {
+        question: question.question,
+        decision,
+      });
+    } catch (reason) {
+      if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
+    } finally {
+      if (generation === deps.epochs.run()) deps.updateChat({ decidingQuestion: null });
+    }
+  }
+
+  // Answers every card that still waits, one answer after another: the page
+  // sends one decision at a time, and each card takes its own outcome.
+  async function allowAllApprovals(cards: Approval[]): Promise<void> {
+    for (const approval of cards) {
+      // A cross-Computer pivot is a one-time consent by design; a bulk answer
+      // must not carry it, so its card stays for the User.
+      if (approval.reason !== "cross_computer_pivot") {
+        await decideApproval(approval, true, false);
+      }
+    }
+  }
+
+  return {
+    readQuestions,
+    noteQuestionEvent,
+    noteApprovalEvent,
+    applyDecision,
+    applyQuestionEvents,
+    adoptQuestions,
+    applyApprovalEvents,
+    decideApproval,
+    decideQuestion,
+    allowAllApprovals,
+  };
+}

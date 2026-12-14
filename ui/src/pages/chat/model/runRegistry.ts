@@ -1,0 +1,133 @@
+// The Run identity table: which Conversation each Run works in, which Bot and
+// Thread it belongs to, and which Runs are Subagents the page must keep out of
+// the Chat's own state machine. The maps are the page's memory of the events
+// it has heard, not a projection it renders.
+export interface RunRegistry {
+  noteRun(run: string, chat: string, bot?: string | null, title?: unknown): void;
+  isSubagent(run: string | null | undefined): boolean;
+  noteSubagent(run: string, chat: string, title?: unknown, bot?: string | null): void;
+  markSubagent(run: string): void;
+  forgetSubagent(run: string): void;
+
+  chatOf(run: string): string | undefined;
+  botOf(run: string): string | undefined;
+  titleOf(run: string): string | undefined;
+  threadOf(run: string): string | undefined;
+  setChat(run: string, chat: string): void;
+  setBot(run: string, bot: string): void;
+  setTitle(run: string, title: string): void;
+  setThread(run: string, thread: string): void;
+  hasChat(run: string): boolean;
+  forgetRun(run: string): void;
+  forgetTitle(run: string): void;
+  forgetThread(run: string): void;
+
+  /** The Runs the page heard about for one Conversation. */
+  runsIn(chat: string): string[];
+  /** Every Run the page heard about, with its Conversation. */
+  entries(): [string, string][];
+  subagents(): string[];
+
+  seed(chat: string): void;
+  isSeeded(chat: string): boolean;
+  unseed(chat: string): void;
+  forgetConversation(chat: string): void;
+  clear(): void;
+}
+
+export function createRunRegistry(): RunRegistry {
+  const runChats = new Map<string, string>();
+  const runThreads = new Map<string, string>();
+  const runBots = new Map<string, string>();
+  const runTitles = new Map<string, string>();
+  const subagentRuns = new Set<string>();
+  const seeded = new Set<string>();
+
+  return {
+    noteRun: (run, chat, bot, title) => {
+      if (!runChats.has(run)) runChats.set(run, chat);
+      if (bot) runBots.set(run, bot);
+      if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
+    },
+    isSubagent: (run) => run !== null && run !== undefined && subagentRuns.has(run),
+    noteSubagent: (run, chat, title, bot) => {
+      subagentRuns.add(run);
+      if (typeof title === "string" && title.length > 0) runTitles.set(run, title);
+      if (chat.length > 0) {
+        if (!runChats.has(run)) runChats.set(run, chat);
+        if (bot) runBots.set(run, bot);
+      }
+    },
+    markSubagent: (run) => {
+      subagentRuns.add(run);
+    },
+    forgetSubagent: (run) => {
+      subagentRuns.delete(run);
+      runTitles.delete(run);
+    },
+
+    chatOf: (run) => runChats.get(run),
+    botOf: (run) => runBots.get(run),
+    titleOf: (run) => runTitles.get(run),
+    threadOf: (run) => runThreads.get(run),
+    setChat: (run, chat) => {
+      runChats.set(run, chat);
+    },
+    setBot: (run, bot) => {
+      runBots.set(run, bot);
+    },
+    setTitle: (run, title) => {
+      runTitles.set(run, title);
+    },
+    setThread: (run, thread) => {
+      runThreads.set(run, thread);
+    },
+    hasChat: (run) => runChats.has(run),
+    forgetRun: (run) => {
+      subagentRuns.delete(run);
+      runChats.delete(run);
+      runTitles.delete(run);
+      runThreads.delete(run);
+      runBots.delete(run);
+    },
+    forgetTitle: (run) => {
+      runTitles.delete(run);
+    },
+    forgetThread: (run) => {
+      runThreads.delete(run);
+    },
+
+    runsIn: (chat) =>
+      [...runChats].filter(([, conversation]) => conversation === chat).map(([run]) => run),
+    entries: () => [...runChats],
+    subagents: () => [...subagentRuns],
+
+    seed: (chat) => {
+      seeded.add(chat);
+    },
+    isSeeded: (chat) => seeded.has(chat),
+    unseed: (chat) => {
+      seeded.delete(chat);
+    },
+    forgetConversation: (chat) => {
+      seeded.delete(chat);
+      for (const [run, conversation] of runChats) {
+        if (conversation === chat) {
+          runChats.delete(run);
+          subagentRuns.delete(run);
+          runTitles.delete(run);
+          runThreads.delete(run);
+          runBots.delete(run);
+        }
+      }
+    },
+    clear: () => {
+      runChats.clear();
+      runThreads.clear();
+      runBots.clear();
+      runTitles.clear();
+      subagentRuns.clear();
+      seeded.clear();
+    },
+  };
+}
