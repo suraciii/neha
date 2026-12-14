@@ -3210,6 +3210,7 @@ dependencies = [
  "axum",
  "futures-util",
  "http-body-util",
+ "json-subscriber",
  "k8s-openapi",
  "kube",
  "neha",

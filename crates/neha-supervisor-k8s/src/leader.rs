@@ -102,20 +102,35 @@ impl Default for LeaderState {
 }
 
 enum StandbyOutcome {
-    Promoted,
+    Promoted(Instant),
     Standby,
     MissingLease,
 }
 
 enum ClaimOutcome {
-    Claimed,
+    Claimed(Instant),
     Conflict,
+    Unconfirmed,
 }
 
 enum RenewOutcome {
-    Renewed,
+    Renewed(Instant),
     Lost(&'static str),
     Retry,
+}
+
+enum ReleaseOutcome {
+    Released,
+    Missing,
+    TakenOver,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum LeaseError {
+    #[error("the leader Lease request timed out")]
+    Timeout,
+    #[error("the leader Lease request failed: {0}")]
+    Api(#[from] kube::Error),
 }
 
 /// Shared Leader election state for one Supervisor replica.
@@ -126,6 +141,7 @@ pub struct LeaderRuntime {
     lease_ttl: Duration,
     renew_interval: Duration,
     watchdog: Duration,
+    request_timeout: Duration,
     http: reqwest::Client,
     state: Mutex<LeaderState>,
     changed: Notify,
@@ -144,6 +160,11 @@ impl LeaderRuntime {
         } else {
             String::new()
         };
+        let lease_ttl = config.leader_lease_ttl();
+        let request_timeout = config
+            .leader_request_timeout()
+            .min(lease_ttl / 3)
+            .max(Duration::from_millis(1));
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(12))
@@ -154,9 +175,10 @@ impl LeaderRuntime {
             enabled,
             identity,
             lease: Api::namespaced(client, config.leader_namespace()),
-            lease_ttl: config.leader_lease_ttl(),
+            lease_ttl,
             renew_interval: config.leader_renew_interval(),
             watchdog: config.leader_watchdog(),
+            request_timeout,
             http,
             state: Mutex::new(LeaderState::default()),
             changed: Notify::new(),
@@ -398,8 +420,8 @@ impl LeaderRuntime {
                     outcome = self.standby_step() => outcome,
                 };
                 match outcome {
-                    Ok(StandbyOutcome::Promoted) => {
-                        last_success = Some(Instant::now());
+                    Ok(StandbyOutcome::Promoted(confirmed_at)) => {
+                        last_success = Some(confirmed_at);
                         missing_logged = false;
                         failure_logged = false;
                         continue;
@@ -463,8 +485,8 @@ impl LeaderRuntime {
                 result = tokio::time::timeout(remaining, self.renew_once()) => result,
             };
             match attempt {
-                Ok(Ok(RenewOutcome::Renewed)) => {
-                    last_success = Some(Instant::now());
+                Ok(Ok(RenewOutcome::Renewed(confirmed_at))) => {
+                    last_success = Some(confirmed_at);
                     failure_logged = false;
                 }
                 Ok(Ok(RenewOutcome::Lost(reason))) => {
@@ -528,20 +550,38 @@ impl LeaderRuntime {
         }
     }
 
-    async fn standby_step(&self) -> Result<StandbyOutcome, kube::Error> {
-        let Some(lease) = self.lease.get_opt(LEADER_LEASE_NAME).await? else {
+    async fn lease_get(&self) -> Result<Option<Lease>, LeaseError> {
+        tokio::time::timeout(self.request_timeout, self.lease.get_opt(LEADER_LEASE_NAME))
+            .await
+            .map_err(|_| LeaseError::Timeout)?
+            .map_err(LeaseError::Api)
+    }
+
+    async fn lease_put(&self, lease: &Lease) -> Result<Lease, LeaseError> {
+        tokio::time::timeout(
+            self.request_timeout,
+            self.lease
+                .replace(LEADER_LEASE_NAME, &PostParams::default(), lease),
+        )
+        .await
+        .map_err(|_| LeaseError::Timeout)?
+        .map_err(LeaseError::Api)
+    }
+
+    async fn standby_step(&self) -> Result<StandbyOutcome, LeaseError> {
+        let Some(lease) = self.lease_get().await? else {
             return Ok(StandbyOutcome::MissingLease);
         };
         let spec = lease.spec.as_ref();
         let holder = spec.and_then(|spec| spec.holder_identity.as_deref());
         if holder == Some(self.identity.as_str()) {
-            // This replica's previous process (or a timed-out generation) still
-            // owns the Lease. Refresh it with a CAS update before promoting so a
-            // stale renewTime can never be adopted without a successful write.
+            // A previous generation or a restarted process still owns the
+            // Lease. Refresh it with a bounded CAS write and confirmation
+            // before promoting so a stale renewTime is never adopted.
             return match self.renew_once().await? {
-                RenewOutcome::Renewed => {
+                RenewOutcome::Renewed(confirmed_at) => {
                     self.promote();
-                    Ok(StandbyOutcome::Promoted)
+                    Ok(StandbyOutcome::Promoted(confirmed_at))
                 }
                 RenewOutcome::Lost(_) | RenewOutcome::Retry => Ok(StandbyOutcome::Standby),
             };
@@ -551,11 +591,11 @@ impl LeaderRuntime {
             holder.is_none() || spec.is_none_or(|spec| lease_expired(spec, now, self.lease_ttl));
         if available {
             return match self.claim_lease(&lease).await? {
-                ClaimOutcome::Claimed => {
+                ClaimOutcome::Claimed(confirmed_at) => {
                     self.promote();
-                    Ok(StandbyOutcome::Promoted)
+                    Ok(StandbyOutcome::Promoted(confirmed_at))
                 }
-                ClaimOutcome::Conflict => {
+                ClaimOutcome::Conflict | ClaimOutcome::Unconfirmed => {
                     self.set_current_leader(None);
                     Ok(StandbyOutcome::Standby)
                 }
@@ -572,7 +612,7 @@ impl LeaderRuntime {
         Ok(StandbyOutcome::Standby)
     }
 
-    async fn claim_lease(&self, current: &Lease) -> Result<ClaimOutcome, kube::Error> {
+    async fn claim_lease(&self, current: &Lease) -> Result<ClaimOutcome, LeaseError> {
         let now = Timestamp::now();
         let previous = current.spec.clone().unwrap_or_default();
         let mut next = current.clone();
@@ -584,19 +624,41 @@ impl LeaderRuntime {
             renew_time: Some(MicroTime(now)),
             ..previous
         });
-        match self
-            .lease
-            .replace(LEADER_LEASE_NAME, &PostParams::default(), &next)
-            .await
-        {
-            Ok(_) => Ok(ClaimOutcome::Claimed),
-            Err(error) if is_conflict(&error) => Ok(ClaimOutcome::Conflict),
+        let claimed = match self.lease_put(&next).await {
+            Ok(lease) => lease,
+            Err(error) if is_conflict(&error) => return Ok(ClaimOutcome::Conflict),
+            Err(error) => return Err(error),
+        };
+        if !lease_has_live_holder(&claimed, &self.identity, self.lease_ttl) {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.leader_claim_unconfirmed",
+                reason = "returned_lease_not_live",
+                "the claimed Lease response is not a live self-held Lease; not promoting"
+            );
+            return Ok(ClaimOutcome::Unconfirmed);
+        }
+        match self.lease_get().await {
+            Ok(Some(confirmed))
+                if lease_has_live_holder(&confirmed, &self.identity, self.lease_ttl) =>
+            {
+                Ok(ClaimOutcome::Claimed(Instant::now()))
+            }
+            Ok(_) => {
+                tracing::warn!(
+                    target: "neha::supervisor",
+                    event = "supervisor.leader_claim_unconfirmed",
+                    reason = "holder_changed_or_expired",
+                    "the claimed Lease is no longer a live self-held Lease; not promoting"
+                );
+                Ok(ClaimOutcome::Unconfirmed)
+            }
             Err(error) => Err(error),
         }
     }
 
-    async fn renew_once(&self) -> Result<RenewOutcome, kube::Error> {
-        let Some(current) = self.lease.get_opt(LEADER_LEASE_NAME).await? else {
+    async fn renew_once(&self) -> Result<RenewOutcome, LeaseError> {
+        let Some(current) = self.lease_get().await? else {
             return Ok(RenewOutcome::Lost("the leader Lease disappeared"));
         };
         let holder = current
@@ -617,25 +679,50 @@ impl LeaderRuntime {
             renew_time: Some(MicroTime(now)),
             ..previous
         });
-        match self
-            .lease
-            .replace(LEADER_LEASE_NAME, &PostParams::default(), &next)
-            .await
-        {
-            Ok(_) => Ok(RenewOutcome::Renewed),
-            Err(error) if is_conflict(&error) => match self.lease.get_opt(LEADER_LEASE_NAME).await?
+        let renewed = match self.lease_put(&next).await {
+            Ok(lease) => lease,
+            Err(error) if is_conflict(&error) => {
+                return match self.lease_get().await? {
+                    Some(latest) if lease_holder_is(&latest, &self.identity) => {
+                        Ok(RenewOutcome::Retry)
+                    }
+                    _ => Ok(RenewOutcome::Lost("the leader Lease was taken over")),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        if !lease_has_live_holder(&renewed, &self.identity, self.lease_ttl) {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.leader_renew_unconfirmed",
+                reason = "returned_lease_not_live",
+                "the renewed Lease response is not a live self-held Lease; demoting"
+            );
+            return Ok(RenewOutcome::Lost(
+                "the renewed Lease response was not a live self-held Lease",
+            ));
+        }
+        match self.lease_get().await {
+            Ok(Some(confirmed))
+                if lease_has_live_holder(&confirmed, &self.identity, self.lease_ttl) =>
             {
-                Some(latest)
-                    if latest
-                        .spec
-                        .as_ref()
-                        .and_then(|spec| spec.holder_identity.as_deref())
-                        == Some(self.identity.as_str()) =>
-                {
-                    Ok(RenewOutcome::Retry)
-                }
-                _ => Ok(RenewOutcome::Lost("the leader Lease was taken over")),
-            },
+                Ok(RenewOutcome::Renewed(Instant::now()))
+            }
+            Ok(Some(confirmed)) if lease_holder_is(&confirmed, &self.identity) => {
+                tracing::warn!(
+                    target: "neha::supervisor",
+                    event = "supervisor.leader_renew_unconfirmed",
+                    reason = "confirmed_lease_expired",
+                    "the renewed Lease expired before confirmation; demoting"
+                );
+                Ok(RenewOutcome::Lost(
+                    "the renewed Lease expired before confirmation",
+                ))
+            }
+            Ok(Some(_)) => Ok(RenewOutcome::Lost("the leader Lease was taken over")),
+            Ok(None) => Ok(RenewOutcome::Lost(
+                "the leader Lease disappeared after renewal",
+            )),
             Err(error) => Err(error),
         }
     }
@@ -656,14 +743,25 @@ impl LeaderRuntime {
             generation
         });
         let timeout = self.watchdog.max(Duration::from_secs(1));
-        match tokio::time::timeout(timeout, self.release_lease_update()).await {
-            Ok(Ok(true)) => tracing::info!(
+        match tokio::time::timeout(timeout, self.release_lease_loop()).await {
+            Ok(Ok(ReleaseOutcome::Released)) => tracing::info!(
                 target: "neha::supervisor",
                 event = "supervisor.leader_released",
                 generation = generation.unwrap_or(0),
                 "Supervisor released the leader Lease"
             ),
-            Ok(Ok(false)) => {}
+            Ok(Ok(ReleaseOutcome::Missing)) => tracing::info!(
+                target: "neha::supervisor",
+                event = "supervisor.leader_release_missing",
+                generation = generation.unwrap_or(0),
+                "the leader Lease is already gone; release skipped"
+            ),
+            Ok(Ok(ReleaseOutcome::TakenOver)) => tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.leader_release_taken_over",
+                generation = generation.unwrap_or(0),
+                "the leader Lease is already held by another Supervisor; release skipped"
+            ),
             Ok(Err(error)) => tracing::warn!(
                 target: "neha::supervisor",
                 event = "supervisor.leader_release_failed",
@@ -680,35 +778,29 @@ impl LeaderRuntime {
         }
     }
 
-    async fn release_lease_update(&self) -> Result<bool, kube::Error> {
-        let Some(current) = self.lease.get_opt(LEADER_LEASE_NAME).await? else {
-            return Ok(false);
-        };
-        if current
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.holder_identity.as_deref())
-            != Some(self.identity.as_str())
-        {
-            return Ok(false);
-        }
-        let previous = current.spec.clone().unwrap_or_default();
-        let mut next = current.clone();
-        next.spec = Some(LeaseSpec {
-            holder_identity: None,
-            renew_time: Some(MicroTime(Timestamp::now())),
-            lease_duration_seconds: Some(self.lease_duration_seconds()),
-            lease_transitions: previous.lease_transitions,
-            ..previous
-        });
-        match self
-            .lease
-            .replace(LEADER_LEASE_NAME, &PostParams::default(), &next)
-            .await
-        {
-            Ok(_) => Ok(true),
-            Err(error) if is_conflict(&error) => Ok(false),
-            Err(error) => Err(error),
+    /// Releases the Lease, retrying a CAS conflict after re-reading the holder.
+    async fn release_lease_loop(&self) -> Result<ReleaseOutcome, LeaseError> {
+        loop {
+            let Some(current) = self.lease_get().await? else {
+                return Ok(ReleaseOutcome::Missing);
+            };
+            if !lease_holder_is(&current, &self.identity) {
+                return Ok(ReleaseOutcome::TakenOver);
+            }
+            let previous = current.spec.clone().unwrap_or_default();
+            let mut next = current.clone();
+            next.spec = Some(LeaseSpec {
+                holder_identity: None,
+                renew_time: Some(MicroTime(Timestamp::now())),
+                lease_duration_seconds: Some(self.lease_duration_seconds()),
+                lease_transitions: previous.lease_transitions,
+                ..previous
+            });
+            match self.lease_put(&next).await {
+                Ok(_) => return Ok(ReleaseOutcome::Released),
+                Err(error) if is_conflict(&error) => continue,
+                Err(error) => return Err(error),
+            }
         }
     }
 }
@@ -754,8 +846,23 @@ fn lease_expired(spec: &LeaseSpec, now: Timestamp, fallback: Duration) -> bool {
     now_nanos >= renew_nanos + i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX)
 }
 
-fn is_conflict(error: &kube::Error) -> bool {
-    matches!(error, kube::Error::Api(response) if response.code == 409)
+fn lease_holder_is(lease: &Lease, identity: &str) -> bool {
+    lease
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.holder_identity.as_deref())
+        == Some(identity)
+}
+
+fn lease_has_live_holder(lease: &Lease, identity: &str, fallback: Duration) -> bool {
+    let Some(spec) = lease.spec.as_ref() else {
+        return false;
+    };
+    lease_holder_is(lease, identity) && !lease_expired(spec, Timestamp::now(), fallback)
+}
+
+fn is_conflict(error: &LeaseError) -> bool {
+    matches!(error, LeaseError::Api(kube::Error::Api(response)) if response.code == 409)
 }
 
 #[cfg(test)]

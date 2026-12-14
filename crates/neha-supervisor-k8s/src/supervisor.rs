@@ -2,9 +2,11 @@
 //!
 //! Every mutating HTTP operation first compares `X-Neha-Epoch` with the
 //! Per-Worker PVC and per-Space ConfigMap. The process serializes operations
-//! per Space; the deployment MUST run one Supervisor replica and recreate it
-//! rather than run overlapping replicas. Absent resources are created with
-//! create-only semantics. Existing resources are updated only with their
+//! per Space. Single-active overlays run one Supervisor replica and recreate
+//! it rather than overlap; the Cluster overlay runs two replicas with the
+//! Lease-based Leader election, where only the ready Leader issues writes and
+//! every write is fenced by its live generation. Absent resources are created
+//! with create-only semantics. Existing resources are updated only with their
 //! observed `resourceVersion`, and deletes carry the observed `uid` and
 //! `resourceVersion` as preconditions.
 //!
@@ -73,9 +75,32 @@ const RESET_INTENT_ANNOTATION: &str = "neha.reset-intent";
 const INTENT_LABEL: &str = "neha.has-intent";
 const PURGE_PENDING_LABEL: &str = "neha.purge-pending";
 const PURGED_CLEANED_DATA_KEY: &str = "neha.purged-cleaned";
+const PURGED_AT_DATA_KEY: &str = "neha.purged-at";
 const EPOCH_ATTEMPTS: usize = 8;
 /// The request budget shared by HTTP handlers and internal release waits.
 pub const REQUEST_BUDGET: Duration = Duration::from_secs(9);
+/// Upper bound for establishing one authoritative Kubernetes connection.
+pub const APISERVER_CONNECT_TIMEOUT_SECS: u64 = 10;
+/// Upper bound for writing one authoritative Kubernetes request.
+pub const APISERVER_WRITE_TIMEOUT_SECS: u64 = 20;
+/// Upper bound for waiting for one authoritative Kubernetes response.
+pub const APISERVER_READ_TIMEOUT_SECS: u64 = 20;
+/// The single-replica and Leader reconciliation period.
+pub const RECONCILE_INTERVAL_SECS: u64 = 60;
+/// Time a purge tombstone must age before it may be marked cleaned.
+///
+/// It must exceed the authoritative request bound (connect + write + read =
+/// 50 seconds, matching [`APISERVER_REQUEST_TIMEOUT_SECS`]) plus a 10 second
+/// clock/scheduling margin, and cover at least one reconciliation period. Any
+/// old Leader's in-flight create has landed or failed by then, so the final
+/// empty confirmation cannot race it.
+pub const PURGE_QUIESCENCE_SECONDS: u64 = 60;
+const _: () = assert!(
+    APISERVER_CONNECT_TIMEOUT_SECS + APISERVER_WRITE_TIMEOUT_SECS + APISERVER_READ_TIMEOUT_SECS
+        <= APISERVER_REQUEST_TIMEOUT_SECS
+);
+const _: () = assert!(PURGE_QUIESCENCE_SECONDS >= APISERVER_REQUEST_TIMEOUT_SECS + 10);
+const _: () = assert!(PURGE_QUIESCENCE_SECONDS >= RECONCILE_INTERVAL_SECS);
 
 /// The Kubernetes-backed Supervisor.
 #[derive(Clone)]
@@ -140,7 +165,27 @@ impl Supervisor {
         config: Config,
         unix_clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
-        let cache = Arc::new(ReflectorCache::new(client.clone(), config.namespace()));
+        Self::with_clients_and_clock(client.clone(), client, config, unix_clock)
+    }
+
+    /// Builds a Supervisor with separate authoritative and reflector clients.
+    ///
+    /// The main binary gives `client` bounded connect, read, and write timeouts
+    /// so an issued write cannot stay in flight forever, while
+    /// `reflector_client` keeps its read timeout unset so idle watch streams
+    /// survive (the reflector bounds its own list and watch-open requests).
+    #[must_use]
+    pub fn with_reflector_client(client: Client, reflector_client: Client, config: Config) -> Self {
+        Self::with_clients_and_clock(client, reflector_client, config, Arc::new(unix_now))
+    }
+
+    fn with_clients_and_clock(
+        client: Client,
+        reflector_client: Client,
+        config: Config,
+        unix_clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    ) -> Self {
+        let cache = Arc::new(ReflectorCache::new(reflector_client, config.namespace()));
         let pods = Api::namespaced(client.clone(), config.namespace());
         let pvcs = Api::namespaced(client.clone(), config.namespace());
         let secrets = Api::namespaced(client.clone(), config.namespace());
@@ -312,7 +357,7 @@ impl Supervisor {
 
     /// Runs the per-Leader-generation legacy scan and periodic label reconciliation.
     async fn run_leader_cycle(&self, token: &tokio_util::sync::CancellationToken) {
-        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        let mut ticker = tokio::time::interval(Duration::from_secs(RECONCILE_INTERVAL_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut legacy_done = false;
         loop {
@@ -833,6 +878,16 @@ impl Supervisor {
         computer: &str,
         space_id: Option<&str>,
     ) -> Result<ResetStatusResponse, Error> {
+        tokio::time::timeout(REQUEST_BUDGET, self.reset_status_live(computer, space_id))
+            .await
+            .map_err(|_| Error::RequestTimeout)?
+    }
+
+    async fn reset_status_live(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<ResetStatusResponse, Error> {
         let _guard = self.lock_space(space_id).await;
         let pvc = self.pvcs.get(&pvc_name(computer)).await.map_err(|error| {
             if is_not_found(&error) {
@@ -1326,6 +1381,7 @@ impl Supervisor {
 
     async fn reconcile_legacy_once_live(&self) -> Result<(), Error> {
         self.assert_live()?;
+        let mut failures = Vec::new();
         let pvcs = self
             .pvcs
             .list(&ListParams::default().labels(&format!("{WORKER_LABEL}=1")))
@@ -1337,12 +1393,16 @@ impl Supervisor {
             let space_id = pvc_space(&pvc);
             let _guard = self.lock_space(space_id.as_deref()).await;
             if let Err(error) = self.reconcile_pvc_intents(&pvc).await {
+                if matches!(error, Error::NotLeader) {
+                    return Err(error);
+                }
                 tracing::warn!(
                     %error,
                     space = %space_id.unwrap_or_default(),
                     resource = %pvc.name_any(),
                     "cannot reconcile a legacy Worker intent"
                 );
+                failures.push(format!("PersistentVolumeClaim/{}: {error}", pvc.name_any()));
             }
         }
 
@@ -1372,15 +1432,32 @@ impl Supervisor {
             }
             let _guard = self.lock_space(Some(&space_id)).await;
             if let Err(error) = self.reconcile_purged_space(&config_map, &space_id).await {
+                if matches!(error, Error::NotLeader) {
+                    return Err(error);
+                }
                 tracing::warn!(
                     %error,
                     space = %space_id,
                     resource = %config_map.name_any(),
                     "cannot reconcile a legacy Space tombstone"
                 );
+                failures.push(format!("ConfigMap/{}: {error}", config_map.name_any()));
             }
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            let summary = failures
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(Error::Kubernetes(format!(
+                "legacy reconciliation left {} resource(s) unresolved: {summary}",
+                failures.len()
+            )))
+        }
     }
 
     /// Reconciles the labeled intent PVCs and pending purge tombstones.
@@ -1512,6 +1589,11 @@ impl Supervisor {
             );
             return Ok(());
         }
+        let purged_at = tombstone
+            .data
+            .as_ref()
+            .and_then(|data| data.get(PURGED_AT_DATA_KEY))
+            .and_then(|value| value.parse::<i64>().ok());
 
         let selector = space_selector(space_id);
         let jobs = self
@@ -1538,7 +1620,7 @@ impl Supervisor {
             .await
             .map_err(backend_error)?
             .items;
-        let was_empty = jobs.is_empty() && pods.is_empty() && secrets.is_empty() && pvcs.is_empty();
+        let mut delete_failures = 0_usize;
 
         for job in jobs {
             let computer = match reconciled_job_computer(job.meta(), space_id) {
@@ -1568,6 +1650,9 @@ impl Supervisor {
             {
                 if matches!(error, Error::NotLeader) {
                     return Err(error);
+                }
+                if !matches!(error, Error::Conflict(_)) {
+                    delete_failures += 1;
                 }
                 tracing::warn!(%error, space = %space_id, resource = %job.name_any(), "cannot remove a purged Job");
             }
@@ -1601,6 +1686,9 @@ impl Supervisor {
                 if matches!(error, Error::NotLeader) {
                     return Err(error);
                 }
+                if !matches!(error, Error::Conflict(_)) {
+                    delete_failures += 1;
+                }
                 tracing::warn!(%error, space = %space_id, resource = %pod.name_any(), "cannot remove a purged Pod");
             }
         }
@@ -1632,6 +1720,9 @@ impl Supervisor {
             {
                 if matches!(error, Error::NotLeader) {
                     return Err(error);
+                }
+                if !matches!(error, Error::Conflict(_)) {
+                    delete_failures += 1;
                 }
                 tracing::warn!(%error, space = %space_id, resource = %secret.name_any(), "cannot remove a purged Secret");
             }
@@ -1669,27 +1760,46 @@ impl Supervisor {
                 if matches!(error, Error::NotLeader) {
                     return Err(error);
                 }
+                if !matches!(error, Error::Conflict(_)) {
+                    delete_failures += 1;
+                }
                 tracing::warn!(%error, space = %space_id, resource = %pvc.name_any(), "cannot remove a purged PVC");
             }
         }
-
-        let remaining = if was_empty {
-            false
-        } else {
-            !(self.space_jobs(space_id).await?.is_empty()
-                && self.space_pods(space_id).await?.is_empty()
-                && self.space_secrets(space_id).await?.is_empty()
-                && self.space_pvcs(space_id).await?.is_empty())
-        };
-        if remaining {
-            self.ensure_space_cleanup_pending(space_id).await
-        } else {
-            self.mark_space_cleaned(space_id).await
+        if delete_failures > 0 {
+            return Err(Error::Kubernetes(format!(
+                "purging Space {space_id} left {delete_failures} resource(s) that could not be deleted"
+            )));
         }
+
+        // Always confirm emptiness with four fresh label queries. The initial
+        // lists may predate deletes or a late create that landed while this
+        // pass was running; only the post-delete confirmation may unlock the
+        // cleaned marker.
+        let remaining = !(self.space_jobs(space_id).await?.is_empty()
+            && self.space_pods(space_id).await?.is_empty()
+            && self.space_secrets(space_id).await?.is_empty()
+            && self.space_pvcs(space_id).await?.is_empty());
+        if remaining {
+            return self.ensure_space_cleanup_pending(space_id).await;
+        }
+        let Some(purged_at) = purged_at else {
+            // An N-1 tombstone without a timestamp starts its safety window now.
+            return self.ensure_space_cleanup_pending(space_id).await;
+        };
+        let age = (self.unix_clock)().saturating_sub(purged_at);
+        if age < i64::try_from(PURGE_QUIESCENCE_SECONDS).unwrap_or(i64::MAX) {
+            return self.ensure_space_cleanup_pending(space_id).await;
+        }
+        self.mark_space_cleaned(space_id, purged_at).await
     }
 
     /// Keeps a tombstone selected by the periodic loop while cleanup persists.
+    ///
+    /// Also records the purge timestamp for N-1 tombstones that predate it, so
+    /// the quiescence window starts before the next confirmation.
     async fn ensure_space_cleanup_pending(&self, space_id: &str) -> Result<(), Error> {
+        let now = (self.unix_clock)();
         for _ in 0..EPOCH_ATTEMPTS {
             let Some(current) = self
                 .config_maps
@@ -1700,17 +1810,23 @@ impl Supervisor {
                 return Ok(());
             };
             validate_space_config_map(&current, space_id)?;
-            if current
+            let pending = current
                 .metadata
                 .labels
                 .as_ref()
                 .and_then(|labels| labels.get(PURGE_PENDING_LABEL))
-                .is_some_and(|value| value == "1")
-            {
+                .is_some_and(|value| value == "1");
+            let has_timestamp = current
+                .data
+                .as_ref()
+                .and_then(|data| data.get(PURGED_AT_DATA_KEY))
+                .and_then(|value| value.parse::<i64>().ok())
+                .is_some();
+            if pending && has_timestamp {
                 return Ok(());
             }
             let resource_version = resource_version(current.meta())?;
-            let patch = json!({
+            let mut patch = json!({
                 "apiVersion": "v1",
                 "kind": "ConfigMap",
                 "metadata": {
@@ -1720,6 +1836,9 @@ impl Supervisor {
                     "labels": { PURGE_PENDING_LABEL: "1" },
                 }
             });
+            if !has_timestamp {
+                patch["data"] = json!({ PURGED_AT_DATA_KEY: now.to_string() });
+            }
             self.assert_live()?;
             match self
                 .config_maps
@@ -1739,7 +1858,14 @@ impl Supervisor {
     }
 
     /// Removes the pending label and records that the tombstone is clean.
-    async fn mark_space_cleaned(&self, space_id: &str) -> Result<(), Error> {
+    ///
+    /// Refuses to clean when the tombstone was re-armed with a newer purge
+    /// timestamp or when the quiescence window is no longer satisfied.
+    async fn mark_space_cleaned(
+        &self,
+        space_id: &str,
+        expected_purged_at: i64,
+    ) -> Result<(), Error> {
         for _ in 0..EPOCH_ATTEMPTS {
             let Some(current) = self
                 .config_maps
@@ -1750,6 +1876,18 @@ impl Supervisor {
                 return Ok(());
             };
             validate_space_config_map(&current, space_id)?;
+            let purged_at = current
+                .data
+                .as_ref()
+                .and_then(|data| data.get(PURGED_AT_DATA_KEY))
+                .and_then(|value| value.parse::<i64>().ok());
+            if purged_at != Some(expected_purged_at) {
+                return Ok(());
+            }
+            let age = (self.unix_clock)().saturating_sub(expected_purged_at);
+            if age < i64::try_from(PURGE_QUIESCENCE_SECONDS).unwrap_or(i64::MAX) {
+                return Ok(());
+            }
             let cleaned = current
                 .data
                 .as_ref()
@@ -1794,19 +1932,43 @@ impl Supervisor {
         Err(epoch_did_not_converge())
     }
 
-    /// Starts the periodic namespace reconciliation loop.
+    /// Starts the single-replica reconciliation loop.
     ///
-    /// This is the single-replica loop. With Leader election enabled the
-    /// promotion work in [`Self::start_leader`] owns reconciliation and only
-    /// runs on the ready Leader.
+    /// Without Leader election this loop first runs the full legacy scan and
+    /// retries it on each period until it succeeds, then reconciles the labeled
+    /// intents and tombstones. With Leader election enabled it returns
+    /// immediately: the promotion work in [`Self::start_leader`] owns the legacy
+    /// scan and reconciliation for each Leader generation.
     pub fn spawn_reconciliation(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            if self.leader_election_enabled() {
+                return;
+            }
+            let mut ticker = tokio::time::interval(Duration::from_secs(RECONCILE_INTERVAL_SECS));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut legacy_done = false;
             loop {
                 ticker.tick().await;
-                if self.leader_election_enabled() && !self.is_ready_leader() {
-                    continue;
+                if !legacy_done {
+                    match self.reconcile_legacy_once().await {
+                        Ok(()) => {
+                            legacy_done = true;
+                            tracing::info!(
+                                target: "neha::supervisor",
+                                event = "supervisor.legacy_scan_completed",
+                                "the single-replica Supervisor completed its legacy reconciliation scan"
+                            );
+                        }
+                        Err(Error::NotLeader) => continue,
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "neha::supervisor",
+                                event = "supervisor.legacy_scan_failed",
+                                %error,
+                                "the legacy reconciliation scan failed; retrying on the next cycle"
+                            );
+                        }
+                    }
                 }
                 if let Err(error) = self.reconcile_namespace().await {
                     if matches!(error, Error::NotLeader) {
@@ -2479,6 +2641,7 @@ impl Supervisor {
     }
 
     async fn mark_space_purged(&self, space_id: &str, epoch: u64) -> Result<(), Error> {
+        let purged_at = (self.unix_clock)();
         for _ in 0..EPOCH_ATTEMPTS {
             let current = self
                 .config_maps
@@ -2488,27 +2651,6 @@ impl Supervisor {
             if let Some(config_map) = current {
                 validate_space_config_map(&config_map, space_id)?;
                 ensure_epoch_not_regressed(config_map_epoch(&config_map)?, epoch)?;
-                let purged = config_map
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get(PURGED_DATA_KEY))
-                    .is_some_and(|purged| purged == "true");
-                if purged {
-                    let cleaned = config_map
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get(PURGED_CLEANED_DATA_KEY))
-                        .is_some_and(|cleaned| cleaned == "true");
-                    let pending = config_map
-                        .metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|labels| labels.get(PURGE_PENDING_LABEL))
-                        .is_some_and(|pending| pending == "1");
-                    if cleaned || pending {
-                        return Ok(());
-                    }
-                }
                 let resource_version = resource_version(config_map.meta())?;
                 let patch = json!({
                     "apiVersion": "v1",
@@ -2522,6 +2664,8 @@ impl Supervisor {
                     "data": {
                         EPOCH_ANNOTATION: epoch.to_string(),
                         PURGED_DATA_KEY: "true",
+                        PURGED_AT_DATA_KEY: purged_at.to_string(),
+                        PURGED_CLEANED_DATA_KEY: Value::Null,
                     }
                 });
                 self.assert_live()?;
@@ -2545,10 +2689,9 @@ impl Supervisor {
                     .labels
                     .get_or_insert_with(BTreeMap::new)
                     .insert(PURGE_PENDING_LABEL.to_owned(), "1".to_owned());
-                desired
-                    .data
-                    .get_or_insert_with(BTreeMap::new)
-                    .insert(PURGED_DATA_KEY.to_owned(), "true".to_owned());
+                let data = desired.data.get_or_insert_with(BTreeMap::new);
+                data.insert(PURGED_DATA_KEY.to_owned(), "true".to_owned());
+                data.insert(PURGED_AT_DATA_KEY.to_owned(), purged_at.to_string());
                 self.assert_live()?;
                 match self
                     .config_maps
@@ -2890,6 +3033,16 @@ impl Supervisor {
     /// A candidate that the label query did not return is re-read by name.
     /// This confirms a foreign object before it blocks an operation and drops
     /// an object that a lagging watch still reports after its deletion.
+    ///
+    /// Contract boundary: labeled (Neha-owned) objects are strongly consistent
+    /// through the label query. Unlabeled foreign objects are discovered
+    /// through the Reflector cache; an object created after the last delivered
+    /// watch event and before the next one is not discovered until that event
+    /// arrives (milliseconds on a healthy watch; a promoted Leader resyncs the
+    /// cache before serving). The previous whole-namespace list also raced
+    /// with creates that landed after its snapshot, so this is the accepted
+    /// eventual-consistency boundary of the hybrid read rather than a
+    /// regression; no full-namespace list is restored for it.
     async fn resolve_cached_pods(
         &self,
         listed: Vec<Pod>,

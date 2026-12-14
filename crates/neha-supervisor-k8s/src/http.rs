@@ -6,7 +6,8 @@
 //! read-only and therefore needs no epoch. Ports and Space addresses accept
 //! ASCII digits and letters only; Unicode decimal digits are rejected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::{Future, IntoFuture};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -29,9 +30,10 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::error::Error;
-use crate::leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderTarget};
+use crate::leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderTarget, LeaderTasks};
 use crate::supervisor::{REQUEST_BUDGET, Supervisor};
 
 /// Tracks detached operations so shutdown can drain them.
@@ -98,6 +100,8 @@ impl TaskRegistry {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             if self.len() == 0 {
                 return 0;
             }
@@ -106,7 +110,7 @@ impl TaskRegistry {
                 return self.abort_and_await().await;
             }
             tokio::select! {
-                _ = changed => {}
+                _ = &mut changed => {}
                 _ = tokio::time::sleep_until(deadline) => {}
             }
         }
@@ -197,6 +201,166 @@ impl AppState {
             max_inflight: Arc::new(Semaphore::new(max_inflight)),
             registry,
         }
+    }
+}
+
+/// Maximum time the HTTP server may spend draining after a stop signal.
+pub const SHUTDOWN_HTTP_GRACE: Duration = Duration::from_secs(12);
+/// Maximum time accepted detached operations may drain after HTTP finishes.
+pub const SHUTDOWN_REGISTRY_DRAIN: Duration = Duration::from_secs(15);
+/// Overall budget covering the HTTP and registry shutdown phases.
+pub const SHUTDOWN_OVERALL_BUDGET: Duration = Duration::from_secs(27);
+
+/// Time budgets for the bounded Supervisor shutdown sequence.
+#[derive(Clone, Copy, Debug)]
+pub struct ShutdownBudget {
+    /// Time the HTTP server may spend draining after a stop signal.
+    pub http_grace: Duration,
+    /// Time accepted detached operations may drain after HTTP finishes.
+    pub registry_drain: Duration,
+    /// Overall budget covering the HTTP and registry phases.
+    pub overall: Duration,
+}
+
+impl Default for ShutdownBudget {
+    fn default() -> Self {
+        Self {
+            http_grace: SHUTDOWN_HTTP_GRACE,
+            registry_drain: SHUTDOWN_REGISTRY_DRAIN,
+            overall: SHUTDOWN_OVERALL_BUDGET,
+        }
+    }
+}
+
+/// What the bounded shutdown sequence observed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShutdownReport {
+    /// Whether the HTTP graceful phase hit its deadline and was aborted.
+    pub http_timed_out: bool,
+    /// Operations abandoned after the registry drain deadline.
+    pub abandoned_operations: usize,
+}
+
+/// The server and shutdown participants owned by the bounded shutdown path.
+pub struct SupervisorServer {
+    /// The bound HTTP listener for the Supervisor.
+    pub listener: tokio::net::TcpListener,
+    /// The Supervisor router.
+    pub app: Router,
+    /// The Supervisor shared with the handlers.
+    pub supervisor: Arc<Supervisor>,
+    /// The detached operation registry.
+    pub registry: Arc<TaskRegistry>,
+    /// Background Leader election and reconciliation tasks, when enabled.
+    pub leader_tasks: Option<LeaderTasks>,
+    /// The single-replica reconciliation loop, when enabled.
+    pub reconciliation: Option<JoinHandle<()>>,
+    /// The shutdown phase budgets.
+    pub budget: ShutdownBudget,
+}
+
+/// Serves the Supervisor and runs the bounded shutdown sequence.
+///
+/// The stop signal first marks the replica draining, then waits for HTTP
+/// connections up to the HTTP grace budget. A hung handler is dropped and its
+/// registered operations are aborted at that deadline. Accepted operations
+/// then drain within the remaining overall budget. Lease release and cache
+/// shutdown always run after that, so a hung read or lock holder cannot hold
+/// the leader Lease past the shutdown budget.
+pub async fn serve_with_shutdown(
+    server: SupervisorServer,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<ShutdownReport> {
+    let SupervisorServer {
+        listener,
+        app,
+        supervisor,
+        registry,
+        leader_tasks,
+        reconciliation,
+        budget,
+    } = server;
+    let drain = CancellationToken::new();
+    let drain_waiter = drain.clone();
+    let mut server = Box::pin(
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { drain_waiter.cancelled().await })
+            .into_future(),
+    );
+    let mut shutdown = std::pin::pin!(shutdown);
+    let mut http_deadline: Option<tokio::time::Instant> = None;
+    let mut shutdown_started: Option<tokio::time::Instant> = None;
+    let mut http_timed_out = false;
+    let server_result: Option<std::io::Result<()>> = loop {
+        if let Some(deadline) = http_deadline {
+            tokio::select! {
+                result = &mut server => break Some(result),
+                _ = tokio::time::sleep_until(deadline) => {
+                    http_timed_out = true;
+                    let pending = registry.len();
+                    tracing::error!(
+                        target: "neha::supervisor",
+                        event = "supervisor.shutdown_http_deadline",
+                        pending_operations = pending,
+                        "the HTTP server did not finish gracefully within the shutdown deadline; aborting in-flight work"
+                    );
+                    registry.abort_all();
+                    break None;
+                }
+            }
+        } else {
+            tokio::select! {
+                result = &mut server => break Some(result),
+                _ = &mut shutdown => {
+                    supervisor.begin_draining();
+                    tracing::info!(
+                        target: "neha::supervisor",
+                        event = "supervisor.draining",
+                        "the Supervisor is draining before shutdown"
+                    );
+                    let started = tokio::time::Instant::now();
+                    shutdown_started = Some(started);
+                    http_deadline = Some(started + budget.http_grace);
+                    drain.cancel();
+                }
+            }
+        }
+    };
+    drop(server);
+    let mut abandoned_operations = 0;
+    if !http_timed_out {
+        let drain_budget = match shutdown_started {
+            Some(started) => {
+                let remaining = (started + budget.overall)
+                    .saturating_duration_since(tokio::time::Instant::now());
+                budget.registry_drain.min(remaining)
+            }
+            None => budget.registry_drain,
+        };
+        abandoned_operations = registry.drain(drain_budget).await;
+    }
+    if abandoned_operations > 0 {
+        tracing::error!(
+            target: "neha::supervisor",
+            operations = abandoned_operations,
+            "Supervisor operations abandoned after the shutdown deadline"
+        );
+    }
+    supervisor.begin_draining();
+    if let Some(tasks) = leader_tasks {
+        tasks.shutdown(supervisor.leader()).await;
+    }
+    if let Some(reconciliation) = reconciliation {
+        reconciliation.abort();
+    }
+    supervisor.stop_cache();
+    let report = ShutdownReport {
+        http_timed_out,
+        abandoned_operations,
+    };
+    match server_result {
+        Some(result) => result.map(|()| report),
+        None => Ok(report),
     }
 }
 
@@ -294,13 +458,7 @@ async fn forward_to_leader(
     let body = axum::body::to_bytes(body, MAX_FORWARD_BODY_BYTES)
         .await
         .map_err(|error| format!("the request body could not be read: {error}"))?;
-    let mut headers = reqwest::header::HeaderMap::new();
-    for (name, value) in &parts.headers {
-        if is_hop_by_hop(name.as_str()) {
-            continue;
-        }
-        headers.insert(name.clone(), value.clone());
-    }
+    let mut headers = end_to_end_headers(&parts.headers);
     headers.insert(
         reqwest::header::HeaderName::from_static(FORWARDED_HEADER),
         reqwest::header::HeaderValue::from_static(FORWARDED_VALUE),
@@ -323,20 +481,28 @@ async fn forward_to_leader(
         .bytes()
         .await
         .map_err(|error| format!("the Leader response body failed: {error}"))?;
-    let mut response = Response::builder().status(status);
-    for (name, value) in &response_headers {
-        if is_hop_by_hop(name.as_str()) {
-            continue;
-        }
-        response = response.header(name, value);
-    }
-    response
-        .body(axum::body::Body::from(body))
-        .map_err(|error| format!("the Leader response is invalid: {error}"))
+    let mut forwarded = Response::new(axum::body::Body::from(body));
+    *forwarded.status_mut() = status;
+    *forwarded.headers_mut() = end_to_end_headers(&response_headers);
+    Ok(forwarded)
 }
 
-fn is_hop_by_hop(name: &str) -> bool {
-    [
+/// Copies end-to-end headers, preserving repeated values and dropping
+/// hop-by-hop fields including those named by `Connection`.
+fn end_to_end_headers(source: &HeaderMap) -> HeaderMap {
+    let skipped = hop_by_hop_headers(source);
+    let mut headers = HeaderMap::new();
+    for (name, value) in source {
+        if skipped.contains(name.as_str()) {
+            continue;
+        }
+        headers.append(name.clone(), value.clone());
+    }
+    headers
+}
+
+fn hop_by_hop_headers(headers: &HeaderMap) -> HashSet<String> {
+    let mut names: HashSet<String> = [
         "connection",
         "content-length",
         "host",
@@ -349,7 +515,20 @@ fn is_hop_by_hop(name: &str) -> bool {
         "upgrade",
     ]
     .iter()
-    .any(|hop| name.eq_ignore_ascii_case(hop))
+    .map(|name| (*name).to_owned())
+    .collect();
+    for value in headers.get_all(axum::http::header::CONNECTION) {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        for token in value.split(',') {
+            let token = token.trim();
+            if !token.is_empty() {
+                names.insert(token.to_ascii_lowercase());
+            }
+        }
+    }
+    names
 }
 
 async fn authorize(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
@@ -540,11 +719,22 @@ async fn reset_status(
         .as_deref()
         .map(|value| identifier(value, "space_id"))
         .transpose()?;
-    let status = state
-        .supervisor
-        .reset_status(&computer, space_id.as_deref())
-        .await?;
-    Ok(Json(status).into_response())
+    let supervisor = Arc::clone(&state.supervisor);
+    spawn_operation(
+        &state,
+        "reset_status",
+        format!(
+            "computer={computer} space={}",
+            space_id.as_deref().unwrap_or("-")
+        ),
+        async move {
+            let status = supervisor
+                .reset_status(&computer, space_id.as_deref())
+                .await?;
+            Ok(Json(status).into_response())
+        },
+    )
+    .await
 }
 
 async fn delete_worker(
@@ -745,6 +935,33 @@ fn query_error(error: axum::extract::rejection::QueryRejection) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn end_to_end_headers_preserve_multi_values_and_drop_connection_named_fields() {
+        let mut source = HeaderMap::new();
+        source.append("x-multi", HeaderValue::from_static("one"));
+        source.append("x-multi", HeaderValue::from_static("two"));
+        source.insert("x-keep", HeaderValue::from_static("kept"));
+        source.insert("x-hop", HeaderValue::from_static("dropped"));
+        source.insert("keep-alive", HeaderValue::from_static("timeout=5"));
+        source.insert("connection", HeaderValue::from_static("x-hop, keep-alive"));
+        let copied = end_to_end_headers(&source);
+        let multi: Vec<&str> = copied
+            .get_all("x-multi")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        assert_eq!(multi, vec!["one", "two"]);
+        assert_eq!(
+            copied.get("x-keep").and_then(|value| value.to_str().ok()),
+            Some("kept")
+        );
+        assert!(copied.get("x-hop").is_none());
+        assert!(copied.get("connection").is_none());
+        assert!(copied.get("keep-alive").is_none());
+        assert!(copied.get("host").is_none());
+    }
 
     #[tokio::test]
     async fn graceful_drain_waits_for_an_accepted_operation() {

@@ -49,6 +49,9 @@ const MAX_WAKE_ATTEMPTS: usize = 4;
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(5);
 const SPACE_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_SPACE_CACHE_ENTRIES: usize = 65_536;
+/// How many oldest cached placements are evicted together when the cache is
+/// full, so a steady stream of new keys does not scan for one victim per key.
+const SPACE_CACHE_EVICT_BATCH: usize = 64;
 /// The least interval between membership refreshes forced by an unresolved
 /// Space owner, such as a cold Space on a newly registered Pod.
 const OWNER_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
@@ -138,6 +141,14 @@ impl RunningGateway {
             .lock()
             .expect("Gateway space cache")
             .age(age);
+        let mut owner_refresh = self
+            .state
+            .owner_refresh
+            .lock()
+            .expect("Gateway owner refresh state");
+        if let Some(completed) = owner_refresh.last_completed.as_mut() {
+            *completed -= age;
+        }
     }
 
     /// Sets the minimum interval between `421`-triggered directory refreshes.
@@ -155,6 +166,12 @@ impl RunningGateway {
         self.state
             .owner_refresh_cooldown_ms
             .store(duration_millis(cooldown), Ordering::SeqCst);
+    }
+
+    /// Returns how many requests are waiting on the membership refresh lock.
+    #[cfg(feature = "test-support")]
+    pub fn refresh_waiters_for_test(&self) -> usize {
+        self.state.refresh_waiters.load(Ordering::SeqCst)
     }
 
     /// Sets the root-upstream connect retry delay for deterministic tests.
@@ -333,8 +350,10 @@ impl CachedPlacement {
 /// Public and SingleOrigin traffic looks up by address; internal control looks
 /// up by identifier without filtering deleted or disabled Spaces. Both tables
 /// expire entries after [`SPACE_CACHE_TTL`], and the cache holds at most
-/// [`MAX_SPACE_CACHE_ENTRIES`] entries across both tables, so an unbounded
-/// stream of addresses can never grow memory without bound.
+/// [`MAX_SPACE_CACHE_ENTRIES`] entries across both tables. When full it first
+/// drops expired entries and then evicts a small batch of the oldest entries
+/// by fetch time, so an unbounded stream of addresses can never grow memory
+/// without bound and a burst of new keys does not discard every hot entry.
 #[derive(Default)]
 struct SpaceCache {
     by_address: HashMap<String, CachedPlacement>,
@@ -394,9 +413,7 @@ impl SpaceCache {
         {
             self.by_address.remove(&previous);
         }
-        if self.by_address.len() + self.by_id.len() >= MAX_SPACE_CACHE_ENTRIES {
-            self.clear();
-        }
+        self.ensure_capacity(fetched_at);
         self.by_address.insert(
             address.to_owned(),
             CachedPlacement {
@@ -417,10 +434,8 @@ impl SpaceCache {
         ttl: Duration,
     ) {
         let id = placement.id;
-        if !self.by_id.contains_key(&id)
-            && self.by_address.len() + self.by_id.len() >= MAX_SPACE_CACHE_ENTRIES
-        {
-            self.clear();
+        if !self.by_id.contains_key(&id) {
+            self.ensure_capacity(fetched_at);
         }
         if let Some(address) = self.addresses.get(&id).cloned() {
             if placement.active {
@@ -506,6 +521,54 @@ impl SpaceCache {
         self.addresses.clear();
     }
 
+    fn ensure_capacity(&mut self, now: Instant) {
+        if self.by_address.len() + self.by_id.len() < MAX_SPACE_CACHE_ENTRIES {
+            return;
+        }
+        self.prune_expired(now);
+        if self.by_address.len() + self.by_id.len() >= MAX_SPACE_CACHE_ENTRIES {
+            self.evict_oldest(SPACE_CACHE_EVICT_BATCH);
+        }
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        self.by_address.retain(|_, entry| entry.expires_at > now);
+        self.by_id.retain(|_, entry| entry.expires_at > now);
+        let by_address = &self.by_address;
+        self.addresses
+            .retain(|_, address| by_address.contains_key(address));
+    }
+
+    fn evict_oldest(&mut self, limit: usize) {
+        enum EntryKey {
+            Address(String),
+            Id(Id),
+        }
+        let mut candidates: Vec<(Instant, EntryKey)> =
+            Vec::with_capacity(self.by_address.len() + self.by_id.len());
+        for (address, entry) in &self.by_address {
+            candidates.push((entry.fetched_at, EntryKey::Address(address.clone())));
+        }
+        for (id, entry) in &self.by_id {
+            candidates.push((entry.fetched_at, EntryKey::Id(*id)));
+        }
+        let evict = limit.min(candidates.len());
+        if evict == 0 {
+            return;
+        }
+        if evict < candidates.len() {
+            candidates.select_nth_unstable_by_key(evict, |entry| entry.0);
+        }
+        for (_, key) in candidates.into_iter().take(evict) {
+            match key {
+                EntryKey::Address(address) => self.remove_address(&address),
+                EntryKey::Id(id) => {
+                    self.by_id.remove(&id);
+                }
+            }
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn age(&mut self, age: Duration) {
         for entry in self.by_address.values_mut() {
@@ -549,6 +612,19 @@ struct FailedMisdirectedRefresh {
     message: String,
 }
 
+/// Single-flight state for membership refreshes forced by an unresolved owner.
+///
+/// `last_completed` is recorded after the attempt finishes (success or
+/// failure), so a slow directory read cannot outrun the cooldown and let
+/// queued or subsequent requests query again. Requests that were already
+/// waiting for `refresh_lock` reuse a completion that happened after they
+/// arrived.
+#[derive(Default)]
+struct OwnerRefreshState {
+    last_completed: Option<Instant>,
+    last_failure: Option<String>,
+}
+
 impl MisdirectedCooldown {
     fn record_success(&mut self, key: (Id, SocketAddr), now: Instant, cooldown: Duration) {
         self.last_failure = None;
@@ -580,7 +656,7 @@ struct State {
     refresh_lock: tokio::sync::Mutex<()>,
     misdirected_cooldown: Mutex<MisdirectedCooldown>,
     misdirected_cooldown_ms: AtomicU64,
-    owner_refresh: Mutex<Option<Instant>>,
+    owner_refresh: Mutex<OwnerRefreshState>,
     owner_refresh_cooldown_ms: AtomicU64,
     owners: Mutex<HashMap<Id, CachedOwner>>,
     space_cache: Mutex<SpaceCache>,
@@ -594,6 +670,8 @@ struct State {
     draining: AtomicBool,
     #[cfg(feature = "test-support")]
     refresh_paused: AtomicBool,
+    #[cfg(feature = "test-support")]
+    refresh_waiters: AtomicUsize,
 }
 
 impl State {
@@ -628,7 +706,7 @@ impl State {
             refresh_lock: tokio::sync::Mutex::new(()),
             misdirected_cooldown: Mutex::new(MisdirectedCooldown::default()),
             misdirected_cooldown_ms: AtomicU64::new(duration_millis(MISDIRECTED_REFRESH_COOLDOWN)),
-            owner_refresh: Mutex::new(None),
+            owner_refresh: Mutex::new(OwnerRefreshState::default()),
             owner_refresh_cooldown_ms: AtomicU64::new(duration_millis(OWNER_REFRESH_COOLDOWN)),
             owners: Mutex::new(HashMap::new()),
             space_cache: Mutex::new(SpaceCache::default()),
@@ -642,6 +720,8 @@ impl State {
             draining: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
             refresh_paused: AtomicBool::new(false),
+            #[cfg(feature = "test-support")]
+            refresh_waiters: AtomicUsize::new(0),
         })
     }
 
@@ -707,7 +787,7 @@ impl State {
         *self
             .owner_refresh
             .lock()
-            .expect("Gateway owner refresh cooldown") = None;
+            .expect("Gateway owner refresh state") = OwnerRefreshState::default();
         Ok(())
     }
 
@@ -888,9 +968,11 @@ impl State {
     /// Refreshes membership and re-reads one placement when its owner cannot be
     /// resolved from the current node snapshot.
     ///
-    /// Concurrent callers serialize on `refresh_lock`; sequential cold-Space
-    /// storms share the short owner-refresh cooldown so an unregistered or
-    /// unreachable owner cannot force one membership read per request.
+    /// Concurrent callers serialize on `refresh_lock` and share a completion
+    /// that happened after they started waiting. The cooldown is measured from
+    /// the end of the attempt (success or failure), so a slow directory read
+    /// cannot let queued or subsequent requests query again. Requests arriving
+    /// inside the cooldown reuse the cached result without a directory read.
     async fn resolve_unresolved_owner(
         &self,
         selector: SpaceSelector<'_>,
@@ -901,36 +983,65 @@ impl State {
             let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
             return Ok((snapshot, self.cached_space(selector, Instant::now())));
         }
+        let requested_at = Instant::now();
+        #[cfg(feature = "test-support")]
+        self.refresh_waiters.fetch_add(1, Ordering::SeqCst);
         let _refresh = self.refresh_lock.lock().await;
+        #[cfg(feature = "test-support")]
+        self.refresh_waiters.fetch_sub(1, Ordering::SeqCst);
         let now = Instant::now();
         let cooldown = Duration::from_millis(self.owner_refresh_cooldown_ms.load(Ordering::SeqCst));
-        let should_refresh = {
-            let mut last = self
+        enum Decision {
+            Refresh,
+            Reuse,
+            Fail(String),
+        }
+        let decision = {
+            let state = self
                 .owner_refresh
                 .lock()
-                .expect("Gateway owner refresh cooldown");
-            if last
-                .as_ref()
-                .is_some_and(|at| now.saturating_duration_since(*at) < cooldown)
-            {
-                false
+                .expect("Gateway owner refresh state");
+            let reusable = state.last_completed.is_some_and(|completed| {
+                completed >= requested_at || now.saturating_duration_since(completed) < cooldown
+            });
+            if reusable {
+                match state.last_failure.as_ref() {
+                    Some(message) => Decision::Fail(message.clone()),
+                    None => Decision::Reuse,
+                }
             } else {
-                *last = Some(now);
-                true
+                Decision::Refresh
             }
         };
-        if should_refresh {
-            self.fetch_nodes().await?;
-            let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
-            let placement = self.lookup_space(selector, true).await?;
-            return Ok((snapshot, placement));
+        match decision {
+            Decision::Fail(message) => Err(DirectoryError(message)),
+            Decision::Reuse => {
+                let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+                Ok((snapshot, self.cached_space(selector, now)))
+            }
+            Decision::Refresh => {
+                let result: Result<(Arc<NodeSnapshot>, Option<SpacePlacement>), DirectoryError> =
+                    async {
+                        self.fetch_nodes().await?;
+                        let placement = self.lookup_space(selector, true).await?;
+                        let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
+                        Ok((snapshot, placement))
+                    }
+                    .await;
+                let completed_at = Instant::now();
+                let mut state = self
+                    .owner_refresh
+                    .lock()
+                    .expect("Gateway owner refresh state");
+                state.last_completed = Some(completed_at);
+                state.last_failure = match &result {
+                    Ok(_) => None,
+                    Err(error) => Some(error.0.clone()),
+                };
+                drop(state);
+                result
+            }
         }
-        let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
-        let placement = match self.cached_space(selector, now) {
-            Some(placement) => Some(placement),
-            None => self.lookup_space(selector, false).await?,
-        };
-        Ok((snapshot, placement))
     }
 
     /// Drops one Space's cached owner so the next route reads its placement.
@@ -1293,39 +1404,25 @@ enum RouteKind {
 }
 
 impl State {
-    /// Returns whether a SingleOrigin browser-shell request has a routed
-    /// default Space owner, and otherwise belongs to the Host root origin.
+    /// Returns whether a SingleOrigin browser-shell request has a live default
+    /// Space owner in the current membership snapshot, and otherwise belongs
+    /// to the Host root origin.
+    ///
+    /// Unresolved owners use the same single-flight, completion-cooldown path
+    /// as public routing, so repeated root requests cannot bypass the refresh
+    /// budget.
     async fn single_origin_shell_has_owner(&self, address: &str) -> bool {
-        let mut refreshed = false;
-        if self.snapshot().is_err() {
-            if self.refresh_nodes().await.is_err() {
-                return false;
-            }
-            refreshed = true;
-        }
         let selector = SpaceSelector::Address(address);
-        let mut placement = match self.cached_space(selector, Instant::now()) {
-            Some(placement) => Some(placement),
-            None => match self.lookup_space(selector, false).await {
-                Ok(placement) => placement,
-                Err(_) => return false,
-            },
-        };
-        if placement
-            .as_ref()
-            .and_then(|placement| placement.owner)
-            .is_none()
-            && !refreshed
+        if let Ok(snapshot) = self.snapshot()
+            && let Some(placement) = self.cached_space(selector, Instant::now())
+            && self.owner(&placement, &snapshot).is_some()
         {
-            if self.refresh_nodes().await.is_err() {
-                return false;
-            }
-            match self.lookup_space(selector, true).await {
-                Ok(current) => placement = current,
-                Err(_) => return false,
-            }
+            return true;
         }
-        placement.and_then(|placement| placement.owner).is_some()
+        match self.resolve_unresolved_owner(selector).await {
+            Ok((snapshot, Some(placement))) => self.owner(&placement, &snapshot).is_some(),
+            _ => false,
+        }
     }
 
     fn allow_unknown(&self, request: &Request<Body>, peer: SocketAddr) -> bool {
@@ -2978,8 +3075,9 @@ where
 mod tests {
     use super::{
         Config, CopyOutcome, FrameProgress, MAX_SPACE_CACHE_ENTRIES, MAX_UNKNOWN_KEYS,
-        NEGATIVE_CACHE_TTL, NegativeCache, Replay, ReplayBody, SNAPSHOT_GRACE, SPACE_CACHE_TTL,
-        SpaceCache, SpaceSelector, State, UnknownLimiter, copy_to_client, snapshot_expired,
+        NEGATIVE_CACHE_TTL, NegativeCache, Replay, ReplayBody, SNAPSHOT_GRACE,
+        SPACE_CACHE_EVICT_BATCH, SPACE_CACHE_TTL, SpaceCache, SpaceSelector, State, UnknownLimiter,
+        copy_to_client, snapshot_expired,
     };
     use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
     use axum::body::Body;
@@ -3096,9 +3194,11 @@ mod tests {
 
     #[test]
     fn space_cache_is_bounded_expires_and_invalidates_only_one_space() {
-        let now = Instant::now();
+        let base = Instant::now();
+        let later = base + Duration::from_secs(1);
         let mut cache = SpaceCache::default();
         for index in 0..MAX_SPACE_CACHE_ENTRIES {
+            let fetched_at = base + Duration::from_nanos(index as u64);
             cache.insert_address(
                 &format!("space-{index}"),
                 SpacePlacement {
@@ -3106,15 +3206,15 @@ mod tests {
                     owner: None,
                     active: true,
                 },
-                now,
-                now,
+                base,
+                fetched_at,
                 SPACE_CACHE_TTL,
             );
         }
         assert_eq!(cache.by_address.len(), MAX_SPACE_CACHE_ENTRIES);
         assert!(
             cache
-                .peek_by_address(&format!("space-{}", MAX_SPACE_CACHE_ENTRIES - 1), now)
+                .peek_by_address(&format!("space-{}", MAX_SPACE_CACHE_ENTRIES - 1), base)
                 .is_some()
         );
         cache.insert_address(
@@ -3124,28 +3224,40 @@ mod tests {
                 owner: None,
                 active: true,
             },
-            now,
-            now,
+            base,
+            later,
             SPACE_CACHE_TTL,
         );
-        assert_eq!(cache.by_address.len(), 1);
-        assert!(cache.peek_by_address("space-0", now).is_none());
-        assert!(cache.peek_by_address("new-space", now).is_some());
-        let expired_at = now + SPACE_CACHE_TTL + Duration::from_millis(1);
+        assert_eq!(
+            cache.by_address.len() + cache.by_id.len(),
+            MAX_SPACE_CACHE_ENTRIES - SPACE_CACHE_EVICT_BATCH + 1
+        );
+        assert!(cache.peek_by_address("space-0", later).is_none());
+        assert!(
+            cache
+                .peek_by_address(&format!("space-{SPACE_CACHE_EVICT_BATCH}"), later)
+                .is_some(),
+            "only the oldest batch is evicted"
+        );
+        assert!(cache.peek_by_address("new-space", later).is_some());
+        cache.age(Duration::from_secs(31));
+        let expired_at = later + SPACE_CACHE_TTL + Duration::from_millis(1);
         assert!(cache.peek_by_address("new-space", expired_at).is_none());
+        cache.prune_expired(expired_at);
         assert!(cache.by_address.is_empty());
         assert!(cache.addresses.is_empty());
 
         let mut by_id = SpaceCache::default();
         for index in 0..MAX_SPACE_CACHE_ENTRIES {
+            let fetched_at = base + Duration::from_nanos(index as u64);
             by_id.insert_id(
                 SpacePlacement {
                     id: Id::from_deterministic(1_000_000 + index as u64, &[]),
                     owner: None,
                     active: true,
                 },
-                now,
-                now,
+                base,
+                fetched_at,
                 SPACE_CACHE_TTL,
             );
         }
@@ -3157,12 +3269,49 @@ mod tests {
                 owner: None,
                 active: true,
             },
-            now,
-            now,
+            base,
+            later,
             SPACE_CACHE_TTL,
         );
-        assert_eq!(by_id.by_id.len(), 1);
-        assert!(by_id.peek_by_id(newest, now).is_some());
+        assert_eq!(
+            by_id.by_address.len() + by_id.by_id.len(),
+            MAX_SPACE_CACHE_ENTRIES - SPACE_CACHE_EVICT_BATCH + 1
+        );
+        assert!(
+            by_id
+                .peek_by_id(Id::from_deterministic(1_000_000, &[]), base)
+                .is_none()
+        );
+        assert!(by_id.peek_by_id(newest, base).is_some());
+
+        let mut expired = SpaceCache::default();
+        let old = base - Duration::from_secs(60);
+        for index in 0..MAX_SPACE_CACHE_ENTRIES {
+            expired.insert_address(
+                &format!("old-{index}"),
+                SpacePlacement {
+                    id: Id::from_deterministic(4_000_000 + index as u64, &[]),
+                    owner: None,
+                    active: true,
+                },
+                old,
+                old,
+                Duration::from_secs(1),
+            );
+        }
+        expired.insert_address(
+            "fresh",
+            SpacePlacement {
+                id: Id::from_deterministic(5_000_000, &[]),
+                owner: None,
+                active: true,
+            },
+            base,
+            base,
+            SPACE_CACHE_TTL,
+        );
+        assert_eq!(expired.by_address.len(), 1);
+        assert!(expired.peek_by_address("fresh", base).is_some());
 
         let first = Id::from_deterministic(3_000_000, &[]);
         let second = Id::from_deterministic(3_000_001, &[]);
@@ -3174,8 +3323,8 @@ mod tests {
                 owner: None,
                 active: true,
             },
-            now,
-            now,
+            base,
+            base,
             SPACE_CACHE_TTL,
         );
         single.insert_address(
@@ -3185,8 +3334,8 @@ mod tests {
                 owner: None,
                 active: true,
             },
-            now,
-            now,
+            base,
+            base,
             SPACE_CACHE_TTL,
         );
         single.insert_id(
@@ -3195,14 +3344,14 @@ mod tests {
                 owner: None,
                 active: true,
             },
-            now,
-            now,
+            base,
+            base,
             SPACE_CACHE_TTL,
         );
         single.invalidate(first, SpaceSelector::Address("first"));
-        assert!(single.peek_by_address("first", now).is_none());
-        assert!(single.peek_by_id(first, now).is_none());
-        assert!(single.peek_by_address("second", now).is_some());
+        assert!(single.peek_by_address("first", base).is_none());
+        assert!(single.peek_by_id(first, base).is_none());
+        assert!(single.peek_by_address("second", base).is_some());
     }
 
     #[tokio::test]

@@ -1,10 +1,13 @@
 # Low-priority placeholder capacity for the Worker node pool. A placeholder
 # Pod requests exactly one Worker request slot (matching
 # `NEHA_WORKER_CPU_REQUEST`, `NEHA_WORKER_MEMORY_REQUEST`, and
-# `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT`), so preempting one placeholder frees
-# room for one real Worker within seconds instead of waiting for a cloud node
-# to scale out. Size `replicas` to 10-20% of the Worker slot capacity of the
-# node pool; the default of 2 reserves two Worker slots.
+# `NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT`), so a real Worker can preempt a
+# placeholder and take its reserved slot instead of waiting for a new node,
+# when a placeholder is already scheduled on the Worker node pool and the
+# Worker fits the freed slot. Whether that avoids node-scale latency depends on
+# the target cluster's scheduler and autoscaler; measure wake latency there.
+# Size `replicas` to 10-20% of the Worker slot capacity of the node pool; the
+# default of 2 reserves two Worker slots.
 #
 # The Pod carries no `neha.worker=1` label and needs no network access: the
 # `default-deny` policy applies to it, and no allow policy selects it.

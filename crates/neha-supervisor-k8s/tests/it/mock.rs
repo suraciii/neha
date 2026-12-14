@@ -45,10 +45,14 @@ struct State {
     patches: Vec<Value>,
     conflicts: VecDeque<(String, ConflictMode)>,
     create_failures: VecDeque<String>,
+    patch_failures: VecDeque<String>,
     deferred_deletes: Vec<Barrier>,
     delayed_posts: Vec<Barrier>,
     patch_barriers: Vec<Barrier>,
     update_barriers: Vec<Barrier>,
+    after_update_barriers: Vec<Barrier>,
+    denied_update_holders: Vec<String>,
+    update_conflicts: VecDeque<String>,
     intent_patch_barriers: Vec<(Barrier, String)>,
     intent_clear_barriers: Vec<(Barrier, String)>,
     next_resource_version: u64,
@@ -57,6 +61,7 @@ struct State {
     barriers: Vec<Barrier>,
     watchers: Vec<WatchSubscription>,
     watch_events_enabled: bool,
+    watch_rejections: BTreeMap<String, u16>,
 }
 
 /// The mock API server and its inspectable object store.
@@ -211,6 +216,59 @@ impl MockK8s {
             .push_back(resource.to_owned());
     }
 
+    /// Makes the next patch of one resource fail with a backend error.
+    pub fn fail_next_patch(&self, resource: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .patch_failures
+            .push_back(resource.to_owned());
+    }
+
+    /// Rejects watch requests for one resource with `status`; lists still work.
+    pub fn reject_watch_requests(&self, resource: &str, status: u16) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .watch_rejections
+            .insert(resource.to_owned(), status);
+    }
+
+    /// Allows watch requests for one resource again.
+    pub fn accept_watch_requests(&self, resource: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .watch_rejections
+            .remove(resource);
+    }
+
+    /// Ends every watch of one resource with a `410 Gone` error event.
+    pub fn expire_watches(&self, resource: &str) {
+        let mut state = self.state.lock().expect("mock Kubernetes state");
+        let event = watch_error_event(410, "Expired", "too old resource version: 1 (2)");
+        let mut watchers = std::mem::take(&mut state.watchers);
+        watchers.retain(|watcher| {
+            if watcher.resource != resource {
+                return true;
+            }
+            if watcher.tx.is_closed() {
+                return false;
+            }
+            let _ = watcher.tx.send(event.clone());
+            false
+        });
+        state.watchers = watchers;
+    }
+
+    /// Closes every watch stream of one resource without an error event.
+    pub fn disconnect_watches(&self, resource: &str) {
+        let mut state = self.state.lock().expect("mock Kubernetes state");
+        state
+            .watchers
+            .retain(|watcher| watcher.resource != resource);
+    }
+
     /// Pauses the next matching update (PUT) before the mock applies it.
     pub fn pause_before_update(&self, resource: &str, name: &str) -> (Arc<Notify>, Arc<Notify>) {
         let reached = Arc::new(Notify::new());
@@ -226,6 +284,41 @@ impl MockK8s {
                 release: Arc::clone(&release),
             });
         (reached, release)
+    }
+
+    /// Applies the next matching update (PUT), then delays its response.
+    pub fn pause_after_update(&self, resource: &str, name: &str) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .after_update_barriers
+            .push(Barrier {
+                resource: resource.to_owned(),
+                name: Some(name.to_owned()),
+                reached: Arc::clone(&reached),
+                release: Arc::clone(&release),
+            });
+        (reached, release)
+    }
+
+    /// Fails updates whose `spec.holderIdentity` names one holder.
+    pub fn deny_updates_for_holder(&self, holder: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .denied_update_holders
+            .push(holder.to_owned());
+    }
+
+    /// Makes the next update of one resource conflict after bumping its version.
+    pub fn conflict_next_update(&self, resource: &str) {
+        self.state
+            .lock()
+            .expect("mock Kubernetes state")
+            .update_conflicts
+            .push_back(resource.to_owned());
     }
 
     /// Delays one accepted POST until the test releases it.
@@ -465,6 +558,22 @@ async fn handle(state: Arc<Mutex<State>>, request: Request<kube::client::Body>) 
             if let Some(name) = name {
                 read_object(&state, resource, name).await
             } else if is_watch(query.as_deref()) {
+                let rejection = state
+                    .lock()
+                    .expect("mock Kubernetes state")
+                    .watch_rejections
+                    .get(resource)
+                    .copied();
+                if let Some(code) = rejection {
+                    let status =
+                        StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                    let reason = if status == StatusCode::FORBIDDEN {
+                        "Forbidden"
+                    } else {
+                        "InternalError"
+                    };
+                    return status_response(status, reason, "injected watch failure");
+                }
                 watch_objects(&state, resource, query.as_deref())
             } else {
                 list_objects(&state, resource, query.as_deref()).await
@@ -531,6 +640,22 @@ fn watch_objects(
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from_stream(stream))
         .expect("watch response builder")
+}
+
+fn watch_error_event(code: u16, reason: &str, message: &str) -> Bytes {
+    let event = json!({
+        "type": "ERROR",
+        "object": {
+            "apiVersion": "v1",
+            "kind": "Status",
+            "metadata": {},
+            "status": "Failure",
+            "message": message,
+            "reason": reason,
+            "code": code,
+        }
+    });
+    Bytes::from(format!("{event}\n"))
 }
 
 fn broadcast(state: &mut State, resource: &str, event: &str, object: &Value) {
@@ -743,11 +868,22 @@ async fn patch_object(
     patch: Value,
     content_type: Option<&HeaderValue>,
 ) -> Response<Body> {
-    state
-        .lock()
-        .expect("mock Kubernetes state")
-        .patches
-        .push(patch.clone());
+    {
+        let mut state = state.lock().expect("mock Kubernetes state");
+        state.patches.push(patch.clone());
+        if state
+            .patch_failures
+            .front()
+            .is_some_and(|target| target == resource)
+        {
+            state.patch_failures.pop_front();
+            return status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "InternalError",
+                "injected patch failure",
+            );
+        }
+    }
     wait_for_patch_barrier(state, resource, name, &patch).await;
     let mut state = state.lock().expect("mock Kubernetes state");
     let object_key = key(resource, name);
@@ -889,24 +1025,62 @@ async fn replace_object(
     mut object: Value,
 ) -> Response<Body> {
     wait_for_update_barrier(&state, resource, name).await;
-    let mut state = state.lock().expect("mock Kubernetes state");
-    let object_key = key(resource, name);
-    let Some(current) = state.objects.get(&object_key).cloned() else {
-        return status_response(StatusCode::NOT_FOUND, "NotFound", "object not found");
+    let (response, after_update) = {
+        let mut state = state.lock().expect("mock Kubernetes state");
+        if let Some(holder) = object["spec"]["holderIdentity"].as_str()
+            && state
+                .denied_update_holders
+                .iter()
+                .any(|denied| denied == holder)
+        {
+            return status_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "InternalError",
+                "injected holder update failure",
+            );
+        }
+        if state
+            .update_conflicts
+            .front()
+            .is_some_and(|target| target == resource)
+        {
+            state.update_conflicts.pop_front();
+            let version = state.next_resource_version;
+            state.next_resource_version += 1;
+            if let Some(current) = state.objects.get_mut(&key(resource, name)) {
+                current["metadata"]["resourceVersion"] = json!(version.to_string());
+            }
+            return status_response(StatusCode::CONFLICT, "Conflict", "injected update conflict");
+        }
+        let object_key = key(resource, name);
+        let Some(current) = state.objects.get(&object_key).cloned() else {
+            return status_response(StatusCode::NOT_FOUND, "NotFound", "object not found");
+        };
+        let expected = object["metadata"]["resourceVersion"].as_str();
+        if expected.is_none() || expected != current["metadata"]["resourceVersion"].as_str() {
+            return status_response(StatusCode::CONFLICT, "Conflict", "resourceVersion changed");
+        }
+        if object["metadata"]["uid"].is_null() {
+            object["metadata"]["uid"] = current["metadata"]["uid"].clone();
+        }
+        object["metadata"]["namespace"] = json!(resource_namespace(resource));
+        set_type_meta(resource, &mut object);
+        bump_resource_version(&mut object, &mut state.next_resource_version);
+        state.objects.insert(object_key, object.clone());
+        broadcast(&mut state, resource, "MODIFIED", &object);
+        let after_update = {
+            let position = state.after_update_barriers.iter().position(|barrier| {
+                barrier.resource == resource && barrier.name.as_deref() == Some(name)
+            });
+            position.map(|position| state.after_update_barriers.remove(position))
+        };
+        (json_response(StatusCode::OK, object), after_update)
     };
-    let expected = object["metadata"]["resourceVersion"].as_str();
-    if expected.is_none() || expected != current["metadata"]["resourceVersion"].as_str() {
-        return status_response(StatusCode::CONFLICT, "Conflict", "resourceVersion changed");
+    if let Some(barrier) = after_update {
+        barrier.reached.notify_one();
+        barrier.release.notified().await;
     }
-    if object["metadata"]["uid"].is_null() {
-        object["metadata"]["uid"] = current["metadata"]["uid"].clone();
-    }
-    object["metadata"]["namespace"] = json!(resource_namespace(resource));
-    set_type_meta(resource, &mut object);
-    bump_resource_version(&mut object, &mut state.next_resource_version);
-    state.objects.insert(object_key, object.clone());
-    broadcast(&mut state, resource, "MODIFIED", &object);
-    json_response(StatusCode::OK, object)
+    response
 }
 
 async fn delete_object(

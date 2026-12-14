@@ -1176,7 +1176,11 @@ def validate_supervisor_leader_lease(documents: list[dict[str, Any]]) -> None:
     """The static Lease keeps leader RBAC legal without create+resourceNames."""
     lease = one(documents, "Lease", LEADER_LEASE, SYSTEM)
     assert lease["apiVersion"] == "coordination.k8s.io/v1"
-    assert lease["spec"].get("leaseDurationSeconds") == 15
+    lease_spec = lease.get("spec", {})
+    assert lease_spec.get("holderIdentity") in (None, ""), (
+        "the static Lease must start without a holderIdentity"
+    )
+    assert lease_spec.get("leaseDurationSeconds") == 15
 
     roles = [
         document
@@ -1221,6 +1225,33 @@ def validate_supervisor_leader_lease(documents: list[dict[str, Any]]) -> None:
     ]
 
 
+def validate_supervisor_pod_address_env(container: dict[str, Any]) -> None:
+    """The Supervisor expands $(POD_IP) only when POD_IP is declared first."""
+    entries = container.get("env", [])
+    names = [entry.get("name") for entry in entries]
+    assert names.count("POD_IP") == 1, "the Supervisor must set POD_IP once"
+    assert names.count("NEHA_POD_ADDR") == 1, (
+        "the Supervisor must set NEHA_POD_ADDR once"
+    )
+    pod_ip_index = names.index("POD_IP")
+    address_index = names.index("NEHA_POD_ADDR")
+    assert pod_ip_index < address_index, (
+        "POD_IP must be declared before NEHA_POD_ADDR for $(POD_IP) expansion"
+    )
+    pod_ip = entries[pod_ip_index]
+    assert pod_ip.get("valueFrom", {}).get("fieldRef", {}).get("fieldPath") == (
+        "status.podIP"
+    ), "POD_IP must come from the Downward API status.podIP field"
+    assert "value" not in pod_ip, "POD_IP must not be a literal value"
+    address = value(entries[address_index])
+    assert address == "$(POD_IP):8787", (
+        "NEHA_POD_ADDR must expand to the Pod IP and Supervisor port 8787"
+    )
+    assert re.findall(r"\$\(([^)]*)\)", address) == ["POD_IP"], (
+        "NEHA_POD_ADDR must reference only POD_IP"
+    )
+
+
 def validate_supervisor_availability(
     documents: list[dict[str, Any]], *, multi_replica: bool
 ) -> None:
@@ -1248,8 +1279,7 @@ def validate_supervisor_availability(
 
     for name in SUPERVISOR_POD_ENV_NAMES:
         assert name in settings, f"the Supervisor Deployment must set {name}"
-    assert settings["POD_IP"]["valueFrom"]["fieldRef"]["fieldPath"] == "status.podIP"
-    assert value(settings["NEHA_POD_ADDR"]) == "$(POD_IP):8787"
+    validate_supervisor_pod_address_env(container)
     ports = {port["name"]: port["containerPort"] for port in container.get("ports", [])}
     assert ports.get("http") == 8787
     assert pod_spec["serviceAccountName"] == "neha-supervisor"
@@ -1373,12 +1403,39 @@ def audit_supervisor_negative_controls(
 
     rejects("missing POD_IP and NEHA_POD_ADDR", missing_pod_address)
 
+    def address_before_pod_ip(documents: list[dict[str, Any]]) -> None:
+        entries = container(documents)["env"]
+        pod_ip_index = next(
+            index for index, entry in enumerate(entries) if entry["name"] == "POD_IP"
+        )
+        address_index = next(
+            index
+            for index, entry in enumerate(entries)
+            if entry["name"] == "NEHA_POD_ADDR"
+        )
+        entries[pod_ip_index], entries[address_index] = (
+            entries[address_index],
+            entries[pod_ip_index],
+        )
+
+    rejects("NEHA_POD_ADDR declared before POD_IP", address_before_pod_ip)
+
     def wrong_pod_address(documents: list[dict[str, Any]]) -> None:
         for entry in container(documents)["env"]:
             if entry["name"] == "NEHA_POD_ADDR":
                 entry["value"] = "$(POD_IP):7337"
 
     rejects("Supervisor NEHA_POD_ADDR outside port 8787", wrong_pod_address)
+
+    def wrong_pod_address_reference(documents: list[dict[str, Any]]) -> None:
+        for entry in container(documents)["env"]:
+            if entry["name"] == "NEHA_POD_ADDR":
+                entry["value"] = "$(POD_HOST):8787"
+
+    rejects(
+        "Supervisor NEHA_POD_ADDR referencing another variable",
+        wrong_pod_address_reference,
+    )
 
     def remove_pdb(documents: list[dict[str, Any]]) -> None:
         documents[:] = [
@@ -1447,6 +1504,13 @@ def audit_supervisor_negative_controls(
         ] = 30
 
     rejects("leader Lease with a different duration", wrong_lease_duration)
+
+    def held_lease(documents: list[dict[str, Any]]) -> None:
+        one(documents, "Lease", LEADER_LEASE, SYSTEM)["spec"]["holderIdentity"] = (
+            "neha-supervisor-old@10.0.0.1:8787"
+        )
+
+    rejects("static Lease starting with a holderIdentity", held_lease)
 
     def create_with_resource_names(documents: list[dict[str, Any]]) -> None:
         one(documents, "Role", "neha-supervisor-leader", SYSTEM)["rules"][0][
@@ -1571,6 +1635,13 @@ def assert_pod_security_restricted(document: dict[str, Any], label: str) -> None
     pod_context = pod.get("securityContext", {})
     assert pod_context.get("runAsNonRoot") is True, label
     assert pod_context.get("seccompProfile", {}).get("type") == "RuntimeDefault", label
+    pod_run_as_user = pod_context.get("runAsUser")
+    if pod_run_as_user is not None:
+        assert (
+            isinstance(pod_run_as_user, int)
+            and not isinstance(pod_run_as_user, bool)
+            and pod_run_as_user > 0
+        ), f"{label} pod runAsUser must be a concrete non-zero numeric UID"
     for volume in pod.get("volumes", []):
         assert "hostPath" not in volume, f"{label} must not mount a hostPath"
     containers = [*pod.get("containers", []), *pod.get("initContainers", [])]
@@ -1593,6 +1664,12 @@ def assert_pod_security_restricted(document: dict[str, Any], label: str) -> None
         assert context.get("runAsNonRoot") is True or (
             pod_context.get("runAsNonRoot") is True
         ), label
+        run_as_user = context.get("runAsUser", pod_run_as_user)
+        assert (
+            isinstance(run_as_user, int)
+            and not isinstance(run_as_user, bool)
+            and run_as_user > 0
+        ), f"{label}/{name} must set a concrete non-zero numeric runAsUser"
         seccomp = context.get("seccompProfile", pod_context.get("seccompProfile", {}))
         assert seccomp.get("type") == "RuntimeDefault", label
 
@@ -1722,6 +1799,28 @@ def audit_saas_addon_negative_controls(
         template["spec"]["containers"][0]["securityContext"]["runAsNonRoot"] = False
 
     rejects("prepull Pod allowing root", root_prepull)
+
+    def missing_run_as_user(documents: list[dict[str, Any]]) -> None:
+        template = pod_template(prepull(documents))
+        template["spec"]["securityContext"].pop("runAsUser", None)
+        for container in template["spec"]["containers"]:
+            container["securityContext"].pop("runAsUser", None)
+
+    rejects("prepull Pod without a numeric runAsUser", missing_run_as_user)
+
+    def zero_pod_run_as_user(documents: list[dict[str, Any]]) -> None:
+        pod_template(overprovision(documents))["spec"]["securityContext"][
+            "runAsUser"
+        ] = 0
+
+    rejects("overprovision Pod with runAsUser 0", zero_pod_run_as_user)
+
+    def zero_container_run_as_user(documents: list[dict[str, Any]]) -> None:
+        pod_template(prepull(documents))["spec"]["containers"][0][
+            "securityContext"
+        ]["runAsUser"] = 0
+
+    rejects("prepull container with runAsUser 0", zero_container_run_as_user)
 
     def writable_rootfs(documents: list[dict[str, Any]]) -> None:
         container = pod_template(prepull(documents))["spec"]["containers"][0]

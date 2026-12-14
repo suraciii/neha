@@ -30,6 +30,11 @@ pub const DEFAULT_LEADER_LEASE_TTL: Duration = Duration::from_secs(15);
 pub const DEFAULT_LEADER_RENEW_INTERVAL: Duration = Duration::from_secs(3);
 /// The default local monotonic watchdog bound without a successful renewal.
 pub const DEFAULT_LEADER_WATCHDOG: Duration = Duration::from_secs(8);
+/// The default per-request bound for leader Lease reads and writes.
+///
+/// The Leader runtime also caps any configured bound at one third of the
+/// Lease TTL so one unconfirmed Lease request can never outlive a valid Lease.
+pub const DEFAULT_LEADER_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 /// The path of the ServiceAccount namespace token inside a Pod.
 const SERVICE_ACCOUNT_NAMESPACE_PATH: &str =
     "/var/run/secrets/kubernetes.io/serviceaccount/namespace";
@@ -76,6 +81,7 @@ pub struct Config {
     leader_lease_ttl: Duration,
     leader_renew_interval: Duration,
     leader_watchdog: Duration,
+    leader_request_timeout: Duration,
 }
 
 impl Config {
@@ -202,6 +208,7 @@ impl Config {
             leader_lease_ttl: DEFAULT_LEADER_LEASE_TTL,
             leader_renew_interval: DEFAULT_LEADER_RENEW_INTERVAL,
             leader_watchdog: DEFAULT_LEADER_WATCHDOG,
+            leader_request_timeout: DEFAULT_LEADER_REQUEST_TIMEOUT,
         })
     }
 
@@ -239,6 +246,7 @@ impl Config {
             leader_lease_ttl: DEFAULT_LEADER_LEASE_TTL,
             leader_renew_interval: DEFAULT_LEADER_RENEW_INTERVAL,
             leader_watchdog: DEFAULT_LEADER_WATCHDOG,
+            leader_request_timeout: DEFAULT_LEADER_REQUEST_TIMEOUT,
         }
     }
 
@@ -409,6 +417,12 @@ impl Config {
         self.leader_watchdog
     }
 
+    /// Returns the per-request bound for leader Lease reads and writes.
+    #[must_use]
+    pub fn leader_request_timeout(&self) -> Duration {
+        self.leader_request_timeout
+    }
+
     /// Sets the unresolved-write intent window for embedded tests.
     #[must_use]
     pub fn with_intent_window_seconds(mut self, seconds: u64) -> Self {
@@ -500,6 +514,15 @@ impl Config {
         self.leader_lease_ttl = lease_ttl;
         self.leader_renew_interval = renew_interval;
         self.leader_watchdog = watchdog;
+        self
+    }
+
+    /// Sets the per-request bound for leader Lease reads and writes.
+    ///
+    /// The Leader runtime caps it at one third of the Lease TTL.
+    #[must_use]
+    pub fn with_leader_request_timeout(mut self, timeout: Duration) -> Self {
+        self.leader_request_timeout = timeout;
         self
     }
 }
@@ -899,11 +922,15 @@ mod tests {
         assert_eq!(config.leader_lease_ttl(), Duration::from_secs(15));
         assert_eq!(config.leader_renew_interval(), Duration::from_secs(3));
         assert_eq!(config.leader_watchdog(), Duration::from_secs(8));
+        assert_eq!(config.leader_request_timeout(), Duration::from_secs(3));
         let address: SocketAddr = "10.0.0.5:8787".parse().unwrap();
-        let config = config.with_leader_election("supervisor-0", address);
+        let config = config
+            .with_leader_election("supervisor-0", address)
+            .with_leader_request_timeout(Duration::from_millis(250));
         assert!(config.leader_election());
         assert_eq!(config.pod_id(), "supervisor-0");
         assert_eq!(config.pod_addr(), Some(address));
+        assert_eq!(config.leader_request_timeout(), Duration::from_millis(250));
     }
 
     #[test]

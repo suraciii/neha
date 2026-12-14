@@ -98,6 +98,22 @@ async fn get_response(gateway: SocketAddr, host: &str, path: &str) -> (StatusCod
     (response.status(), response.text().await.unwrap())
 }
 
+fn single_origin_config(root_upstream: SocketAddr) -> neha_gateway::Config {
+    neha_gateway::Config {
+        domain: DOMAIN.to_owned(),
+        root_upstreams: vec![root_upstream.to_string()],
+        single_space_address: Some("default".to_owned()),
+        secret: SECRET.to_vec(),
+        trusted_proxies: Vec::new(),
+        connect_timeout: Duration::from_millis(750),
+        response_header_timeout: Duration::from_secs(30),
+        refresh_interval: Duration::from_secs(300),
+        websocket_idle_timeout: Duration::from_secs(300),
+        unknown_rate_limit: 2,
+        unknown_rate_window: Duration::from_secs(10),
+    }
+}
+
 const OWNER_HEADER: &str = "x-neha-owner-addr";
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1463,7 +1479,6 @@ async fn single_origin_shell_falls_back_to_the_host_until_the_default_has_an_own
         vec![placement(id, None)],
     );
     let (gateway, directory, _roots) = single_space_gateway(vec![host], initial).await;
-    gateway.pause_refresh_for_test();
     assert_eq!(
         get_response(gateway.addr, DOMAIN, "/").await,
         (StatusCode::OK, "host shell".to_owned())
@@ -1478,6 +1493,220 @@ async fn single_origin_shell_falls_back_to_the_host_until_the_default_has_an_own
         get_response(gateway.addr, DOMAIN, "/").await,
         (StatusCode::OK, "space shell".to_owned())
     );
+    gateway.shutdown().await;
+}
+
+/// A directory whose first membership refresh blocks until the test releases it.
+struct GatedDirectory {
+    placement: SpacePlacement,
+    nodes_reads: AtomicUsize,
+    address_reads: AtomicUsize,
+    started: Notify,
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+impl GatedDirectory {
+    fn new(placement: SpacePlacement) -> (Arc<Self>, tokio::sync::watch::Receiver<bool>) {
+        let (release, receiver) = tokio::sync::watch::channel(false);
+        let directory = Arc::new(Self {
+            placement,
+            nodes_reads: AtomicUsize::new(0),
+            address_reads: AtomicUsize::new(0),
+            started: Notify::new(),
+            release,
+        });
+        (directory, receiver)
+    }
+
+    fn nodes_reads(&self) -> usize {
+        self.nodes_reads.load(Ordering::SeqCst)
+    }
+
+    fn address_reads(&self) -> usize {
+        self.address_reads.load(Ordering::SeqCst)
+    }
+}
+
+impl neha_gateway::ClusterDirectory for GatedDirectory {
+    fn nodes_snapshot(
+        &self,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<Vec<neha_gateway::ClusterNode>, neha_gateway::DirectoryError>,
+    > {
+        let read = self.nodes_reads.fetch_add(1, Ordering::SeqCst);
+        let started = &self.started;
+        let mut release = self.release.subscribe();
+        Box::pin(async move {
+            if read > 0 {
+                started.notify_one();
+                let _ = release.wait_for(|released| *released).await;
+            }
+            Ok(Vec::new())
+        })
+    }
+
+    fn lookup_space_by_address<'a>(
+        &'a self,
+        _address: &'a str,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<Option<SpacePlacement>, neha_gateway::DirectoryError>,
+    > {
+        self.address_reads.fetch_add(1, Ordering::SeqCst);
+        let placement = self.placement.clone();
+        Box::pin(async move { Ok(Some(placement)) })
+    }
+
+    fn lookup_space_by_id(
+        &self,
+        _id: Id,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<Option<SpacePlacement>, neha_gateway::DirectoryError>,
+    > {
+        let placement = self.placement.clone();
+        Box::pin(async move { Ok(Some(placement)) })
+    }
+}
+
+/// A slow membership refresh is single-flight for concurrent waiters and is
+/// not repeated inside the completion-based owner-refresh cooldown, even when
+/// the first read outlives a zero cooldown.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_membership_refresh_is_single_flight_and_cooled_down() {
+    let host = server(Router::new().fallback(|| async { "host shell" })).await;
+    let id: Id = SPACE.parse().unwrap();
+    let (directory, _release) = GatedDirectory::new(placement(id, None));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(
+        single_origin_config(host.addr),
+        listener,
+        directory.clone(),
+    )
+    .await
+    .unwrap();
+    // Zero cooldown makes the completed-at single-flight check observable: any
+    // waiter that queries again after the slow read can never be hidden by the
+    // cooldown window.
+    gateway.set_owner_refresh_cooldown_for_test(Duration::ZERO);
+    let client = reqwest::Client::new();
+    let requests: Vec<_> = (0..4)
+        .map(|_| {
+            let client = client.clone();
+            let gateway_addr = gateway.addr;
+            tokio::spawn(async move {
+                client
+                    .get(format!("http://{gateway_addr}/"))
+                    .header("host", DOMAIN)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    tokio::time::timeout(Duration::from_secs(5), directory.started.notified())
+        .await
+        .expect("the first request enters nodes_snapshot");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gateway.refresh_waiters_for_test() != requests.len() - 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the remaining requests wait for the membership refresh");
+    directory.release.send(true).unwrap();
+    for request in requests {
+        assert_eq!(request.await.unwrap(), "host shell");
+    }
+    assert_eq!(
+        directory.nodes_reads(),
+        2,
+        "startup plus one membership refresh for the whole concurrent wave"
+    );
+    assert_eq!(directory.address_reads(), 1, "one fresh placement lookup");
+
+    gateway.set_owner_refresh_cooldown_for_test(Duration::from_secs(300));
+    assert_eq!(
+        get_response(gateway.addr, DOMAIN, "/").await,
+        (StatusCode::OK, "host shell".to_owned())
+    );
+    assert_eq!(
+        directory.nodes_reads(),
+        2,
+        "a request inside the completion cooldown reuses the refresh"
+    );
+    assert_eq!(directory.address_reads(), 1);
+    gateway.shutdown().await;
+}
+
+/// A missing default Space goes through the same owner-refresh cooldown as a
+/// cold one, so root shell requests cannot amplify into one refresh per hit.
+#[tokio::test(flavor = "multi_thread")]
+async fn single_origin_shell_missing_default_uses_the_owner_refresh_cooldown() {
+    let host = server(Router::new().fallback(|| async { "host shell" })).await;
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    directory.set(snapshot_at("default", Vec::new(), Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(
+        single_origin_config(host.addr),
+        listener,
+        directory.clone(),
+    )
+    .await
+    .unwrap();
+    gateway.set_owner_refresh_cooldown_for_test(Duration::from_secs(300));
+    for _ in 0..2 {
+        assert_eq!(
+            get_response(gateway.addr, DOMAIN, "/").await,
+            (StatusCode::OK, "host shell".to_owned())
+        );
+    }
+    assert_eq!(directory.reads(), 2, "startup plus one owner refresh");
+    assert_eq!(directory.address_reads(), 1, "one fresh lookup");
+    gateway.shutdown().await;
+}
+
+/// A cached Owner that is absent from the current membership snapshot must
+/// fall back to the Host root instead of routing toward a missing Pod.
+#[tokio::test(flavor = "multi_thread")]
+async fn single_origin_shell_falls_back_to_host_for_an_owner_missing_from_membership() {
+    let host = server(Router::new().fallback(|| async { "host shell" })).await;
+    let owner_requests = Arc::new(AtomicUsize::new(0));
+    let owner_state = Arc::clone(&owner_requests);
+    let owner = server(Router::new().fallback(move || {
+        let state = Arc::clone(&owner_state);
+        async move {
+            state.fetch_add(1, Ordering::SeqCst);
+            "space shell"
+        }
+    }))
+    .await;
+    let id = SPACE.parse().unwrap();
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    directory.set(snapshot_at(
+        "default",
+        Vec::new(),
+        vec![placement(id, Some(owner.addr))],
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(
+        single_origin_config(host.addr),
+        listener,
+        directory.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_response(gateway.addr, DOMAIN, "/").await,
+        (StatusCode::OK, "host shell".to_owned())
+    );
+    assert_eq!(owner_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(directory.reads(), 2, "startup plus one owner refresh");
+    assert_eq!(directory.address_reads(), 1, "one fresh lookup");
     gateway.shutdown().await;
 }
 

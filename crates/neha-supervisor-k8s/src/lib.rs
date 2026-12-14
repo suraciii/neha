@@ -13,6 +13,9 @@ pub mod supervisor;
 
 pub use config::Config;
 pub use error::Error;
-pub use http::{AppState, router};
+pub use http::{
+    AppState, ShutdownBudget, ShutdownReport, SupervisorServer, TaskRegistry, router,
+    serve_with_shutdown,
+};
 pub use leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderRuntime, LeaderTasks};
 pub use supervisor::Supervisor;

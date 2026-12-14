@@ -61,8 +61,8 @@ replicas and two active/standby Supervisor replicas with leader election,
 `neha-supervisor-leader` Lease plus its `neha-system` Role and RoleBinding.
 Keep the single-replica overlays on `Recreate`; a multi-replica Supervisor
 requires the Cluster overlay's Lease and leader-election configuration. The
-Supervisor's 45-second termination grace period covers its 25-second operation
-drain with margin.
+Supervisor's 45-second termination grace period covers its five-second
+`preStop` sleep and 15-second in-flight operation drain with margin.
 
 The Supervisor's write-intent safety depends on two deployment properties:
 
@@ -239,6 +239,11 @@ strict schema and structural checks.
 The scale-to-zero upgrade below applies to the single-active `base`, `kind`,
 and `production` overlays. The `cluster` overlay uses the expand, rolling
 update, and contract procedure in [Cluster operations](../../docs/cluster.md).
+For the Cluster overlay's first upgrade from a Supervisor without leader
+election, scale `deployment/neha-supervisor` to zero and wait for its Pods to
+be deleted before applying the overlay; see
+[Upgrading from a Supervisor without Leader Election](../../docs/cluster.md#upgrading-from-a-supervisor-without-leader-election).
+Otherwise the old and new writers run together without mutual fencing.
 
 Monitor these signals:
 

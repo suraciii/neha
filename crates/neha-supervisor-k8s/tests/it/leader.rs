@@ -5,16 +5,17 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::Request;
-use axum::http::{Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::response::Response;
 use neha::cluster::CreateWorkerRequest;
 use neha_supervisor_k8s::http::TaskRegistry;
 use neha_supervisor_k8s::supervisor::REQUEST_BUDGET;
-use neha_supervisor_k8s::{AppState, Config, Error, FORWARDED_HEADER, Supervisor, router};
+use neha_supervisor_k8s::{
+    AppState, Config, Error, FORWARDED_HEADER, ShutdownBudget, Supervisor, SupervisorServer,
+    router, serve_with_shutdown,
+};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -27,9 +28,10 @@ const SPACE: &str = "01a22190-0000-7000-8000-000000000000";
 const COMPUTER: &str = "01a22191-0000-7000-8000-000000000000";
 const COMPUTER_2: &str = "01a22192-0000-7000-8000-000000000000";
 const LEASE_NAME: &str = "neha-supervisor-leader";
-const RENEW_INTERVAL: Duration = Duration::from_millis(20);
+const RENEW_INTERVAL: Duration = Duration::from_millis(40);
 const WATCHDOG: Duration = Duration::from_millis(500);
-const LEASE_TTL: Duration = Duration::from_secs(5);
+const LEASE_TTL: Duration = Duration::from_secs(1);
+const LEASE_REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct Replica {
     id: &'static str,
@@ -38,41 +40,75 @@ struct Replica {
     server: JoinHandle<()>,
 }
 
+struct PreparedReplica {
+    id: &'static str,
+    addr: SocketAddr,
+    listener: tokio::net::TcpListener,
+    supervisor: Arc<Supervisor>,
+    app: axum::Router,
+    registry: Arc<TaskRegistry>,
+}
+
+async fn prepare_replica(
+    mock: &MockK8s,
+    id: &'static str,
+    clock: Option<Arc<AtomicI64>>,
+    budget: Duration,
+) -> PreparedReplica {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind the Supervisor listener");
+    let addr = listener.local_addr().expect("the listener has an address");
+    let config = Config::new("neha-workers", TOKEN)
+        .with_worker_image("worker:test")
+        .with_runtime_class("kata")
+        .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+        .with_public_host("neha.test")
+        .with_leader_election(id, addr)
+        .with_leader_timing(LEASE_TTL, RENEW_INTERVAL, WATCHDOG)
+        .with_leader_request_timeout(LEASE_REQUEST_TIMEOUT);
+    let supervisor = Arc::new(match clock {
+        Some(clock) => Supervisor::with_unix_clock(
+            mock.client(),
+            config,
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+        ),
+        None => Supervisor::new(mock.client(), config),
+    });
+    let registry = Arc::new(TaskRegistry::default());
+    let state = Arc::new(AppState::with_limits_and_registry(
+        Arc::clone(&supervisor),
+        TOKEN,
+        budget,
+        64,
+        Arc::clone(&registry),
+    ));
+    let app = router(state);
+    supervisor.start_cache();
+    supervisor.wait_cache_synced().await;
+    PreparedReplica {
+        id,
+        addr,
+        listener,
+        supervisor,
+        app,
+        registry,
+    }
+}
+
 impl Replica {
     async fn spawn(mock: &MockK8s, id: &'static str, clock: Option<Arc<AtomicI64>>) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind the Supervisor listener");
-        let addr = listener.local_addr().expect("the listener has an address");
-        let config = Config::new("neha-workers", TOKEN)
-            .with_worker_image("worker:test")
-            .with_runtime_class("kata")
-            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
-            .with_public_host("neha.test")
-            .with_leader_election(id, addr)
-            .with_leader_timing(LEASE_TTL, RENEW_INTERVAL, WATCHDOG);
-        let supervisor = Arc::new(match clock {
-            Some(clock) => Supervisor::with_unix_clock(
-                mock.client(),
-                config,
-                Arc::new(move || clock.load(Ordering::SeqCst)),
-            ),
-            None => Supervisor::new(mock.client(), config),
-        });
-        let registry = Arc::new(TaskRegistry::default());
-        let state = Arc::new(AppState::with_limits_and_registry(
-            Arc::clone(&supervisor),
-            TOKEN,
-            REQUEST_BUDGET,
-            64,
-            registry,
-        ));
-        let app = router(state);
+        let PreparedReplica {
+            id,
+            addr,
+            listener,
+            supervisor,
+            app,
+            registry: _,
+        } = prepare_replica(mock, id, clock, REQUEST_BUDGET).await;
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        supervisor.start_cache();
-        supervisor.wait_cache_synced().await;
         Self {
             id,
             addr,
@@ -294,6 +330,7 @@ struct SeenRequest {
     authorization: Option<String>,
     epoch: Option<String>,
     forwarded: Option<String>,
+    headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
 
@@ -319,9 +356,38 @@ async fn fake_leader(State(state): State<FakeLeader>, request: Request<Body>) ->
         authorization: header("authorization"),
         epoch: header("x-neha-epoch"),
         forwarded: header(FORWARDED_HEADER),
+        headers: parts
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    value.to_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect(),
         body,
     });
-    (StatusCode::ACCEPTED, Json(json!({ "forwarded": true }))).into_response()
+    let mut response = Response::new(Body::from(
+        serde_json::to_vec(&json!({ "forwarded": true })).expect("fake Leader JSON"),
+    ));
+    *response.status_mut() = StatusCode::ACCEPTED;
+    response
+        .headers_mut()
+        .append("x-fake-response", HeaderValue::from_static("one"));
+    response
+        .headers_mut()
+        .append("x-fake-response", HeaderValue::from_static("two"));
+    response
+        .headers_mut()
+        .insert("x-keep-response", HeaderValue::from_static("keep-me"));
+    response
+        .headers_mut()
+        .insert("connection", HeaderValue::from_static("x-strip-response"));
+    response
+        .headers_mut()
+        .insert("x-strip-response", HeaderValue::from_static("drop-me"));
+    response
 }
 
 async fn oneshot_status(app: &axum::Router, path: &str) -> (StatusCode, Option<String>) {
@@ -330,6 +396,27 @@ async fn oneshot_status(app: &axum::Router, path: &str) -> (StatusCode, Option<S
         .oneshot(
             Request::builder()
                 .uri(path)
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("router response");
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    (status, retry_after)
+}
+
+async fn oneshot_authorized_status(app: &axum::Router, path: &str) -> (StatusCode, Option<String>) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header("authorization", format!("Bearer {TOKEN}"))
                 .body(Body::empty())
                 .expect("request"),
         )
@@ -500,6 +587,264 @@ async fn two_replicas_are_ready_and_a_standby_forwards_to_the_leader() {
 }
 
 #[tokio::test]
+async fn a_reset_status_waiting_on_a_lock_times_out_with_503() {
+    let mock = MockK8s::new();
+    let config = Config::new("neha-workers", TOKEN)
+        .with_worker_image("worker:test")
+        .with_runtime_class("kata")
+        .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+        .with_public_host("neha.test");
+    let supervisor = Arc::new(Supervisor::new(mock.client(), config));
+    supervisor.start_cache();
+    supervisor.wait_cache_synced().await;
+    supervisor
+        .create_worker(create_request(COMPUTER), 1)
+        .await
+        .expect("the Worker was created");
+    let (reached, release) = mock.pause_before_intent_clear(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+    );
+    let holder = Arc::clone(&supervisor);
+    let start = tokio::spawn(async move { holder.start_worker(COMPUTER, Some(SPACE), 2).await });
+    await_reached(&reached).await;
+    let registry = Arc::new(TaskRegistry::default());
+    let state = Arc::new(AppState::with_limits_and_registry(
+        Arc::clone(&supervisor),
+        TOKEN,
+        Duration::from_millis(100),
+        64,
+        Arc::clone(&registry),
+    ));
+    let app = router(state);
+    let started = tokio::time::Instant::now();
+    let (status, retry_after) = oneshot_authorized_status(&app, &reset_status_path(COMPUTER)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(retry_after.as_deref(), Some("5"));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "reset_status must return within its request budget"
+    );
+    release.notify_one();
+    start
+        .await
+        .expect("the start task joins")
+        .expect("the start completes after the barrier");
+    assert_eq!(registry.drain(Duration::from_secs(2)).await, 0);
+}
+
+#[tokio::test]
+async fn a_shutdown_deadline_aborts_locked_reads_and_releases_the_lease() {
+    let mock = MockK8s::new();
+    seed_lease(&mock);
+    let PreparedReplica {
+        id: _,
+        addr,
+        listener,
+        supervisor,
+        app,
+        registry,
+    } = prepare_replica(&mock, "supervisor-a", None, Duration::from_secs(30)).await;
+    let identity = format!("supervisor-a@{addr}");
+    let tasks = supervisor.start_leader();
+    let (signal_tx, signal_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_supervisor = Arc::clone(&supervisor);
+    let server = tokio::spawn(async move {
+        serve_with_shutdown(
+            SupervisorServer {
+                listener,
+                app,
+                supervisor: server_supervisor,
+                registry,
+                leader_tasks: Some(tasks),
+                reconciliation: None,
+                budget: ShutdownBudget {
+                    http_grace: Duration::from_millis(200),
+                    registry_drain: Duration::from_millis(200),
+                    overall: Duration::from_millis(500),
+                },
+            },
+            async move {
+                let _ = signal_rx.await;
+            },
+        )
+        .await
+    });
+    wait_until(|| supervisor.is_ready_leader(), "the Leader").await;
+    assert_eq!(lease_holder(&mock).as_deref(), Some(identity.as_str()));
+    supervisor
+        .create_worker(create_request(COMPUTER), 1)
+        .await
+        .expect("the Worker was created");
+    let (reached, release) = mock.pause_before_intent_clear(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.start-intent",
+    );
+    let client = reqwest::Client::new();
+    let start_client = client.clone();
+    let start_request = tokio::spawn(async move {
+        start_client
+            .post(format!(
+                "http://{addr}/v1/workers/{COMPUTER}/start?space_id={SPACE}"
+            ))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("x-neha-epoch", "2")
+            .send()
+            .await
+    });
+    await_reached(&reached).await;
+    let reset_client = client.clone();
+    let reset_request = tokio::spawn(async move {
+        reset_client
+            .get(format!(
+                "http://{addr}/v1/workers/{COMPUTER}/reset?space_id={SPACE}"
+            ))
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .send()
+            .await
+    });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let started = tokio::time::Instant::now();
+    signal_tx.send(()).expect("the shutdown signal");
+    let report = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the server task finishes")
+        .expect("the server task joins")
+        .expect("the server result");
+    assert!(
+        report.http_timed_out,
+        "the hung reset_status and mutation must hit the HTTP shutdown deadline"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "shutdown must stay bounded, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        lease_holder(&mock).is_none(),
+        "shutdown must release the Lease despite the hung handlers"
+    );
+    assert!(!supervisor.is_ready_leader());
+    release.notify_one();
+    start_request.abort();
+    reset_request.abort();
+    let _ = start_request.await;
+    let _ = reset_request.await;
+}
+
+#[tokio::test]
+async fn a_delayed_claim_response_does_not_promote_the_old_claimant() {
+    let mock = MockK8s::new();
+    seed_lease(&mock);
+    let (reached, release) = mock.pause_after_update("leases", LEASE_NAME);
+    let a = Replica::spawn(&mock, "supervisor-a", None).await;
+    let tasks_a = a.supervisor.start_leader();
+    await_reached(&reached).await;
+    assert_eq!(lease_holder(&mock).as_deref(), Some(a.identity().as_str()));
+    assert!(!a.supervisor.is_ready_leader());
+    // The delayed response times out; keep this claimant from renewing so the
+    // Lease expires and the second replica can take over.
+    mock.deny_updates_for_holder(&a.identity());
+    let b = Replica::spawn(&mock, "supervisor-b", None).await;
+    let tasks_b = b.supervisor.start_leader();
+    wait_until(
+        || b.supervisor.is_ready_leader(),
+        "the new Leader after the expired claim",
+    )
+    .await;
+    assert_eq!(lease_holder(&mock).as_deref(), Some(b.identity().as_str()));
+    assert!(!a.supervisor.is_ready_leader());
+
+    release.notify_one();
+    let reads = lease_reads(&mock);
+    wait_until(
+        || lease_reads(&mock) >= reads + 2,
+        "the old claimant's Lease polling after the late response",
+    )
+    .await;
+    assert!(!a.supervisor.is_ready_leader());
+    assert_eq!(lease_holder(&mock).as_deref(), Some(b.identity().as_str()));
+    tasks_a.shutdown(a.supervisor.leader()).await;
+    assert_eq!(lease_holder(&mock).as_deref(), Some(b.identity().as_str()));
+    tasks_b.shutdown(b.supervisor.leader()).await;
+}
+
+#[tokio::test]
+async fn a_delayed_renew_response_does_not_extend_the_watchdog() {
+    let mock = MockK8s::new();
+    seed_lease(&mock);
+    let a = Replica::spawn(&mock, "supervisor-a", None).await;
+    let tasks_a = a.supervisor.start_leader();
+    wait_until(|| a.supervisor.is_ready_leader(), "the Leader").await;
+    let b = Replica::spawn(&mock, "supervisor-b", None).await;
+    let tasks_b = b.supervisor.start_leader();
+    let (reached, release) = mock.pause_after_update("leases", LEASE_NAME);
+    await_reached(&reached).await;
+    mock.deny_updates_for_holder(&a.identity());
+    wait_until(
+        || !a.supervisor.is_ready_leader(),
+        "the watchdog to demote the Leader whose renew response is late",
+    )
+    .await;
+    assert!(!a.supervisor.is_ready_leader());
+
+    let now = lease_timestamp_now();
+    mock.update_spec(
+        "leases",
+        LEASE_NAME,
+        json!({
+            "holderIdentity": b.identity(),
+            "leaseDurationSeconds": LEASE_TTL.as_secs(),
+            "acquireTime": now,
+            "renewTime": now,
+        }),
+    );
+    wait_until(
+        || b.supervisor.is_ready_leader(),
+        "the second replica to become the Leader",
+    )
+    .await;
+    release.notify_one();
+    let reads = lease_reads(&mock);
+    wait_until(
+        || lease_reads(&mock) >= reads + 2,
+        "the old Leader's Lease polling after the late renew response",
+    )
+    .await;
+    assert!(!a.supervisor.is_ready_leader());
+    assert_eq!(lease_holder(&mock).as_deref(), Some(b.identity().as_str()));
+    tasks_a.shutdown(a.supervisor.leader()).await;
+    assert_eq!(lease_holder(&mock).as_deref(), Some(b.identity().as_str()));
+    tasks_b.shutdown(b.supervisor.leader()).await;
+}
+
+#[tokio::test]
+async fn releasing_the_lease_retries_after_a_conflict() {
+    let mock = MockK8s::new();
+    seed_lease(&mock);
+    let a = Replica::spawn(&mock, "supervisor-a", None).await;
+    let tasks = a.supervisor.start_leader();
+    wait_until(|| a.supervisor.is_ready_leader(), "the Leader").await;
+    assert_eq!(lease_holder(&mock).as_deref(), Some(a.identity().as_str()));
+    mock.conflict_next_update("leases");
+    let started = tokio::time::Instant::now();
+    tasks.shutdown(a.supervisor.leader()).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the retrying release must stay within its timeout"
+    );
+    assert!(
+        lease_holder(&mock).is_none(),
+        "the release must retry a CAS conflict and clear the holder"
+    );
+}
+
+#[tokio::test]
 async fn a_standby_forwards_with_the_anti_loop_header_and_original_headers() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -554,6 +899,48 @@ async fn a_standby_forwards_with_the_anti_loop_header_and_original_headers() {
         );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
+    *seen.lock().expect("the fake Leader state") = None;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {TOKEN}").parse().expect("header value"),
+    );
+    headers.insert("x-neha-epoch", "7".parse().expect("header value"));
+    headers.append("x-multi", "first".parse().expect("header value"));
+    headers.append("x-multi", "second".parse().expect("header value"));
+    headers.append("connection", "x-hop".parse().expect("header value"));
+    headers.append("x-hop", "drop-me".parse().expect("header value"));
+    headers.append("x-keep", "kept".parse().expect("header value"));
+    headers.insert(
+        "content-type",
+        "application/json".parse().expect("header value"),
+    );
+    let response = client
+        .post(format!("http://{}/v1/workers", a.addr))
+        .headers(headers)
+        .body(serde_json::to_vec(&body).expect("request JSON"))
+        .send()
+        .await
+        .expect("forwarded request");
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let response_multi: Vec<&str> = response
+        .headers()
+        .get_all("x-fake-response")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    assert_eq!(response_multi, vec!["one", "two"]);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-keep-response")
+            .and_then(|value| value.to_str().ok()),
+        Some("keep-me")
+    );
+    assert!(
+        response.headers().get("x-strip-response").is_none(),
+        "the response hop-by-hop header named by Connection must be stripped"
+    );
     let captured = seen
         .lock()
         .expect("the fake Leader state")
@@ -567,6 +954,23 @@ async fn a_standby_forwards_with_the_anti_loop_header_and_original_headers() {
     );
     assert_eq!(captured.epoch.as_deref(), Some("7"));
     assert_eq!(captured.forwarded.as_deref(), Some("1"));
+    let forwarded_multi: Vec<&str> = captured
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "x-multi")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(forwarded_multi, vec!["first", "second"]);
+    assert!(
+        !captured.headers.iter().any(|(name, _)| name == "x-hop"),
+        "the request hop-by-hop header named by Connection must be stripped"
+    );
+    assert!(
+        captured
+            .headers
+            .iter()
+            .any(|(name, value)| name == "x-keep" && value == "kept")
+    );
     assert_eq!(
         captured.body,
         serde_json::to_vec(&body).expect("request JSON")

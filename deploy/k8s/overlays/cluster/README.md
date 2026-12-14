@@ -71,6 +71,28 @@ synced and they are not draining, and a Standby forwards requests to the Leader.
 Set `NEHA_SUPERVISOR_LEADER_ELECTION=true` only in a Cluster overlay; the
 single-active overlays leave it off.
 
+## First upgrade from a pre-election Supervisor
+
+The first Cluster upgrade from a Supervisor build that predates leader election
+is not a rolling update. Scale the old single replica to zero and wait for its
+Pod to be deleted before applying the overlay:
+
+```bash
+kubectl -n neha-system scale deployment/neha-supervisor --replicas=0
+kubectl -n neha-system wait --for=delete pod \
+  -l app.kubernetes.io/name=neha-supervisor-k8s -n neha-system --timeout=90s
+kubectl apply -k deploy/k8s/overlays/cluster
+```
+
+Otherwise the old Pod (whose `/healthz` readiness stays Ready and which does not
+participate in the Lease) and a new election-enabled Pod write without mutual
+fencing, and the Service selects both. The `maxUnavailable: 0` strategy and the
+PDB do not block an explicit scale to zero. This applies only to that first
+migration and to a rollback to a pre-election build; after both replicas run the
+leader-election build, Supervisor updates use the rolling update and PDB. See
+[Upgrading from a Supervisor without Leader Election](../../../../docs/cluster.md#upgrading-from-a-supervisor-without-leader-election)
+for the full sequence and the Space-before-Supervisor rule.
+
 `saas-addons/` holds optional Worker image-prepull and overprovision manifests.
 It is not a resource of this overlay; apply it separately with
 `kubectl apply -k deploy/k8s/overlays/cluster/saas-addons`, or compose it in a

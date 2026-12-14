@@ -2996,6 +2996,11 @@ run_round() {
     >> "$run_tmp/round-windows.csv"
 }
 
+# The chaotic rolling update below starts and ends on the PR-2
+# leader-election build: both Supervisor Pods participate in the Lease, so the
+# Supervisor rolling update is safe. It does not cover the first migration
+# from a pre-election Supervisor, which requires scaling the old Deployment to
+# zero first (see docs/cluster.md).
 run_edge_overlap() {
   local rollout_fn=$1
   local edge_run
