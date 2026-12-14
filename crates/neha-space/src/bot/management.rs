@@ -4,10 +4,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::{GroupMemberRef, GroupPrincipal, McpScope, RunStatus, SkillLibrary, TaskState};
-use neha::surface::{BotCreate, BotUpdate, GroupCreate};
+use neha::surface::{BotCreate, BotUpdate, GroupCreate, GroupUpdate};
 use neha_loop::tools::{
     BoardCanvasMode, BoardCanvasWriteArguments, CreateBoardArguments, ReadBoardArguments,
-    SpaceManagementCall, UpdateBoardArguments, is_space_management_read,
+    ReadContextArguments, SpaceManagementCall, UpdateBoardArguments, is_space_management_read,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -67,6 +67,7 @@ async fn serve(
                 fingerprint,
                 BotCreate {
                     name: arguments.name,
+                    description: arguments.description,
                     computer: arguments.computer,
                     thinking: arguments.thinking,
                     model: arguments.model,
@@ -88,6 +89,8 @@ async fn serve(
                     bot: arguments.bot,
                     computer: None,
                     name: arguments.name,
+                    description: arguments.description,
+                    clear_description: arguments.clear_description,
                     full_access: None,
                     full_access_consent: None,
                     grants: None,
@@ -133,9 +136,26 @@ async fn serve(
                 fingerprint,
                 GroupCreate {
                     name: arguments.name,
+                    description: arguments.description,
                     users: arguments.users,
                     bots: arguments.bots,
                     public: arguments.public,
+                },
+            )
+            .await?;
+            (Ok(outcome.result), outcome.queued)
+        }
+        SpaceManagementCall::UpdateGroup(arguments) => {
+            let outcome = crate::commands::group_update(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                GroupUpdate {
+                    group: arguments.group,
+                    name: arguments.name,
+                    description: arguments.description,
+                    clear_description: arguments.clear_description,
                 },
             )
             .await?;
@@ -236,6 +256,7 @@ async fn serve(
         | SpaceManagementCall::ListGroups
         | SpaceManagementCall::ListBoards
         | SpaceManagementCall::ReadBoard(_)
+        | SpaceManagementCall::ReadContext(_)
         | SpaceManagementCall::ListCapabilities => {
             return Err(ApiError::internal(
                 "a read call reached the write dispatcher",
@@ -374,7 +395,11 @@ fn board_steps(call: &SpaceManagementCall) -> Option<Vec<BoardStep>> {
             // Grant Bots before updating fields so adding a Bot and setting it
             // as a claimant in one call succeeds.
             steps.extend((0..arguments.grants.len()).map(BoardStep::Grant));
-            if arguments.name.is_some() || arguments.claimants.is_some() || arguments.tags.is_some()
+            if arguments.name.is_some()
+                || arguments.description.is_some()
+                || arguments.clear_description
+                || arguments.claimants.is_some()
+                || arguments.tags.is_some()
             {
                 steps.push(BoardStep::Fields);
             }
@@ -468,7 +493,11 @@ fn board_composite(call: &SpaceManagementCall, results: &[Value]) -> Value {
         }
         SpaceManagementCall::UpdateBoard(arguments) => {
             let mut changed = Vec::new();
-            if arguments.name.is_some() || arguments.claimants.is_some() || arguments.tags.is_some()
+            if arguments.name.is_some()
+                || arguments.description.is_some()
+                || arguments.clear_description
+                || arguments.claimants.is_some()
+                || arguments.tags.is_some()
             {
                 changed.push("fields");
             }
@@ -610,6 +639,7 @@ async fn run_board_step(
             crate::commands::board_create(
                 envelope(context, account, command, fingerprint),
                 arguments.name.clone(),
+                arguments.description.clone(),
                 arguments.users.clone(),
                 board_members(arguments),
                 arguments.claimants.clone(),
@@ -649,6 +679,8 @@ async fn run_board_step(
                 arguments.name.clone(),
                 arguments.claimants.clone(),
                 arguments.tags.clone(),
+                arguments.description.clone(),
+                arguments.clear_description,
             )
             .await
         }
@@ -1071,6 +1103,7 @@ async fn read(
         SpaceManagementCall::ReadBoard(arguments) => {
             read_board(plane, log, action, arguments).await
         }
+        SpaceManagementCall::ReadContext(arguments) => read_context(plane, log, arguments).await,
         SpaceManagementCall::ListCapabilities => {
             let state = plane
                 .state
@@ -1153,7 +1186,7 @@ fn list_boards(state: &State, acting: Id) -> Value {
         .into_iter()
         .map(|board| {
             let counts = counts.get(&board.board).cloned().unwrap_or_default();
-            json!({
+            let mut row = json!({
                 "board": board.board,
                 "name": board.name,
                 "owner": board.owner,
@@ -1162,7 +1195,11 @@ fn list_boards(state: &State, acting: Id) -> Value {
                 "tasks": counts.json(),
                 "claimants": board.claimants.iter().map(|bot| bot_ref(state, acting, *bot)).collect::<Vec<_>>(),
                 "canvas_present": board.canvas.as_ref().is_some_and(|canvas| !canvas.content.trim().is_empty()),
-            })
+            });
+            if let Some(description) = &board.description {
+                row["description"] = json!(description);
+            }
+            row
         })
         .collect::<Vec<_>>();
     json!({"boards": rows, "truncated": truncated})
@@ -1174,6 +1211,7 @@ async fn read_board(
     action: Id,
     arguments: ReadBoardArguments,
 ) -> Result<Value, ApiError> {
+    let include_canvas = arguments.include_canvas.unwrap_or(true);
     let board = arguments.board;
     let (view, canvas, claimants) = {
         let state = plane
@@ -1190,14 +1228,18 @@ async fn read_board(
             .iter()
             .map(|bot| bot_ref(&state, log.acting, *bot))
             .collect::<Vec<_>>();
-        let canvas = view.canvas.as_ref().map(|canvas| {
-            json!({
-                "revision": canvas.revision,
-                "content": canvas.content,
-                "updated_at": canvas.updated_at,
-                "updated_by": canvas.updated_by,
+        let canvas = if include_canvas {
+            view.canvas.as_ref().map(|canvas| {
+                json!({
+                    "revision": canvas.revision,
+                    "content": canvas.content,
+                    "updated_at": canvas.updated_at,
+                    "updated_by": canvas.updated_by,
+                })
             })
-        });
+        } else {
+            None
+        };
         (view, canvas, claimants)
     };
     // The Task list is the Board's own read path, so a Grant change between
@@ -1249,22 +1291,305 @@ async fn read_board(
     // A management capability revoked while the reads ran ends the answer:
     // the check and the returned data are the same authority.
     check_authority(log)?;
-    Ok(json!({
-        "board": {
-            "board": view.board,
-            "name": view.name,
-            "owner": view.owner,
-            "archived": view.archived,
-            "created": view.created,
-            "tags": view.tags,
-            "claimants": claimants,
-        },
-        "canvas": canvas,
+    let mut board = json!({
+        "board": view.board,
+        "name": view.name,
+        "owner": view.owner,
+        "archived": view.archived,
+        "created": view.created,
+        "tags": view.tags,
+        "claimants": claimants,
+    });
+    if let Some(description) = &view.description {
+        board["description"] = json!(description);
+    }
+    let mut answer = json!({
+        "board": board,
         "tasks": selected,
         "tasks_total": tasks_total,
         "tasks_truncated": tasks_truncated,
         "library": {"pages": pages, "files": files},
+    });
+    if include_canvas {
+        answer["canvas"] = canvas.unwrap_or(Value::Null);
+    }
+    Ok(answer)
+}
+
+/// The most Thread Messages one context read returns when the Model asks
+/// without a tail.
+const DEFAULT_CONTEXT_TAIL: u32 = 20;
+
+/// The most Thread Messages one context read ever returns.
+const MAX_CONTEXT_TAIL: u32 = 50;
+
+/// Reads one Task Thread tail or one Library Page body from a readable Board.
+///
+/// The caller may read the Board, so every object it names is checked against
+/// that Board: a Thread that belongs elsewhere and a Page the Board does not
+/// own both answer `not_found`, exactly as an unknown id does. The final check
+/// fences a Grant revoked while the reads ran.
+async fn read_context(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    arguments: ReadContextArguments,
+) -> Result<Value, ApiError> {
+    let board = arguments.board;
+    {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        check_authority_state(&state, log)?;
+        if refuses_subagent_context(&state, log.run) {
+            return Err(ApiError::forbidden(
+                "a Subagent reads no Space management context",
+            ));
+        }
+        state
+            .reads_board(board, log.acting)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+    }
+    let answer = match (arguments.thread, arguments.page) {
+        (Some(thread), None) => read_thread_tail(plane, board, thread, arguments.tail).await?,
+        (None, Some(page)) => read_library_page(plane, log.acting, board, page).await?,
+        _ => {
+            return Err(ApiError::invalid_argument(
+                "read exactly one Thread or Page",
+            ));
+        }
+    };
+    let state = plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    check_authority_state(&state, log)?;
+    state
+        .reads_board(board, log.acting)
+        .ok_or_else(|| ApiError::not_found("no such Board"))?;
+    Ok(answer)
+}
+
+/// Whether this Run is a Subagent, which never reads Space context.
+///
+/// The tool offer already withholds the management family from a Subagent;
+/// this is the hard boundary behind that offer.
+fn refuses_subagent_context(state: &State, run: Id) -> bool {
+    state
+        .runs
+        .get(&run)
+        .is_some_and(|run| run.subagent.is_some())
+}
+
+/// Reads the newest Messages of one Thread the Board owns.
+async fn read_thread_tail(
+    plane: &CommandPlane,
+    board: Id,
+    thread: Id,
+    tail: Option<u32>,
+) -> Result<Value, ApiError> {
+    let reader = plane.store.reader();
+    if reader
+        .thread(Some(board), thread)
+        .await
+        .map_err(crate::commands::store_error)?
+        .is_none()
+    {
+        return Err(ApiError::not_found("no such Thread"));
+    }
+    let live = plane
+        .store
+        .last_seq()
+        .await
+        .map_err(crate::commands::store_error)?;
+    let tail = tail
+        .unwrap_or(DEFAULT_CONTEXT_TAIL)
+        .clamp(1, MAX_CONTEXT_TAIL) as usize;
+    let messages = reader
+        .read_conversation_window(crate::store::read::HistoryWindowRequest {
+            chat: board,
+            thread: Some(thread),
+            around_seq: None,
+            after_seq: None,
+            before_seq: None,
+            max_seq: live,
+            limit: tail + 1,
+        })
+        .await
+        .map_err(crate::commands::store_error)?;
+    let mut truncated = messages.len() > tail;
+    let start = messages.len().saturating_sub(tail);
+    let messages = &messages[start..];
+    let file_ids = messages
+        .iter()
+        .filter_map(|message| message.file)
+        .collect::<Vec<_>>();
+    let files = reader
+        .files_in_scope(board, file_ids)
+        .await
+        .map_err(crate::commands::store_error)?;
+    // The answer envelope (board, thread, cursors) rides above the rows; the
+    // same 1 KiB reserve the Page body and the Bot API use keeps the whole
+    // document inside the history answer bound.
+    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
+    let mut rows = Vec::new();
+    let mut bytes = 2;
+    for message in messages.iter().rev() {
+        let page = crate::bot::run::page_reference(message)
+            .map(|page| json!({"page": page.page, "version": page.version}));
+        let file = message.file.map(|file| {
+            json!({
+                "file": file,
+                "name": files.get(&file).map(|view| view.name.clone()),
+            })
+        });
+        let row = json!({
+            "message": message.id,
+            "author": message.author,
+            "acting": message.acting,
+            "text": message.text,
+            "file": file,
+            "page": page,
+            "at": message.at,
+            "seq": message.seq,
+        });
+        let size = serde_json::to_string(&row)
+            .map(|row| row.len() + 1)
+            .unwrap_or(usize::MAX);
+        if bytes + size > budget {
+            truncated = true;
+            break;
+        }
+        bytes += size;
+        rows.push(row);
+    }
+    // A single Message larger than the whole answer still says something: its
+    // opening survives so the Model can decide whether to narrow the read.
+    if rows.is_empty()
+        && let Some(newest) = messages.last()
+    {
+        // JSON escaping can expand the text (a NUL costs six bytes), so cut
+        // until the serialized row itself fits the history answer bound.
+        let original = &newest.text;
+        let mut end = original.len().min(crate::bot::run::MAX_ANSWER_BYTES / 2);
+        loop {
+            while end > 0 && !original.is_char_boundary(end) {
+                end -= 1;
+            }
+            let row = json!({
+                "message": newest.id,
+                "author": newest.author,
+                "acting": newest.acting,
+                "text": &original[..end],
+                "file": newest.file,
+                "at": newest.at,
+                "seq": newest.seq,
+            });
+            let size = serde_json::to_string(&row).map_or(usize::MAX, |row| row.len());
+            if size <= budget || end == 0 {
+                rows.push(row);
+                break;
+            }
+            end = end.saturating_mul(3) / 4;
+        }
+        truncated = true;
+    }
+    rows.reverse();
+    Ok(json!({
+        "board": board,
+        "thread": thread,
+        "messages": rows,
+        "truncated": truncated,
     }))
+}
+
+/// Reads one Library Page the Board owns, within its ACL and the answer bound.
+async fn read_library_page(
+    plane: &CommandPlane,
+    acting: Id,
+    board: Id,
+    page: Id,
+) -> Result<Value, ApiError> {
+    {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let in_scope = state
+            .page_acls
+            .get(&page)
+            .is_some_and(|acl| acl.source_chat == board);
+        if !in_scope || !state.page_readable(page, acting) {
+            return Err(ApiError::not_found("no such Page"));
+        }
+    }
+    let view = plane
+        .store
+        .reader()
+        .page_by_id(page)
+        .await
+        .map_err(crate::commands::store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Page"))?;
+    let body = plane
+        .blobs
+        .get(&view.sha256)
+        .await
+        .map_err(|_| ApiError::internal("the Page body could not be read"))?;
+    let (content, truncated) = bounded_page_content(&body);
+    // A share change while the body was read fences the answer, exactly as
+    // the Library read does after it collects its summaries.
+    {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let in_scope = state
+            .page_acls
+            .get(&page)
+            .is_some_and(|acl| acl.source_chat == board);
+        if !in_scope || !state.page_readable(page, acting) {
+            return Err(ApiError::not_found("no such Page"));
+        }
+    }
+    Ok(json!({
+        "board": board,
+        "page": {
+            "page": view.id,
+            "title": view.title,
+            "media_type": view.media_type,
+            "version": view.current_version,
+            "owner": view.owner,
+            "size": view.size,
+        },
+        "content": content,
+        "truncated": truncated,
+    }))
+}
+
+/// Reads a Page body as text bounded by its serialized JSON size.
+///
+/// JSON escaping can expand a body several times (a NUL costs six bytes), so
+/// the cut is measured after escaping, not on the raw bytes.
+fn bounded_page_content(body: &[u8]) -> (String, bool) {
+    let text = String::from_utf8_lossy(body).into_owned();
+    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
+    if serde_json::to_string(&text).is_ok_and(|json| json.len() <= budget) {
+        return (text, false);
+    }
+    let mut end = text.len().min(budget / 2);
+    loop {
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let candidate = &text[..end];
+        if serde_json::to_string(candidate).is_ok_and(|json| json.len() <= budget) {
+            return (candidate.to_owned(), true);
+        }
+        if end == 0 {
+            return (String::new(), true);
+        }
+        end = end.saturating_mul(3) / 4;
+    }
 }
 
 /// Returns the Tasks one Board read shows: the open work plus recent results.
@@ -1288,7 +1613,6 @@ fn select_board_tasks(tasks: &[TaskView]) -> Vec<Value> {
             json!({
                 "task": task.task,
                 "thread": task.thread,
-                "root_message": task.root_message,
                 "state": task.state,
                 "owner": task.owner,
                 "assignee": task.assignee,
@@ -1309,8 +1633,14 @@ fn is_terminal(state: TaskState) -> bool {
 
 /// Returns a Bot identifier with its name when the acting User may use it.
 fn bot_ref(state: &State, acting: Id, bot: Id) -> Value {
-    let name = state.can_use_bot(bot, acting).map(|view| view.name.clone());
-    json!({"id": bot, "name": name})
+    let view = state.can_use_bot(bot, acting);
+    let mut reference = json!({"id": bot, "name": view.map(|view| view.name.clone())});
+    // A description is discovery metadata, so it follows the same visibility
+    // as the name: a Bot the acting User cannot use reveals neither.
+    if let Some(description) = view.and_then(|view| view.description.clone()) {
+        reference["description"] = json!(description);
+    }
+    reference
 }
 
 fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
@@ -1362,6 +1692,7 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
             json!({
                 "id": bot.id,
                 "name": bot.name,
+                "description": bot.description,
                 "owner": bot.owner,
                 "is_primary": primary == Some(bot.id),
                 "manage_bots": bot.manage_bots,
@@ -1541,6 +1872,10 @@ pub(crate) fn summary_names(
             arguments.board,
             first_board_principal(arguments),
         ),
+        SpaceManagementCall::UpdateGroup(arguments) => (
+            managed_group(state, arguments.group, acting).map(|group| group.name.clone()),
+            None,
+        ),
         SpaceManagementCall::DeleteBoard { board } => board_summary(state, acting, *board, None),
         SpaceManagementCall::RouteToBoard(arguments) => {
             board_summary(state, acting, arguments.board, None)
@@ -1551,6 +1886,7 @@ pub(crate) fn summary_names(
         | SpaceManagementCall::ListGroups
         | SpaceManagementCall::ListBoards
         | SpaceManagementCall::ReadBoard(_)
+        | SpaceManagementCall::ReadContext(_)
         | SpaceManagementCall::ListCapabilities
         | SpaceManagementCall::CreateGroup(_) => (None, None),
     }
@@ -1644,5 +1980,118 @@ mod tests {
             board_steps(&call),
             Some(vec![BoardStep::Grant(0), BoardStep::Fields])
         );
+    }
+
+    #[test]
+    fn a_page_body_is_bounded_after_json_escaping() {
+        // A NUL byte becomes six characters in JSON; a raw-byte cut at the
+        // budget would serialize far past it.
+        let (content, truncated) = bounded_page_content(&vec![0u8; 20 * 1024]);
+        assert!(truncated, "a NUL-heavy body is cut");
+        let size = serde_json::to_string(&content).unwrap().len();
+        assert!(
+            size <= crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024),
+            "the escaped body fits the answer budget: {size}"
+        );
+    }
+
+    /// Builds one active Run, optionally a Subagent's, over a minimal Space.
+    fn state_with_run(subagent: Option<Id>) -> (State, Id) {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let event = |kind, author, acting, data, seq| neha::record::Event {
+            seq: neha::seq::Seq::from_i64(seq).unwrap(),
+            kind,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author,
+            acting,
+            command: None,
+            data,
+        };
+        let mut state = State::default();
+        for event in [
+            event(
+                neha::record::EventKind::UserJoined,
+                neha::record::Author::User(owner),
+                None,
+                json!({"display_name": "Eve", "is_admin": false}),
+                1,
+            ),
+            event(
+                neha::record::EventKind::ComputerCreated,
+                neha::record::Author::User(owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/subagent",
+                }),
+                2,
+            ),
+            event(
+                neha::record::EventKind::BotCreated,
+                neha::record::Author::User(owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                3,
+            ),
+            event(
+                neha::record::EventKind::ChatCreated,
+                neha::record::Author::User(owner),
+                None,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+                4,
+            ),
+            event(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                    "subagent": subagent,
+                }),
+                5,
+            ),
+            event(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                    "subagent": subagent,
+                }),
+                6,
+            ),
+        ] {
+            crate::state::apply_event(&mut state, &event).unwrap();
+        }
+        (state, run)
+    }
+
+    #[test]
+    fn a_subagent_run_refuses_space_context() {
+        let (normal, normal_run) = state_with_run(None);
+        assert!(!refuses_subagent_context(&normal, normal_run));
+        let (subagent, subagent_run) = state_with_run(Some(Id::new()));
+        assert!(refuses_subagent_context(&subagent, subagent_run));
     }
 }

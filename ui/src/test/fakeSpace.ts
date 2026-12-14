@@ -1514,7 +1514,20 @@ export const space = {
   tasks: [] as TaskView[],
   groupMessages: [] as Message[],
   groupApprovals: [] as GroupApproval[],
-  groupCreates: [] as { name: string; users?: string[]; bots?: string[]; public?: boolean }[],
+  groupCreates: [] as {
+    name: string;
+    description?: string;
+    users?: string[];
+    bots?: string[];
+    public?: boolean;
+  }[],
+  // The Group updates the Space was asked for, in order.
+  groupUpdates: [] as {
+    group: string;
+    name?: string | null;
+    description?: string | null;
+    clear_description?: boolean;
+  }[],
   groupMemberAdds: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupMemberRemoves: [] as { group: string; member: Group["members"][number]["member"] }[],
   groupGrants: [] as { group: string; principal: GroupPrincipal; role: GroupRole }[],
@@ -1854,7 +1867,12 @@ export const space = {
   // The moves and the resets the Space was asked for.
   moves: [] as { bot: string; computer: string }[],
   // The Bots a test created, with what each was asked for.
-  creates: [] as { name: string; computer?: string; instructions?: string }[],
+  creates: [] as {
+    name: string;
+    computer?: string;
+    instructions?: string;
+    description?: string;
+  }[],
   resets: [] as string[],
   revoked: [] as string[],
   deviceApprovals: [] as string[],
@@ -1992,6 +2010,7 @@ export const space = {
     space.computers = computers;
     space.bot.name = "Scout";
     space.bot.instructions = null;
+    space.bot.description = null;
     space.bot.computer = "p1";
     space.bot.full_access = false;
     space.bot.manage_bots = false;
@@ -2004,11 +2023,13 @@ export const space = {
     space.bot.access = { kind: "owner_only" };
     space.otherBot.response_mode = "mentions";
     space.otherBot.instructions = null;
+    space.otherBot.description = null;
     space.otherBot.usage = botUsageOf();
     space.otherBot.access = { kind: "owner_only" };
     space.otherBot.manage_bots = false;
     space.thirdBot.response_mode = "mentions";
     space.thirdBot.instructions = null;
+    space.thirdBot.description = null;
     space.thirdBot.usage = botUsageOf();
     space.thirdBot.access = { kind: "owner_only" };
     space.thirdBot.manage_bots = false;
@@ -2017,6 +2038,7 @@ export const space = {
     space.sharedBot.access = { kind: "named", users: ["u1"] };
     space.sharedBot.name = "Aria";
     space.sharedBot.instructions = null;
+    space.sharedBot.description = null;
     space.sharedBot.manage_bots = false;
     space.asked = [];
     space.frames = [];
@@ -2041,6 +2063,7 @@ export const space = {
     space.groupMessages = [];
     space.groupApprovals = [];
     space.groupCreates = [];
+    space.groupUpdates = [];
     space.groupMemberAdds = [];
     space.groupMemberRemoves = [];
     space.threadReadDelay = null;
@@ -2888,13 +2911,20 @@ export class FakeCommands {
           args,
         );
       case "group_create": {
-        const asked = args as { name: string; users?: string[]; bots?: string[]; public?: boolean };
+        const asked = args as {
+          name: string;
+          description?: string;
+          users?: string[];
+          bots?: string[];
+          public?: boolean;
+        };
         space.groupCreates.push(asked);
         const id = `g${space.groups.length + 1}`;
         const group: Group = {
           id,
           owner: account.id,
           name: asked.name,
+          description: asked.description ?? null,
           created: "2026-01-01T00:00:00.000Z",
           members: [
             { member: { kind: "user", id: account.id }, role: "manage" },
@@ -2914,7 +2944,12 @@ export class FakeCommands {
           active_runs: [],
         };
         space.groups = [...space.groups, group];
-        emit("neha.group.created", { group: id, owner: account.id, name: asked.name });
+        emit("neha.group.created", {
+          group: id,
+          owner: account.id,
+          name: asked.name,
+          ...(asked.description === undefined ? {} : { description: asked.description }),
+        });
         for (const member of group.members.slice(1)) {
           emit("neha.group.member_added", {
             group: id,
@@ -2928,6 +2963,35 @@ export class FakeCommands {
           user: account.id,
           public: false,
         } satisfies CommandResultMap["group_create"];
+      }
+      case "group_update": {
+        // Only a Group manager changes it, exactly as the Space decides.
+        const asked = args as {
+          group: string;
+          name?: string | null;
+          description?: string | null;
+          clear_description?: boolean;
+        };
+        const known = space.groups.find((group) => group.id === asked.group);
+        if (!known) throw refuseCommand("not_found", "no such Group");
+        if (groupRole(known) !== "manage") {
+          throw refuseCommand("forbidden", "only a Group manager changes it");
+        }
+        space.groupUpdates.push(asked);
+        const changed: Record<string, unknown> = {};
+        if (typeof asked.name === "string") {
+          known.name = asked.name.trim();
+          changed.name = known.name;
+        }
+        if (asked.clear_description === true) {
+          known.description = null;
+          changed.clear_description = true;
+        } else if (typeof asked.description === "string") {
+          known.description = asked.description.trim();
+          changed.description = known.description;
+        }
+        emit("neha.group.updated", { group: known.id, ...changed });
+        return { group: known.id, user: account.id } satisfies CommandResultMap["group_update"];
       }
       case "group_member_add":
       case "group_member_remove": {
@@ -3545,6 +3609,7 @@ export class FakeCommands {
           computer?: string;
           picture?: Bot["picture"];
           instructions?: string;
+          description?: string;
         };
         const name = (asked.name ?? "").trim();
         if (name === "") throw new Error("a Bot needs a name");
@@ -3553,6 +3618,7 @@ export class FakeCommands {
           name,
           ...(asked.computer === undefined ? {} : { computer: asked.computer }),
           ...(asked.instructions === undefined ? {} : { instructions: asked.instructions }),
+          ...(asked.description === undefined ? {} : { description: asked.description }),
           ...(asked.picture === undefined ? {} : { picture: asked.picture }),
         });
         madeBots += 1;
@@ -3569,6 +3635,7 @@ export class FakeCommands {
           owner: "u1",
           name,
           instructions: asked.instructions ?? null,
+          description: asked.description ?? null,
           computer: target.id,
           chat: chatId,
           created: new Date().toISOString(),
@@ -3598,6 +3665,7 @@ export class FakeCommands {
           name,
           computer: target.id,
           instructions: asked.instructions ?? null,
+          ...(asked.description === undefined ? {} : { description: asked.description }),
           chat: chatId,
           picture: asked.picture,
           manage_bots: false,
@@ -3636,6 +3704,14 @@ export class FakeCommands {
         if (asked.clear_instructions === true) {
           known.instructions = null;
           changed.instructions = null;
+        }
+        if (typeof asked.description === "string") {
+          known.description = asked.description;
+          changed.description = known.description;
+        }
+        if (asked.clear_description === true) {
+          known.description = null;
+          changed.clear_description = true;
         }
         if (asked.picture !== undefined) {
           known.picture = asked.picture as Bot["picture"];

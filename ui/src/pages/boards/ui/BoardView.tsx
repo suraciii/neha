@@ -470,6 +470,13 @@ export default function BoardView(props: BoardViewProps) {
           <PageHeader
             class="board-view__head"
             title={current().name}
+            sub={
+              current().description ? (
+                <span class="board-view__description" data-board-description>
+                  {current().description}
+                </span>
+              ) : undefined
+            }
             measure="wide"
             backLabel={t("boards.back")}
             onBack={props.onBack}

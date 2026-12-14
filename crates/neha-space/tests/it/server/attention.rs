@@ -177,6 +177,7 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
             &mut owner,
             Id::new(),
             CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
                 name: "Work".to_owned(),
                 users: vec![member],
                 bots: vec![bot],

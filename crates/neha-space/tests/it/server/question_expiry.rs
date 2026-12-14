@@ -231,6 +231,7 @@ async fn group_with_two_bots(fixture: &mut Fixture) -> (Id, Id) {
             &mut fixture.local.socket,
             Id::new(),
             CommandCall::GroupCreate(GroupCreate {
+                description: None,
                 name: "Team".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.local.bot, second],
@@ -995,6 +996,7 @@ async fn start_handoff_on(
             &mut fixture.local.socket,
             Id::new(),
             CommandCall::GroupCreate(GroupCreate {
+                description: None,
                 name: "Handoff".to_owned(),
                 users: Vec::new(),
                 bots: vec![fixture.local.bot, target],

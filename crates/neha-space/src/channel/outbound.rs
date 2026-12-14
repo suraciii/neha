@@ -2105,6 +2105,7 @@ mod tests {
         state.groups.insert(
             group,
             GroupView {
+                description: None,
                 id: group,
                 owner,
                 name: "Team".to_owned(),
@@ -2123,6 +2124,7 @@ mod tests {
         state.boards.insert(
             board,
             BoardView {
+                description: None,
                 board,
                 owner,
                 name: "Launch".to_owned(),

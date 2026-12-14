@@ -10,6 +10,7 @@ async fn a_created_bot_keeps_the_chosen_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -51,6 +52,7 @@ async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Scout".to_owned(),
             computer: None,
             thinking: None,
@@ -95,6 +97,7 @@ async fn a_bot_picture_result_outside_the_d20_is_refused() {
             &mut socket,
             Id::new(),
             CommandCall::BotCreate(BotCreate {
+                description: None,
                 name: "Scout".to_owned(),
                 computer: None,
                 thinking: None,
@@ -126,6 +129,7 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Grok".to_owned(),
             computer: None,
             thinking: None,
@@ -155,6 +159,7 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Switch".to_owned(),
             computer: None,
             thinking: None,
@@ -174,6 +179,8 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             bot: bot_id,
             name: None,
             full_access: None,
@@ -232,6 +239,7 @@ async fn a_bot_can_create_and_switch_between_cat_engines() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Mochi".to_owned(),
             computer: None,
             thinking: None,
@@ -253,6 +261,8 @@ async fn a_bot_can_create_and_switch_between_cat_engines() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             bot: bot_id,
             name: None,
             full_access: None,
@@ -308,6 +318,7 @@ async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            description: None,
             name: "Guild".to_owned(),
             computer: None,
             thinking: None,
@@ -330,6 +341,8 @@ async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
         &mut socket,
         Id::new(),
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            description: None,
+            clear_description: false,
             bot: bot_id,
             name: None,
             full_access: None,

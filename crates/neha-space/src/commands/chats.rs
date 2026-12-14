@@ -12,10 +12,10 @@ use neha::id::Id;
 use neha::record::{
     Author, EventDraft, EventKind, FileAdded, GroupBotSubscription, GroupBotSubscriptionSet,
     GroupCanvasSaved, GroupGrantRevoked, GroupGrantSet, GroupMemberRef, GroupPrincipal, GroupRole,
-    MAX_GROUP_CANVAS_BYTES,
+    GroupUpdated, MAX_GROUP_CANVAS_BYTES,
 };
 use neha::seq::Seq;
-use neha::surface::{FileSummary, GroupCreate};
+use neha::surface::{FileSummary, GroupCreate, GroupUpdate};
 use serde_json::json;
 
 use crate::blobs::Blobs;
@@ -79,11 +79,16 @@ pub(crate) async fn group_create(
             require_group_bot_access(&state, *bot, account.id)?;
         }
     }
+    let description = super::check_description(arguments.description, false)?;
     let group = Id::new();
+    let mut group_created = json!({"group": group, "owner": account.id, "name": arguments.name});
+    if let Some(description) = &description {
+        group_created["description"] = json!(description);
+    }
     let mut drafts = vec![EventDraft::new(
         EventKind::GroupCreated,
         Author::User(account.id),
-        json!({"group": group, "owner": account.id, "name": arguments.name}),
+        group_created,
     )];
     for user in users {
         drafts.push(EventDraft::new(
@@ -132,6 +137,80 @@ pub(crate) async fn group_create(
         command_id,
         fingerprint,
         drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// Changes a Group's name or discovery description.
+pub(crate) async fn group_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    update: GroupUpdate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    if update.name.is_none() && update.description.is_none() && !update.clear_description {
+        return Err(ApiError::invalid_argument(
+            "a Group update changes its name or description",
+        ));
+    }
+    let _decisions = context.locks.approvals().await;
+    let _group = context.locks.groups().lock_many(&[update.group]).await;
+    if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let description = super::check_description(update.description, update.clear_description)?;
+    let name = update.name.map(|name| name.trim().to_owned());
+    if name.as_deref().is_some_and(str::is_empty) {
+        return Err(ApiError::invalid_argument("a Group needs a name"));
+    }
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let held = state
+            .group_role(update.group, account.id)
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        if !held.includes(GroupRole::Manage) {
+            return Err(ApiError::forbidden("only a Group manager changes it"));
+        }
+    }
+    let event = GroupUpdated {
+        group: update.group,
+        name,
+        description,
+        clear_description: update.clear_description,
+    };
+    event.validate().map_err(|error| match error {
+        neha::record::EventDataError::Data(message) => ApiError::invalid_argument(message),
+        other => ApiError::invalid_argument(other.to_string()),
+    })?;
+    let mut result = json!({"group": update.group});
+    result["user"] = json!(account.id);
+    let appended = append(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::GroupUpdated,
+            Author::User(account.id),
+            serde_json::to_value(&event).map_err(json_error)?,
+        )],
         Some(result.clone()),
         None,
     )

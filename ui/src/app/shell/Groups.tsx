@@ -82,6 +82,7 @@ export function GroupRow(props: GroupRowProps) {
       type="button"
       aria-current={props.active ? "page" : undefined}
       onClick={props.onOpen}
+      data-group-row={props.group.id}
     >
       <span class="roster__avatar">
         <MemberPictures group={props.group} bots={props.bots} users={props.users} />
@@ -120,6 +121,7 @@ interface NewGroupSheetProps {
     users: string[],
     bots: string[],
     isPublic: boolean,
+    description?: string,
   ) => Promise<string | null>;
   onClose: () => void;
 }
@@ -128,6 +130,7 @@ interface NewGroupSheetProps {
 // the sheet offers the other Users and every Bot the caller may use.
 export function NewGroupSheet(props: NewGroupSheetProps) {
   const [name, setName] = createSignal("");
+  const [description, setDescription] = createSignal("");
   const [users, setUsers] = createSignal<string[]>([]);
   const [bots, setBots] = createSignal<string[]>([]);
   const [isPublic, setIsPublic] = createSignal(false);
@@ -147,7 +150,13 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
     if (busy() || name().trim() === "") return;
     setBusy(true);
     setError(null);
-    const refused = await props.onCreate(name().trim(), users(), bots(), isPublic());
+    const refused = await props.onCreate(
+      name().trim(),
+      users(),
+      bots(),
+      isPublic(),
+      description().trim() === "" ? undefined : description().trim(),
+    );
     setBusy(false);
     if (refused === null) props.onClose();
     else setError(refused);
@@ -175,10 +184,23 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
         <input
           class="input"
           ref={input}
+          name="group_name"
           type="text"
           value={name()}
           placeholder={t("group.new.nameHint")}
           onInput={(event) => setName(event.currentTarget.value)}
+        />
+      </label>
+      <label class="field">
+        <span class="field__label">{t("group.new.description")}</span>
+        <input
+          class="input"
+          type="text"
+          name="group_description"
+          maxlength={280}
+          value={description()}
+          placeholder={t("group.new.descriptionPlaceholder")}
+          onInput={(event) => setDescription(event.currentTarget.value)}
         />
       </label>
       <label class="check group-sheet__choice">

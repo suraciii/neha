@@ -81,4 +81,34 @@ describe("BoardFormSheet", () => {
     );
     expect(onCreated).toHaveBeenCalledWith("board1");
   });
+
+  it("sends the trimmed one-line description with the new Board", async () => {
+    const command = vi.fn(async () => ({ board: "board1" }));
+    render(() => (
+      <BoardFormSheet
+        account={account}
+        bots={[]}
+        users={[]}
+        commands={{ command } as unknown as Commands}
+        onClose={() => {}}
+        onCreated={() => {}}
+      />
+    ));
+
+    const name = document.querySelector<HTMLInputElement>('input[name="board_name"]');
+    const description = document.querySelector<HTMLInputElement>('input[name="board_description"]');
+    if (!name || !description) throw new Error("no Board description field");
+    flush(() => fireEvent.input(name, { target: { value: "Launch" } }));
+    flush(() => fireEvent.input(description, { target: { value: " Ships launch work. " } }));
+    const form = document.querySelector("form");
+    if (!form) throw new Error("no Board form");
+    fireEvent.submit(form);
+
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith(
+        "board_create",
+        expect.objectContaining({ name: "Launch", description: "Ships launch work." }),
+      ),
+    );
+  });
 });

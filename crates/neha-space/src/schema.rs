@@ -1160,6 +1160,28 @@ async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<
     Ok(())
 }
 
+/// Builds the repair that drops a marker promising a schema 38 additive table.
+///
+/// A manifest from `first` through the current one promised the table, so its
+/// marker cannot certify a database whose table was just created. The current
+/// version comes from the one manifest constant: a bump must never leave this
+/// repair behind.
+fn delete_promised_projection_marker_sql(first: u16) -> String {
+    let current: u16 = crate::projection::HOT_STATE_MANIFEST_VERSION
+        .parse()
+        .expect("the projection manifest version is a number");
+    let promised = (first..=current)
+        .map(|version| format!("'{version}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "DELETE FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
+         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
+                     AND value IN ({promised}))"
+    )
+}
+
 /// Creates the schema 38 File-scope projection on an already expanded database.
 ///
 /// A database created before this table existed keeps a projection marker that
@@ -1186,12 +1208,9 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
     // promised this table (3 through the current 22) must rebuild.
-    sqlx::query(
-        "DELETE FROM meta WHERE key IN \
-         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
-         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                     AND value IN ('3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24'))",
-    )
+    sqlx::query(sqlx::AssertSqlSafe(delete_promised_projection_marker_sql(
+        3,
+    )))
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -1220,12 +1239,9 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
                 .execute(&mut *connection)
                 .await?;
         }
-        sqlx::query(
-            "DELETE FROM meta WHERE key IN \
-             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
-             AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
-                         AND value IN ('4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24'))",
-        )
+        sqlx::query(sqlx::AssertSqlSafe(delete_promised_projection_marker_sql(
+            4,
+        )))
         .execute(&mut *connection)
         .await?;
     } else {

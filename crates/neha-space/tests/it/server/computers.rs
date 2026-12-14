@@ -2187,6 +2187,8 @@ fn bot_access_update(
     grant_remove: Option<String>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        description: None,
+        clear_description: false,
         picture: None,
         bot,
         name: None,

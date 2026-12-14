@@ -150,6 +150,17 @@ pub struct BoardCreated {
     /// Whether this Board is a container. Older records describe attached Boards.
     #[serde(default)]
     pub standalone: bool,
+    /// A one-line description of what the Board is for; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
+impl BoardCreated {
+    /// Checks the description a creation carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        crate::record::validate_description(self.description.as_deref(), false)
+    }
 }
 
 /// The data of `neha.board.updated`.
@@ -171,6 +182,20 @@ pub struct BoardUpdated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tags: Option<Vec<String>>,
+    /// Its new one-line description; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    /// Whether the description goes back to none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_description: bool,
+}
+
+impl BoardUpdated {
+    /// Checks the description an update sets or clears.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        crate::record::validate_description(self.description.as_deref(), self.clear_description)
+    }
 }
 
 /// The data of `neha.board.grant_set`.

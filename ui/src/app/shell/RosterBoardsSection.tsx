@@ -38,6 +38,9 @@ export default function RosterBoardsSection(props: {
     props.attention.some((entry) => conversationOf(entry) === id);
   const working = (id: string): boolean => props.boardSummaries?.[id]?.working === true;
   const subline = (board: BoardView): string => {
+    // A Board's own description says what it is for, which the row needs more
+    // than its labels; the counts still speak when it has none.
+    if (board.description) return board.description;
     const open = props.boardSummaries?.[board.board]?.openCount ?? 0;
     if (open === 1) return t("boards.roster.openOne", { count: open });
     if (open > 1) return t("boards.roster.openMany", { count: open });

@@ -362,6 +362,23 @@ pub(super) fn space_management_summary(
                 format!("Update Bot {label:?}: {}", changes.join(", "))
             }
         }
+        Management::UpdateGroup(arguments) => {
+            let mut changes = Vec::new();
+            if let Some(name) = &arguments.name {
+                changes.push(format!("name {name:?}"));
+            }
+            if let Some(description) = &arguments.description {
+                changes.push(format!("description {:?}", sanitize_text(description)));
+            } else if arguments.clear_description {
+                changes.push("no description".to_owned());
+            }
+            let label = named.unwrap_or_else(|| arguments.group.to_string());
+            if changes.is_empty() {
+                format!("Update Group {label:?}")
+            } else {
+                format!("Update Group {label:?}: {}", changes.join(", "))
+            }
+        }
         Management::DeleteBot { .. } => format!(
             "Delete Bot {:?}",
             named.unwrap_or_else(|| "a Bot".to_owned())
@@ -466,6 +483,11 @@ pub(super) fn space_management_summary(
             let mut changes = Vec::new();
             if let Some(name) = &arguments.name {
                 changes.push(format!("name {name:?}"));
+            }
+            if let Some(description) = &arguments.description {
+                changes.push(format!("description {:?}", sanitize_text(description)));
+            } else if arguments.clear_description {
+                changes.push("no description".to_owned());
             }
             if let Some(claimants) = &arguments.claimants {
                 let claimants = claimants

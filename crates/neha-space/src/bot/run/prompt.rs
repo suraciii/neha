@@ -9,7 +9,7 @@ use std::sync::RwLockReadGuard;
 
 use neha::id::Id;
 use neha::memory::MemoryKind;
-use neha::record::{Author, ComputerSharing, PlanState, TaskState};
+use neha::record::{Author, ComputerSharing, Handoff, PlanState, TaskState};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -19,7 +19,7 @@ use crate::bot::memory::memory_applies;
 use crate::error::ApiError;
 use crate::state::State;
 use crate::store::ProjectedStore;
-use crate::store::read::{HistoryRequest, HistorySnapshot};
+use crate::store::read::{HistoryRequest, HistorySnapshot, HistoryWindowRequest};
 
 #[cfg(test)]
 use super::journal::snapshot_bot_replied_since;
@@ -213,8 +213,14 @@ const SUBAGENT_GROUP_CONTEXT_PROMPT: &str = "\n\n         Group context: use `ca
 /// The shared-directory guidance a Shared Hosted Computer carries.
 const SHARED_FILES_PROMPT: &str = "\n\n         Shared files: keep personal files in your current directory and put intermediate files other Bots on this Computer should use in `../shared/`.";
 
-/// The longest prerequisite title a Board pointer carries, in UTF-8 bytes.
-const NEEDS_PREVIEW_BYTES: usize = 120;
+/// The longest Page title or File name a prerequisite pointer carries, in UTF-8 bytes.
+const NEEDS_EVIDENCE_BYTES: usize = 120;
+
+/// The most Pages and Files one prerequisite Thread contributes.
+const PREREQUISITE_EVIDENCE_ITEMS: usize = 5;
+
+/// The most Messages one prerequisite evidence scan reads.
+const PREREQUISITE_EVIDENCE_MESSAGES: usize = 200;
 
 /// The memory tool guidance; the conversation adds one scope sentence.
 const MEMORY_PROMPT: &str = "\n\n         Memory: `remember` writes one entry, and the conversation decides its scope, so do not name one. A `rule` is a lasting instruction from the User's words and a `note` is data you noticed; a `note` can never replace a `rule`. The memory section lists each entry as `[id=<uuid> YYYY-MM-DD seq=<n>]`; give `forget` or `remember`'s `replaces` that id, or pass `seq` to `read_history(around_seq=<n>)` to inspect the surrounding conversation. Earlier Messages and trimmed tool results stay in the record: read them back with `search_history` or `read_history`, so a `note` keeps only facts you reuse across conversations, not details you can look up again. Keep passwords and API keys in the Vault, never in memory.";
@@ -240,7 +246,7 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
 const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_type_secret` on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
 
 /// The management guidance added only when this Run offers the Space tools.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots, Groups, and Boards with the `space_*` tools. Use `space_list_boards` and `space_read_board` to survey readable Boards, see blocked work, and choose where a note or Task belongs; create a Board, update, archive, or delete it, or route a note or Task to it. Use them only for the User's intent. A routine write may run unasked in an attended Chat; a sensitive write (deletion, Group or Board Grants or people, instructions) always asks once and never becomes a lasting rule, and a Bot's Model or thinking change may run unasked in an attended Chat but never lasts. These tools expose metadata, never private Chats or Memory, and they cannot change Space roles, `manage_bots`, Bot sharing or folder grants, full access, Computer assignment, Skills, or MCP servers.";
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: you can inspect and help the acting User manage their Bots, Groups, and Boards with the `space_*` tools. Use `space_list_boards` and `space_read_board` to survey readable Boards, see blocked work, and choose where a note or Task belongs; use `space_read_context` to read one Task Thread tail or one Library Page body from a Board you can read; create a Board, update, archive, or delete it, or route a note or Task to it. Use them only for the User's intent. A routine write may run unasked in an attended Chat; a sensitive write (deletion, Group or Board Grants or people, instructions) always asks once and never becomes a lasting rule, and a Bot's Model or thinking change may run unasked in an attended Chat but never lasts. These tools expose metadata, never private Chats or Memory, and they cannot change Space roles, `manage_bots`, Bot sharing or folder grants, full access, Computer assignment, Skills, or MCP servers.";
 
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
@@ -306,22 +312,29 @@ pub(crate) fn plan_prompt(state: crate::state::StateRef<'_>, run: Id) -> Option<
     Some(section)
 }
 
+/// The deterministic evidence one completed prerequisite Thread recorded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PrerequisiteEvidence {
+    /// Pages its Messages linked, in first-seen order.
+    pub(crate) pages: Vec<(Id, String)>,
+    /// Files its Messages carried, in first-seen order.
+    pub(crate) files: Vec<(Id, String)>,
+}
+
 /// The completed prerequisite pointers one Board Task's Run reads.
 ///
-/// The section names a Task, its Thread, and the Thread's root preview only.
-/// The prerequisite's replies, Files, and links stay in the record: the Run
-/// pulls them with `group_read` when it needs them, so the prompt never
-/// carries a long answer another Task already wrote. The title is escaped
-/// before it is cut, so its rendered line never passes the byte bound.
-/// Preloads the thread preview text of every completed prerequisite Board Task
-/// for `run` from `proj_threads`, because `State::group_threads` is evicted from
-/// Hot memory.
-pub(crate) async fn load_prerequisite_previews(
+/// The section names a Task, its Thread, and only the evidence the Thread
+/// actually recorded: a File a Message carries and a Page a `page` Card
+/// links. The prerequisite's replies stay in the record, so the Run pulls
+/// the conclusion with `group_read` instead of reading a guessed summary of
+/// conversational text. Titles and names are escaped and cut, so a rendered
+/// line never passes the byte bound.
+pub(crate) async fn load_prerequisite_evidence(
     store: &crate::store::Store,
     state: crate::state::StateRef<'_>,
     run: Id,
-) -> HashMap<Id, String> {
-    let threads: Vec<(Id, Id)> = state
+) -> HashMap<Id, PrerequisiteEvidence> {
+    let (threads, acting) = state
         .read()
         .ok()
         .and_then(|state| {
@@ -329,40 +342,106 @@ pub(crate) async fn load_prerequisite_previews(
                 .tasks
                 .values()
                 .find(|task| task.active_run == Some(run))?;
-            Some(
-                task.needs
-                    .iter()
-                    .filter_map(|need| state.tasks.get(need))
-                    .filter(|completed| completed.state == TaskState::Completed)
-                    .map(|completed| (task.group, completed.thread))
-                    .collect(),
-            )
+            let threads = task
+                .needs
+                .iter()
+                .filter_map(|need| state.tasks.get(need))
+                .filter(|completed| completed.state == TaskState::Completed)
+                .map(|completed| (task.group, completed.thread))
+                .collect::<Vec<_>>();
+            Some((threads, state.runs.get(&run)?.acting))
         })
         .unwrap_or_default();
     if threads.is_empty() {
         return HashMap::new();
     }
+    let Ok(live) = store.last_seq().await else {
+        return HashMap::new();
+    };
     let reader = store.reader();
-    let mut previews = HashMap::with_capacity(threads.len());
+    let mut evidence = HashMap::with_capacity(threads.len());
     for (group, thread) in threads {
-        if let Ok(Some(view)) = reader.thread(Some(group), thread).await {
-            previews.insert(thread, view.preview);
+        let Ok(messages) = reader
+            .read_conversation_window(HistoryWindowRequest {
+                chat: group,
+                thread: Some(thread),
+                around_seq: None,
+                after_seq: None,
+                before_seq: None,
+                max_seq: live,
+                limit: PREREQUISITE_EVIDENCE_MESSAGES,
+            })
+            .await
+        else {
+            continue;
+        };
+        let mut entry = PrerequisiteEvidence::default();
+        let file_ids = messages
+            .iter()
+            .filter_map(|message| message.file)
+            .collect::<Vec<_>>();
+        if !file_ids.is_empty() {
+            let files = reader
+                .files_in_scope(group, file_ids.clone())
+                .await
+                .unwrap_or_default();
+            let mut seen = std::collections::BTreeSet::new();
+            for file in file_ids {
+                if entry.files.len() == PREREQUISITE_EVIDENCE_ITEMS {
+                    break;
+                }
+                if seen.insert(file)
+                    && let Some(view) = files.get(&file)
+                {
+                    entry.files.push((
+                        file,
+                        truncated(&prompt_line(&view.name), NEEDS_EVIDENCE_BYTES),
+                    ));
+                }
+            }
         }
+        let mut pages = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for message in &messages {
+            if let Some(reference) = crate::bot::run::action::page_reference(message)
+                && seen.insert(reference.page)
+            {
+                pages.push(reference.page);
+            }
+        }
+        for page in pages {
+            let Ok(Some(view)) = reader.page_by_id(page).await else {
+                continue;
+            };
+            let readable = state
+                .read()
+                .is_ok_and(|state| state.page_readable(page, acting));
+            if readable {
+                entry.pages.push((
+                    page,
+                    truncated(&prompt_line(&view.title), NEEDS_EVIDENCE_BYTES),
+                ));
+            }
+            if entry.pages.len() == PREREQUISITE_EVIDENCE_ITEMS {
+                break;
+            }
+        }
+        evidence.insert(thread, entry);
     }
-    previews
+    evidence
 }
 
 fn needs_prompt(
     state: &State,
     run: Id,
-    prerequisite_previews: &HashMap<Id, String>,
+    prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
 ) -> Option<String> {
     let task = state
         .tasks
         .values()
         .find(|task| task.active_run == Some(run))?;
     let mut section = String::from(
-        "Completed prerequisite tasks (use group_read with thread to inspect results and files):",
+        "Completed prerequisite tasks (each Thread holds the full conclusion; pull it with group_read or the Board Library):",
     );
     let mut listed = 0;
     // The Task's own needs order decides the lines: the Board recorded the
@@ -375,47 +454,98 @@ fn needs_prompt(
             continue;
         }
         // A Thread identifier is its Root Message identifier.
-        let title = prerequisite_previews
-            .get(&completed.thread)
-            .map(String::as_str)
-            .or_else(|| {
-                state
-                    .thread(task.group, completed.thread)
-                    .map(|thread| thread.preview.as_str())
-            })
-            .unwrap_or("");
         section.push_str(&format!(
-            "\n- Task {} (thread {}): {}",
-            completed.task,
-            completed.thread,
-            truncated(&prompt_line(title), NEEDS_PREVIEW_BYTES),
+            "\n- Task {} (thread {})",
+            completed.task, completed.thread
         ));
+        if let Some(evidence) = prerequisite_evidence.get(&completed.thread) {
+            for (page, title) in &evidence.pages {
+                section.push_str(&format!("\n  page:{page} \"{title}\""));
+            }
+            for (file, name) in &evidence.files {
+                section.push_str(&format!("\n  file:{file} \"{name}\""));
+            }
+        }
         listed += 1;
     }
 
     (listed > 0).then_some(section)
 }
 
+/// The handoff hop at which a Run starts seeing the loop notice.
+///
+/// The record's hard ceiling is [`neha::record::MAX_HANDOFF_HOPS`], and a
+/// Thread's automatic budget is enforced by the handoff tool. Three hops is
+/// where a chain starts looking like a relay rather than a pipeline, so the
+/// current Bot is told to converge before the budget has to refuse it.
+pub(crate) const SOFT_HANDOFF_WARN_HOP: u8 = 3;
+
 /// The trigger input a Run's first User Message carries.
 ///
-/// A Standing Work instruction and a Board Task's completed prerequisites
-/// describe why this Run exists, not who the Bot is, so they travel with the
-/// Run's trigger instead of its system prompt: consecutive Runs in one
-/// Conversation then share a byte-identical prompt prefix.
+/// A Standing Work instruction, a Board Task's completed prerequisites, and a
+/// loop notice describe why this Run exists, not who the Bot is, so they
+/// travel with the Run's trigger instead of its system prompt: consecutive
+/// Runs in one Conversation then share a byte-identical prompt prefix. The
+/// notice is only present when a handoff revisits a Bot or nears the soft
+/// limit, so an ordinary trigger keeps its old bytes.
 pub(crate) fn run_trigger_prompt(
     state: &State,
     run: Id,
-    prerequisite_previews: &HashMap<Id, String>,
+    prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
+    source_handoff: Option<&Handoff>,
+    current_bot: Id,
 ) -> Option<String> {
     let mut sections = Vec::new();
     if let Some(instruction) = state.standing_instruction(run) {
         sections.push(instruction.to_owned());
     }
-    if let Some(needs) = needs_prompt(state, run, prerequisite_previews) {
+    if let Some(needs) = needs_prompt(state, run, prerequisite_evidence) {
         sections.push(needs);
+    }
+    if let Some(handoff) = source_handoff
+        && let Some(notice) = handoff_correction(state, handoff, current_bot)
+    {
+        sections.push(notice);
     }
 
     (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
+/// Returns the short system notice a chain that is looping or long enough
+/// should carry, and `None` for an ordinary first hop.
+///
+/// The check is deterministic and reads only the recorded chain. The notice
+/// rides the Run's trigger Message, so the system prompt and its cached prefix
+/// never change.
+fn handoff_correction(state: &State, handoff: &Handoff, current_bot: Id) -> Option<String> {
+    // The chain's last entry is the Bot this Run was handed to; the entries
+    // before it are the Bots that already worked on the request.
+    let revisited = handoff
+        .path
+        .get(..handoff.path.len().saturating_sub(1))
+        .is_some_and(|visited| visited.contains(&current_bot));
+    if !revisited && handoff.hop < SOFT_HANDOFF_WARN_HOP {
+        return None;
+    }
+    let chain = handoff
+        .path
+        .iter()
+        .map(|bot| {
+            state
+                .bots
+                .get(bot)
+                .map_or_else(|| bot.to_string(), |view| view.name.clone())
+        })
+        .collect::<Vec<_>>()
+        .join(" -> ");
+    Some(format!(
+        "[System] Handoff loop notice (hop {}, visited: {chain}): this Thread has already bounced \
+         back or is growing longer than a relay should. Do not hand off back to a Bot already on \
+         this chain. Pull any missing context yourself (Canvas, Library, or Thread history), make \
+         a reasonable decision, and deliver a concrete result directly. Escalate to the User only \
+         if a real failure or uninferable key decision blocks completion.",
+        handoff.hop
+    ))
 }
 
 /// Returns one text cut to a byte budget on a character boundary.
@@ -727,10 +857,20 @@ fn handoff_prompt(state: crate::state::StateRef<'_>, chat: Id, source: Id) -> St
     let mut bots = members
         .iter()
         .filter_map(|member| match member.member {
-            neha::record::GroupMemberRef::Bot { id } if id != source => state
-                .bots
-                .get(&id)
-                .map(|bot| format!("- {} ({id})", bot.name.replace(['\n', '\r'], " "))),
+            neha::record::GroupMemberRef::Bot { id } if id != source => {
+                state.bots.get(&id).map(|bot| {
+                    let name = bot.name.replace(['\n', '\r'], " ");
+                    match bot.description.as_deref() {
+                        // Only the discovery pair crosses a Bot boundary: never
+                        // its Computer, Skills, MCP servers, or instructions.
+                        Some(description) if !description.trim().is_empty() => format!(
+                            "- {name} ({id}): {}",
+                            truncated(&prompt_line(description.trim()), NEEDS_EVIDENCE_BYTES)
+                        ),
+                        _ => format!("- {name} ({id})"),
+                    }
+                })
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -989,17 +1129,22 @@ pub(crate) fn history_messages_for_run(
 
 /// Builds history only from the rows in one projected snapshot.
 ///
-/// `prerequisite_previews` feeds the trigger sections a Board Task's Run
+/// `prerequisite_evidence` feeds the trigger sections a Board Task's Run
 /// reads; a caller without them still renders from Hot state when it can.
 pub(crate) fn history_messages_from_snapshot(
     snapshot: &HistorySnapshot,
     state: &State,
     run_message: Option<Id>,
-    prerequisite_previews: &HashMap<Id, String>,
+    prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
 ) -> Vec<LoopMessage> {
     let thread = run_message
         .and_then(|run_message| snapshot.message(run_message))
         .and_then(|message| message.thread_id);
+    // The chain that delivered this Run is recorded on its trigger Message;
+    // reading it here keeps the loop notice out of the system prompt.
+    let source_handoff = run_message
+        .and_then(|run_message| snapshot.message(run_message))
+        .and_then(|message| message.handoff.as_ref());
     // A process wake reads output a program produced, not a Message a person
     // wrote. Its text is a new User turn at the end of the Conversation; it is
     // never spliced into the Message that anchors the Run, which would break
@@ -1051,7 +1196,13 @@ pub(crate) fn history_messages_from_snapshot(
     // sections as a final User turn instead.
     if run_message.is_some()
         && !process_event
-        && let Some(trigger) = run_trigger_prompt(state, snapshot.run, prerequisite_previews)
+        && let Some(trigger) = run_trigger_prompt(
+            state,
+            snapshot.run,
+            prerequisite_evidence,
+            source_handoff,
+            snapshot.bot,
+        )
     {
         match trigger_index.map(|index| &mut history[index]) {
             Some(message) if message.role == LoopRole::User => {
@@ -1254,7 +1405,7 @@ pub(crate) fn build_history_from_snapshot(
     snapshot: &HistorySnapshot,
     state: &State,
     pending: &PendingRun,
-    prerequisite_previews: &HashMap<Id, String>,
+    prerequisite_evidence: &HashMap<Id, PrerequisiteEvidence>,
 ) -> Vec<LoopMessage> {
     // A Subagent has no Chat history of its own: its earlier Runs carry the
     // continuation, and the new input is the last User turn.
@@ -1274,7 +1425,7 @@ pub(crate) fn build_history_from_snapshot(
         snapshot,
         state,
         Some(pending.message),
-        prerequisite_previews,
+        prerequisite_evidence,
     )
 }
 
@@ -1429,7 +1580,7 @@ pub(crate) fn delivery_text(run: &crate::state::RunView) -> String {
 #[cfg(test)]
 mod tests {
     use crate::state::TaskView;
-    use neha::record::{Event, EventKind};
+    use neha::record::{Event, EventKind, Handoff};
     use neha::seq::Seq;
     use neha::time::Timestamp;
     use serde_json::json;
@@ -1788,19 +1939,27 @@ mod tests {
         fixture.state.tasks.insert(waiting, waiting_task);
         fixture.state.tasks.insert(board, board_task);
 
-        let found = run_trigger_prompt(&fixture.state, fixture.run, &HashMap::new())
-            .expect("the Board Task's prerequisites are trigger input");
+        let found = run_trigger_prompt(
+            &fixture.state,
+            fixture.run,
+            &HashMap::new(),
+            None,
+            fixture.bot,
+        )
+        .expect("the Board Task's prerequisites are trigger input");
 
-        let heading = "Completed prerequisite tasks (use group_read with thread to inspect results and files):";
+        let heading = "Completed prerequisite tasks (each Thread holds the full conclusion; pull it with group_read or the Board Library):";
         assert!(
             found.contains(heading),
             "the completed need has a section: {found}"
         );
         assert!(
-            found.contains(&format!(
-                "- Task {completed} (thread {completed_root}): Build the parser"
-            )),
+            found.contains(&format!("- Task {completed} (thread {completed_root})")),
             "the completed need is listed: {found}"
+        );
+        assert!(
+            !found.contains("Build the parser"),
+            "the root Message is not assumed to be a summary: {found}"
         );
         assert!(
             !found.contains(&format!("Task {waiting}")),
@@ -1822,7 +1981,14 @@ mod tests {
         let chat_state = fixture(false, false);
         let chat_prompt = prompt(&chat_state);
         assert!(
-            run_trigger_prompt(&chat_state.state, chat_state.run, &HashMap::new()).is_none(),
+            run_trigger_prompt(
+                &chat_state.state,
+                chat_state.run,
+                &HashMap::new(),
+                None,
+                chat_state.bot
+            )
+            .is_none(),
             "a Run without trigger input adds no section"
         );
         assert!(
@@ -1839,7 +2005,16 @@ mod tests {
             !prompt(&group_state).contains("Completed prerequisite tasks"),
             "a Group run bound to no Task states no prerequisite"
         );
-        assert!(run_trigger_prompt(&group_state.state, group_state.run, &HashMap::new()).is_none());
+        assert!(
+            run_trigger_prompt(
+                &group_state.state,
+                group_state.run,
+                &HashMap::new(),
+                None,
+                group_state.bot
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1863,9 +2038,9 @@ mod tests {
     }
 
     #[test]
-    fn a_prerequisite_title_is_escaped_before_it_is_truncated() {
+    fn a_prerequisite_lists_only_the_pages_and_files_its_thread_recorded() {
         let mut fixture = fixture(true, false);
-        let root = thread(&mut fixture, &format!("a{}b", "\t".repeat(100)), 8);
+        let root = thread(&mut fixture, "Build the parser", 8);
         let completed = Id::new();
         let board = Id::new();
         let completed_task = task(
@@ -1887,18 +2062,107 @@ mod tests {
         fixture.state.tasks.insert(completed, completed_task);
         fixture.state.tasks.insert(board, board_task);
 
-        let found = run_trigger_prompt(&fixture.state, fixture.run, &HashMap::new())
+        let page = Id::new();
+        let file = Id::new();
+        let evidence = HashMap::from([(
+            root,
+            PrerequisiteEvidence {
+                pages: vec![(page, "Parser spec".to_owned())],
+                files: vec![(file, "parser.rs".to_owned())],
+            },
+        )]);
+        let found = run_trigger_prompt(&fixture.state, fixture.run, &evidence, None, fixture.bot)
             .expect("the Board Task's prerequisites are trigger input");
-        let line = found
-            .lines()
-            .find(|line| line.starts_with(&format!("- Task {completed} (thread {root}): ")))
-            .expect("the completed prerequisite line");
-        let (_, title) = line
-            .rsplit_once(": ")
-            .expect("the title follows the prefix");
-        assert!(title.len() <= 120, "{} bytes: {title}", title.len());
-        assert!(title.contains("\\t"), "escapes stay in the title: {title}");
-        assert!(!title.contains('\t'));
+        assert!(
+            found.contains(&format!("  page:{page} \"Parser spec\"")),
+            "a recorded Page is a pointer: {found}"
+        );
+        assert!(
+            found.contains(&format!("  file:{file} \"parser.rs\"")),
+            "a recorded File is a pointer: {found}"
+        );
+        assert!(
+            !found.contains("Build the parser"),
+            "the Thread root stays behind a pull: {found}"
+        );
+    }
+
+    #[test]
+    fn a_handoff_loop_notice_rides_the_trigger_and_not_the_system_prompt() {
+        let fixture = fixture(true, false);
+        let first = run_trigger_prompt(
+            &fixture.state,
+            fixture.run,
+            &HashMap::new(),
+            None,
+            fixture.bot,
+        );
+        assert!(first.is_none(), "a Run without a handoff reads no notice");
+
+        let other = Id::new();
+        let handoff = Handoff {
+            root: Id::new(),
+            hop: 2,
+            path: vec![fixture.bot, other, fixture.bot],
+            command: Id::new(),
+        };
+        let trigger = run_trigger_prompt(
+            &fixture.state,
+            fixture.run,
+            &HashMap::new(),
+            Some(&handoff),
+            fixture.bot,
+        )
+        .expect("a chain that returns to this Bot carries a notice");
+        assert!(
+            trigger.contains("Handoff loop notice"),
+            "the notice is in the trigger: {trigger}"
+        );
+        assert!(
+            !prompt(&fixture).contains("Handoff loop notice"),
+            "the static system prompt never carries a per-Run notice"
+        );
+    }
+
+    #[test]
+    fn a_handoff_notice_needs_a_revisit_or_the_soft_hop_limit() {
+        let fixture = fixture(true, false);
+        let other = Id::new();
+        let first_hop = Handoff {
+            root: Id::new(),
+            hop: 1,
+            path: vec![fixture.bot, other],
+            command: Id::new(),
+        };
+        assert!(
+            run_trigger_prompt(
+                &fixture.state,
+                fixture.run,
+                &HashMap::new(),
+                Some(&first_hop),
+                other,
+            )
+            .is_none(),
+            "an ordinary first hop reads no notice"
+        );
+
+        let long_chain = Handoff {
+            root: Id::new(),
+            hop: SOFT_HANDOFF_WARN_HOP,
+            path: vec![fixture.bot, other, fixture.bot, other],
+            command: Id::new(),
+        };
+        assert!(
+            run_trigger_prompt(
+                &fixture.state,
+                fixture.run,
+                &HashMap::new(),
+                Some(&long_chain),
+                other,
+            )
+            .is_some(),
+            "a chain at the soft hop limit carries a notice"
+        );
     }
 
     #[test]

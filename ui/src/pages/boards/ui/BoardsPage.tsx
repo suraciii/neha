@@ -281,6 +281,11 @@ function BoardsIndex(props: {
                           <span class="badge">{t("boards.archived")}</span>
                         </Show>
                       </span>
+                      <Show when={board.description}>
+                        {(description) => (
+                          <span class="boards-page__row-description">{description()}</span>
+                        )}
+                      </Show>
                       <span class="boards-page__row-meta">
                         {t("boards.owner")}: {ownerName(board.owner)}
                         <span aria-hidden="true"> · </span>

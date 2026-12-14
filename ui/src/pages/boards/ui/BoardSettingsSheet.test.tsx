@@ -137,4 +137,31 @@ describe("BoardSettingsSheet", () => {
     expect(labels.every((label) => label?.includes("Scout"))).toBe(true);
     expect(new Set(labels).size).toBe(2);
   });
+
+  it("saves a new description and clears it when the field is emptied", async () => {
+    const { command } = renderSheet(boardOf({ description: "Old line" }));
+    const field = document.querySelector<HTMLInputElement>('[name="settings_description"]');
+    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
+    if (!field || !form) throw new Error("no Board description field");
+    expect(field.value).toBe("Old line");
+
+    flush(() => fireEvent.input(field, { target: { value: "New line" } }));
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith(
+        "board_update",
+        expect.objectContaining({ description: "New line" }),
+      ),
+    );
+    await waitFor(() => expect(field.disabled).toBe(false));
+
+    flush(() => fireEvent.input(field, { target: { value: "" } }));
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith(
+        "board_update",
+        expect.objectContaining({ clear_description: true }),
+      ),
+    );
+  });
 });

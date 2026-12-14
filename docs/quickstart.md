@@ -128,9 +128,11 @@ target/debug/neha bot primary set "$BOT_ID"
 CHAT_ID=$(target/debug/neha bot show "$BOT_ID" | awk '/^  Chat: / {print $2; exit}')
 ```
 
-`neha bot list` prints each Bot's id, name, its sharing, and the Chat you have with it, or `-` when you have none. `neha bot show` prints that Chat too. The commands above keep the ids in the shell for the rest of this guide, and make Scout your Primary Bot.
+`neha bot list` prints each Bot's id, name, its one-line description when set, its sharing, and the Chat you have with it, or `-` when you have none. `neha bot show` prints that Chat and description too. The commands above keep the ids in the shell for the rest of this guide, and make Scout your Primary Bot.
 
 A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking off|minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
+
+`neha bot create <name> --description "..."` gives a new Bot a one-line statement of what it does; `neha bot set <bot> --description "..."` changes it and `--clear-description` removes it. The Space refuses an empty description.
 
 The initial Neha Bot can manage the Bots and Groups you own. Other Bots start with that capability off; `neha bot set <bot> --manage-bots on|off` changes it. A write asks for Approval, and the tools never read another Bot's private Chat or Memory.
 

@@ -112,6 +112,7 @@ macro_rules! with_command_results {
             "chat_list" => ::std::vec::Vec<$crate::state::ChatListEntry>,
             "conversation_list" => ::std::vec::Vec<$crate::state::ConversationView>,
             "group_create" => $crate::responses::GroupCreateResult,
+            "group_update" => $crate::responses::GroupUpdateResult,
             "group_list" => ::std::vec::Vec<$crate::state::GroupView>,
             "group_show" => $crate::state::GroupView,
             "group_grant_set" => $crate::responses::GroupGrantSetResult,
@@ -503,6 +504,10 @@ pub struct BotCreatedView {
     pub manage_bots: bool,
     /// Its name.
     pub name: String,
+    /// A one-line description of what it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub description: Option<String>,
     /// The lasting instructions its owner gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -621,6 +626,16 @@ pub struct GroupCreateResult {
     pub user: Id,
     /// Whether the Group is public.
     pub public: bool,
+}
+
+/// The Group a `group_update` changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct GroupUpdateResult {
+    /// The Group.
+    pub group: Id,
+    /// The User who asked.
+    pub user: Id,
 }
 
 /// The grant a `group_grant_set` recorded.
@@ -758,6 +773,130 @@ pub struct BoardLibraryResult {
     pub pages: Vec<neha::surface::PageSummary>,
     /// The Files in this Board.
     pub files: Vec<neha::surface::FileSummary>,
+}
+
+/// The kind of Container a Bot's run token is bound to.
+///
+/// A one-to-one Chat is not a Container here: the Bot CLI's Board, Task, and
+/// Thread pull commands refuse it so a probe cannot tell a Chat from a Chat
+/// that does not exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum BotContainerKind {
+    /// A Group, whose Tasks and Threads the Bot may pull.
+    Group,
+    /// A standalone Board, which is its own Container.
+    Board,
+}
+
+/// The one Canvas a Bot pull returns, without the writer's identity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotCanvas {
+    /// The revision the Canvas was saved as; it starts at 1.
+    pub revision: u64,
+    /// The Markdown content; an empty string is a cleared Canvas.
+    pub content: String,
+    /// When the save was recorded.
+    pub updated_at: Timestamp,
+}
+
+/// The Board or Group a Bot's run token reads with `neha board read`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotBoardReadResult {
+    /// Whether the token's Container is a Group or a standalone Board.
+    pub container: BotContainerKind,
+    /// The Container's identifier.
+    pub id: Id,
+    /// Its name.
+    pub name: String,
+    /// A one-line description of what it is for; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    /// The User who owns it.
+    pub owner: Id,
+    /// Whether it is archived. A Group is never archived.
+    pub archived: bool,
+    /// Its Canvas, unless the caller left it out or it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canvas: Option<BotCanvas>,
+    /// The Pages and Files the acting User can read in this Container.
+    pub library: BoardLibraryResult,
+}
+
+/// One Task as a Bot's pull sees it.
+///
+/// It carries the deterministic fields a collaborator needs to decide what to
+/// pull next; the Root Message's body stays in the Thread, which
+/// `neha task get` reads on demand.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub struct BotTaskView {
+    /// The Task.
+    pub task: Id,
+    /// The Group or standalone Board that owns it.
+    pub group: Id,
+    /// The Thread it belongs to.
+    pub thread: Id,
+    /// The User it belongs to.
+    pub owner: Id,
+    /// Its lifecycle state.
+    pub state: TaskState,
+    /// A named Bot, when it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assignee: Option<Id>,
+    /// The Bot working it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub claimed_by: Option<Id>,
+    /// The labels a Board matches.
+    pub tags: Vec<String>,
+    /// Tasks that must complete first.
+    pub needs: Vec<Id>,
+    /// When it was created.
+    pub created: Timestamp,
+}
+
+/// The Tasks one Container holds, as a Bot's `neha task list` reads them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTaskListResult {
+    /// The Tasks, newest work first bounded by the pull limit.
+    pub tasks: Vec<BotTaskView>,
+    /// How many Tasks the Container holds in total.
+    pub total: u64,
+}
+
+/// One Task and the tail of its Thread, as `neha task get` reads them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTaskReadResult {
+    /// The Task.
+    pub task: BotTaskView,
+    /// The Thread's newest Messages, oldest first.
+    pub messages: Vec<crate::state::MessageView>,
+    /// Whether the answer dropped older Messages to stay bounded.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// The tail of one Thread, as `neha thread read` reads it in a Bot's shell.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotThreadReadResult {
+    /// The Thread that was read.
+    pub thread: Id,
+    /// Its newest Messages, oldest first.
+    pub messages: Vec<crate::state::MessageView>,
+    /// Whether the answer dropped older Messages to stay bounded.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// The File removed from one Board's Library.
@@ -3529,6 +3668,10 @@ mod tests {
                 CommandCall::GroupCreate(..) => {
                     result_type("group_create").expect("the map answers group_create");
                     "group_create"
+                }
+                CommandCall::GroupUpdate(..) => {
+                    result_type("group_update").expect("the map answers group_update");
+                    "group_update"
                 }
                 CommandCall::GroupList => {
                     result_type("group_list").expect("the map answers group_list");

@@ -216,6 +216,9 @@ pub struct BotView {
     pub manage_bots: bool,
     /// Its name.
     pub name: String,
+    /// A one-line description of what it does; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The lasting instructions its owner gave it; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -624,6 +627,9 @@ pub struct GroupView {
     pub owner: Id,
     /// The Group's name.
     pub name: String,
+    /// A one-line description of what the Group is for; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// When the record created it.
     #[serde(default = "unix_epoch")]
     pub created: Timestamp,
@@ -727,6 +733,9 @@ pub struct BoardView {
     pub owner: Id,
     /// Its name.
     pub name: String,
+    /// A one-line description of what the Board is for; absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The Bots that may claim its Tasks.
     pub claimants: Vec<Id>,
     /// The labels its Tasks match.

@@ -375,6 +375,10 @@ manage_bots: boolean,
  */
 name: string,
 /**
+ * A one-line description of what it does.
+ */
+description?: string | null,
+/**
  * The lasting instructions its owner gave it.
  */
 instructions?: string | null,
@@ -486,6 +490,10 @@ manage_bots: boolean,
  * Its name.
  */
 name: string,
+/**
+ * A one-line description of what it does; absent means none.
+ */
+description?: string | null,
 /**
  * The lasting instructions its owner gave it; absent means none.
  */
@@ -638,6 +646,10 @@ manage_bots: boolean,
  */
 name: string,
 /**
+ * A one-line description of what it does; absent means none.
+ */
+description?: string | null,
+/**
  * The lasting instructions its owner gave it; absent means none.
  */
 instructions?: string | null,
@@ -784,6 +796,10 @@ manage_bots: boolean,
  * Its name.
  */
 name: string,
+/**
+ * A one-line description of what it does; absent means none.
+ */
+description?: string | null,
 /**
  * The lasting instructions its owner gave it; absent means none.
  */
@@ -1326,6 +1342,19 @@ export type GroupMemberResult = {
 group: string,
 /**
  * The User whose membership changed.
+ */
+user: string, };
+
+/**
+ * The Group a `group_update` changed.
+ */
+export type GroupUpdateResult = {
+/**
+ * The Group.
+ */
+group: string,
+/**
+ * The User who asked.
  */
 user: string, };
 
@@ -4039,6 +4068,7 @@ export type CommandResultMap = {
   chat_list: Array<ChatListEntry>;
   conversation_list: Array<ConversationView>;
   group_create: GroupCreateResult;
+  group_update: GroupUpdateResult;
   group_list: Array<GroupView>;
   group_show: GroupView;
   group_grant_set: GroupGrantSetResult;

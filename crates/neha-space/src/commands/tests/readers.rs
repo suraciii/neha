@@ -1027,6 +1027,7 @@ async fn base(fixture: &Fixture) -> Base {
             .command_ok(
                 &owner,
                 CommandCall::GroupCreate(GroupCreate {
+                    description: None,
                     name: "Readers".to_owned(),
                     users: vec![member.account.id],
                     bots: vec![bot],
@@ -1821,6 +1822,7 @@ async fn board_readers_contract(fixture: &Fixture) {
             .command_ok(
                 &base.owner,
                 CommandCall::BoardCreate {
+                    description: None,
                     name: "Ops".to_owned(),
                     users: vec![base.member.account.id],
                     bots: Vec::new(),
@@ -3042,6 +3044,7 @@ async fn archiving_a_board_before_dispatch_keeps_its_existing_ready_task_unclaim
             .command_ok(
                 &base.owner,
                 CommandCall::BoardCreate {
+                    description: None,
                     name: "Dispatch".to_owned(),
                     users: vec![],
                     bots: vec![base.bot],
@@ -3106,6 +3109,7 @@ async fn board_library_and_page_access_follow_the_live_board_grants() {
     let owner = base.owner.account.id;
     let member = base.member.account.id;
     let create = CommandCall::BoardCreate {
+        description: None,
         name: "Reports".to_owned(),
         users: vec![member],
         bots: vec![base.bot],
@@ -3400,6 +3404,7 @@ async fn group_image_contract(fixture: &Fixture, base: &Base) {
             .command_ok(
                 &base.owner,
                 CommandCall::GroupCreate(GroupCreate {
+                    description: None,
                     name: "Images".to_owned(),
                     users: vec![base.member.account.id],
                     bots: vec![base.bot],

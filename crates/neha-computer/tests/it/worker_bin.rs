@@ -1,10 +1,11 @@
-//! The Worker binary: the multicall entry point and a Bot's five CLI commands.
+//! The Worker binary: the multicall entry point and a Bot's CLI commands.
 //!
 //! The test runs the real `neha-worker` executable against a local HTTP server
-//! that records what the Bot's shell sends. It covers the five commands a
+//! that records what the Bot's shell sends. It covers the commands a
 //! Hosted Worker's scoped Bot shell provides — `library list`, `file get`,
-//! `chat send --file`, `page get`, and `page save` (see `specs/client/cli.md`)
-//! — and the worker daemon entry, which must ask for the container's
+//! `chat send --file`, `page get`, `page save`, `board read`, `task list`,
+//! `task get`, and `thread read` (see `specs/client/cli.md`) — and the worker
+//! daemon entry, which must ask for the container's
 //! environment before it connects anywhere.
 
 use std::collections::HashMap;
@@ -25,6 +26,10 @@ const STUB_FILE_ID: &str = "0190a5d0-0000-7000-8000-000000000001";
 const STUB_CHAT_ID: &str = "0190a5d0-0000-7000-8000-000000000002";
 /// The Bot the stub Space records as the upload's author.
 const STUB_BOT_ID: &str = "0190a5d0-0000-7000-8000-000000000003";
+/// The Task the stub Space lists and reads.
+const STUB_TASK_ID: &str = "0190a5d0-0000-7000-8000-000000000004";
+/// The Thread the stub Space reads.
+const STUB_THREAD_ID: &str = "0190a5d0-0000-7000-8000-000000000005";
 
 /// One request the stub Space received.
 #[derive(Clone, Debug)]
@@ -153,6 +158,14 @@ fn answer(request: &Request) -> Vec<u8> {
                 .to_string()
                 .into_bytes(),
             )
+        } else if request.path.starts_with("/api/bot/board") && request.method == "GET" {
+            ("application/json", board_read().to_string().into_bytes())
+        } else if request.path.starts_with("/api/bot/tasks/") && request.method == "GET" {
+            ("application/json", task_read().to_string().into_bytes())
+        } else if request.path.starts_with("/api/bot/tasks") && request.method == "GET" {
+            ("application/json", task_list().to_string().into_bytes())
+        } else if request.path.starts_with("/api/bot/threads/") && request.method == "GET" {
+            ("application/json", thread_read().to_string().into_bytes())
         } else if request.path.starts_with("/api/bot/pages/") && request.method == "GET" {
             (
                 "text/html; charset=utf-8",
@@ -210,6 +223,73 @@ fn file_summary() -> Value {
         "at": "2026-01-01T00:00:00Z",
         "seq": "1",
     })
+}
+
+/// The Board answer the stub Space returns for `board read`.
+fn board_read() -> Value {
+    json!({
+        "container": "board",
+        "id": STUB_CHAT_ID,
+        "name": "Launch",
+        "description": "Release coordination",
+        "owner": STUB_BOT_ID,
+        "archived": false,
+        "canvas": {
+            "revision": 2,
+            "content": "# Launch\nship it",
+            "updated_at": "2026-01-01T00:00:00Z",
+        },
+        "library": {"pages": [], "files": [file_summary()]},
+    })
+}
+
+/// One Task as the stub Space's pull endpoints return it.
+fn stub_task() -> Value {
+    json!({
+        "task": STUB_TASK_ID,
+        "group": STUB_CHAT_ID,
+        "thread": STUB_THREAD_ID,
+        "owner": STUB_BOT_ID,
+        "state": "ready",
+        "assignee": STUB_BOT_ID,
+        "claimed_by": null,
+        "tags": ["ops"],
+        "needs": [],
+        "created": "2026-01-01T00:00:00Z",
+    })
+}
+
+/// One Thread Message as the stub Space's pull endpoints return it.
+fn stub_message(text: &str, seq: &str) -> Value {
+    json!({
+        "id": STUB_THREAD_ID,
+        "chat": STUB_CHAT_ID,
+        "author": {"kind": "bot", "id": STUB_BOT_ID},
+        "acting": null,
+        "text": text,
+        "file": null,
+        "at": "2026-01-01T00:00:00Z",
+        "seq": seq,
+        "run": null,
+        "runs": [],
+        "mentions": [],
+        "all_bots": false,
+    })
+}
+
+/// The answer to `task list`.
+fn task_list() -> Value {
+    json!({"tasks": [stub_task()], "total": 1})
+}
+
+/// The answer to `task get`.
+fn task_read() -> Value {
+    json!({"task": stub_task(), "messages": [stub_message("the task root", "7")]})
+}
+
+/// The answer to `thread read`.
+fn thread_read() -> Value {
+    json!({"thread": STUB_THREAD_ID, "messages": [stub_message("the task root", "7")]})
 }
 
 /// Clears the Worker's environment while keeping the operating system's.
@@ -485,6 +565,88 @@ async fn the_worker_binary_runs_a_bots_three_file_and_page_commands() {
 }
 
 #[tokio::test]
+async fn the_worker_binary_pulls_a_bots_board_tasks_and_thread() {
+    let stub = StubSpace::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let chat = Id::new();
+
+    // `neha board read` prints the Container, its Canvas, and the Library summary.
+    let output = run_bot_command(home.path(), &stub.url, chat, &["board", "read"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("Board") && text.contains("Launch"), "{text}");
+    assert!(text.contains("Release coordination"), "{text}");
+    assert!(text.contains("Canvas: revision 2"), "{text}");
+    assert!(text.contains("# Launch\nship it"), "{text}");
+    assert!(text.contains("notes.txt"), "{text}");
+    let requests = stub.requests();
+    let board = requests
+        .iter()
+        .find(|request| request.path.starts_with("/api/bot/board"))
+        .expect("the Board read");
+    assert_eq!(board.method, "GET");
+    assert!(board.path.contains("include_canvas=true"), "{}", board.path);
+
+    // `--no-canvas --json` leaves the body out and prints the same answer.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["board", "read", "--no-canvas", "--json"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let parsed: Value = serde_json::from_str(&stdout(&output)).expect("valid Board JSON");
+    assert_eq!(parsed["name"], json!("Launch"));
+    let requests = stub.requests();
+    let last = requests.last().expect("the second Board read");
+    assert!(last.path.contains("include_canvas=false"), "{}", last.path);
+
+    // `task list` and `task get` read the Container's Tasks and their Thread tail.
+    let output = run_bot_command(home.path(), &stub.url, chat, &["task", "list"]).await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains(STUB_TASK_ID),
+        "{}",
+        stdout(&output)
+    );
+    assert!(stdout(&output).contains("ready"), "{}", stdout(&output));
+
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["task", "get", STUB_TASK_ID, "--tail", "3", "--json"],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let parsed: Value = serde_json::from_str(&stdout(&output)).expect("valid Task JSON");
+    assert_eq!(parsed["task"]["state"], json!("ready"));
+    assert_eq!(parsed["messages"][0]["text"], json!("the task root"));
+    let requests = stub.requests();
+    let task = requests
+        .iter()
+        .find(|request| request.path.starts_with("/api/bot/tasks/"))
+        .expect("the Task read");
+    assert_eq!(task.path, format!("/api/bot/tasks/{STUB_TASK_ID}?tail=3"));
+
+    // `thread read` prints the same Message lines without a JSON answer.
+    let output = run_bot_command(
+        home.path(),
+        &stub.url,
+        chat,
+        &["thread", "read", STUB_THREAD_ID],
+    )
+    .await;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("[7] Bot: the task root"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[tokio::test]
 async fn a_double_dash_sends_help_as_literal_caption_text() {
     let stub = StubSpace::start().await;
     let home = tempfile::tempdir().unwrap();
@@ -554,6 +716,13 @@ async fn every_worker_command_has_its_own_help_without_starting_the_daemon() {
         &["library", "--help"][..],
         &["library", "list", "--help"][..],
         &["library", "list", "-h"][..],
+        &["board", "--help"][..],
+        &["board", "read", "--help"][..],
+        &["task", "--help"][..],
+        &["task", "list", "--help"][..],
+        &["task", "get", "-h"][..],
+        &["thread", "--help"][..],
+        &["thread", "read", "--help"][..],
     ] {
         let output = run_binary(Path::new(BIN), arguments).await;
         assert!(

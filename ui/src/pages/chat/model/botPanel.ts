@@ -23,6 +23,8 @@ const LEGACY_LEVELS: ThinkingLevel[] = ["minimal", "low", "medium", "high", "max
 // another Bot is opened, so a refresh never takes what the User typed.
 export interface Draft {
   name: string;
+  // A one-line description of what the Bot is for; empty means none.
+  description: string;
   // The lasting instructions the owner gave the Bot; empty means none.
   instructions: string;
   // The Model the Bot uses; empty means the Space's default.
@@ -194,6 +196,7 @@ export function draftOf(bot: Bot | null): Draft {
   const thinking = bot?.thinking ?? "";
   return {
     name: bot?.name ?? "",
+    description: bot?.description ?? "",
     instructions: bot?.instructions ?? "",
     model,
     thinking,

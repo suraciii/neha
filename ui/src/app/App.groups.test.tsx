@@ -40,6 +40,25 @@ function groupSheet(): HTMLElement {
   return sheet;
 }
 
+function groupSettingsSheet(): HTMLElement {
+  const sheet = document.querySelector<HTMLElement>(".group-settings");
+  if (!sheet) throw new Error("no Group settings sheet");
+  return sheet;
+}
+
+// Opens the quiet row action of the Group the test names, then its one item.
+function openGroupSettings(view: View, name: string): void {
+  const row = rosterRow(view, name);
+  const trigger = row.parentElement?.querySelector<HTMLButtonElement>("[data-group-menu]");
+  if (!trigger) throw new Error(`no row menu for ${name}`);
+  flush(() => fireEvent.click(trigger));
+  const item = [...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (known) => known.textContent?.trim() === "Group settings",
+  );
+  if (!item) throw new Error("no Group settings item in the row menu");
+  flush(() => fireEvent.click(item));
+}
+
 beforeEach(() => {
   localStorage.clear();
 });
@@ -181,6 +200,98 @@ describe("App Groups", () => {
     ]);
     expect(rosterRow(view, "Launch crew").textContent).toContain("Public");
     await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
+  });
+
+  it("creates a Group with a description and shows it under its name", async () => {
+    const view = await openChat();
+    chooseNew(view, "New Group");
+    const sheet = groupSheet();
+    flush(() =>
+      fireEvent.input(sheet.querySelector<HTMLInputElement>('input[name="group_name"]')!, {
+        target: { value: "Launch crew" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(sheet.querySelector<HTMLInputElement>('input[name="group_description"]')!, {
+        target: { value: " Ships the launch. " },
+      }),
+    );
+    fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
+
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
+    );
+    expect(space.groupCreates.at(-1)).toMatchObject({
+      name: "Launch crew",
+      description: "Ships the launch.",
+    });
+    await waitFor(() =>
+      expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch."),
+    );
+  });
+
+  it("renames a Group and clears its description from the row menu", async () => {
+    const view = await openGroup();
+    openGroupSettings(view, "Launch");
+    await waitFor(() => expect(groupSettingsSheet()).toBeTruthy());
+    const sheet = groupSettingsSheet();
+    const name = sheet.querySelector<HTMLInputElement>('input[name="group_name"]')!;
+    const description = sheet.querySelector<HTMLInputElement>('input[name="group_description"]')!;
+    expect(name.value).toBe("Launch");
+    expect(description.value).toBe("");
+    flush(() => fireEvent.input(name, { target: { value: "Launch crew" } }));
+    flush(() => fireEvent.input(description, { target: { value: "Ships the launch." } }));
+    fireEvent.submit(sheet.querySelector<HTMLFormElement>("form")!);
+
+    await waitFor(() =>
+      expect(space.groupUpdates.at(-1)).toMatchObject({
+        group: "g1",
+        name: "Launch crew",
+        description: "Ships the launch.",
+      }),
+    );
+    await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
+    // The open Group and the roster row both carry the new name and line.
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
+    );
+    expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch.");
+    expect(rosterRow(view, "Launch crew")).toBeTruthy();
+
+    // An emptied field goes back to no line at all, not to an empty one.
+    openGroupSettings(view, "Launch crew");
+    await waitFor(() => expect(groupSettingsSheet()).toBeTruthy());
+    const reopened = groupSettingsSheet();
+    const cleared = reopened.querySelector<HTMLInputElement>('input[name="group_description"]')!;
+    expect(cleared.value).toBe("Ships the launch.");
+    flush(() => fireEvent.input(cleared, { target: { value: "" } }));
+    fireEvent.submit(reopened.querySelector<HTMLFormElement>("form")!);
+    await waitFor(() =>
+      expect(space.groupUpdates.at(-1)).toMatchObject({ group: "g1", clear_description: true }),
+    );
+    await waitFor(() => expect(document.querySelector(".group-settings")).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__group-description")).toBeNull(),
+    );
+  });
+
+  it("applies a Group update to the roster row and the open Group in place", async () => {
+    const view = await openGroup();
+    record("neha.group.updated", {
+      group: "g1",
+      name: "Launch crew",
+      description: "Ships the launch.",
+    });
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch crew"),
+    );
+    expect(element(view, ".chat__group-description").textContent).toBe("Ships the launch.");
+    expect(rosterRow(view, "Launch crew")).toBeTruthy();
+
+    record("neha.group.updated", { group: "g1", clear_description: true });
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".chat__group-description")).toBeNull(),
+    );
   });
 
   it("sends resolved all-Bots addresses and carries every queued Run", async () => {

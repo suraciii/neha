@@ -29,7 +29,7 @@ import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
-import { compareBotIds } from "@/shared/lib/domain";
+import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
@@ -143,6 +143,7 @@ interface RosterProps {
     computer?: string,
     picture?: BotPicture,
     instructions?: string,
+    description?: string,
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat, waiting?: AttentionEntry) => void;
@@ -152,7 +153,10 @@ interface RosterProps {
     users: string[],
     bots: string[],
     isPublic: boolean,
+    description?: string,
   ) => Promise<string | null>;
+  // Opens the one Group's settings sheet: its name and description.
+  onGroupSettings?: (group: Group) => void;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
   // Reads the Computers a new Bot may work on, before the form offers them.
@@ -207,6 +211,9 @@ export default function Roster(props: RosterProps) {
   const [residentMenuCount, setResidentMenuCount] = createSignal(0);
   const [botMenu, setBotMenu] = createSignal<string | null>(null);
   const [botMenuAnchor, setBotMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
+  // One Group's row menu at a time, anchored to the many-dot trigger beside it.
+  const [groupMenu, setGroupMenu] = createSignal<string | null>(null);
+  const [groupMenuAnchor, setGroupMenuAnchor] = createSignal<HTMLElement | undefined>(undefined);
   const [botMuteError, setBotMuteError] = createSignal(false);
   const [botPrimaryError, setBotPrimaryError] = createSignal(false);
 
@@ -230,6 +237,7 @@ export default function Roster(props: RosterProps) {
     },
   );
   let botMenuTrigger: HTMLElement | undefined;
+  let groupMenuTrigger: HTMLElement | undefined;
   let pendingLongPress: { row: HTMLElement; cancel: () => void } | null = null;
   let longPressTrigger: HTMLElement | null = null;
   let longPressMouseDown: HTMLElement | null = null;
@@ -584,6 +592,26 @@ export default function Roster(props: RosterProps) {
     }
   }
 
+  function openGroupMenu(group: Group, trigger: HTMLElement) {
+    closePeek();
+    groupMenuTrigger = trigger;
+    setGroupMenuAnchor(trigger);
+    setGroupMenu(group.id);
+  }
+
+  function closeGroupMenu(returnFocus = true) {
+    const id = groupMenu();
+    setGroupMenu(null);
+    setGroupMenuAnchor(undefined);
+    if (id !== null && returnFocus) {
+      const trigger = groupMenuTrigger;
+      groupMenuTrigger = undefined;
+      focusQuiet(trigger ?? list?.querySelector<HTMLElement>(`[data-group-row="${id}"]`));
+    } else if (id !== null) {
+      groupMenuTrigger = undefined;
+    }
+  }
+
   async function setPrimary(bot: Bot) {
     setBotPrimaryError(false);
     const openedFor = botMenu();
@@ -651,6 +679,18 @@ export default function Roster(props: RosterProps) {
       queueMicrotask(() => {
         document
           .querySelector<HTMLElement>(`[data-bot-menu-panel="${id}"] [role="menuitem"]`)
+          ?.focus();
+      });
+    },
+  );
+
+  createEffect(
+    () => groupMenu(),
+    (id) => {
+      if (id === null) return;
+      queueMicrotask(() => {
+        document
+          .querySelector<HTMLElement>(`[data-group-menu-panel="${id}"] [role="menuitem"]`)
           ?.focus();
       });
     },
@@ -787,8 +827,8 @@ export default function Roster(props: RosterProps) {
           <Show when={naming()}>
             <NewBotForm
               computers={props.computers}
-              onCreate={(name, computer, picture, instructions) =>
-                props.onCreateBot(name, computer, picture, instructions)
+              onCreate={(name, computer, picture, instructions, description) =>
+                props.onCreateBot(name, computer, picture, instructions, description)
               }
               onCancel={() => {
                 setNaming(false);
@@ -1244,24 +1284,73 @@ export default function Roster(props: RosterProps) {
               </Show>
               <For each={props.groups ?? []}>
                 {(group) => (
-                  <GroupRow
-                    group={group}
-                    account={props.account}
-                    bots={props.bots}
-                    users={props.users ?? []}
-                    active={chatSurfaceActive() && props.activeGroup?.id === group.id}
-                    status={props.groupStatuses?.[group.id] ?? "idle"}
-                    progress={props.groupProgress?.[group.id]}
-                    preview={props.previews[group.id]}
-                    unread={props.unread[group.id] === true}
-                    waitingOn={props.groupWaitingOn?.(group)}
-                    onOpen={() =>
-                      props.onGroup?.(
-                        group,
-                        props.attention.find((entry) => entry.conversation?.id === group.id),
-                      )
-                    }
-                  />
+                  <div class="roster__item" data-group-item={group.id}>
+                    <GroupRow
+                      group={group}
+                      account={props.account}
+                      bots={props.bots}
+                      users={props.users ?? []}
+                      active={chatSurfaceActive() && props.activeGroup?.id === group.id}
+                      status={props.groupStatuses?.[group.id] ?? "idle"}
+                      progress={props.groupProgress?.[group.id]}
+                      preview={props.previews[group.id]}
+                      unread={props.unread[group.id] === true}
+                      waitingOn={props.groupWaitingOn?.(group)}
+                      onOpen={() =>
+                        props.onGroup?.(
+                          group,
+                          props.attention.find((entry) => entry.conversation?.id === group.id),
+                        )
+                      }
+                    />
+                    <Show when={props.onGroupSettings && canManageGroup(group, props.account)}>
+                      <button
+                        class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
+                        type="button"
+                        data-group-menu={group.id}
+                        aria-label={t("group.more", { name: group.name })}
+                        aria-haspopup="menu"
+                        aria-expanded={groupMenu() === group.id ? "true" : "false"}
+                        onClick={(event) => {
+                          if (groupMenu() === group.id) {
+                            closeGroupMenu();
+                            return;
+                          }
+                          openGroupMenu(group, event.currentTarget);
+                        }}
+                      >
+                        <Icon name="more" />
+                      </button>
+                    </Show>
+                    <Popover
+                      anchor={groupMenuAnchor()}
+                      open={groupMenu() === group.id}
+                      onClose={(reason) => closeGroupMenu(reason === "escape")}
+                      align="start"
+                      minWidth={200}
+                      maxWidth={248}
+                      role="menu"
+                      label={t("group.more", { name: group.name })}
+                      id={`group-menu-${group.id}`}
+                      class="action-menu"
+                      data-group-menu-panel={group.id}
+                      onKeyDown={onMenuKeydown}
+                    >
+                      <button
+                        class="action-menu__item"
+                        type="button"
+                        role="menuitem"
+                        data-group-settings={group.id}
+                        onClick={() => {
+                          closeGroupMenu();
+                          props.onGroupSettings?.(group);
+                        }}
+                      >
+                        <Icon name="gear" size="sm" />
+                        {t("group.settings.open")}
+                      </button>
+                    </Popover>
+                  </div>
                 )}
               </For>
             </Show>
@@ -1306,8 +1395,8 @@ export default function Roster(props: RosterProps) {
           account={props.account}
           users={props.users ?? []}
           bots={props.bots}
-          onCreate={(name, users, bots, isPublic) =>
-            props.onCreateGroup?.(name, users, bots, isPublic) ??
+          onCreate={(name, users, bots, isPublic, description) =>
+            props.onCreateGroup?.(name, users, bots, isPublic, description) ??
             Promise.resolve(t("error.generic"))
           }
           onClose={closeNewGroup}

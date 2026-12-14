@@ -239,6 +239,27 @@ fn classify(method: &Method, path: &str) -> Result<Access, ()> {
                 Err(())
             }
         }
+        ["api", "bot", "board"] | ["api", "bot", "tasks"] => {
+            if method == Method::GET {
+                Ok(Access::Http)
+            } else {
+                Err(())
+            }
+        }
+        ["api", "bot", "tasks", task] => {
+            if method == Method::GET && valid_identifier(task) {
+                Ok(Access::Http)
+            } else {
+                Err(())
+            }
+        }
+        ["api", "bot", "threads", thread] => {
+            if method == Method::GET && valid_identifier(thread) {
+                Ok(Access::Http)
+            } else {
+                Err(())
+            }
+        }
         ["api", "bot", "pages"] => {
             if method == Method::POST {
                 Ok(Access::Http)
@@ -604,6 +625,16 @@ mod tests {
                 "/api/files/01a22339-d491-72c4-96c4-aa076e308e2e",
             ),
             (Method::GET, "/api/bot/library"),
+            (Method::GET, "/api/bot/board"),
+            (Method::GET, "/api/bot/tasks"),
+            (
+                Method::GET,
+                "/api/bot/tasks/01a22339-d491-72c4-96c4-aa076e308e2e",
+            ),
+            (
+                Method::GET,
+                "/api/bot/threads/01a22339-d491-72c4-96c4-aa076e308e2e",
+            ),
             (Method::POST, "/api/bot/pages"),
             (
                 Method::GET,
@@ -641,6 +672,15 @@ mod tests {
             ),
             (Method::GET, "/api/bot/pages"),
             (Method::POST, "/api/computer/socket"),
+            (Method::POST, "/api/bot/board"),
+            (Method::POST, "/api/bot/tasks"),
+            (Method::GET, "/api/bot/tasks/not-an-id"),
+            (
+                Method::DELETE,
+                "/api/bot/tasks/01a22339-d491-72c4-96c4-aa076e308e2e",
+            ),
+            (Method::GET, "/api/bot/threads/not-an-id"),
+            (Method::GET, "/api/bot/threads"),
             (
                 Method::DELETE,
                 "/api/bot/files/01a22339-d491-72c4-96c4-aa076e308e2e",

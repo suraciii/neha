@@ -80,7 +80,11 @@ picture?: BotPicture | null,
 /**
  * The lasting instructions its owner gives it.
  */
-instructions?: string | null, };
+instructions?: string | null,
+/**
+ * A one-line description of what it does.
+ */
+description?: string | null, };
 
 /**
  * A Bot's picture: selects one built-in avatar engine and its parameters.
@@ -262,7 +266,15 @@ instructions?: string | null,
 /**
  * Whether it goes back to having no instructions.
  */
-clear_instructions?: boolean, };
+clear_instructions?: boolean,
+/**
+ * Its new one-line description; absent leaves it unchanged.
+ */
+description?: string | null,
+/**
+ * Whether it goes back to having no description.
+ */
+clear_description?: boolean, };
 
 /**
  * The eight illustrated cats of Neha Cats Series B (`cat_coats`).
@@ -482,7 +494,7 @@ computer: string, } } | { "name": "bot_list" } | { "name": "bot_show", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_list" } | { "name": "group_show", "args": {
+bot: string, } } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_update", "args": GroupUpdate } | { "name": "group_list" } | { "name": "group_show", "args": {
 /**
  * The Group.
  */
@@ -632,6 +644,10 @@ task: string, } } | { "name": "board_create", "args": {
  */
 name: string,
 /**
+ * A one-line description of what it is for.
+ */
+description?: string | null,
+/**
  * Users who may post.
  */
 users: Array<string>,
@@ -718,7 +734,15 @@ claimants?: Array<string> | null,
 /**
  * Its new labels.
  */
-tags?: Array<string> | null, } } | { "name": "board_delete", "args": {
+tags?: Array<string> | null,
+/**
+ * Its new one-line description.
+ */
+description?: string | null,
+/**
+ * Whether the description goes back to none.
+ */
+clear_description?: boolean, } } | { "name": "board_delete", "args": {
 /**
  * The Board.
  */
@@ -1463,6 +1487,10 @@ export type GroupCreate = {
  */
 name: string,
 /**
+ * A one-line description of what the Group is for.
+ */
+description?: string | null,
+/**
  * The initial User members.
  */
 users?: Array<string>,
@@ -1474,6 +1502,27 @@ bots?: Array<string>,
  * Whether every User in the Space may read it.
  */
 public?: boolean, };
+
+/**
+ * The parameters of `group_update`.
+ */
+export type GroupUpdate = {
+/**
+ * The Group to change.
+ */
+group: string,
+/**
+ * Its new name; absent leaves it unchanged.
+ */
+name?: string | null,
+/**
+ * Its new one-line description; absent leaves it unchanged.
+ */
+description?: string | null,
+/**
+ * Whether the description goes back to none.
+ */
+clear_description?: boolean, };
 
 /**
  * One package an index offers, as a browse page states it.

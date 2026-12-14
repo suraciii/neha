@@ -159,6 +159,8 @@ interface BotPanelProps {
   error: string | null;
   onClose: () => void;
   onRename: (name: string) => Promise<boolean>;
+  // Saves the one-line description; an empty text clears it.
+  onDescription: (text: string) => Promise<boolean>;
   onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
   onPrimaryBot: (bot: string) => Promise<boolean>;
@@ -303,6 +305,7 @@ export default function BotPanel(props: BotPanelProps) {
   const [instructionRedo, setInstructionRedo] = createSignal(false);
   const [instructionFlash, setInstructionFlash] = createSignal(false);
   const [instructionError, setInstructionError] = createSignal(false);
+  const [descriptionError, setDescriptionError] = createSignal(false);
   const [saving, setSaving] = createSignal<Promise<boolean> | null>(null);
   const editingBusy = () => props.busy || saving() !== null;
   let nameBaseline = untrack(() => props.bot?.name ?? "");
@@ -345,6 +348,7 @@ export default function BotPanel(props: BotPanelProps) {
     setInstructionRedo(false);
     setInstructionFlash(false);
     setInstructionError(false);
+    setDescriptionError(false);
     stopSavedTimer();
   });
 
@@ -730,6 +734,22 @@ export default function BotPanel(props: BotPanelProps) {
     return saved;
   }
 
+  // Leaving the description field saves what it holds, the way the name does.
+  // An empty field clears the description; a refusal keeps the text and says so.
+  async function saveDescription() {
+    const known = props.bot?.id;
+    const text = draft().description.trim();
+    const saved = await props.onDescription(text);
+    if (props.bot?.id !== known) return false;
+    if (!saved) {
+      setDescriptionError(true);
+      return false;
+    }
+    setDescriptionError(false);
+    patch({ description: text });
+    return true;
+  }
+
   // Saving the instructions is what leaving the field means. A press that adds
   // no words saves nothing, and a refused write keeps the text and says so.
   async function commitInstructions() {
@@ -1098,6 +1118,60 @@ export default function BotPanel(props: BotPanelProps) {
                       {t("bot.primary.error")}
                     </p>
                   </Show>
+
+                  <div class="bot-settings__about">
+                    <Show
+                      when={isOwner()}
+                      fallback={
+                        <Show when={bot().description}>
+                          {(description) => (
+                            <p class="bot-settings__about-read" data-bot-description>
+                              {description()}
+                            </p>
+                          )}
+                        </Show>
+                      }
+                    >
+                      <label class="field">
+                        <span class="field__label">{t("bot.settings.description")}</span>
+                        <input
+                          class="input"
+                          name="bot_description"
+                          type="text"
+                          maxlength={280}
+                          autocomplete="off"
+                          value={draft().description}
+                          placeholder={t("bot.settings.description.placeholder")}
+                          disabled={editingBusy()}
+                          onInput={(event) => {
+                            patch({ description: event.currentTarget.value });
+                            setDescriptionError(false);
+                          }}
+                          onBlur={() => {
+                            if (draft().description.trim() !== (bot().description ?? "")) {
+                              saveInline(saveDescription);
+                            }
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.isComposing || event.keyCode === 229) return;
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              patch({ description: bot().description ?? "" });
+                              event.currentTarget.blur();
+                            }
+                          }}
+                        />
+                      </label>
+                    </Show>
+                    <Show when={descriptionError()}>
+                      <p class="field__error" role="alert" data-bot-description-error>
+                        {t("bot.settings.description.error")}
+                      </p>
+                    </Show>
+                  </div>
 
                   <div class="bot-settings__note">
                     <div class="bot-settings__note-head">
