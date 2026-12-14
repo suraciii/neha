@@ -619,17 +619,19 @@ pub struct WorkerRuntime {
     resets: Mutex<HashMap<Id, ResetTracking>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Instant>>,
-    /// Interactive work recorded for each Computer since its current Worker
-    /// booted: when it last arrived and a generation naming that mark.
+    /// Interactive state recorded for each Computer since its current Worker
+    /// booted: the interactive window mark, when real interactive work last
+    /// arrived, and a generation naming the latest mark.
     ///
-    /// A silent Watcher check is not interactive: it keeps only the short
-    /// Watcher idle window. The mark is placed synchronously when the work
-    /// arrives, so a 50ms command that finishes between two manager ticks is
-    /// still recorded with its own time, and the time is part of the work
-    /// clock the manager reads. A stop clears the entry only when its
-    /// generation is unchanged, so a new Wake, viewer, or Run that marks the
-    /// Computer while the stop is in flight keeps its mark and its window.
-    interactive: Mutex<HashMap<Id, InteractiveActivity>>,
+    /// The window and the work clock are separate: a manual Wake marks the
+    /// interactive window but records no work time, so a Wake with no work
+    /// still stops when its hold ends; real interactive work records its own
+    /// time, so a 50ms command that finishes between two manager ticks still
+    /// refreshes the idle clock. A silent Watcher check is not interactive:
+    /// it keeps only the short Watcher idle window. A stop clears the entry
+    /// only when its generation is unchanged, so a new Wake, viewer, or Run
+    /// that marks the Computer while the stop is in flight keeps its state.
+    interactive: Mutex<HashMap<Id, InteractiveState>>,
     /// Monotonic generation source for [`Self::interactive`], never reset on
     /// clear so a stop cannot mistake a later mark for the one it observed.
     interactive_generation: AtomicU64,
@@ -762,13 +764,15 @@ impl Drop for RunDemandGuard {
     }
 }
 
-/// One Computer's interactive work since its current Worker booted.
+/// One Computer's interactive state since its current Worker booted.
 #[derive(Clone, Copy, Debug)]
-struct InteractiveActivity {
-    /// When the latest interactive work arrived.
-    last: Instant,
-    /// Monotonic identity of that mark, compared by a stop that raced it.
+struct InteractiveState {
+    /// Monotonic identity of the latest interactive mark, window or work,
+    /// compared by a stop that raced it.
     generation: u64,
+    /// When real interactive work last arrived. A manual Wake's hold marks
+    /// only the window and leaves this untouched.
+    last_activity: Option<Instant>,
 }
 
 impl WorkerRuntime {
@@ -955,7 +959,7 @@ impl WorkerRuntime {
         }
     }
 
-    /// Marks one Computer as having woken for interactive work right now.
+    /// Records interactive work on one Computer right now.
     ///
     /// A screen watch or a new background process is interactive demand that
     /// no Run guard records; the manager calls it through this method when it
@@ -966,15 +970,31 @@ impl WorkerRuntime {
     /// stops, so it never upgrades a Worker that a later silent Watcher check
     /// wakes.
     pub(crate) fn mark_interactive(&self, computer: Id) {
+        self.record_interactive(computer, Some(Instant::now()));
+    }
+
+    /// Marks the interactive idle window without recording work time.
+    ///
+    /// A manual Wake's hold is not work: it keeps the Desktop awake for its
+    /// hold, and it must not move the work clock, or a Wake with no work would
+    /// run for a full interactive idle window after the hold expired.
+    pub(crate) fn mark_interactive_window(&self, computer: Id) {
+        self.record_interactive(computer, None);
+    }
+
+    /// Records one interactive mark: its window and, when this was real work,
+    /// its time.
+    fn record_interactive(&self, computer: Id, activity: Option<Instant>) {
         let generation = self.next_interactive_generation();
         if let Ok(mut interactive) = self.interactive.lock() {
-            interactive.insert(
-                computer,
-                InteractiveActivity {
-                    last: Instant::now(),
-                    generation,
-                },
-            );
+            let state = interactive.entry(computer).or_insert(InteractiveState {
+                generation,
+                last_activity: None,
+            });
+            state.generation = generation;
+            if activity.is_some() {
+                state.last_activity = activity;
+            }
         }
     }
 
@@ -997,10 +1017,11 @@ impl WorkerRuntime {
     /// When interactive work last arrived on this Computer's current Worker.
     #[must_use]
     pub(crate) fn last_interactive_activity(&self, computer: Id) -> Option<Instant> {
-        self.interactive
-            .lock()
-            .ok()
-            .and_then(|interactive| interactive.get(&computer).map(|activity| activity.last))
+        self.interactive.lock().ok().and_then(|interactive| {
+            interactive
+                .get(&computer)
+                .and_then(|state| state.last_activity)
+        })
     }
 
     /// The generation of the latest interactive mark, or zero when none landed
@@ -1010,11 +1031,7 @@ impl WorkerRuntime {
         self.interactive
             .lock()
             .ok()
-            .and_then(|interactive| {
-                interactive
-                    .get(&computer)
-                    .map(|activity| activity.generation)
-            })
+            .and_then(|interactive| interactive.get(&computer).map(|state| state.generation))
             .unwrap_or(0)
     }
 
@@ -1034,7 +1051,7 @@ impl WorkerRuntime {
         if let Ok(mut interactive) = self.interactive.lock()
             && interactive
                 .get(&computer)
-                .is_some_and(|activity| activity.generation == generation)
+                .is_some_and(|state| state.generation == generation)
         {
             interactive.remove(&computer);
             return true;
@@ -1050,9 +1067,9 @@ impl WorkerRuntime {
         if let Ok(mut interactive) = self.interactive.lock() {
             interactive.insert(
                 computer,
-                InteractiveActivity {
-                    last: at,
+                InteractiveState {
                     generation,
+                    last_activity: Some(at),
                 },
             );
         }
@@ -1731,9 +1748,10 @@ impl WorkerRuntime {
         if let Ok(mut held) = self.held_until.lock() {
             held.insert(computer, Instant::now() + WAKE_HOLD);
         }
-        // A User asked for this Desktop. The hold keeps the Worker up, and the
-        // wake is interactive work even before any Run touches the machine.
-        self.mark_interactive(computer);
+        // A User asked for this Desktop: the hold keeps it awake and the wake
+        // earns the interactive idle window, but it is not work and must not
+        // move the work clock. A Wake with no work stops when its hold ends.
+        self.mark_interactive_window(computer);
     }
 
     /// Ends a manual hold.

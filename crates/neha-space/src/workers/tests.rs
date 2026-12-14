@@ -2400,3 +2400,41 @@ async fn a_stop_does_not_clear_interactive_work_marked_while_it_was_in_flight() 
     );
     assert!(runtime.last_interactive_activity(computer).is_some());
 }
+
+/// A manual Wake's hold marks the interactive window without recording work
+/// time; real interactive work (a Run's demand) records its own time.
+#[test]
+fn a_wake_window_marks_interactive_without_recording_work_time() {
+    let runtime = WorkerRuntime::new(WorkerConfig::for_test(
+        "http://127.0.0.1:1",
+        "secret",
+        false,
+        Duration::from_secs(600),
+    ))
+    .unwrap();
+    let computer = Id::new();
+
+    runtime.hold(computer);
+    assert!(runtime.was_interactive_since_boot(computer));
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "a Wake's hold recorded work time"
+    );
+    assert!(
+        runtime.interactive_generation(computer) > 0,
+        "a Wake's hold did not advance the interactive generation"
+    );
+
+    // A real interactive action (a Run's first demand) records its own time.
+    drop(runtime.acquire_run_demand(computer, Id::new(), Id::new()));
+    assert!(
+        runtime.last_interactive_activity(computer).is_some(),
+        "real interactive work recorded no time"
+    );
+    assert!(runtime.was_interactive_since_boot(computer));
+    assert!(
+        runtime.interactive_generation(computer) > 0,
+        "real interactive work lost the interactive generation"
+    );
+}

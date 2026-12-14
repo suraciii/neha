@@ -2337,6 +2337,160 @@ async fn an_action_whose_writer_went_away_is_sent_once_more_on_the_new_channel()
 }
 
 #[tokio::test]
+async fn a_hosted_rebind_waits_for_the_replacement_channel() {
+    let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
+    // The first channel is up before the runtime binds, so the first bind is
+    // hot and keeps the Run's demand.
+    let (frames_a, outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    // The writer stalled before the action arrived: every place in its queue
+    // is taken, so the action waits instead of leaving.
+    for _ in 0..crate::computer_link::FRAME_QUEUE {
+        assert!(link_a.notify(HostFrame::Ping), "the queue has room");
+    }
+    let connector = Arc::new(hosted_connector(
+        computer,
+        run,
+        Arc::clone(&worker),
+        &runs,
+        state,
+        &links,
+    ));
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        connector,
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    wait_for_pending_request(&links, computer).await;
+
+    // The socket writer ends and drops its receiving half while no replacement
+    // channel exists yet. The retried action must wait for one instead of
+    // reusing the dead link.
+    drop(outgoing_a);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !link_a.is_closed() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the writer that went away never closed its channel"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(
+        !call.is_finished(),
+        "the rebind waits for a replacement channel"
+    );
+    assert_eq!(
+        link_a.pending_actions(),
+        0,
+        "the frame that never left is forgotten"
+    );
+
+    // The Computer reconnects; the waiting action leaves on the new channel.
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let HostFrame::Action { id, .. } =
+        tokio::time::timeout(Duration::from_secs(2), outgoing_b.recv())
+            .await
+            .expect("the action is sent once a channel replaces the dead one")
+            .expect("a frame reached the new channel")
+    else {
+        panic!("expected an action frame");
+    };
+    link_b.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("hi")),
+            picture: None,
+        },
+    );
+    let result = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("the action ends once its channel is replaced")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(
+        worker.has_run_demand(computer),
+        "the rebind keeps the Run's demand without a gap"
+    );
+    assert!(
+        outgoing_b.try_recv().is_err(),
+        "the replacement channel receives the action once"
+    );
+}
+
+#[tokio::test]
+async fn an_action_whose_writer_went_away_without_a_replacement_fails_offline() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (frames_a, outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames_a,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    // The writer stalled before the action arrived: every place in its queue
+    // is taken, so the action waits instead of leaving.
+    for _ in 0..crate::computer_link::FRAME_QUEUE {
+        assert!(link_a.notify(HostFrame::Ping), "the queue has room");
+    }
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        local_connector(computer, &links),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .execute(Action::Shell {
+                    command: "echo hi".to_owned(),
+                })
+                .await
+        }
+    });
+    wait_for_pending_request(&links, computer).await;
+
+    // The socket writer ends and no replacement channel arrives.
+    drop(outgoing_a);
+    let result = tokio::time::timeout(Duration::from_secs(2), call)
+        .await
+        .expect("a failed rebind ends the action")
+        .unwrap();
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert_ne!(
+        result.status,
+        ActionStatus::Unknown,
+        "a frame that never left is known not to have run: {result:?}"
+    );
+    assert!(
+        result.output.text.contains("offline"),
+        "the refusal names the missing Computer: {result:?}"
+    );
+    assert!(link_a.is_closed(), "the dead channel is closed, not reused");
+    assert_eq!(link_a.pending_actions(), 0, "the request is forgotten");
+}
+
+#[tokio::test]
 async fn a_channel_that_closes_before_the_frame_left_is_not_retried_twice() {
     let links = Arc::new(ComputerLinks::new());
     let computer = Id::new();

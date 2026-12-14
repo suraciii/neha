@@ -375,9 +375,9 @@ def supervisor_orphan_disconnect_seconds(settings: dict[str, Any]) -> int:
         "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS"
     )
     raw = value(entry)
-    assert raw.isdigit() and int(raw) > 0, (
+    assert raw.isascii() and raw.isdigit() and 0 < int(raw) <= 2**64 - 1, (
         "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS must be a positive number of "
-        f"seconds, not {raw!r}"
+        f"seconds that fits u64, not {raw!r}"
     )
     return int(raw)
 

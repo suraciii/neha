@@ -528,12 +528,15 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
 }
 
 /// A manual Wake with no work stops when its ten-minute hold ends: the hold
-/// keeps the Desktop awake, it does not refresh the work clock.
+/// keeps the Desktop awake and marks the interactive window, but it is not
+/// work and does not refresh the work clock.
 #[tokio::test]
 async fn a_manual_wake_without_work_stops_when_its_hold_ends() {
     let (supervisor, calls, supervisor_task) = recording_supervisor().await;
     let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
-    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    // The idle window is deliberately longer than the hold: a Wake with no
+    // work must stop at the hold, not run for the full interactive window.
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
     let manager = ManagerSpawn {
         server: &server,
         runtime: &runtime,
@@ -543,28 +546,31 @@ async fn a_manual_wake_without_work_stops_when_its_hold_ends() {
     let mut state = ManagerState::default();
 
     runtime.wake(computer).await.unwrap();
-    let woke = runtime
-        .last_interactive_activity(computer)
-        .expect("a Wake records its work time");
+    assert!(
+        runtime.was_interactive_since_boot(computer),
+        "a Wake did not mark the interactive window"
+    );
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "a Wake recorded work it never did"
+    );
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "start", computer), 1);
     assert_eq!(
         state.last_work_active.get(&computer),
-        Some(&Some(woke)),
+        Some(&None),
         "a held Desktop recorded work it never did"
     );
     assert_eq!(
         runtime.last_interactive_activity(computer),
-        Some(woke),
-        "a held pass refreshed the work clock"
+        None,
+        "a held pass recorded work time"
     );
 
     // Ten minutes later the hold has expired with no work in between. The
-    // Worker stops now; an implementation that refreshed the work clock on
-    // every held pass would wait out a second full idle window.
-    let expired = Instant::now() - Duration::from_secs(601);
-    runtime.set_interactive_activity_for_test(computer, expired);
-    state.last_work_active.insert(computer, Some(expired));
+    // Worker stops now: the interactive window alone must not keep it for the
+    // full 3600s idle.
     runtime.clear_hold(computer);
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(

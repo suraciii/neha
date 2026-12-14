@@ -224,7 +224,7 @@ Send a Message to a Bot and the Model turn starts without a Worker:
 4. The tool and the rest of the turn run through the worker; the demand lasts until the turn ends.
 5. After `NEHA_WORKER_IDLE_SECONDS` (default 600) with no Run demand, watched or controlled screen, managed background process, or Wake hold, the manager stops the worker again. A worker that only silent Watcher checks woke stops after `NEHA_WORKER_WATCHER_IDLE_SECONDS` (default 60) instead; any interactive work gives it the full `NEHA_WORKER_IDLE_SECONDS` window.
 
-A worker that has stopped starts again when the next Computer tool needs it. A run already in flight when its Computer goes offline is recorded as failed or unknown, as the Computer contract says.
+A worker that has stopped starts again when the next Computer tool needs it. An Action already sent when the Computer's channel drops is recorded as failed or unknown, as the Computer contract says; a disconnect between two Actions rebinds the channel and the Run continues.
 
 The Space asks the Supervisor to reconcile a worker before every wake. The Supervisor reuses a container whose image and resources match the current configuration, and replaces a stopped one whose image or resources differ in place, on the same Workspace, so a rebuilt image or a changed default above reaches an existing Computer without touching its files. A running worker is never replaced under a Bot; it is replaced on a later wake, after the idle stop.
 
