@@ -261,7 +261,7 @@ export default function SpacesMenu() {
     setStartingLocal(true);
     setRowError(null);
     try {
-      const result = await launcher.chooseLocal(true);
+      const result = await launcher.chooseLocal();
       if (!result.ok) setRowError(result.message ?? t("desktop.error.local"));
       else await load();
     } catch {

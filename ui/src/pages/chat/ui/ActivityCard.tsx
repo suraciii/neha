@@ -20,7 +20,11 @@ import { t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState } from "@/shared/lib/computerState";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { failureLooksLikeModel } from "@/shared/lib/runFailure";
+import {
+  failureLooksLikeModel,
+  failureLooksLikeOfflineComputer,
+  offlineFailureBelongsToComputer,
+} from "@/shared/lib/runFailure";
 import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { hasUsage } from "@/shared/lib/usage";
@@ -77,6 +81,10 @@ interface ActivityCardProps {
   // The Bot's Home Computer snapshot, when known (needed for shared Bots whose
   // Home Computer is not in the viewer's own `computers` list).
   homeComputerView?: Computer | null;
+  // The Chat's Home Computer is this machine, and it is offline.
+  thisComputerOffline?: boolean;
+  // The id of that machine, to keep another Computer's action out.
+  thisComputerId?: string | null;
 }
 
 // The live projection carries the Computer an action ran on, as the record
@@ -165,7 +173,18 @@ export default function ActivityCard(props: ActivityCardProps) {
   // the bar only renders for one with entries.
   const percent = () => (total() === 0 ? 0 : Math.round((done() / total()) * 100));
   // Why the Run failed: its own reason, else the last action that failed.
-  const reason = () => runFailure(props.activity);
+  // A Local Computer that is offline answers with a server sentence meant for
+  // the Model; the reader gets the same fact in their own language instead.
+  const reason = () => {
+    const why = runFailure(props.activity);
+    if (!why) return null;
+    const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
+    return props.thisComputerOffline &&
+      offlineFailureBelongsToComputer(props.activity, homeId, props.thisComputerId) &&
+      failureLooksLikeOfflineComputer(why)
+      ? t("chat.computerOfflineReason")
+      : why;
+  };
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
   const needsModelsSettings = () => failureLooksLikeModel(reason());

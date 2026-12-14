@@ -24,10 +24,9 @@ const pageKind = process.argv.includes("--neha-root")
 
 if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
-    // Local mode enables this machine's fenced Local Computer by default;
-    // omitting the flag starts the Local Space ready to use this computer.
-    chooseLocal: (useLocalComputer = true) =>
-      ipcRenderer.invoke(CHANNELS.chooseLocal, useLocalComputer !== false),
+    // Opening the Local Space always starts this machine's fenced Local
+    // Computer; there is no separate opt-in.
+    chooseLocal: () => ipcRenderer.invoke(CHANNELS.chooseLocal),
     connectRemote: (url) => ipcRenderer.invoke(CHANNELS.connectRemote, String(url)),
     // A remote Space whose sign-in needs the browser resolves only after the
     // person approves there; the launcher shows that wait and can cancel it.

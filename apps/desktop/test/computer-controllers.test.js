@@ -1185,40 +1185,39 @@ test("a rejected credential waits for the User to reconnect", async (t) => {
   assert.equal(online.message, null);
 });
 
-test("the Local Space page cannot restart a Computer the User stopped or disabled", async (t) => {
+test("the Local Space's computer has no Start/Stop and starts despite a stale stop or preference", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
   const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
   const origin = "http://neha-0123456789abcdef.localhost:7444";
   const local = seedLocalSpace(main, origin);
+  stubTicketPipeline(main);
   main.electron.session.defaultSession.cookies.get = async () => [
     { name: "neha_host", value: "session-token" },
   ];
   registerIpc(main);
   const retry = main.ipc.get("desktop:local-computer-retry");
 
-  vm.runInContext(`computerController("local").stoppedFromMenu = true;`, main.context);
-  vm.runInContext(`activeKey = "local";`, main.context);
-  const menu = vm.runInContext(`activeComputerState()`, main.context);
-  assert.equal(
-    menu.canStart,
-    true,
-    "the menu can restart an unpaired Local Computer the User wants",
-  );
-  const stopped = await retry({ sender: local.webContents });
-  assert.equal(stopped.ok, false);
-  assert.equal(stopped.message, "This computer was stopped from the menu. Start it there.");
-
   vm.runInContext(
-    `computerController("local").stoppedFromMenu = false; model.local = { localComputer: false };`,
+    `computerController("local").stoppedFromMenu = true; model.local = { localComputer: false };`,
     main.context,
   );
-  const disabled = await retry({ sender: local.webContents });
-  assert.equal(disabled.ok, false);
-  assert.equal(disabled.message, "This computer was stopped from the menu. Start it there.");
-  const disabledMenu = vm.runInContext(`activeComputerState()`, main.context);
-  assert.equal(disabledMenu.canStart, false, "a disabled Local Computer has no menu Start");
-  assert.equal(spawned.calls.length, 0);
+  vm.runInContext(`activeKey = "local";`, main.context);
+  const menu = vm.runInContext(`activeComputerState()`, main.context);
+  assert.equal(menu.canStart, false, "this computer has no menu Start");
+  assert.equal(menu.canStop, false, "this computer has no menu Stop");
+
+  const started = await retry({ sender: local.webContents });
+  assert.notEqual(
+    started.message,
+    "This computer was stopped from the menu. Start it there.",
+    "a stale stop or preference no longer dead-ends the page",
+  );
+  assert.equal(
+    vm.runInContext("__pairs", main.context),
+    1,
+    "the retry attempted to pair this computer",
+  );
 });
 
 test("the Local Space retry re-checks the page after reading its session", async (t) => {

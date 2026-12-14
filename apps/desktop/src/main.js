@@ -1038,7 +1038,7 @@ function installMenu() {
       checked: ctx.activeKey === selection.LOCAL_KEY,
       click: () => {
         ctx.showMainWindow();
-        void ctx.openLocalSpace(ctx.localComputerWanted()).catch((error) => {
+        void ctx.openLocalSpace().catch((error) => {
           ctx.showLocalStartFailure(error);
           void ctx.showLauncher();
         });
@@ -1072,7 +1072,11 @@ function installMenu() {
   }
   const active = ctx.activeComputerState();
   const stops = [...ctx.computerControllers.values()]
-    .filter((controller) => ctx.controllerBusy(controller) || controller.phase === "pairing")
+    .filter(
+      (controller) =>
+        controller.key !== selection.LOCAL_KEY &&
+        (ctx.controllerBusy(controller) || controller.phase === "pairing"),
+    )
     .map((controller) => ({
       key: controller.key,
       label: ctx.labelFor(controller.key),
@@ -1165,7 +1169,9 @@ function installTray() {
     iconPath: trayIconPath(),
     locale: ctx.effectiveLocale(),
     status: ctx.aggregateComputerStatus(),
-    canStopComputer: [...ctx.computerControllers.values()].some(ctx.controllerBusy),
+    canStopComputer: [...ctx.computerControllers.values()].some(
+      (controller) => controller.key !== selection.LOCAL_KEY && ctx.controllerBusy(controller),
+    ),
     remoteAccess: ctx.remoteAccessStatus(),
     show: ctx.showMainWindow,
     stop: () => {
@@ -1306,7 +1312,7 @@ async function applyRemoteAccess(input) {
   let warning;
   try {
     if (needsStart) {
-      await ctx.ensureLocalSpace(ctx.localComputerWanted());
+      await ctx.ensureLocalSpace();
       if (ctx.activeKey === selection.LOCAL_KEY && ctx.spaces.has(selection.LOCAL_KEY)) {
         // The retry reconciled the entry and left it offline; load the new
         // origin in place instead of leaving a blank or stale page on screen.

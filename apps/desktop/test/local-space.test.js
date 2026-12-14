@@ -14,7 +14,16 @@ const {
   withLocal,
   withRemoteAccess,
 } = require("../src/selection");
-const { loadMain, flush } = require("./support/main-harness");
+const { loadMain: loadMainHarness, flush } = require("./support/main-harness");
+
+// These tests own the Local Space child, not its Computer watcher. Opening the
+// Space now always resumes this computer; stub the watcher so its login poll
+// does not keep the test process alive.
+function loadMain(t, options) {
+  const main = loadMainHarness(t, options);
+  vm.runInContext("resumeLocalComputer = () => {};", main.context);
+  return main;
+}
 
 const ENABLED_ORIGIN = "https://my-pc.tailnet.ts.net";
 
@@ -168,7 +177,7 @@ test("a stderr collision printed before exit shows the dialog only after close",
     settingsOpened += 1;
   };
   vm.runInContext("showRemoteAccessSettings = () => __openSettings();", main.context);
-  const starting = vm.runInContext("startSpace(false)", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
   const outcome = starting.then(
     () => "resolved",
     (error) => error,
@@ -203,7 +212,7 @@ test("a stderr collision printed before exit shows the dialog only after close",
 test("a collision printed after exit is classified from the drained stderr", async (t) => {
   const { child, main } = spawningShell(t);
   setModel(main, withRemoteAccess(emptyModel(), enabled({ port: 7443 })));
-  const starting = vm.runInContext("startSpace(false)", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
   const outcome = starting.then(
     () => "resolved",
     (error) => error,
@@ -231,7 +240,7 @@ test("a collision printed after exit is classified from the drained stderr", asy
 test("a permission bind failure is a normal start failure, not a port dialog", async (t) => {
   const { child, main } = spawningShell(t);
   setModel(main, withRemoteAccess(emptyModel(), enabled({ port: 7443 })));
-  const starting = vm.runInContext("startSpace(false)", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
   child.stderr.write("the deployment cannot start: Permission denied (os error 13)\n");
   child.exitCode = 1;
   child.emit("exit", 1, null);
@@ -255,7 +264,7 @@ test("a Remote Access off start asks for a random port and clears every inherite
     NEHA_MULTI_SPACE: "1",
   };
   Object.assign(main.context.process.env, inherited);
-  const starting = vm.runInContext("startSpace(false)", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
   child.exitCode = 1;
   child.emit("exit", 1, null);
   child.emit("close", 1, null);
@@ -281,7 +290,6 @@ test("two callers share the one Local Space start in flight", async (t) => {
   };
   vm.runInContext(
     `
-      localComputerWanted = () => false;
       startSpace = async () => {
         const pid = __start();
         await new Promise((resolve) => setImmediate(resolve));
@@ -292,12 +300,79 @@ test("two callers share the one Local Space start in flight", async (t) => {
     main.context,
   );
   const [first, second] = await Promise.all([
-    vm.runInContext("ensureLocalSpace(false)", main.context),
-    vm.runInContext("ensureLocalSpace(false)", main.context),
+    vm.runInContext("ensureLocalSpace()", main.context),
+    vm.runInContext("ensureLocalSpace()", main.context),
   ]);
   assert.equal(starts, 1, "the second caller joins the first start");
   assert.equal(first, "http://neha-abc.localhost:7337/");
   assert.equal(second, first);
+});
+
+test("opening the Local Space waits for the old Computer to stop", async (t) => {
+  const main = loadMain(t);
+  let release;
+  main.context.__stopGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  main.context.__opened = undefined;
+  vm.runInContext(
+    `
+      localUrl = null;
+      stopController = () => __stopGate;
+      showSpace = async (key) => { __opened = key; };
+    `,
+    main.context,
+  );
+  const opening = vm.runInContext("openLocalSpace()", main.context);
+  await flush();
+  assert.equal(vm.runInContext("__opened", main.context), undefined);
+  release();
+  await opening;
+  assert.equal(vm.runInContext("__opened", main.context), "local");
+});
+
+test("opening during a restart waits for the new origin", async (t) => {
+  const main = loadMain(t);
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  main.context.__gate = gate;
+  main.context.__resumed = [];
+  vm.runInContext(
+    `
+      server = { pid: 1 };
+      localUrl = "http://neha-old.localhost:7337/";
+      localOrigin = "http://neha-old.localhost:7337";
+      stopController = async () => {};
+      stopSpace = async () => { await __gate; server = undefined; };
+      startSpace = async () => {
+        server = { pid: 2 };
+        return { child: server, listening: "http://127.0.0.1:7443", setup: null, browser: null };
+      };
+      discoverOrigin = async () => "http://neha-new.localhost:7443";
+      resumeLocalComputer = () => __resumed.push(localOrigin);
+    `,
+    main.context,
+  );
+  const restarting = vm.runInContext("restartLocalSpace()", main.context);
+  await flush();
+  const opening = vm.runInContext("ensureLocalSpace()", main.context);
+  await flush();
+  assert.equal(await pending(opening), true, "the open waits for the restart");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(vm.runInContext("__resumed", main.context))),
+    [],
+    "the old origin is not resumed",
+  );
+  release();
+  const [opened] = await Promise.all([opening, restarting]);
+  assert.equal(opened, "http://neha-new.localhost:7443/");
+  const resumed = JSON.parse(JSON.stringify(vm.runInContext("__resumed", main.context)));
+  assert.ok(
+    resumed.length > 0 && resumed.every((url) => url === "http://neha-new.localhost:7443"),
+    "the new origin is the only one resumed",
+  );
 });
 
 // ---------------------------------------------------------------- restarting ---
@@ -372,7 +447,6 @@ test("an active restart recreates the view at the new origin and navigates there
       server = { pid: 1 };
       model = selection.withLocal(selection.emptyModel(), { localComputer: false });
       model = selection.withRemoteAccess(model, ${JSON.stringify(enabled({ port: 7443 }))});
-      localComputerWanted = () => false;
       stopSpace = async () => { __events.push("stop"); server = undefined; };
       startSpace = async () => {
         __events.push("start");
@@ -438,7 +512,6 @@ test("a hidden restart recreates the view so the next show uses the new origin",
       computerControllers = new Map();
       spaces = new Map();
       server = { pid: 1 };
-      localComputerWanted = () => false;
       stopSpace = async () => { server = undefined; };
       startSpace = async () => {
         server = { pid: 2 };
@@ -501,7 +574,6 @@ test("Connect phone leaves a fresh /setup URL and its token alone", async (t) =>
       localUrl = "http://neha-abc.localhost:7337/setup#secret";
       localOrigin = "http://neha-abc.localhost:7337";
       localListening = "http://127.0.0.1:7337";
-      localComputerWanted = () => false;
       showMainWindow = () => {};
       createView = (url) => {
         __created.push(url);
@@ -553,7 +625,7 @@ test("an unexpected child exit clears the cached address and a re-save starts a 
     `,
     main.context,
   );
-  const starting = vm.runInContext("startSpace(false)", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
   child.stdout.write("Neha is listening on http://127.0.0.1:7337\n");
   await starting;
   assert.equal(vm.runInContext("server === undefined", main.context), false);
@@ -614,7 +686,6 @@ test("a restart waits for an in-flight start before taking ownership", async (t)
   vm.runInContext(
     `
       server = undefined;
-      localComputerWanted = () => false;
       startSpace = async () => {
         const id = __next();
         __events.push(["spawn", id]);
@@ -631,7 +702,7 @@ test("a restart waits for an in-flight start before taking ownership", async (t)
     main.context,
   );
 
-  const opening = vm.runInContext("ensureLocalSpace(false)", main.context);
+  const opening = vm.runInContext("ensureLocalSpace()", main.context);
   await flush();
   const restarting = vm.runInContext("restartLocalSpace()", main.context);
   await flush();
@@ -679,7 +750,6 @@ test("a failed rebind on the new port is reconciled by the next successful start
       localUrl = "http://neha-abc.localhost:7337/";
       localOrigin = "http://neha-abc.localhost:7337";
       localListening = "http://127.0.0.1:7337";
-      localComputerWanted = () => false;
       showMainWindow = () => {};
       stopSpace = async () => { server = undefined; };
       let attempts = 0;
@@ -725,7 +795,7 @@ test("a failed rebind on the new port is reconciled by the next successful start
   );
 
   // Try again starts the child directly, with no restart to reconcile it.
-  await vm.runInContext("ensureLocalSpace(false)", main.context);
+  await vm.runInContext("ensureLocalSpace()", main.context);
   assert.equal(vm.runInContext("localUrl", main.context), "http://neha-abc.localhost:7443/");
   const entry = vm.runInContext('spaces.get("local")', main.context);
   assert.equal(entry.url, "http://neha-abc.localhost:7443/");
@@ -759,7 +829,7 @@ test("a failed start releases the sleep blocker", async (t) => {
   vm.runInContext("server = {}; updateSleepPrevention();", main.context);
   assert.deepEqual(calls, [["start", "prevent-app-suspension"]]);
 
-  const starting = vm.runInContext("startSpace(false)", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
   child.exitCode = 1;
   child.emit("exit", 1, null);
   child.emit("close", 1, null);
@@ -782,7 +852,6 @@ test("a restart racing quit leaves no child behind and no later start", async (t
       computerControllers = new Map();
       quitting = false;
       server = { pid: 1 };
-      localComputerWanted = () => false;
       startSpace = async () => { __calls.push("start"); return { child: {}, listening: "http://127.0.0.1:7443", setup: null, browser: null }; };
       discoverOrigin = async () => "http://neha-abc.localhost:7443";
       stopSpace = async () => { __calls.push("stop"); await __gate(); server = undefined; };
@@ -812,6 +881,6 @@ test("a restart racing quit leaves no child behind and no later start", async (t
 
   // A start attempted after quit is refused instead of spawning behind cleanup.
   const before = calls.filter((call) => call === "start").length;
-  await assert.rejects(vm.runInContext("ensureLocalSpace(false)", main.context), /quitting/);
+  await assert.rejects(vm.runInContext("ensureLocalSpace()", main.context), /quitting/);
   assert.equal(calls.filter((call) => call === "start").length, before);
 });

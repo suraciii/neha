@@ -49,7 +49,7 @@ export interface ShellContext {
   dropCatalogSpace?: (key: any) => Promise<any>;
   effectiveLocale?: () => "en-US" | "zh-CN";
   emitComputerState?: (controller: any, phase: any, message?: any) => any;
-  ensureLocalSpace?: (useLocalComputer: boolean) => Promise<string>;
+  ensureLocalSpace?: (options?: { fromRestart?: boolean }) => Promise<string>;
   evictBeyondCap?: () => any;
   fail?: (error: any) => any;
   fetchSpaceBootstrap?: (origin: any) => Promise<any>;
@@ -73,7 +73,6 @@ export interface ShellContext {
   layout?: () => any;
   legacyAccountFile?: () => any;
   liveView?: (view: any) => any;
-  localComputerWanted?: () => any;
   localComputerWorkspace?: () => any;
   localComputerStatusForPage?: () => { paired: boolean; online: boolean; phase: string; message: string | null };
   log?: (...args: any[]) => any;
@@ -83,7 +82,7 @@ export interface ShellContext {
   navigationAllowed?: (spaceKey: any, value: any, viewRoot?: any, knownRoot?: any) => any;
   navigationError?: (error: any) => any;
   notePage?: (entry: any, url: any) => any;
-  openLocalSpace?: (useLocalComputer?: any) => Promise<any>;
+  openLocalSpace?: () => Promise<any>;
   openPicker?: (anchor: any, locale?: any) => Promise<any>;
   openReleaseNotesFromMenu?: () => Promise<any>;
   openRoot?: (value: any, url?: any, returnKey?: any) => Promise<any>;
@@ -147,7 +146,7 @@ export interface ShellContext {
   startControllerDaemon?: (controller: any, spaceUrl: any) => any;
   startLocalComputer?: (controller: any, origin: string, cookie: { name: string; value: string }, signal: AbortSignal, options?: { rePair?: boolean }) => Promise<{ ok: boolean; message?: string; status?: number; paired?: boolean }>;
   startLocalComputerFromMenu?: (key: any) => any;
-  startSpace?: (useLocalComputer: boolean) => Promise<any>;
+  startSpace?: () => Promise<any>;
   stopAllLocalComputers?: (p0?: any) => any;
   stopAllLocalComputersFromMenu?: () => any;
   stopController?: (controller: any, p1?: any) => any;

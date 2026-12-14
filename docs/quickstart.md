@@ -119,7 +119,7 @@ target/debug/neha model list
 
 ## Create a Bot and chat
 
-A new Bot gets its own Chat and starts on your Default Computer. That is normally the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one. On a machine where Neha cannot provide a Hosted Computer (for example the packaged desktop app on macOS or Windows), your Default Computer is the machine running the Space: Neha appears as soon as you sign in, and pairing the desktop app's Local Computer lets its tools run. Chat works before that pairing; Computer tools answer offline until it succeeds.
+A new Bot gets its own Chat and starts on your Default Computer. That is normally the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one. On a machine where Neha cannot provide a Hosted Computer (for example the packaged desktop app on macOS or Windows), your Default Computer is the machine running the Space: Neha appears as soon as you sign in, and the desktop app starts and pairs its Local Computer automatically. Chat works before the daemon connects; Computer tools answer offline only until it does.
 
 ```bash
 target/debug/neha bot create Scout
@@ -270,7 +270,7 @@ For a Bot on a Local Computer, **Advanced settings → Computer & permissions** 
 
 **Settings → Space → Models** shows the default Model and connected Providers. Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model.
 
-**Settings → Personal → Personal Computers** lists your current machines, including paired machines that are offline. Open one to manage its Bots and permissions. On a phone, the back arrow returns to the list, then to Settings. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox lets you connect or reconnect this machine without a `neha` command on `PATH`.
+**Settings → Personal → Personal Computers** lists your current machines, including paired machines that are offline. Open one to manage its Bots and permissions. On a phone, the back arrow returns to the list, then to Settings. Choose **Add a computer** for another machine. A worker-backed Space offers **Wake** and **Stop** on its Hosted Default Computer. In the desktop app, a Local Deployment without a Hosted sandbox starts this machine with its Local Space; **Reconnect** restarts this machine's daemon when it drops, and repairs a pairing the Space refused.
 
 Notifications are opt-in for each installed browser. You can mute one Bot under **Notifications** in its settings or from its roster row menu, one Group from its header, or the whole Space in Settings → Personal → Notifications. The same section turns notifications on or off for this device. A mute applies across your devices and leaves unread and waiting state unchanged.
 

@@ -7,7 +7,26 @@ const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 const { CLEANUP_TIMEOUT_MS, STATUS, createUpdater } = require("../src/updater");
-const { fakeComputerChild, flush, loadMain } = require("./support/main-harness");
+const { fakeComputerChild, flush, loadMain: loadMainHarness } = require("./support/main-harness");
+
+function loadMain(t, options) {
+  const main = loadMainHarness(t, options);
+  // Opening the Local Space resumes its Computer watcher. These tests exercise
+  // the Space child and updater, so use a quiet watcher placeholder instead of
+  // the driver/login poll, which would add services of its own.
+  vm.runInContext(
+    `
+      watchForLocalLogin = () => {
+        const controller = computerController("local");
+        if (controller.watcher) return;
+        controller.watcher = { abort() {} };
+        markLocalServiceStarted();
+      };
+    `,
+    main.context,
+  );
+  return main;
+}
 
 const QUIESCE_PROBE = path.join(__dirname, "support/quiesce-probe.js");
 
@@ -207,7 +226,10 @@ function localSpaceStarter(main, clock) {
   return {
     async start(delay) {
       closeDelay = delay;
-      await vm.runInContext("ensureLocalSpace(false)", main.context);
+      await vm.runInContext("ensureLocalSpace()", main.context);
+      // The watcher has its own tests. This helper owns the Space child; stop
+      // the watcher so fake timers and login polls do not outlive the test.
+      vm.runInContext("stopController(computerController('local'))", main.context);
       return main.context.__serverChild;
     },
   };
@@ -399,7 +421,7 @@ test("an aborted install makes a stopped Local Space startable again", async (t)
   assert.equal(vm.runInContext("activeKey", main.context), null);
   assert.equal(vm.runInContext("cleanupDone", main.context), false);
 
-  const url = await vm.runInContext("ensureLocalSpace(false)", main.context);
+  const url = await vm.runInContext("ensureLocalSpace()", main.context);
   assert.equal(starts, 1, "opening This computer starts a new server");
   assert.equal(url, "http://neha-abc.localhost:7337/");
   assert.equal(vm.runInContext("server !== undefined", main.context), true);
@@ -421,7 +443,7 @@ test("Local Space restart waits for a timed-out cleanup to finish", async (t) =>
     "startSpace = __startSpace; discoverOrigin = __discoverOrigin; recoverLocalSpaceAfterAbortedInstall();",
     main.context,
   );
-  const opening = vm.runInContext("ensureLocalSpace(false)", main.context);
+  const opening = vm.runInContext("ensureLocalSpace()", main.context);
   await flush();
   assert.equal(starts, 0, "the old server may still hold the database lock");
   releaseCleanup();

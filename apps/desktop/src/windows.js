@@ -526,7 +526,9 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       ? null
       : (handoffRoot ?? selection.savedRootFor(ctx.model, key));
   const url =
-    key === selection.LOCAL_KEY ? await ctx.ensureLocalSpace(ctx.localComputerWanted()) : address;
+    key === selection.LOCAL_KEY
+      ? await ctx.ensureLocalSpace({ fromRestart: options.fromRestart === true })
+      : address;
   entry = ctx.spaces.get(key);
   let fresh = false;
   if (!entry) {
