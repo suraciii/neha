@@ -644,6 +644,7 @@ const app: Record<AppKey, string> = {
   "chat.hostedComputer": "托管计算机",
   "chat.loading": "加载中…",
   "chat.localComputer": "本地计算机",
+  "chat.message.actions": "消息操作",
   "chat.message.copied": "已复制消息",
   "chat.message.copy": "复制消息",
   "chat.message.copyFailed": "复制失败",

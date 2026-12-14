@@ -30,9 +30,9 @@ A total that only covers unpriced calls shows Unknown. A total that mixes priced
 
 While a Run works, the Chat shows its current activity above the message field. Select the row when it shows an arrow to open the live plan, actions, Files, and Usage as they become available.
 
-After a Run makes external calls and finishes, its action count appears beside the reply or last Bot Message, next to Copy. On a desktop, hover over the Message or use Tab to reach the buttons. Select the count to open a summary such as `3 actions · Shell command ×2, report.md` and the list of calls. The count covers every external call, but the list can be shorter. Its last line says how many calls it left out, such as `+76 calls`.
+After a Run makes external calls and finishes, hover over the reply or last Bot Message, or use Tab, to reveal **Copy message** and **Run details**. On a touch screen or in a narrow window, tap **…** beside the reply for the same actions. Choose **Run details** to open a summary such as `3 actions · Shell command ×2, report.md` and the list of calls. The count covers every external call, but the list can be shorter. Its last line says how many calls it left out, such as `+76 calls`.
 
-With **Run details** enabled, the same button opens the full process instead. Only this opt-in reader requests reasoning text and each call's input and output. The number beside the reply counts actions, not tokens.
+With the **Run details** preference enabled, choose **View process** instead. Only this opt-in reader requests reasoning text and each call's input and output.
 
 ## Space Member quotas
 

@@ -663,6 +663,7 @@ const app = {
   "chat.hostedComputer": "Hosted Computer",
   "chat.loading": "Loading…",
   "chat.localComputer": "Local Computer",
+  "chat.message.actions": "Message actions",
   "chat.message.copied": "Message copied",
   "chat.message.copy": "Copy message",
   "chat.message.copyFailed": "Copy failed",

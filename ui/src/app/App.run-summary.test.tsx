@@ -115,7 +115,7 @@ describe("the finished Run's action count and Automation mark", () => {
     );
     const view = await openChat();
 
-    const line = await view.findByRole("button", { name: "3 actions" });
+    const line = await view.findByRole("button", { name: "Run details · 3 actions" });
     const row = line.closest(".chat__bubble-row");
     expect(row?.querySelector(".chat__bubble")?.textContent).toBe("Done.");
     expect(row?.querySelector(".chat__copy")).toBeTruthy();
@@ -148,7 +148,7 @@ describe("the finished Run's action count and Automation mark", () => {
     );
     const view = await openChat();
 
-    const line = await view.findByRole("button", { name: "100 actions" });
+    const line = await view.findByRole("button", { name: "Run details · 100 actions" });
     fireEvent.click(line);
     await waitFor(() => expect(view.container.textContent).toContain("+76 calls"));
     expect(view.getByRole("dialog").textContent).toContain("Shell command ×100");

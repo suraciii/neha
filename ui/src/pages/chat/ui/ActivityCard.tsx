@@ -271,9 +271,6 @@ export default function ActivityCard(props: ActivityCardProps) {
       <Show when={props.failed}>
         <Icon name="alert" size="sm" />
       </Show>
-      <Show when={props.stopped}>
-        <Icon name="stop" size="sm" />
-      </Show>
       <span class="activity__title" title={title()}>
         {title()}
       </span>
