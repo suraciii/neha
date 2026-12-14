@@ -209,7 +209,9 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 }
                 return Ok(());
             }
-            _ => bail!("a Bot's shell runs `neha thread read <thread> [--tail N] [--json]`"),
+            _ => bail!(
+                "a Bot's shell runs `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]`"
+            ),
         }
     }
     let credential = Credential::load()?;
@@ -1448,6 +1450,8 @@ pub(super) fn truncation_notice(truncated: bool, kept: usize, tail: usize) -> Op
     }
     Some(if kept < tail {
         "(the answer hit its byte bound: some Messages were shortened or dropped; read an earlier stretch with `neha thread read --before-seq <seq>`)"
+    } else if tail >= 100 {
+        "(older Messages omitted; read them with `neha thread read --before-seq <seq>`)"
     } else {
         "(older Messages omitted; raise --tail, or read them with `neha thread read --before-seq <seq>`)"
     })

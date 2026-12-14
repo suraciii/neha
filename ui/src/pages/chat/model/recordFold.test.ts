@@ -66,5 +66,6 @@ describe("Bot update events", () => {
     expect(Object.hasOwn(patched ?? {}, "description")).toBe(true);
     expect(patched?.description).toBeUndefined();
     expect(patch?.activeBot?.description).toBeUndefined();
+    expect(patch?.pageBot?.description).toBeUndefined();
   });
 });

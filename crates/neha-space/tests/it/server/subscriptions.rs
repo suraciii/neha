@@ -1547,9 +1547,7 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     };
     command(&mut owner, Id::new(), update(8, None)).await;
 
-    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
-    let _: LegacyBotUpdated = legacy_data(&event);
-    assert_eq!(event.data, json!({"bot": bot}));
+    assert_no_live_event(&mut legacy).await;
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
@@ -1567,9 +1565,7 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
         update(9, Some(neha::surface::BotResponseMode::All)),
     )
     .await;
-    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
-    let _: LegacyBotUpdated = legacy_data(&event);
-    assert_eq!(event.data, json!({"bot": bot}));
+    assert_no_live_event(&mut legacy).await;
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
@@ -1624,13 +1620,6 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
         ),
     )
     .await;
-    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
-    let _: LegacyBotUpdated = legacy_data(&event);
-    assert_eq!(
-        event.data,
-        json!({"bot": bot}),
-        "a reader without the capability reads no description"
-    );
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(
         event.data,
@@ -1647,16 +1636,15 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
         }),
         "the owner keeps the instructions that share the record"
     );
+    assert_no_live_event(&mut legacy).await;
 
     // A clear reaches them the same way.
     command(&mut owner, Id::new(), describe(None, true, None)).await;
-    let event = next_live_event(&mut legacy, EventKind::BotUpdated).await;
-    let _: LegacyBotUpdated = legacy_data(&event);
-    assert_eq!(event.data, json!({"bot": bot}));
     let event = next_live_event(&mut current, EventKind::BotUpdated).await;
     assert_eq!(event.data, json!({"bot": bot, "clear_description": true}));
     let event = next_live_event(&mut owner_events, EventKind::BotUpdated).await;
     assert_eq!(event.data, json!({"bot": bot, "clear_description": true}));
+    assert_no_live_event(&mut legacy).await;
 
     owner.close(None).await.unwrap();
     legacy.close(None).await.unwrap();

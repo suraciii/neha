@@ -1058,9 +1058,7 @@ fn check_authority_state(state: &State, log: &RunLog<'_>) -> Result<(), ApiError
         .get(&log.run)
         .ok_or_else(|| ApiError::internal("the run is gone"))?;
     if refuses_subagent_context(state, log.run) {
-        return Err(ApiError::forbidden(
-            "a Subagent reads no Space management context",
-        ));
+        return Err(ApiError::forbidden("a Subagent does not manage the Space"));
     }
     if run.bot != log.bot || run.acting != log.acting || !state.manages_space(run.bot, run.acting) {
         return Err(ApiError::forbidden(

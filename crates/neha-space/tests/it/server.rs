@@ -2387,6 +2387,23 @@ async fn next_live_event(
     .expect("the subscription delivers a live event")
 }
 
+/// Asserts a live socket delivers no event (only heartbeats) for a moment.
+async fn assert_no_live_event(socket: &mut Socket) {
+    let silent = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+        loop {
+            match next_frame(socket, None).await {
+                ServerFrame::Heartbeat { .. } => {}
+                other => return other,
+            }
+        }
+    })
+    .await;
+    assert!(
+        silent.is_err(),
+        "an older reader receives no empty Bot refresh"
+    );
+}
+
 /// Reads the live subscription until it delivers one Bot's create.
 ///
 /// A Space that could already run a Bot offers its Owner one on connecting, so

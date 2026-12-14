@@ -2819,6 +2819,10 @@ fn a_bot_shell_notice_separates_count_and_byte_truncation() {
     assert!(!byte.contains("raise --tail"), "{byte}");
     assert!(byte.contains("--before-seq"), "{byte}");
     assert!(count.contains("--before-seq"), "{count}");
+    // At the maximum tail, raising --tail is no longer possible or useful.
+    let capped = truncation_notice(true, 100, 100).expect("a capped count notice");
+    assert!(capped.contains("--before-seq"), "{capped}");
+    assert!(!capped.contains("raise --tail"), "{capped}");
 }
 
 #[test]

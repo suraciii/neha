@@ -1202,9 +1202,9 @@ fn event_bot(event: &Event) -> Option<Id> {
 /// The owner's instructions, grants, Model, and management capability are not
 /// shared; an update that changes only those stays with its owner.
 fn shares_bot_update(event: &Event) -> bool {
-    ["picture", "description", "clear_description"]
-        .iter()
-        .any(|key| event.data.get(*key).is_some())
+    event.data.get("picture").is_some()
+        || event.data.get("description").is_some()
+        || event.data.get("clear_description").and_then(Value::as_bool) == Some(true)
 }
 
 fn add_id(value: Option<&Value>, accounts: &mut HashSet<Id>) {
@@ -2136,6 +2136,11 @@ pub(crate) fn project_for_viewer(
                 "bot" | "picture" | "description" | "clear_description"
             )
         });
+        // After the capability and private-field cuts, a reader with nothing
+        // new to apply would only refresh for an empty `{bot}` payload.
+        if data.len() <= 1 {
+            return None;
+        }
     }
     if event.kind == EventKind::BoardDeleted
         && let Some(data) = event.data.as_object_mut()
