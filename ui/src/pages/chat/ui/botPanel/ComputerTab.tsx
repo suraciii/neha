@@ -97,6 +97,8 @@ export default function ComputerTab(props: ComputerTabProps) {
   // sandbox; a native one follows its execution policy instead.
   const nativeLocal = () =>
     props.computer()?.kind === "local" && props.computer()?.sandboxed === false;
+  const nativeGranted = (computer: Computer | null | undefined) =>
+    computer?.kind === "local" && computer?.sandboxed === false;
   // What this Computer's daemon allows. A Space that names no capability leaves
   // the control off: an unnamed capability is one the panel does not offer, so a
   // Windows Computer never opens a grant it would refuse.
@@ -418,10 +420,18 @@ export default function ComputerTab(props: ComputerTabProps) {
                     </div>
                   </div>
                   {/* An SSH Computer serves no folder grant and no full access:
-                      the remote account's own rights answer for it. */}
+                      the remote account's own rights answer for it. A native
+                      Local Computer follows its execution policy, so the
+                      legacy folder and full-access rows would misdescribe it. */}
                   <Show
-                    when={granted.computer?.kind !== "ssh"}
-                    fallback={<p class="bot-section__note">{t("bot.access.machine")}</p>}
+                    when={granted.computer?.kind !== "ssh" && !nativeGranted(granted.computer)}
+                    fallback={
+                      <p class="bot-section__note">
+                        {nativeGranted(granted.computer)
+                          ? t("bot.access.native")
+                          : t("bot.access.machine")}
+                      </p>
+                    }
                   >
                     <div class="detail-list">
                       <Row label={t("bot.folders.readWrite")}>

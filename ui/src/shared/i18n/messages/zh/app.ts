@@ -1572,7 +1572,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.pair.commandHint": "在要添加的计算机上运行此命令。",
   "settings.computers.policy.allow": "允许直接执行",
   "settings.computers.policy.allow.hint":
-    "在你关注的私聊或单人私密群组、未归档的独立看板中直接执行常规变更；读取和经分类器判定的只读 shell 管道始终直接放行。",
+    "在你关注的私聊或单人私密群组、未归档的独立看板中直接执行常规变更；这次运行读取过外部内容时，变更前会先确认，读取和经分类器判定的只读 shell 管道始终直接放行。",
   "settings.computers.policy.askEvery": "每次询问",
   "settings.computers.policy.askEvery.hint": "读取直接进行；每次执行命令或写入文件前都会询问。",
   "settings.computers.policy.askFirst": "首次确认",

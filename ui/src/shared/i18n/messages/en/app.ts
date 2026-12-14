@@ -1629,7 +1629,7 @@ const app = {
   "settings.computers.pair.commandHint": "Run this command on the Computer you want to add.",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
-    "Runs routine mutations directly in a Chat or a single-owner private Group or standalone, unarchived Board you watch; reads and proven read-only shell pipelines stay direct.",
+    "Runs routine mutations directly in a Chat or a single-owner private Group or standalone, unarchived Board you watch; a Run that read external content still asks before a mutation, while reads and proven read-only shell pipelines stay direct.",
   "settings.computers.policy.askEvery": "Ask every time",
   "settings.computers.policy.askEvery.hint":
     "Reads run directly; each command and file write asks first.",
