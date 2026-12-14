@@ -72,6 +72,7 @@ pub(crate) use lifecycle::{
 pub(crate) use prompt::PrerequisiteEvidence;
 #[cfg(test)]
 pub(crate) use prompt::delivery_text;
+pub(crate) use prompt::guide_visible;
 pub(crate) use prompt::load_prerequisite_evidence;
 pub(crate) use prompt::snapshot_message_text;
 pub(crate) use prompt::{

@@ -786,6 +786,7 @@ async function addRemoteSpace(input, probedBootstrap) {
   // A Subdomain deployment's invitation, setup, login, and device pages live
   // at the deployment root; only a root view can finish their `/__auth`
   // handoff. A SingleOrigin deployment keeps them inside its one Space.
+  let singleOriginConsole = false;
   if (selection.isRootEntryPath(location.pathname)) {
     try {
       const info = await sendSpaceRequest(key, {
@@ -800,6 +801,13 @@ async function addRemoteSpace(input, probedBootstrap) {
           await ctx.openRoot(key, location.href);
           return;
         }
+        // A SingleOrigin Hosted Deployment serves its Console and its one
+        // Space from the same origin. That address is the Console, never a
+        // Space page, so it may only load in the bridge-less root view.
+        singleOriginConsole =
+          config?.address_mode === "single_origin" &&
+          config?.deployment_mode !== "local" &&
+          selection.isConsolePath(location.pathname);
       }
     } catch (error) {
       ctx.log("the deployment root could not be read:", error.message);
@@ -817,6 +825,16 @@ async function addRemoteSpace(input, probedBootstrap) {
   // nothing usable, which is different from no probe at all.
   const bootstrap =
     probedBootstrap === undefined ? await ctx.fetchSpaceBootstrap(key) : probedBootstrap;
+  if (singleOriginConsole) {
+    // The saved Space is the origin; the Console address is only the page the
+    // reader asked for, and the root view keeps the way back to the Space.
+    const saved = selection.withRemote(ctx.model, `${key}/`, {
+      addressMode: "single_origin",
+    });
+    ctx.writeModel(saved);
+    await ctx.openRoot(key, location.href, key);
+    return;
+  }
   ctx.writeModel(selection.withRemote(ctx.model, normalized, bootstrap));
   await ctx.showSpace(key, null, false, { bootstrapProbed: true });
 }

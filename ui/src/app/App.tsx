@@ -2,6 +2,7 @@ import {
   createEffect,
   createSignal,
   createStore,
+  createTrackedEffect,
   Loading,
   lazy,
   onCleanup,
@@ -22,6 +23,7 @@ import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
+import type { ConsoleLinks } from "@/app/shell/consoleLinks";
 import FaultBoundary from "@/app/shell/FaultBoundary";
 import GroupSettingsSheet from "@/app/shell/GroupSettingsSheet";
 import Offline from "@/app/shell/Offline";
@@ -56,13 +58,13 @@ import {
 import { type VaultHead, VaultPage } from "@/pages/vault";
 import {
   ApiError,
-  adminConsoleUrl,
   api,
   type Bot,
   type CatalogPreview,
   Commands,
   type Computer,
   computerOffersScreen,
+  consoleUrl,
   type DeploymentConfig,
   deploymentFromSpaceBootstrap,
   deploymentFromSpaceSettings,
@@ -83,11 +85,11 @@ import {
   safeReturnTo,
 } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
-import { t } from "@/shared/i18n";
+import { t, useCatalog } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
 import { messageFor } from "@/shared/lib/errors";
-import { browserLocation } from "@/shared/lib/navigation";
+import { browserLocation, isConsoleAddress } from "@/shared/lib/navigation";
 import {
   browserConnectHintApplies,
   dismissBrowserConnectHint,
@@ -95,7 +97,7 @@ import {
 } from "@/shared/lib/pwa";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
 
-const HostApp = lazy(() => import("@/pages/hosting"));
+const ConsoleApp = lazy(() => import("@/pages/console"));
 
 export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
@@ -174,7 +176,7 @@ export default function App() {
       if (read !== hostedSpaceRead) return;
       setHostedSpace({
         name: space.space_name ?? null,
-        yourSpacesUrl: `${config.root_origin.replace(/\/$/, "")}/your-spaces`,
+        yourSpacesUrl: consoleUrl(config, "spaces") ?? "",
       });
     } catch {
       if (read !== hostedSpaceRead) return;
@@ -194,7 +196,24 @@ export default function App() {
       settingsState.members.some(
         (member) => member.local_user_id === shellState.account?.id && member.is_operator,
       ));
-  const adminUrl = () => adminConsoleUrl(deployment(), isOperator());
+  // The Console addresses this Account may open. A Local Deployment has none.
+  const consoleLinks = (): ConsoleLinks | null => {
+    const config = deployment();
+    if (!config || isLocalDeployment(config)) return null;
+    const account = consoleUrl(config, "account");
+    const spaces = consoleUrl(config, "spaces");
+    if (account === null || spaces === null) return null;
+    const invitations =
+      config.address_mode === "subdomain" || (config.console?.invitations.pending_count ?? 0) > 0
+        ? consoleUrl(config, "invitations")
+        : null;
+    return {
+      account,
+      spaces,
+      invitations,
+      admin: isOperator() ? consoleUrl(config, "admin") : null,
+    };
+  };
 
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
@@ -224,10 +243,6 @@ export default function App() {
   // dialog; a signed-out page ignores the request.
   const [phoneConnectRequested, setPhoneConnectRequested] = createSignal(false);
   const [phoneConnectAutoOpen, setPhoneConnectAutoOpen] = createSignal(false);
-  // A Provider link finishes on the Account page. A SingleOrigin Space keeps
-  // Account security in Settings, so the entry holds the callback's values
-  // until the workspace knows who is signed in, then opens that pane.
-  const [accountCallbackRequested, setAccountCallbackRequested] = createSignal(false);
   const [pendingDeleteBot, setPendingDeleteBot] = createSignal<Bot | null>(null);
   // The Hosted Space this browser serves: the directory's name and the
   // deployment root it belongs to. The roster names it and the window title
@@ -239,7 +254,7 @@ export default function App() {
   // What the deployment says about itself: whether this origin is the root or
   // one Space's subdomain, and which entry the address bar asks for.
   const [deployment, setDeployment] = createSignal<DeploymentConfig | null>(null);
-  // The root fallback loads the Host pages lazily on demand, keeping them out
+  // The root fallback loads the Console lazily on demand, keeping it out
   // of the Space entry bundle.
   const [hostFallback, setHostFallback] = createSignal(false);
 
@@ -257,17 +272,6 @@ export default function App() {
   // The connect entry is one page the server owns: the phone opens it before it
   // has a session, so the client renders it without booting the workspace.
   const atConnectRoute = () => location.pathname.replace(/\/+$/, "") === "/connect";
-
-  // The callback values a Provider link can return with. A `/account` path that
-  // carries one of them asks for the Account pane, not for the workspace.
-  const atAccountRoute = () => location.pathname.replace(/\/+$/, "") === "/account";
-
-  function accountCallbackQuery(): string {
-    if (!atAccountRoute()) return "";
-    const params = new URLSearchParams(location.search);
-    const answered = ["oauth_pending", "oauth_error"].some((name) => params.has(name));
-    return answered ? location.search : "";
-  }
 
   // The pair nonce is read once per visit; a missing nonce still starts a code
   // the phone can have approved by typing it on the computer.
@@ -653,7 +657,7 @@ export default function App() {
   // session: a Space origin answers `/api/space/bootstrap` without touching
   // `/api/host/config`, a SingleOrigin Space then loads its Control Plane
   // config, and a multi-Space root reached via `index.html` falls through to
-  // the lazy HostApp.
+  // the lazy ConsoleApp.
   async function boot(): Promise<void> {
     session.setOffline(false);
     setReady(false);
@@ -664,6 +668,7 @@ export default function App() {
         try {
           const config = await api.deploymentConfig();
           setDeployment(config);
+          updateSettings({ deployment: config });
           rememberDeploymentMode(config.deployment_mode);
           if (config.account !== null) {
             browserLocation.replace("/");
@@ -694,6 +699,7 @@ export default function App() {
       if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
         const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
         setDeployment(derived);
+        updateSettings({ deployment: derived });
         rememberDeploymentMode(bootstrap.deployment_mode);
         setHostFallback(false);
         if (location.pathname === "/device" || location.pathname === "/space-invite") {
@@ -724,6 +730,7 @@ export default function App() {
             const spaceSettings = await commands.command("space_settings");
             const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
             setDeployment(derived);
+            updateSettings({ deployment: derived });
             setHostFallback(false);
             if (derived.address_mode === "subdomain" && location.pathname === "/space-invite") {
               browserLocation.replace(
@@ -742,33 +749,31 @@ export default function App() {
       }
 
       setDeployment(config);
+      updateSettings({ deployment: config });
       rememberDeploymentMode(config.deployment_mode);
       const atDeploymentRoot = config.root_origin.replace(/\/$/, "") === location.origin;
-      const normalizedPath = location.pathname.replace(/\/+$/, "");
-      const atAdminRoute = normalizedPath === "/admin" || normalizedPath.startsWith("/admin/");
+      // A Local Space has no Console: an entry from an earlier release, or a
+      // bookmark to a Hosted address, still reaches this Space's shell, which
+      // puts the reader back on the Space root rather than on a page that never
+      // shows there. A Hosted root keeps its Console addresses.
+      if (atDeploymentRoot && isLocalDeployment(config) && isConsoleAddress(location.pathname)) {
+        history.replaceState(null, "", "/");
+      }
       if (
         atDeploymentRoot &&
         (config.ux_mode === "multi" ||
           (config.initialized && config.default_space_id === null) ||
-          (config.ux_mode === "single" && !isLocalDeployment(config) && atAdminRoute))
+          (!isLocalDeployment(config) && isConsoleAddress(location.pathname)))
       ) {
+        // A rolling upgrade can still serve a Space entry for a Console path;
+        // load its copy before the lazy Console takes the page.
+        await useCatalog("console").catch(() => undefined);
         setHostFallback(true);
-        if (location.pathname === "/") history.replaceState(null, "", "/your-spaces");
+        if (location.pathname === "/") history.replaceState(null, "", "/console/spaces");
         setReady(true);
         return;
       }
       setHostFallback(false);
-      if (
-        config.ux_mode === "single" &&
-        (location.pathname === "/your-spaces" || atAdminRoute || atAccountRoute())
-      ) {
-        // A link's callback returns to the Account page with the value that
-        // finishes it. The SingleOrigin entry renders Account security in
-        // Settings, so the values come along and the pane reads them.
-        const callback = accountCallbackQuery();
-        if (callback !== "") setAccountCallbackRequested(true);
-        history.replaceState(null, "", `/${callback}`);
-      }
       if (!config.initialized) {
         if (location.pathname !== "/setup") history.replaceState(null, "", "/setup");
         setAuthMode("setup");
@@ -961,25 +966,23 @@ export default function App() {
     },
   );
 
-  // A Provider link that finished at the IdP returns to the Account page. The
-  // callback's one-time value waits there for a same-origin request, so the
-  // entry opens Settings at Account, where the pane finishes the link and
-  // clears the address bar.
-  createEffect(
-    () => [accountCallbackRequested(), ready(), offline(), shellState.account?.id ?? null] as const,
-    ([requested, isReady, isOffline, account]) => {
-      if (!requested || !isReady || isOffline) return;
-      setAccountCallbackRequested(false);
-      if (account === null) return;
-      untrack(() => {
-        openSettings();
-        chooseSettingsSection("account");
-      });
-    },
-  );
-
   // The title reads the waiting Bots, so it starts after the runtime exists.
   route.start();
+
+  // A Console card's "Space settings" link lands on `/settings/<section>`. Once
+  // the boot has put the workspace on screen, the address becomes two steps —
+  // the Space root under the dialog — so Back leaves the dialog for the root,
+  // and the URL names the pane the link asked for. Read once: a later history
+  // move is a different visit.
+  let settingsLinkRead = false;
+  createTrackedEffect(() => {
+    if (settingsLinkRead) return;
+    if (!ready() || offline() || shellState.account === null) return;
+    const section = route.settingsSectionAtAddress();
+    if (section === null) return;
+    settingsLinkRead = true;
+    route.openSettingsLink(section);
+  });
 
   // The address bar names the entry the page shows. Reading it on every
   // history change keeps Back, Forward and a refresh on the page it names.
@@ -1154,6 +1157,14 @@ export default function App() {
   }
 
   async function openDeviceSessions(): Promise<void> {
+    const config = deployment();
+    if (config && !isLocalDeployment(config)) {
+      const account = consoleUrl(config, "account");
+      if (account !== null) {
+        browserLocation.assign(account);
+        return;
+      }
+    }
     history.pushState({}, "", "/");
     setPendingDeviceCode(undefined);
     await enterWorkspace();
@@ -1174,7 +1185,7 @@ export default function App() {
     // A Space subdomain shares the account with the deployment root, so every
     // session is ended from the root's Account page.
     if (deployment()?.address_mode === "subdomain") {
-      browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/account`);
+      browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/console/account`);
       return false;
     }
     updateSettings({ managing: true, manageError: null });
@@ -1199,7 +1210,7 @@ export default function App() {
         .logoutSpace()
         .then(() => {
           leaveSession();
-          browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/your-spaces`);
+          browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/console/spaces`);
         })
         .catch((reason: unknown) => {
           updateSettings({ managing: false, manageError: reason });
@@ -1226,7 +1237,7 @@ export default function App() {
   function completeSpaceLeave(outcome: "left" | "cleanup_pending"): void {
     const root = deployment()?.root_origin;
     if (root && deployment()?.address_mode === "subdomain") {
-      const destination = new URL("/your-spaces", root);
+      const destination = new URL("/console/spaces", root);
       if (outcome === "cleanup_pending") destination.searchParams.set("notice", "leave_pending");
       browserLocation.assign(destination.href);
       return;
@@ -1602,7 +1613,7 @@ export default function App() {
                             chooseSettingsSection("general");
                           }}
                           hostedSpace={hostedSpace()}
-                          adminUrl={adminUrl()}
+                          consoleLinks={consoleLinks()}
                           onSignOut={() => signOut()}
                           notificationMuted={notificationMuted}
                           notificationBusy={notificationBusy}
@@ -1913,7 +1924,7 @@ export default function App() {
   return (
     <Show when={hostFallback()} fallback={<SpaceClient />}>
       <Loading fallback={<Boot />}>
-        <HostApp />
+        <ConsoleApp />
       </Loading>
     </Show>
   );

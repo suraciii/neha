@@ -97,7 +97,7 @@ describe("MembersSection", () => {
     const props = defaults({ onTransfer });
     const view = render(() => <MembersSection {...props} members={members()} />);
     flush(() => fireEvent.click(view.getByText("Transfer ownership")));
-    const recipient = view.getByRole("combobox", { name: "New Owner" }) as HTMLSelectElement;
+    const recipient = view.getByRole("combobox", { name: "New Space Owner" }) as HTMLSelectElement;
     flush(() => fireEvent.change(recipient, { target: { value: adminMember.local_user_id } }));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Transfer Space" })));
     expect(view.getByRole("button", { name: "Transfer to Linus?" })).toBeTruthy();
@@ -211,10 +211,12 @@ describe("MembersSection", () => {
     );
   });
 
-  it("shows read-only Authenticator state without an in-client Operator reset action", () => {
+  it("shows each member's role without Operator or Authenticator markers", () => {
     const view = renderSection();
-    expect(view.getByText("Authenticator on")).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Reset Authenticator" })).toBeNull();
+    // The roster names roles and nothing else about how a member signs in.
+    expect(view.queryByText("Authenticator on")).toBeNull();
+    expect(view.queryByText("Operator")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".settings-member__role")).toHaveLength(2);
   });
 
   it("does not repeat a username that already is the display name", () => {

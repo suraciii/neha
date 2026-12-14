@@ -1788,6 +1788,9 @@ describe("ComputersSection SSH Computers", () => {
     beginRename(view, "Build");
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
     if (!input) throw new Error("no Rename field");
+    // A rename carries no hint or error of its own, so it names neither.
+    expect(input.getAttribute("aria-describedby")).toBeNull();
+    expect(input.getAttribute("aria-invalid")).toBeNull();
     flush(() => fireEvent.input(input, { target: { value: "Builder" } }));
     press(view.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -1926,6 +1929,11 @@ describe("ComputersSection pages", () => {
     const input = view.container.querySelector<HTMLInputElement>('[name="computer_rename"]');
     if (!input) throw new Error("no alias field");
     expect(input.value).toBe("This computer");
+    // The alias hint names the field's rule, so the control points at it.
+    const hint = view.getByText(/Only this browser shows this name/);
+    expect(hint.id).not.toBe("");
+    expect(input.getAttribute("aria-describedby")).toBe(hint.id);
+    expect(input.getAttribute("aria-invalid")).toBeNull();
     flush(() => fireEvent.input(input, { target: { value: "Ada's PC" } }));
     press(view.getByRole("button", { name: "Save" }));
 
@@ -1962,9 +1970,21 @@ describe("ComputersSection pages", () => {
     });
     try {
       press(view.getByRole("button", { name: "Save" }));
-      expect(view.getByRole("alert").textContent).toContain("This browser could not save the name");
+      const alert = view.getByRole("alert");
+      expect(alert.textContent).toContain("This browser could not save the name");
       expect(input.isConnected).toBe(true);
       expect(onRename).not.toHaveBeenCalled();
+      // The refusal belongs to this field: the control marks itself invalid
+      // and names its hint and the error, in that order and without repeating.
+      const hint = view.getByText(/Only this browser shows this name/);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect((input.getAttribute("aria-describedby") ?? "").split(" ")).toEqual([
+        hint.id,
+        alert.id,
+      ]);
+      // The same control keeps the keyboard and takes further typing.
+      fireEvent.input(input, { target: { value: "Desk two" } });
+      expect(input.value).toBe("Desk two");
     } finally {
       setItem.mockRestore();
     }

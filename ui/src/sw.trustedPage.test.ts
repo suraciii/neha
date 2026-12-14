@@ -11,16 +11,29 @@ import { describe, expect, it, vi } from "vitest";
 const ORIGIN = "https://space.example.com";
 const SHELL = "neha-shell-v8";
 const CACHED_SHELL = "<!doctype html><p>last good shell</p>";
-// Pages the server owns: the Host router, the static launcher entries, and the
-// auth handoff. The Host route ignores every trailing slash.
+// Pages the server owns: the Console router, the static launcher entries, and
+// the auth handoff. The Console route ignores every trailing slash, and its
+// sub-pages (`/console/*`) plus the admin sub-pages (`/admin/*`) are the
+// server's too: a cached Space shell must never answer one.
 const SERVER_PAGES = [
   "/account",
   "/host.html",
   "/host.html/",
+  "/console",
+  "/console/",
+  "/console.html",
+  "/console.html/",
+  "/console/account",
+  "/console/spaces",
+  "/console/spaces/",
+  "/console/admin/system",
+  "/console/admin/system?tab=models",
   "/admin",
   "/admin/",
   "/admin//",
   "/admin?test=1",
+  "/admin/accounts",
+  "/admin/accounts/",
   "/connect",
   "/connect/",
   "/connect?pair=abc",
@@ -176,44 +189,80 @@ describe("the installed shell worker's Control-Plane entries", () => {
     }
   });
 
-  it("never publishes a Host page as the Space shell", async () => {
-    // The Host entry shares the origin and also has #root and an entry script;
-    // only the Space build marker lets a response replace the cached shell.
-    const hostPage =
-      '<!doctype html><html class="host-page"><div id="root"></div><script src="/assets/host.js"></script></html>';
+  // The Control-Plane entries share the origin and also have #root and an
+  // entry script; only the Space build marker lets a response replace the
+  // cached shell. The fixture carries the page as today's Console and as an
+  // older deployment's Host.
+  it.each([
+    [
+      "Console",
+      "console-page",
+      '<!doctype html><html class="console-page"><div id="root"></div><script src="/assets/console.js"></script></html>',
+    ],
+    [
+      "Host",
+      "host-page",
+      '<!doctype html><html class="host-page"><div id="root"></div><script src="/assets/host.js"></script></html>',
+    ],
+  ])("never publishes a %s page as the Space shell", async (_name, marker, controlPlanePage) => {
     const assets = new Response("console.log(1)", {
       status: 200,
       headers: { "content-type": "text/javascript" },
     });
     for (const seeded of [true, false]) {
       const worker = fakeWorker(async (input) =>
-        String(input).startsWith("/assets/") ? assets.clone() : page(hostPage),
+        String(input).startsWith("/assets/") ? assets.clone() : page(controlPlanePage),
       );
       if (seeded) await seed(worker);
 
       const response = await navigate(worker, seeded ? "/chats" : "/");
       const cached = await worker.cacheFor(SHELL).match("/");
       if (seeded) {
-        // The cached Space shell answers, and the Host body must not replace it.
+        // The cached Space shell answers, and the Control-Plane body must not replace it.
         expect(await response.text()).toBe(CACHED_SHELL);
         if (!cached) throw new Error("the shell cache lost its entry");
         expect(await cached.text()).toBe(CACHED_SHELL);
       } else {
         // With no shell yet, the server's page is the answer, but it is never
         // published as the Space shell.
-        expect(await response.text()).toContain("host-page");
+        expect(await response.text()).toContain(marker);
         expect(cached).toBeUndefined();
       }
     }
   });
 
-  it("keeps answering a real Space page from the cached shell", async () => {
-    const worker = fakeWorker(async () => page("<p>network shell</p>"));
-    await seed(worker);
+  it.each(["/console/account", "/console/spaces", "/admin/accounts"])(
+    "sends a %s navigation to the network instead of answering from the Space shell",
+    async (path) => {
+      const worker = fakeWorker(async () => {
+        throw new TypeError("offline");
+      });
+      await seed(worker);
 
-    const response = await navigate(worker, "/chats");
-    expect(await response.text()).toBe(CACHED_SHELL);
-  });
+      const { responded } = await dispatch(worker, path);
+
+      // The server owns the route even when it cannot be reached: the worker
+      // neither claims the navigation from the cached shell nor fills the cache.
+      expect(responded).toBe(false);
+      expect(worker.fetchMock).not.toHaveBeenCalled();
+      const cached = await worker.cacheFor(SHELL).match("/");
+      if (!cached) throw new Error("the shell cache lost its entry");
+      expect(await cached.text()).toBe(CACHED_SHELL);
+    },
+  );
+
+  // Only `/console/…` and `/admin/…` are server routes: a name that merely
+  // starts with those words stays a Space page.
+  it.each(["/chats", "/administrator", "/consoles"])(
+    "keeps answering a %s Space page from the cached shell",
+    async (path) => {
+      const worker = fakeWorker(async () => page("<p>network shell</p>"));
+      await seed(worker);
+
+      const response = await navigate(worker, path);
+      expect(await response.text()).toBe(CACHED_SHELL);
+    },
+  );
 
   it("keeps the cached shell for a Space page when the network is gone", async () => {
     const worker = fakeWorker(async () => {

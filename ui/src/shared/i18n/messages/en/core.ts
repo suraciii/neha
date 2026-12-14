@@ -1,4 +1,4 @@
-// English copy for the shell surfaces every entry point shares: authentication, the desktop launcher, the Spaces menu, the Host pages, and the shared UI kit.
+// English copy for the shell surfaces every entry point shares: authentication, the desktop launcher, the Spaces menu, the Console, and the shared UI kit.
 // Loaded only by the entry points that render these surfaces.
 const core = {
   "approval.caution.notUndoable": "This can't be undone",
@@ -31,7 +31,7 @@ const core = {
   "auth.external.unverified":
     "The identity provider has not confirmed your email address. Confirm it with the provider, then try again.",
   "auth.external.verifyFirst":
-    "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account.",
+    "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account & security.",
   "auth.headline": "Put work in the hands of a team you can see.",
   "auth.identifier.any": "Email or username",
   "auth.identifier.email": "Email",
@@ -85,7 +85,8 @@ const core = {
   "auth.setup.alreadyInitialized": "This Space is already set up. Sign in instead.",
   "auth.setup.hint": "Create the first Account and open this Space in one step.",
   "auth.setup.missingToken": "Open the complete setup link, including its fragment token.",
-  "auth.setup.title": "Set up this Space",
+  "auth.setup.title.deployment": "Set up this Deployment",
+  "auth.setup.title.space": "Set up this Space",
   "auth.setup.token": "Setup token",
   "auth.spaceInvite.accountExists":
     "This Account already exists. Sign in to accept the invitation.",
@@ -473,17 +474,18 @@ const core = {
   "error.unreachable": "The client cannot reach this Space. Is it still running?",
   "format.today": "Today",
   "group.threads.retry": "Try again",
-  "host.login.forgot": "Forgot password?",
-  "host.verify.action": "Verify",
-  "host.verify.code": "Verification code",
-  "host.verify.code_hint": "Enter the 6-digit code sent to your email.",
-  "host.verify.failed": "The code is not valid or has expired. Request a new code and try again.",
-  "host.verify.hint":
+  "console.login.forgot": "Forgot password?",
+  "console.verify.action": "Verify",
+  "console.verify.code": "Verification code",
+  "console.verify.code_hint": "Enter the 6-digit code sent to your email.",
+  "console.verify.failed":
+    "The code is not valid or has expired. Request a new code and try again.",
+  "console.verify.hint":
     "Verify your email to reset your password. Until then, password reset is unavailable.",
-  "host.verify.hint_credit":
+  "console.verify.hint_credit":
     "Verify your email to reset your password and claim your initial Deployment credit. Until then, both stay unavailable.",
-  "host.verify.send": "Send code",
-  "host.verify.title": "Verify your email",
+  "console.verify.send": "Send code",
+  "console.verify.title": "Verify your email",
   "level.high": "High",
   "level.low": "Low",
   "level.max": "Max",
@@ -652,10 +654,10 @@ const core = {
   "settings.account.phone.url": "Or open this link on the phone",
   "settings.account.phone.waiting": "Approve the request from {client}.",
   "settings.account.security.note":
-    "Passkeys, Authenticator, Sessions, password, and terminal approval live on the Deployment root.",
+    "Passkeys, Authenticator, Sessions, password, and terminal approval live in the Console.",
   "settings.account.security.open": "Manage Account",
-  "settings.account.security.title": "Account security",
-  "settings.account.security.unavailable": "The Deployment root is unavailable.",
+  "settings.account.security.title": "Account & security",
+  "settings.account.security.unavailable": "The Console is unavailable.",
   "settings.account.session.actions": "Session actions for {name}",
   "settings.account.session.current": "Current session",
   "settings.account.session.end": "Sign out {name}",
@@ -667,7 +669,7 @@ const core = {
   "settings.account.sessions.empty": "No other sessions.",
   "settings.account.sessions.error": "Sessions could not be read.",
   "settings.account.sessions.loading": "Loading sessions…",
-  "settings.account.sessions.note": "IP addresses aren't recorded.",
+  "settings.account.sessions.note": "Neha does not record IP addresses.",
   "settings.account.sessions.less": "Show fewer sessions",
   "settings.account.sessions.more": "Show more ({count})",
   "settings.account.sessions.retry": "Try again",
@@ -730,7 +732,7 @@ const core = {
   "settings.people.role.makeMember": "Make Member",
   "settings.people.role.makeMember.hint": "{name} will lose Space Admin permissions.",
   "settings.people.role.member": "Member",
-  "settings.people.role.owner": "Owner",
+  "settings.people.role.owner": "Space Owner",
   "settings.protocol.anthropic_messages": "Anthropic Messages",
   "settings.protocol.chat_completions": "Chat Completions",
   "settings.protocol.openai_responses": "OpenAI Responses",
@@ -754,7 +756,7 @@ const core = {
   "settings.providers.thinking.default": "Medium (default)",
   "settings.providers.thinking.hint": "When no level is chosen, the Space runs at Medium.",
   "settings.providers.vendor": "Provider",
-  "settings.section.account": "Account",
+  "settings.section.account": "Account & security",
   "setup.advanced": "Advanced",
   "setup.apiKey": "API key",
   "setup.apiKey.get": "Provider docs",

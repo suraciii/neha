@@ -101,6 +101,11 @@ AVOID_TERMS = (
     ("space mute", "Mute"),
     ("global mute", "Mute"),
     ("deployment root", "Control Plane"),
+    ("admin console", "Console or Deployment administration"),
+    ("host pages", "Console"),
+    ("space client", "Space view or Client"),
+    ("board outputs", "Library"),
+    ("background session", "Background process"),
 )
 AVOID_PATTERNS = tuple(
     (alias, preferred, re.compile(r"\b" + re.escape(alias) + r"\b", re.IGNORECASE))

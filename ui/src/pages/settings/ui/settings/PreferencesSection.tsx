@@ -154,7 +154,8 @@ export default function PreferencesSection(props: {
   // The desktop shell keeps language and time zone in its own file, away from
   // any Space origin, so the page states that scope only when it is running in
   // the app.
-  const desktop = () => typeof window !== "undefined" && window.nehaDesktop !== undefined;
+  const desktop = () =>
+    typeof window !== "undefined" && typeof window.nehaDesktop?.getPreferences === "function";
 
   let approvalGroup: HTMLDivElement | undefined;
 

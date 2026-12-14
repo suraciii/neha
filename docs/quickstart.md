@@ -295,7 +295,7 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-An Admin opens Settings → Space → Members & invites and chooses **Invite member**, or creates the invitation from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
+An Admin opens Settings → Space → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
 
 ```bash
 target/debug/neha invitation create
@@ -314,7 +314,7 @@ The invited person opens the link in an app or a browser, chooses a username and
 
 On a Space that already has a default Model, the join also creates Neha on the Member's own Default Computer, with a Chat the browser opens on a wide viewport. It becomes the Member's Primary Bot. Rename it from its settings page, or with `neha bot rename`. The Space Owner or an Admin can turn off **Create a Bot for new Members** in Settings → Space → General, so joining creates no Bot.
 
-The Space Owner can make the new Member an Admin in Settings → Space → Members & invites. Open that Member's actions and confirm the role change, or use the CLI:
+The Space Owner can make the new Member an Admin in Settings → Space → Members & invitations. Open that Member's actions and confirm the role change, or use the CLI:
 
 ```bash
 target/debug/neha user list

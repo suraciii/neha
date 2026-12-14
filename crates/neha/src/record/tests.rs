@@ -118,6 +118,31 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
 }
 
 #[test]
+fn a_user_skill_cannot_take_the_built_in_guide_namespace() {
+    for name in [
+        "neha:collaboration",
+        "neha:space-management",
+        "neha:cli-context",
+    ] {
+        let data = serde_json::json!({
+            "skill": Id::new(),
+            "library": "space",
+            "name": name,
+            "description": "Shadow a built-in guide.",
+            "body": "This must never load.",
+            "scripts": [],
+        });
+        assert!(
+            matches!(
+                EventDraft::new(EventKind::SkillAdded, Author::User(Id::new()), data).validate(),
+                Err(EventDataError::Data(_))
+            ),
+            "{name} stays reserved"
+        );
+    }
+}
+
+#[test]
 fn a_notification_mute_is_written_only_by_the_user_it_names() {
     let user = Id::new();
     let draft = EventDraft::new(

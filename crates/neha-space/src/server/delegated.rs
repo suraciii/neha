@@ -437,12 +437,23 @@ impl SpaceServer {
 pub(super) struct HostAuthQuery {
     /// The one-time code the hosting layer made for this Space.
     code: String,
+    /// Where the deployment asked this Space to land the browser. Only the
+    /// fixed `settings` value is understood; anything else, including an
+    /// absent value from a URL a Space Pod predates, lands at the root.
+    #[serde(default)]
+    to: Option<String>,
 }
+
+/// The one handoff destination this Space understands.
+const SETTINGS_DESTINATION: &str = "settings";
+/// Where a settings handoff lands once the Space signs the browser in.
+const SETTINGS_AUTH_OK: &str = "/settings/general?auth=ok";
 
 /// Exchanges a hosting handoff for this Space's session cookie.
 ///
 /// The code is consumed before the answer, so a replay opens nothing. A
-/// browser then continues at the Space's root with its own host-only cookie.
+/// browser then continues at the Space's root, or at the one Settings page a
+/// signed handoff may name, with its own host-only cookie.
 pub(super) async fn host_auth(
     State(server): State<std::sync::Arc<SpaceServer>>,
     headers: axum::http::HeaderMap,
@@ -457,7 +468,12 @@ pub(super) async fn host_auth(
     let client = crate::identity::SessionClient::new("browser", "");
     match server.exchange_handoff(&query.code, client).await {
         Ok(sign_in) => {
-            let mut response = Redirect::to("/?auth=ok").into_response();
+            let destination = if query.to.as_deref() == Some(SETTINGS_DESTINATION) {
+                SETTINGS_AUTH_OK
+            } else {
+                "/?auth=ok"
+            };
+            let mut response = Redirect::to(destination).into_response();
             if let Some(origin) = resolve_headers(&server, &headers) {
                 for (name, value) in server.session_headers(&origin, &sign_in.token) {
                     if let Some(name) = name {

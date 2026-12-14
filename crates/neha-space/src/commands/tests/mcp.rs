@@ -1924,6 +1924,7 @@ async fn a_stdio_server_that_cannot_launch_keeps_its_tools_out_of_a_run() {
         false,
         crate::bot::run::ScreenOffer::None,
         None,
+        None,
     )
     .await;
     assert!(
@@ -2813,6 +2814,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         false,
         crate::bot::run::ScreenOffer::None,
         None,
+        None,
     )
     .await;
 
@@ -3042,6 +3044,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         false,
         crate::bot::run::ScreenOffer::None,
         None,
+        None,
     )
     .await;
     assert!(!offered.mcp.specs().is_empty());
@@ -3154,6 +3157,7 @@ async fn a_generated_header_the_record_holds_never_overrides_the_clients_own() {
         owner,
         false,
         crate::bot::run::ScreenOffer::None,
+        None,
         None,
     )
     .await;
@@ -6295,6 +6299,7 @@ async fn a_run_offers_only_the_tools_the_model_may_see() {
         admin.id,
         false,
         crate::bot::run::ScreenOffer::None,
+        None,
         None,
     )
     .await;

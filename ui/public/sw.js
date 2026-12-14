@@ -51,15 +51,18 @@ function notificationBody(kind, title, actor) {
 // Space shell. When an origin switches from single-Space to multi-Space, any
 // previously installed Space worker must clear its cached Space shells and
 // unregister instead of failing updates and trapping browsers on stale HTML.
+// The page is the Console now, so both the current `console-page` marker and
+// the older `host-page` one count, with either entry script name: a rolling
+// deployment must recognize the page it finds.
 async function isHostRoot(response) {
   if (!response.ok) return false;
   const type = response.headers.get("content-type") || "";
   if (!type.toLowerCase().includes("text/html")) return false;
   const html = await response.clone().text();
   return (
-    html.includes('class="host-page"') &&
+    /class="[^"]*\b(?:console|host)-page\b[^"]*"/.test(html) &&
     html.includes('id="root"') &&
-    /<script[^>]+src="[^"]*\/assets\/host[^"]*\.(?:js|mjs)"/i.test(html)
+    /<script[^>]+src="[^"]*\/assets\/(?:console|host)[^"]*\.(?:js|mjs)"/i.test(html)
   );
 }
 
@@ -232,13 +235,15 @@ self.addEventListener("activate", (event) => {
 });
 
 // Control-Plane entry pages share this origin, but none of them is the Space's
-// shell: the Host router and the auth handoff own those responses, and a
+// shell: the Console router and the auth handoff own those responses, and a
 // cached shell must never stand in for one. They also normalize trailing
-// slashes the way the Host route does (every trailing slash is ignored).
+// slashes the way the Console route does (every trailing slash is ignored).
 const SERVER_PAGES = new Set([
   "/account",
   "/admin",
   "/connect",
+  "/console",
+  "/console.html",
   "/desktop.html",
   "/device",
   "/host.html",
@@ -254,7 +259,15 @@ const SERVER_PAGES = new Set([
 
 function serverOwned(pathname) {
   const page = pathname.replace(/\/+$/, "") || "/";
-  return SERVER_PAGES.has(page) || page === "/__auth" || page.startsWith("/__auth/");
+  return (
+    SERVER_PAGES.has(page) ||
+    page === "/console" ||
+    page.startsWith("/console/") ||
+    page === "/admin" ||
+    page.startsWith("/admin/") ||
+    page === "/__auth" ||
+    page.startsWith("/__auth/")
+  );
 }
 
 self.addEventListener("fetch", (event) => {

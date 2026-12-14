@@ -987,8 +987,10 @@ pub use neha_host_api::routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AdminSystemView, AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled,
     BrowserConnectStart, BrowserConnectStarted, ConnectPairResponse, ConnectPairState,
-    CreatedInvitation, CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
+    ConsoleAccountCapability, ConsoleAdminCapabilities, ConsoleCapabilities,
+    ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability, CreatedInvitation,
+    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
     HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
     LinkedIdentityView, MailTestResponse, SessionView, SpaceInvitationComplete,
     SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
@@ -1123,6 +1125,50 @@ async fn config(
         .and_then(|origin| origin.host_str().map(str::to_owned))
         .unwrap_or_else(|| hosting.domain().to_owned());
     let billing = hosting.store().deployment_config().await?;
+    let single_origin = hosting.single_origin();
+    // A Local deployment runs the Console inside the Space client, so it
+    // advertises no Console of its own. Every hosted deployment tells the
+    // client which sections it may open; administration exists only for an
+    // Operator, so an ordinary Account never sees those pages offered.
+    let console =
+        (hosting.proxy.deployment() != neha_space::config::DeploymentMode::Local).then(|| {
+            ConsoleCapabilities {
+                default_section: if single_origin {
+                    ConsoleSection::Account
+                } else {
+                    ConsoleSection::Spaces
+                },
+                spaces: ConsoleSpacesCapability {
+                    visible: true,
+                    can_create: !single_origin,
+                },
+                invitations: ConsoleInvitationsCapability {
+                    received: false,
+                    can_join_by_link: !single_origin,
+                    pending_count: 0,
+                },
+                account: ConsoleAccountCapability {
+                    credentials: true,
+                    email: hosting.policy.security.require_email,
+                    external_identities: !hosting.external_providers().is_empty(),
+                    sessions: true,
+                    devices: true,
+                },
+                administration: account
+                    .as_ref()
+                    .is_some_and(|account| account.is_operator)
+                    .then(|| ConsoleAdminCapabilities {
+                        accounts: true,
+                        admission: true,
+                        account_invitations: !single_origin,
+                        spaces: !single_origin,
+                        models: !single_origin,
+                        credits: !single_origin,
+                        hosted_compute: hosting.config.worker_config.is_some(),
+                        system: true,
+                    }),
+            }
+        });
     Ok(Json(DeploymentConfig {
         initialized,
         ux_mode,
@@ -1159,6 +1205,7 @@ async fn config(
                 display_name: provider.brand_display_name().to_owned(),
             })
             .collect(),
+        console,
         account,
     }))
 }

@@ -1556,10 +1556,38 @@ impl RedactingRuntime<'_> {
                 .state
                 .read()
                 .map_err(|_| "the Space state is locked".to_owned())?;
-            state
-                .skill_named(self.bot, name)
-                .cloned()
-                .ok_or_else(|| format!("the Bot has no skill named {name:?}"))?
+            state.skill_named(self.bot, name).cloned()
+        };
+        // A user Skill keeps its name; only when it is absent does the
+        // read-only embedded guide with the same reserved name answer.
+        let Some(skill) = skill else {
+            let guide = {
+                let state = self
+                    .state
+                    .read()
+                    .map_err(|_| "the Space state is locked".to_owned())?;
+                let chat = state.runs.get(&self.run).map(|run| run.chat);
+                neha::guides::get(name).filter(|guide| {
+                    crate::bot::run::guide_visible(
+                        &state,
+                        self.bot,
+                        self.acting,
+                        Some(self.run),
+                        chat,
+                        guide.name,
+                    )
+                })
+            };
+            let Some(guide) = guide else {
+                return Err(format!("the Bot has no skill named {name:?}"));
+            };
+            if reference.is_some() {
+                return Err(format!("the guide {name:?} has no references"));
+            }
+            return Ok(format!(
+                "# {}\n\n{}\n\n{}",
+                guide.name, guide.description, guide.body
+            ));
         };
         if let Some(reference) = reference {
             let file = skill

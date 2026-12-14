@@ -348,6 +348,15 @@ function offsetLabelOf(minutes: number): string {
   return `UTC${sign}${hours}:${rest}`;
 }
 
+// One zone's offset label on its own. A closed picker names the chosen or
+// system zone on its trigger, and building the whole zone list for that one
+// label would parse every zone the engine supports.
+export function timeZoneOffsetLabel(timeZone: string, now: Date = new Date()): string | null {
+  const valid = validTimeZone(timeZone);
+  if (valid === null) return null;
+  return offsetLabelOf(offsetMinutesOf(valid, now));
+}
+
 // The localized generic name, or "" when it only repeats the offset. UTC and
 // GMT produce "GMT+00:00", and EST5EDT produces "GMT-05:00": showing that
 // beside the offset label would say the same thing twice.

@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, shortcutFor } from "@/shared/lib/shortcuts";
 import {
   applyDesktopTimeZone,
   refreshSystemTimeZone,
@@ -186,5 +187,70 @@ describe("TimeZonePicker", () => {
     flush(() => fireEvent.keyDown(search, { key: "Escape" }));
     expect(document.querySelector(".time-zone-picker__popover")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("leaves composing keys to the input method", () => {
+    // The client installs one shortcut listener. This harness keeps that same
+    // dispatch path, so a composing press that leaked through would reach the
+    // Settings fallback or close the picker's layer, not just the panel.
+    const settingsEscape = vi.fn();
+    const onKeyDown = (event: KeyboardEvent) => {
+      const press = shortcutFor(event);
+      if (press?.id !== "escape" || event.defaultPrevented) return;
+      if (!closeShortcutLayer()) settingsEscape();
+      event.preventDefault();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    try {
+      const view = render(() => <TimeZonePicker />);
+      const { search } = openPicker(view);
+      typeSearch("shanghai");
+
+      // A composing Escape cancels the IME candidates: it must neither clear a
+      // typed query nor bubble up to close the picker.
+      flush(() => fireEvent.keyDown(search, { key: "Escape", isComposing: true }));
+      expect(search.value).toBe("shanghai");
+      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      flush(() => fireEvent.keyDown(search, { key: "Escape", keyCode: 229 }));
+      expect(search.value).toBe("shanghai");
+      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      expect(settingsEscape).not.toHaveBeenCalled();
+      typeSearch("");
+      flush(() => fireEvent.keyDown(search, { key: "Escape", isComposing: true }));
+      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+
+      // Enter confirms the composition; a highlighted row must not be chosen.
+      flush(() => fireEvent.keyDown(search, { key: "ArrowDown" }));
+      expect(popover().querySelector('[role="option"][data-active="true"]')).not.toBeNull();
+      flush(() => fireEvent.keyDown(search, { key: "Enter", isComposing: true }));
+      expect(timeZonePreference()).toBe("system");
+      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      flush(() => fireEvent.keyDown(search, { key: "Enter", keyCode: 229 }));
+      expect(timeZonePreference()).toBe("system");
+      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      expect(settingsEscape).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", onKeyDown);
+    }
+  });
+
+  it("builds the zone list only when the picker opens", () => {
+    // An untouched locale and preference pair stays off the 15-minute cache.
+    flush(() => setLocale("zh-CN"));
+    flush(() => setTimeZonePreference("Asia/Tokyo"));
+    const spy = vi.spyOn(Intl, "supportedValuesOf");
+    try {
+      const view = render(() => <TimeZonePicker />);
+      const trigger = view.getByRole("button", { name: "时区" });
+      expect(trigger.textContent).toBe("Asia/Tokyo · UTC+09:00");
+      expect(spy).not.toHaveBeenCalled();
+      expect(document.querySelector(".time-zone-picker__popover")).toBeNull();
+
+      flush(() => fireEvent.click(trigger));
+      expect(spy).toHaveBeenCalled();
+      expect(choiceIds().length).toBeGreaterThan(300);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -195,10 +195,21 @@ public class SpaceBootstrapTest {
         assertFalse(SpaceBootstrap.isRootOriginUrl(root, "https://example.com:8443/account"));
 
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/login?space=acme"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console/"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console.html"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/host.html"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console/spaces"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console/admin/accounts"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/admin"));
+        assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/admin/accounts"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/your-spaces"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/account"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/space-invite#secret"));
         assertTrue(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/invite/#secret"));
+        assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/console-other"));
+        assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/administrator"));
+        assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/account-extra"));
         assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/login"));
         assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://example.com/other"));
         assertFalse(SpaceBootstrap.isSpaceToRootTarget(root, "https://evil.com/account"));
@@ -237,6 +248,35 @@ public class SpaceBootstrapTest {
         assertNull(
             SpaceBootstrap.parseSpaceHandoff(root, "https://user:pass@acme.example.com/__auth?code=abc")
         );
+    }
+
+    @Test
+    public void parseSpaceHandoffAllowsOnlyTheSettingsDestination() {
+        String root = "https://example.com";
+        SpaceBootstrap.Handoff settings = SpaceBootstrap.parseSpaceHandoff(
+            root,
+            "https://acme.example.com/__auth?code=one-time-secret&to=settings"
+        );
+        assertNotNull(settings);
+        assertEquals("https://acme.example.com", settings.origin());
+        assertEquals(
+            "https://acme.example.com/__auth?code=one-time-secret&to=settings",
+            settings.url()
+        );
+
+        for (String invalid : new String[] {
+            "https://acme.example.com/__auth?to=settings",
+            "https://acme.example.com/__auth?code=abc&to=other",
+            "https://acme.example.com/__auth?code=abc&to=",
+            "https://acme.example.com/__auth?code=abc&to=SETTINGS",
+            "https://acme.example.com/__auth?code=abc&to=settings&to=settings",
+            "https://acme.example.com/__auth?code=abc&state=x",
+            "https://acme.example.com/__auth?code=abc&to=settings&state=x",
+            "https://acme.example.com/__auth?code=abc&&to=settings",
+            "https://acme.example.com/__auth?code=abc&to=settings#fragment",
+        }) {
+            assertNull(SpaceBootstrap.parseSpaceHandoff(root, invalid));
+        }
     }
 
     @Test

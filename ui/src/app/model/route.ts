@@ -55,6 +55,38 @@ export interface Screen {
   boardTask?: string | null;
 }
 
+// The one surface of the Space page the address bar can name: a Console card's
+// "Space settings" link opens this dialog at `/settings/<section>`. Every other
+// screen is the Space root, which is also the entry the Android shell treats as
+// the app's root (`ROOT_STATE_JS`).
+const SETTINGS_ADDRESS = "/settings";
+
+function settingsAddress(section: SettingsSection): string {
+  return `${SETTINGS_ADDRESS}/${section}`;
+}
+
+// Whether the address bar names the Settings dialog.
+function atSettingsAddress(): boolean {
+  const path = location.pathname.replace(/\/+$/, "");
+  return path === SETTINGS_ADDRESS || path.startsWith(`${SETTINGS_ADDRESS}/`);
+}
+
+// The entry a Settings link lies over: the Chat list with nothing over it. A
+// phone's Back from the dialog lands here, so it must read as the app's root.
+function rootScreen(): Screen {
+  return {
+    chat: null,
+    view: "chats",
+    pluginsTab: "discover",
+    settings: false,
+    search: false,
+    section: null,
+    bot: null,
+    board: null,
+    boardTask: null,
+  };
+}
+
 // What the route needs from the chat page and the shell.
 export interface RouteChat {
   openBotChat(bot: Bot): Promise<void>;
@@ -517,6 +549,35 @@ export function createRoute(deps: RouteDeps) {
     });
   }
 
+  // Opens Settings from the address bar, which is how a Console card's "Space
+  // settings" link lands. The dialog is a step over the Space root, so the
+  // entry the page loaded becomes that root and the dialog becomes its own
+  // entry. `remember()` writes steps only on a phone, and a wide window needs
+  // the step too for its Back to return to the root.
+  function openSettingsLink(section: SettingsSection): void {
+    history.replaceState(rootScreen(), "", "/");
+    openSettings();
+    chooseSettingsSection(section);
+    // The entry names the pane explicitly rather than reading the signals back:
+    // a signal write lands with the render, and the history entry must agree
+    // with the dialog the link opens, not with the frame before it.
+    const opened: Screen = { ...rootScreen(), settings: true, section };
+    // The phone's openSettings wrote the dialog's step; a wide window writes
+    // none, so it pushes here. Both then name the pane the link asked for.
+    if (isMobile()) history.replaceState(opened, "", settingsAddress(section));
+    else history.pushState(opened, "", settingsAddress(section));
+  }
+
+  // The section a Settings address names. `/settings` alone opens General, the
+  // first Space section, and a segment this build does not know falls back to
+  // it too; the dialog narrows further to the first pane this User may read.
+  function settingsSectionAtAddress(): SettingsSection | null {
+    if (!atSettingsAddress()) return null;
+    const path = location.pathname.replace(/\/+$/, "");
+    const segment = path.slice(SETTINGS_ADDRESS.length + 1);
+    return segment === "" ? "general" : (normalizeSettingsSection(segment) ?? "general");
+  }
+
   // A Task chosen outside its Group first opens the Group, then asks the
   // mounted ChatView to open the same ThreadView every other surface uses.
   function openGroupThread(group: string, thread: string) {
@@ -535,6 +596,9 @@ export function createRoute(deps: RouteDeps) {
       return;
     }
     setSettingsOpen(false);
+    // A dialog opened straight from a Settings address owns that address: put
+    // the Space root back, so a reload does not reopen the dialog.
+    if (atSettingsAddress()) history.replaceState(null, "", "/");
   }
 
   // Leaves Settings for a screen without leaving a step the phone's pending
@@ -542,8 +606,17 @@ export function createRoute(deps: RouteDeps) {
   function leaveSettingsTo(next: Screen): void {
     accountWanted = true;
     const onStep = isMobile() && onPhoneStep();
+    // A dialog opened from a Settings address leaves that address for the
+    // screen it opens: the address bar names the Space root from then on, so
+    // Back never reopens the dialog.
+    const fromSettingsAddress = atSettingsAddress();
     setSettingsOpen(false);
-    if (onStep) history.replaceState(next, "");
+    if (onStep) {
+      if (fromSettingsAddress) history.replaceState(next, "", "/");
+      else history.replaceState(next, "");
+    } else if (fromSettingsAddress) {
+      history.replaceState(next, "", "/");
+    }
   }
 
   // Opens the search surface over the client. The control that opened it takes
@@ -906,7 +979,18 @@ export function createRoute(deps: RouteDeps) {
     document.addEventListener("keydown", onKeydown);
 
     onPopState = () => {
-      if (!isMobile()) return;
+      // A phone's entries name the screen Back and Forward land on. A wide
+      // window writes one entry of its own — a Settings link's — so its Back
+      // closes the dialog the address bar no longer names, and its Forward
+      // reopens it.
+      if (
+        !isMobile() &&
+        !settingsOpen() &&
+        !atSettingsAddress() &&
+        !screenOf(history.state).settings
+      ) {
+        return;
+      }
       // The entry the User landed on names the screen it showed, so a Back or a
       // Forward restores that screen: out of a detail, out of a surface, out of
       // a Chat, in that order.
@@ -979,6 +1063,8 @@ export function createRoute(deps: RouteDeps) {
     remember,
     showScreen,
     openSettings,
+    openSettingsLink,
+    settingsSectionAtAddress,
     closeSettings,
     leaveSettingsTo,
     openSearch,

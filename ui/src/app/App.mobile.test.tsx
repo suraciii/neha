@@ -29,7 +29,9 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 // Opens the account menu and chooses Settings on the screen it is on.
 function openSettings(view: ReturnType<typeof renderApp>) {
   flush(() => fireEvent.click(element(view, ".roster__account")));
-  flush(() => fireEvent.click(button(view, "Settings")));
+  // A Hosted Space's account menu names this Console-owned dialog "Space
+  // settings"; a Local Space keeps the plain "Settings" entry.
+  flush(() => fireEvent.click(button(view, "Space settings")));
 }
 
 describe("the mobile client", () => {
@@ -434,7 +436,9 @@ describe("the mobile client", () => {
     ["appearance", "Preferences"],
     ["sending", "Preferences"],
     ["catalog", "Models"],
-    ["devices", "Account"],
+    // A Hosted Space keeps Account security in the Console, so the old Devices
+    // anchor lands on the first pane this dialog still shows.
+    ["devices", "Preferences"],
   ])("restores an older %s section as %s without adding history", async (old, current) => {
     history.replaceState(
       { chat: space.chat.id, view: "chats", settings: true, section: old, bot: null },

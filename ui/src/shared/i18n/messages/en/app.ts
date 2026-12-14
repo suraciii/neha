@@ -1,4 +1,4 @@
-// English copy for the main Space client: Chat, Group, Settings, Board, Library, Search, and setup.
+// English copy for the main Space view: Chat, Group, Settings, Board, Library, Search, and setup.
 // Loaded only by the entry points that render these surfaces.
 const app = {
   "all.empty": "No readable Tasks yet.",
@@ -365,7 +365,7 @@ const app = {
   "bot.model.picker": "Model and thinking level",
   "bot.model.pill": "Model {value}. Change the Model",
   "bot.model.saveFailed": "The Space did not save that Model choice.",
-  "bot.model.scope.deployment": "Deployment Hosted",
+  "bot.model.scope.deployment": "Deployment Models",
   "bot.model.scope.personal": "Personal Models",
   "bot.model.scope.space": "Space Providers",
   "bot.model.search": "Search Models or Providers",
@@ -733,11 +733,10 @@ const app = {
   "chat.queue.waiting.many": "Waiting behind {count} requests",
   "chat.queue.waiting.one": "Waiting behind 1 request",
   "chat.quotaBanner.creditExhausted":
-    "Space Deployment credit is exhausted. Hosted Models and billed Hosted Computers stop until your deployment Operator adds credit.",
+    "Space Deployment credit is exhausted. Deployment Models and billed Hosted Computers stop until your deployment Operator adds credit.",
   "chat.quotaBanner.creditLow":
-    "Space Deployment credit is low: {remaining} remaining of {granted}. Hosted Models and billed Hosted Computers stop at zero.",
-  "chat.quotaBanner.creditPaused":
-    "Deployment hosted Models are paused by the deployment Operator.",
+    "Space Deployment credit is low: {remaining} remaining of {granted}. Deployment Models and billed Hosted Computers stop at zero.",
+  "chat.quotaBanner.creditPaused": "Deployment Models are paused by the deployment Operator.",
   "chat.quotaBanner.computeOwnerLimit":
     "This Hosted Computer is draining and will stop soon. Workspace files are kept.",
   "chat.quotaBanner.computePaused":
@@ -1259,6 +1258,10 @@ const app = {
     "The installed plugin changed before the update could finish. Refresh and try again.",
   "plugins.updateAvailable": "Update available",
   "roster.account": "Account menu",
+  "roster.accountSecurity": "Account & security",
+  "roster.administration": "Administration",
+  "roster.invitations": "Invitations",
+  "roster.yourSpaces": "Your Spaces",
   "roster.accountFor": "Account menu for {name}",
   "roster.app": "Sent an app",
   "roster.empty.text": "A Bot appears here once one is created.",
@@ -1286,14 +1289,14 @@ const app = {
   "roster.readFailed": "This refresh did not finish.",
   "roster.role.admin": "Admin",
   "roster.role.member": "Member",
-  "roster.role.owner": "Owner",
+  "roster.role.owner": "Space Owner",
   "roster.settings": "Settings",
   "roster.shared": "Shared",
   "roster.sharedBy": "Shared by {name}",
   "roster.signOut": "Sign out",
   "roster.start": "Start a Chat",
   "roster.startChat": "Start a Chat with {name}",
-  "roster.workspaceNav": "Workspace navigation",
+  "roster.workspaceNav": "Space navigation",
   "runDetails.actionError": "The action details could not be loaded.",
   "runDetails.calls": "{count} calls",
   "runDetails.calls.one": "{count} call",
@@ -1577,7 +1580,8 @@ const app = {
   "settings.computers.create.exclusiveHint": "Only one Bot can use this Computer.",
   "settings.computers.create.free": "Hosted Compute is free for this Space.",
   "settings.computers.create.name": "Name",
-  "settings.computers.create.rate": "Billed to this Space's hosted credit at {rate} while it runs.",
+  "settings.computers.create.rate":
+    "Billed against this Space's Deployment credit at {rate} while it runs.",
   "settings.computers.create.sharing": "Sharing",
   "settings.computers.create.sharedHint": "Any of your Bots can use this Computer.",
   "settings.computers.desktop.delete": "Delete",
@@ -1722,12 +1726,12 @@ const app = {
   "settings.computers.ssh.workspace": "Default remote directory (optional)",
   "settings.computers.ssh.workspace.hint":
     "An absolute path such as /srv/app. Leave it empty to use the login directory.",
-  "settings.adminConsole": "Admin Console",
+  "settings.account.console": "Account & security in Console",
   "settings.general.members.title": "For every Member",
   "settings.general.pause.confirm": "Pause Automations",
   "settings.general.pause.hint":
     "Pause every Member's Automations? They resume when you turn Automations back on.",
-  "settings.general.readOnly": "Only the Owner and Admins can change these.",
+  "settings.general.readOnly": "Only the Space Owner and Admins can change these.",
   "settings.general.disablePersonal": "Disable personal models",
   "settings.general.spaceName": "Space name",
   "settings.general.spaceName.saved": "Space name saved",
@@ -1750,11 +1754,11 @@ const app = {
   "settings.members.authenticator.reset.armed": "Confirm reset",
   "settings.members.authenticator.reset.done": "Authenticator reset",
   "settings.members.authenticator.reset.hint":
-    "This removes {name}'s Authenticator. They can add one again from Account.",
+    "This removes {name}'s Authenticator. They can add one again from Account & security.",
   "settings.members.count": "{count} people",
   "settings.members.count.one": "{count} person",
   "settings.members.impact.summary":
-    "Cleanup: {bots} owned Bots, {sharedBots} shared Bots, {standing} other Standing Work entries, {sharedPages} shared Pages moved read-only, {privatePages} private Pages deleted, {groups} Groups needing a successor.",
+    "Cleanup: {bots} owned Bots, {sharedBots} shared Bots, {standing} Automations other Members created, {sharedPages} shared Pages moved read-only, {privatePages} private Pages deleted, {groups} Groups needing a successor.",
   "settings.members.list": "Members",
   "settings.members.manage": "Manage",
   "settings.members.ownership": "Ownership",
@@ -1790,7 +1794,7 @@ const app = {
   "settings.models.config.thinkingInvalid": "Each level needs a whole number of at least 1024.",
   "settings.models.config.willReset": "Will reset on save",
   "settings.models.connected.count": "Connected ({count})",
-  "settings.models.credit.progress": "Hosted credit {remaining} of {granted}",
+  "settings.models.credit.progress": "Deployment credit {remaining} of {granted}",
   "settings.models.default": "Space default",
   "settings.models.default.empty": "No Model matches ‘{query}’.",
   "settings.models.default.none.text": "Choose a Model so every Bot can work.",
@@ -1798,11 +1802,11 @@ const app = {
   "settings.models.default.thinking": "Default reasoning: {level}.",
   "settings.models.default.title": "Default Model",
   "settings.models.deployment.hint":
-    "Managed by your deployment Operator and billed against this Space's hosted credit balance.",
+    "Managed by your deployment Operator and billed against this Space's Deployment credit balance.",
   "settings.models.deployment.paused":
-    "Hosted Models are currently paused by the deployment Operator.",
-  "settings.models.deployment.suspended": "Hosted Model access is suspended for this Space.",
-  "settings.models.deployment.title": "Deployment Hosted Models",
+    "Deployment Models are currently paused by the deployment Operator.",
+  "settings.models.deployment.suspended": "Deployment Model access is suspended for this Space.",
+  "settings.models.deployment.title": "Deployment Models",
   "settings.models.disable": "Pause this Model",
   "settings.models.disable.default": "The default Model cannot be paused",
   "settings.models.disable.named": "Pause {name}",
@@ -1895,7 +1899,7 @@ const app = {
   "settings.people.transfer.hint":
     "This makes {name} the Space Owner. You become an Admin and keep access.",
   "settings.people.transfer.summary": "Transfer ownership",
-  "settings.people.transfer.to": "New Owner",
+  "settings.people.transfer.to": "New Space Owner",
   "settings.people.you": "(you)",
   "settings.personalModels.add": "Add Personal Provider",
   "settings.personalModels.disabled":
@@ -2065,7 +2069,7 @@ const app = {
   "settings.spaceUsage.unpricedWarning":
     "Unpriced Space models: {count}. Members with a monthly limit can’t use them.",
   "settings.accountAndSecurity": "Account & security",
-  "settings.membersAndInvitations": "Members & invites",
+  "settings.membersAndInvitations": "Members & invitations",
   "settings.title": "Settings",
   "settings.usage.byBot.title": "By Bot",
   "settings.usage.byComputer.title": "By Computer",

@@ -21,7 +21,7 @@ A Bot can run commands, touch host folders, control desktop apps, and change Spa
 ## Gaps
 
 - Canceling an open Approval without stopping its Run is not yet available.
-- Default Approval gates for payments, saved credential autofill, and cross-owner Bot connections are not yet specified.
+- Default Approval gates for payments and cross-owner Bot connections are not yet specified.
 
 ## User stories
 

@@ -295,3 +295,5 @@ export function createStandingWorkRuntime({
     applyEvent,
   };
 }
+
+export type StandingWork = ReturnType<typeof createStandingWorkRuntime>;
