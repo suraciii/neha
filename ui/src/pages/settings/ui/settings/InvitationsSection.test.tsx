@@ -460,7 +460,7 @@ describe("InvitationsSection", () => {
     expect(view.getByRole("button", { name: "Done" })).toBeTruthy();
   });
 
-  it("keeps both modes on an N-1 Deployment that omits direct invitation capability", () => {
+  it("offers only the shareable link when an N-1 Deployment omits the direct capability", () => {
     const onNote = vi.fn();
     const onInvite = vi.fn(async () => null);
     const legacyDeployment: TestDeployment = {
@@ -470,22 +470,12 @@ describe("InvitationsSection", () => {
     const view = renderSection({ deployment: legacyDeployment, onInvite, onNote });
 
     openForm(view);
-    expect(view.getByRole("button", { name: "Shareable link" }).getAttribute("aria-pressed")).toBe(
-      "true",
-    );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
-    const recipient = view.getByRole("textbox", { name: "Username" }) as HTMLInputElement;
-    expect(recipient.type).toBe("text");
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
-    expect(onNote).toHaveBeenCalledWith("settings.people.invite.username.required");
-    expect(onInvite).not.toHaveBeenCalled();
-
-    flush(() => fireEvent.input(recipient, { target: { value: "grace" } }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Shareable link" })));
-    expect(onNote).toHaveBeenLastCalledWith(null);
+    expect(view.queryByText("Invitation kind")).toBeNull();
+    expect(view.queryByRole("button", { name: "By username" })).toBeNull();
+    expect(view.queryByRole("button", { name: "By email" })).toBeNull();
     expect(view.getByLabelText("Uses")).toBeTruthy();
-    flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
-    expect((view.getByRole("textbox", { name: "Username" }) as HTMLInputElement).value).toBe("");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+    expect(onInvite).toHaveBeenCalledWith("", 1);
   });
 
   it("offers only a shareable link on a Deployment without direct invitations", async () => {

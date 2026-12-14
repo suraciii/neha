@@ -146,9 +146,12 @@ export default function InvitationsSection(
   let recipientInput: HTMLInputElement | undefined;
   let startButton: HTMLButtonElement | undefined;
   let doneButton: HTMLButtonElement | undefined;
-  // A Deployment without direct invitations offers only the shareable link.
+  // Direct invitations need an explicit capability from the Deployment. An
+  // N-1 answer that omits it keeps only the shareable link: offering a direct
+  // mode the backend may refuse (Local, or Hosted without email verification)
+  // would recreate the dead-end the capability exists to close.
   const deployment = () => props.deployment as InvitationDeployment | null | undefined;
-  const directInvitations = () => deployment()?.direct_invitations !== false;
+  const directInvitations = () => deployment()?.direct_invitations === true;
   const effectiveKind = (): SpaceInvitationKind => (directInvitations() ? inviteKind() : "link");
   const copyFeedback = createCopyFeedback({
     resetOnFail: false,

@@ -291,34 +291,14 @@ describe("Settings Members and Invitations", () => {
     expect(view.baseElement.querySelector(".invite__link")).toBeNull();
   });
 
-  it("sends a direct invitation by username and lists it without a link", async () => {
+  it("offers no direct username mode when the Deployment does not enable direct invitations", async () => {
     const view = await openSettings("Invitations");
-    flush(() => press(view, "By username"));
-    const recipient = view.baseElement.querySelector<HTMLInputElement>(
-      '.settings-invite-form input[name="invite_recipient"]',
-    );
-    expect(recipient?.type).toBe("text");
-    flush(() => fireEvent.input(recipient as HTMLInputElement, { target: { value: "linus" } }));
+    expect(() => button(view, "By username")).toThrow();
+    expect(panelText(view, "Members")).not.toContain("Invitation kind");
     press(view, "Create invitation");
-
     await waitFor(() =>
-      expect(space.invitationCreates).toContainEqual({
-        label: "",
-        secret: "secret1",
-        recipient: "linus",
-      }),
+      expect(space.invitationCreates).toContainEqual({ label: "", secret: "secret1" }),
     );
-    await waitFor(() => expect(view.baseElement.textContent).toContain("Invitation sent to linus"));
-    // A direct invitation never reveals a link or QR code.
-    expect(view.baseElement.querySelector(".invite__link")).toBeNull();
-    expect(view.baseElement.querySelector('svg[role="img"]')).toBeNull();
-    expect(() => button(view, "Copy link")).toThrow();
-    expect(button(view, "Done")).toBeTruthy();
-
-    flush(() => press(view, "Done"));
-    await waitFor(() => expect(userRow(view, "linus").textContent).toContain("Pending"));
-    expect(userRow(view, "linus").textContent).not.toMatch(/used/);
-    expect(view.baseElement.querySelector('[aria-label="Revoke linus"]')).toBeTruthy();
   });
 
   it("keeps the one-time link until Done instead of replacing it from the header", async () => {
