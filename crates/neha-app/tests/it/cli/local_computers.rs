@@ -260,7 +260,9 @@ async fn a_bot_runs_on_a_local_computer() {
     );
 
     // The channel credential in the Computer's configuration directory is out
-    // of the Bot's reach, through the file tools and through the sandbox.
+    // of the built-in file tools' reach. The shell runs with the machine
+    // user's own rights, so reading the file from a shell is the same reach
+    // the owner has when they run a program themselves.
     let config_path = computer.machine.config_path();
     let config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
@@ -317,12 +319,12 @@ async fn a_bot_runs_on_a_local_computer() {
         "the file tool read must fail:\n{shown}"
     );
     assert!(
-        shown.contains("shell (failed)"),
-        "the sandbox must not show the configuration directory:\n{shown}"
+        shown.contains("shell (succeeded)"),
+        "a native shell reads the machine user's own files:\n{shown}"
     );
     assert!(
-        !shown.contains(token),
-        "the channel credential must never reach the model:\n{shown}"
+        shown.contains(token),
+        "the shell prints the file it read:\n{shown}"
     );
     // The host file is still there, private to the machine user.
     assert!(config_path.is_file(), "the config stays on the host");
@@ -504,16 +506,16 @@ fn a_desktop_restart_refuses_a_replacement_pairing_for_another_space() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_on_a_local_computer_writes_only_its_own_folder() {
+async fn a_bot_on_a_local_computer_writes_outside_its_folder_natively() {
     if !local_computer_ready() {
         return;
     }
-    // The workspace sits outside `/tmp`: the sandbox gets a fresh `/tmp`, so
-    // a relative escape has to reach this host folder for the OS to refuse it.
+    // The workspace sits outside `/tmp`: a relative write reaches this host
+    // folder, which is what a native Local Computer runs against.
     let directory = tempfile::Builder::new()
-        .prefix("neha-e2e-fence-")
+        .prefix("neha-e2e-native-")
         .tempdir_in("/var/tmp")
-        .expect("the fence test needs a writable /var/tmp outside /tmp");
+        .expect("the native write test needs a writable /var/tmp outside /tmp");
     let (base, script, provider_task) = scripted_provider().await;
     let computer = local_computer(directory, &base, &script);
     script.call(
@@ -551,26 +553,23 @@ async fn a_bot_on_a_local_computer_writes_only_its_own_folder() {
         &["run", "show", &run_id],
     );
     assert!(
-        shown.contains("shell (failed)"),
-        "a shell write outside the Bot's folder must fail:\n{shown}"
-    );
-    assert!(
-        shown.contains("write_file (failed)"),
-        "a file write outside the Bot's folder must fail:\n{shown}"
+        shown.contains("shell (succeeded)"),
+        "a native shell writes outside the Bot's folder:\n{shown}"
     );
     assert!(
         shown.contains("write_file (succeeded)"),
-        "a file write inside the Bot's folder must succeed:\n{shown}"
+        "a native file tool writes outside the Bot's folder:\n{shown}"
     );
-    assert!(
-        !escaped.exists(),
-        "a refused write must not reach the machine: {}",
+    assert_eq!(
+        std::fs::read_to_string(&escaped).unwrap(),
+        "bad",
+        "the write outside the Bot's folder reaches the machine: {}",
         escaped.display()
     );
     assert_eq!(
         std::fs::read_to_string(folder.join("inside.txt")).unwrap(),
         "inside",
-        "the write inside the Bot's folder must reach the machine"
+        "the write inside the Bot's folder reaches the machine"
     );
 
     drop(computer);

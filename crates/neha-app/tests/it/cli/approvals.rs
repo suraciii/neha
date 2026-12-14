@@ -185,10 +185,10 @@ async fn a_tty_card_names_the_scope_and_answers() {
             "--tool",
             "shell",
             "--command-prefix",
-            "printf",
+            "touch",
         ],
     );
-    script.call("shell", serde_json::json!({"command": "printf card"}));
+    script.call("shell", serde_json::json!({"command": "touch card.txt"}));
     script.say("The card answered.");
     let mut tty = TtyCli::spawn(
         &computer.home,
@@ -204,7 +204,7 @@ async fn a_tty_card_names_the_scope_and_answers() {
     assert!(reason.contains("a rule you set"), "{reason}");
     let scope = tty.expect_containing("Always allow covers:");
     assert!(
-        scope.contains("shell commands starting with \"printf\""),
+        scope.contains("shell commands starting with \"touch\""),
         "{scope}"
     );
     let undo = tty.expect_containing("cannot be undone");
@@ -217,7 +217,7 @@ async fn a_tty_card_names_the_scope_and_answers() {
     assert!(output.contains("The card answered."), "{output}");
     let rules = run(&computer.home, &computer.credential, &["rule", "list"]);
     assert!(
-        rules.contains("  allow  shell  command-prefix printf"),
+        rules.contains("  allow  shell  command-prefix touch"),
         "Always allow on the card creates the rule:\n{rules}"
     );
     let listed = run(&computer.home, &computer.credential, &["approval", "list"]);
