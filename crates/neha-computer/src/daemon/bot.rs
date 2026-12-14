@@ -620,6 +620,8 @@ fn truncation_notice(value: &Value, tail: usize) -> Option<&'static str> {
     let kept = value["messages"].as_array().map_or(0, Vec::len);
     Some(if kept < tail {
         "(the answer hit its byte bound: some Messages were shortened or dropped; read an earlier stretch with `neha thread read --before-seq <seq>`)"
+    } else if tail >= 100 {
+        "(older Messages omitted; read them with `neha thread read --before-seq <seq>`)"
     } else {
         "(older Messages omitted; raise --tail, or read them with `neha thread read --before-seq <seq>`)"
     })
@@ -886,6 +888,15 @@ mod tests {
         assert!(notice.contains("byte bound"), "{notice}");
         assert!(!notice.contains("raise --tail"), "{notice}");
         assert!(notice.contains("--before-seq"), "{notice}");
+
+        // At the maximum tail, do not suggest raising a value already at max.
+        let capped = json!({
+            "truncated": true,
+            "messages": (0..100).map(message).collect::<Vec<_>>(),
+        });
+        let notice = truncation_notice(&capped, 100).expect("a capped count notice");
+        assert!(notice.contains("--before-seq"), "{notice}");
+        assert!(!notice.contains("raise --tail"), "{notice}");
 
         assert_eq!(
             truncation_notice(&json!({"truncated": false, "messages": []}), 20),

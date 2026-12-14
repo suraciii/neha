@@ -1764,9 +1764,10 @@ fn a_bot_picture_update_reaches_users_with_only_the_picture() {
         .expect("the owner keeps the full update");
     assert_eq!(owner.data["manage_bots"], json!(true));
     assert_eq!(owner.data["instructions"], json!("private"));
-    let legacy = full_projection(&fixture.state, fixture.member, update, &HashSet::new())
-        .expect("an older Reader still learns the Bot changed");
-    assert_eq!(legacy.data, json!({"bot": fixture.bot}));
+    assert!(
+        full_projection(&fixture.state, fixture.member, update, &HashSet::new()).is_none(),
+        "an older Reader has no field to apply and receives no empty refresh"
+    );
 }
 
 #[test]
@@ -1837,19 +1838,18 @@ fn a_bot_description_update_reaches_users_without_private_fields() {
         json!({"bot": fixture.bot, "clear_description": true})
     );
 
-    // A reader from before the capability still receives the event shape it
-    // decodes, without the newer fields.
-    let legacy = full_projection(
-        &fixture.state,
-        fixture.member,
-        described.clone(),
-        &HashSet::new(),
-    )
-    .expect("an older Reader still learns the Bot changed");
-    assert_eq!(legacy.data, json!({"bot": fixture.bot}));
-    let legacy = full_projection(&fixture.state, fixture.member, cleared, &HashSet::new())
-        .expect("an older Reader still learns the Bot changed");
-    assert_eq!(legacy.data, json!({"bot": fixture.bot}));
+    // A reader from before the capability has no field it can apply; the
+    // projection yields nothing rather than an empty `{bot}` refresh.
+    assert!(
+        full_projection(
+            &fixture.state,
+            fixture.member,
+            described.clone(),
+            &HashSet::new(),
+        )
+        .is_none()
+    );
+    assert!(full_projection(&fixture.state, fixture.member, cleared, &HashSet::new()).is_none());
     // A kind that only the capability admits is still refused outright.
     assert!(!admits(&HashSet::new(), EventKind::GroupUpdated));
     assert!(admits(&capabilities, EventKind::GroupUpdated));
@@ -1874,6 +1874,15 @@ fn a_bot_description_update_reaches_users_without_private_fields() {
     assert!(
         full_projection(&fixture.state, fixture.owner, private, &capabilities).is_some(),
         "the owner keeps the owner-only update"
+    );
+    let not_cleared = event(
+        EventKind::BotUpdated,
+        Author::User(fixture.owner),
+        json!({"bot": fixture.bot, "clear_description": false}),
+    );
+    assert!(
+        full_projection(&fixture.state, fixture.member, not_cleared, &capabilities).is_none(),
+        "an explicit false is not a clear and leaves no shared field"
     );
     assert!(
         full_projection(&fixture.state, fixture.stranger, described, &capabilities).is_none(),

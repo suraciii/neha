@@ -1218,11 +1218,6 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
         {
             return Err("a Bot update sets or clears its instructions, not both".to_owned());
         }
-        SpaceManagementCall::UpdateBot(arguments)
-            if arguments.description.is_some() && arguments.clear_description =>
-        {
-            return Err("a Bot update sets or clears its description, not both".to_owned());
-        }
         SpaceManagementCall::CreateBoard(arguments) if arguments.name.trim().is_empty() => {
             return Err("a Board needs a name".to_owned());
         }
@@ -1268,11 +1263,6 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
         {
             return Err("a Board update needs a change".to_owned());
         }
-        SpaceManagementCall::UpdateBoard(arguments)
-            if arguments.description.is_some() && arguments.clear_description =>
-        {
-            return Err("a Board update sets or clears its description, not both".to_owned());
-        }
         SpaceManagementCall::UpdateGroup(arguments)
             if arguments.name.is_none()
                 && arguments.description.is_none()
@@ -1286,11 +1276,6 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
             }) =>
         {
             return Err("a Group name is 1 to 80 bytes without control characters".to_owned());
-        }
-        SpaceManagementCall::UpdateGroup(arguments)
-            if arguments.description.is_some() && arguments.clear_description =>
-        {
-            return Err("a Group update sets or clears its description, not both".to_owned());
         }
         SpaceManagementCall::RouteToBoard(arguments)
             if arguments.canvas.is_some() == arguments.task.is_some() =>

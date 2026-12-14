@@ -255,6 +255,16 @@ pub(crate) fn tainted_outside_computer(state: &State, run: &RunView, target: Id)
         if action.server.is_some() {
             return true;
         }
+        // A Library Page read is external text even though it reaches no
+        // Computer. It taints a later pivot to a granted Local or SSH Computer
+        // exactly as a shell read of the same Page would; a Thread read or a
+        // refused Page read carries no external body.
+        if action.finished
+            && action.status == neha::record::ActionStatus::Succeeded
+            && crate::bot::run::auto_review::reads_library_page(&action.tool, &action.arguments)
+        {
+            return true;
+        }
         if !is_computer_action_tool(&action.tool) {
             return false;
         }
