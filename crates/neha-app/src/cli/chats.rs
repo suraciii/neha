@@ -189,7 +189,9 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                         "a Bot's shell reads the Thread of its own Container; omit --group and --board"
                     );
                 }
-                let result = bot.thread_read(thread, tail.unwrap_or(20).min(100)).await?;
+                let result = bot
+                    .thread_read(thread, tail.unwrap_or(20).clamp(1, 100))
+                    .await?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 } else {

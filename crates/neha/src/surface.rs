@@ -223,13 +223,20 @@ pub const SUBSCRIBE_TAIL_CAPABILITY: &str = "subscribe_tail";
 /// resubscribe from the current end of the record.
 pub const CURSOR_EXPIRY_CAPABILITY: &str = "cursor_expiry";
 
+/// The capability a caller names to read entity discovery descriptions.
+///
+/// The field was added to the Bot, Board, and Group events after the base
+/// vocabulary, and `GroupUpdated` is a kind a client without this capability
+/// cannot decode: only a caller that names it receives either.
+pub const ENTITY_DESCRIPTION_CAPABILITY: &str = "entity_description";
+
 /// Returns the capability a caller must name to read one event kind the
 /// protocol version does not already carry.
 ///
 /// A kind this function does not name is one every caller of the current
 /// protocol version reads; the memory, compaction, plan, package-report, vault,
-/// vault-update, screen, page, Question, expiry, and Standing Work kinds are the
-/// later Presentation kinds a capability admits.
+/// vault-update, screen, page, Question, expiry, Standing Work, and Group-update
+/// kinds are the later kinds a capability admits.
 #[must_use]
 pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static str> {
     match kind {
@@ -277,6 +284,7 @@ pub const fn event_capability(kind: crate::record::EventKind) -> Option<&'static
         | crate::record::EventKind::StandingWorkFired
         | crate::record::EventKind::StandingWorkFingerprint
         | crate::record::EventKind::StandingWorkAutoPaused => Some(STANDING_WORK_CAPABILITY),
+        crate::record::EventKind::GroupUpdated => Some(ENTITY_DESCRIPTION_CAPABILITY),
         _ => None,
     }
 }

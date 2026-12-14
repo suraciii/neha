@@ -537,6 +537,7 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
         neha::surface::BOT_RESPONSE_CAPABILITY,
         neha::surface::COMPACTION_CAPABILITY,
+        neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
         neha::surface::EXPIRY_CAPABILITY,
         neha::surface::IN_FLIGHT_MODE_CAPABILITY,
         neha::surface::MEMORY_CAPABILITY,
@@ -1168,6 +1169,57 @@ fn provider_management_follows_the_readers_capability() {
     assert!(
         project_for_viewer(admin, personal, &view, &capable).is_some(),
         "the owner reads their Personal Provider edit"
+    );
+}
+
+#[test]
+fn a_description_follows_the_readers_capability() {
+    let owner = Id::new();
+    let baseline = HashSet::new();
+    let capable = HashSet::from([neha::surface::ENTITY_DESCRIPTION_CAPABILITY.to_owned()]);
+
+    // An older reader keeps the create shape it knows; the field is an index
+    // it can pull later.
+    let created = event(
+        EventKind::BotCreated,
+        Author::User(owner),
+        json!({
+            "bot": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "description": "Owns the parser.",
+        }),
+    );
+    assert!(
+        project_event(created.clone(), &baseline)
+            .data
+            .get("description")
+            .is_none()
+    );
+    assert_eq!(
+        project_event(created, &capable).data["description"],
+        json!("Owns the parser.")
+    );
+
+    // The kind itself is a later one: only a capable caller receives it.
+    let updated = event(
+        EventKind::GroupUpdated,
+        Author::User(owner),
+        json!({"group": Id::new(), "description": "Sources."}),
+    );
+    assert!(!admits(&baseline, EventKind::GroupUpdated));
+    assert!(admits(&capable, EventKind::GroupUpdated));
+    assert!(
+        project_event(updated.clone(), &baseline)
+            .data
+            .get("description")
+            .is_none()
+    );
+    assert_eq!(
+        project_event(updated, &capable).data["description"],
+        json!("Sources.")
     );
 }
 

@@ -1050,7 +1050,7 @@ pub(super) struct BotThreadQuery {
 /// Bounds one requested Thread tail.
 fn bot_tail(tail: Option<usize>) -> usize {
     tail.unwrap_or(BOT_THREAD_TAIL_DEFAULT)
-        .min(BOT_THREAD_TAIL_MAX)
+        .clamp(1, BOT_THREAD_TAIL_MAX)
 }
 
 /// Reads the newest Messages of one Thread, oldest first.
@@ -1117,22 +1117,28 @@ fn cap_bot_messages(
     if kept.is_empty()
         && let Some(mut newest) = oversized
     {
-        newest.text = truncated_utf8(&newest.text, budget / 2);
+        // One oversized Card, app state, or summary would defeat the bound on
+        // its own; the newest Message's text still says what happened.
+        newest.card = None;
+        newest.app_context.clear();
+        // JSON escaping can expand a text many times (a NUL costs six bytes),
+        // so keep cutting until the serialized Message itself fits.
+        let original = newest.text.clone();
+        let mut end = original.len().min(budget / 2);
+        loop {
+            while end > 0 && !original.is_char_boundary(end) {
+                end -= 1;
+            }
+            newest.text = original[..end].to_owned();
+            let size = serde_json::to_vec(&newest).map_or(usize::MAX, |value| value.len());
+            if size <= budget || end == 0 {
+                break;
+            }
+            end = end.saturating_mul(3) / 4;
+        }
         kept.push(newest);
     }
     (kept, truncated)
-}
-
-/// Returns one text cut to a byte budget on a character boundary.
-fn truncated_utf8(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
 }
 
 /// Reads the Tasks one Container holds, open work first.
@@ -1561,4 +1567,69 @@ fn percent_encode(value: &str) -> String {
     }
 
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::time::Timestamp;
+
+    fn message(text: String) -> crate::state::MessageView {
+        crate::state::MessageView {
+            id: Id::new(),
+            chat: Id::new(),
+            author: Author::User(Id::new()),
+            acting: None,
+            text,
+            file: None,
+            card: None,
+            app_context: Vec::new(),
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::ZERO,
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: None,
+            reply_to: None,
+            handoff: None,
+            compacted: None,
+            compacted_summary: None,
+            run_summary: None,
+            automation: None,
+        }
+    }
+
+    #[test]
+    fn an_oversized_message_is_cut_to_the_answer_bound() {
+        // NUL text expands sixfold in JSON, and a Card this large would defeat
+        // any text-only cut.
+        let mut newest = message("\0".repeat(20 * 1024));
+        newest.card = Some(neha::record::CardData {
+            kind: "app".to_owned(),
+            file: Some(Id::new()),
+            input: Some(serde_json::json!({"html": "x".repeat(64 * 1024)})),
+            result: None,
+            csp: None,
+            server: None,
+            permissions: None,
+            question: None,
+            task: None,
+        });
+        let (messages, truncated) = cap_bot_messages(vec![newest]);
+        assert!(truncated, "the oversized Message is reported truncated");
+        let size = serde_json::to_vec(&messages).unwrap().len();
+        assert!(
+            size <= crate::bot::run::MAX_ANSWER_BYTES,
+            "the serialized answer fits: {size}"
+        );
+        assert!(
+            messages[0].card.is_none(),
+            "an oversized Card is dropped rather than sent raw"
+        );
+        assert!(
+            messages[0].text.len() < 20 * 1024,
+            "the escaped text is cut until it fits"
+        );
+    }
 }

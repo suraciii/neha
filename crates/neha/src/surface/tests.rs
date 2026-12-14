@@ -1,13 +1,13 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, COMPACTION_CAPABILITY,
-    CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape,
-    MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MEMORY_CAPABILITY, McpAdd,
-    MessageSend, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY, PROTOCOL_VERSION, PixelGuildCompanion,
-    PixelGuildVariant, ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderAdd,
-    ProviderProtocol, SCREEN_CAPABILITY, STANDING_WORK_CAPABILITY, ServerFrame, Thinking,
-    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY,
-    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate, event_capability,
+    CatCoatsId, CatEarsId, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY, GrokbotGaze,
+    GrokbotShape, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
+    MEMORY_CAPABILITY, McpAdd, MessageSend, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
+    PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect,
+    ProcessSessionList, ProcessSessionStop, ProviderAdd, ProviderProtocol, SCREEN_CAPABILITY,
+    STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingLevelInput, ThinkingOption, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
+    VAULT_UPDATE_CAPABILITY, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability,
 };
 use crate::error::ErrorCode;
 use crate::id::Id;
@@ -872,6 +872,16 @@ fn standing_work_commands_and_capability_round_trip() {
     ] {
         assert_eq!(event_capability(kind), Some(STANDING_WORK_CAPABILITY));
     }
+}
+
+#[test]
+fn a_group_update_needs_the_description_capability() {
+    // A client without this capability has a closed `EventKind`, so the Space
+    // never sends it the kind; a capable client reads the new description.
+    assert_eq!(
+        event_capability(EventKind::GroupUpdated),
+        Some(ENTITY_DESCRIPTION_CAPABILITY)
+    );
 }
 
 #[test]

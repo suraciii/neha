@@ -1181,6 +1181,7 @@ fn a_discovery_description_is_additive_and_one_line() {
         }),
         serde_json::json!({"bot": bot, "description": "  "}),
         serde_json::json!({"bot": bot, "description": "two\nlines"}),
+        serde_json::json!({"bot": bot, "description": "two\u{2028}lines"}),
         serde_json::json!({"bot": bot, "description": "x".repeat(MAX_DESCRIPTION_CHARS + 1)}),
     ] {
         assert!(

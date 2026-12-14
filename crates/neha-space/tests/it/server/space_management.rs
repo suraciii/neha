@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
-use neha::record::{ApprovalMode, Event, EventKind, GroupPrincipal, GroupRole};
+use neha::record::{ApprovalMode, Event, EventKind, GroupPrincipal, GroupRole, PageAccess};
 use neha::seq::Seq;
 use neha::surface::CommandCall;
 use neha_loop::tools::{
@@ -2482,6 +2482,162 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
             "succeeded"
         );
     }
+    eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_page_is_missing_from_space_context_and_the_pull_library() {
+    let mut fixture = Fixture::new(vec![]).await;
+    fixture.set_manage(true).await;
+    let owner = {
+        let state = fixture.running.test_fields().state.read().unwrap();
+        state.bots[&fixture.bot].owner
+    };
+    let created = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BoardCreate {
+            name: "Launch".to_owned(),
+            description: Some("Launch survey notes".to_owned()),
+            users: Vec::new(),
+            bots: Vec::new(),
+            claimants: Vec::new(),
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await;
+    let board: Id = serde_json::from_value(created["board"].clone()).unwrap();
+
+    // Eve owns the Page; the Primary Bot's owner reads it through the Board.
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let eve_token = session["token"].as_str().unwrap();
+    let mut eve_socket = open_socket(&fixture.running, eve_token).await;
+    for principal in [
+        GroupPrincipal::User { id: eve },
+        GroupPrincipal::Bot { id: fixture.bot },
+    ] {
+        command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::BoardGrantSet {
+                board,
+                principal,
+                role: GroupRole::Post,
+            },
+        )
+        .await;
+    }
+    let page_run = fixture.running.queue_run_for_test(fixture.bot, board, eve);
+    let page_token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot: fixture.bot,
+            chat: board,
+            run: page_run,
+            acting: eve,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let page: Value = reqwest::Client::new()
+        .post(format!("{}/api/bot/pages", fixture.running.url()))
+        .query(&[
+            ("command", Id::new().to_string()),
+            ("title", "Q3 report".to_owned()),
+        ])
+        .bearer_auth(&page_token)
+        .body("<h1>Q3</h1>")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let page: Id = serde_json::from_value(page["page"].clone()).unwrap();
+
+    // The Board read reaches the body while the Page is shared with the Board.
+    fixture
+        .reprovide(vec![
+            tool(SPACE_READ_CONTEXT, json!({"board": board, "page": page})),
+            text("read the page"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "read the page", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let output = action_output(&fixture.events().await, run, SPACE_READ_CONTEXT);
+    assert!(output.contains("Q3 report"), "{output}");
+    assert!(output.contains("<h1>Q3</h1>"), "{output}");
+
+    // The Page's owner narrows it to themselves; the Board read now answers
+    // exactly what an unknown Page answers, and the Library drops it.
+    command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::PageSharing {
+            page,
+            access: PageAccess::OwnerOnly,
+        },
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(SPACE_READ_CONTEXT, json!({"board": board, "page": page})),
+            text("read again"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "read the page again",
+            None,
+        )
+        .await,
+    );
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert!(
+        action_error(&fixture.events().await, run, SPACE_READ_CONTEXT).contains("no such Page")
+    );
+
+    let pull_run = fixture
+        .running
+        .queue_run_for_test(fixture.bot, board, owner);
+    let pull_token = fixture
+        .running
+        .issue_bot_token_for_test(neha_space::state::BotToken {
+            subagent: None,
+            bot: fixture.bot,
+            chat: board,
+            run: pull_run,
+            acting: owner,
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        });
+    let read: Value = reqwest::Client::new()
+        .get(format!("{}/api/bot/board", fixture.running.url()))
+        .bearer_auth(&pull_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        read["library"]["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != json!(page)),
+        "a narrowed Page leaves the pull Library: {read}"
+    );
+
     eve_socket.close(None).await.unwrap();
     fixture.shutdown().await;
 }

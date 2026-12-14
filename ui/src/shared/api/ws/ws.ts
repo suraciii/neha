@@ -784,6 +784,7 @@ export class Commands {
             "bot_response",
             "bot_management",
             "bot_instructions",
+            "entity_description",
             "vault",
             "vault_update",
             "vault_structured",

@@ -862,16 +862,36 @@ fn print_row(task: &TaskView) -> Result<()> {
 
 /// The Task Thread tail a Bot's pull asks for.
 fn bot_tail(tail: Option<usize>) -> usize {
-    tail.unwrap_or(20).min(100)
+    tail.unwrap_or(20).clamp(1, 100)
 }
 
 fn print_bot_task_row(task: &BotTaskView) {
-    println!(
+    let mut line = format!(
         "{}  {}  owner {}",
         task.task,
         task.state.as_str(),
         task.owner
     );
+    if let Some(assignee) = task.assignee {
+        line.push_str(&format!("  assignee {assignee}"));
+    }
+    if !task.tags.is_empty() {
+        let tags = task
+            .tags
+            .iter()
+            .map(|tag| escape_text(tag))
+            .collect::<Vec<_>>();
+        line.push_str(&format!("  tags {}", tags.join(", ")));
+    }
+    if !task.needs.is_empty() {
+        let needs = task
+            .needs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        line.push_str(&format!("  needs {}", needs.join(", ")));
+    }
+    println!("{line}");
 }
 
 /// Prints one Task and the Thread tail a Bot's shell pulled with it.

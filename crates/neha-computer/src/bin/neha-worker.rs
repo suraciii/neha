@@ -600,7 +600,7 @@ fn read_by_id(args: &[String], command: &str, kind: &str) -> Result<(Id, usize, 
                     tail = value
                         .parse::<usize>()
                         .with_context(|| format!("--tail needs a number, not {value:?}"))?
-                        .min(100);
+                        .clamp(1, 100);
                 }
                 "json" if inline.is_none() => json = true,
                 _ => bail!("unknown option `--{name}` for `{command}`"),

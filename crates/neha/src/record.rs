@@ -1689,7 +1689,9 @@ pub fn validate_description(description: Option<&str>, clear: bool) -> Result<()
             "a description cannot be empty; clear it instead".to_owned(),
         ));
     }
-    if text.chars().any(char::is_control) {
+    if text.chars().any(|character| {
+        character.is_control() || character == '\u{2028}' || character == '\u{2029}'
+    }) {
         return Err(EventDataError::Data(
             "a description is one line without control characters".to_owned(),
         ));

@@ -2,6 +2,7 @@
 //! `/api/bot/tasks/{task}`, and `/api/bot/threads/{thread}`.
 
 use super::*;
+use neha::record::GroupPrincipal;
 use neha::surface::GroupCreate;
 
 /// Issues the run token a Bot's shell carries for one Container.
@@ -270,6 +271,85 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
     }
 
     running.finish_run_for_test(run);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_bot_reads_none_of_the_pull_endpoints() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, _chat, _computer) = create_bot(&mut socket).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                description: None,
+                name: "Project".to_owned(),
+                users: Vec::new(),
+                bots: vec![bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let (run, bot_token) = bot_pull_token(&running, bot, group, owner_of(&running, bot));
+    // Revoking the Grant ends and evicts the Bot's active Runs, which
+    // correctly expires its token first. Keep the Run's view so the fixture can
+    // restore it and prove the endpoints' own revoked-role check.
+    let run_view = {
+        let state = running.test_fields().state.read().unwrap();
+        state.runs.get(&run).cloned().expect("the fixture Run")
+    };
+    assert_eq!(
+        pull(&running, &bot_token, "/api/bot/board").await.status(),
+        reqwest::StatusCode::OK,
+        "the Bot's role admits its Container while it holds one"
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupGrantRevoke {
+            group,
+            principal: GroupPrincipal::Bot { id: bot },
+        },
+    )
+    .await;
+    {
+        let mut state = running.test_fields().state.write().unwrap();
+        let mut restored = run_view;
+        restored.status = neha::record::RunStatus::Running;
+        restored.finished_at = None;
+        restored.reply = None;
+        restored.error = None;
+        state.runs.insert(run, restored);
+    }
+    let bot_token = running.issue_bot_token_for_test(neha_space::state::BotToken {
+        subagent: None,
+        bot,
+        chat: group,
+        run,
+        acting: owner_of(&running, bot),
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let absent = Id::new();
+    for path in [
+        "/api/bot/board".to_owned(),
+        "/api/bot/tasks".to_owned(),
+        format!("/api/bot/tasks/{absent}"),
+        format!("/api/bot/threads/{absent}"),
+    ] {
+        assert_eq!(
+            pull(&running, &bot_token, &path).await.status(),
+            reqwest::StatusCode::NOT_FOUND,
+            "{path} must close with the Bot's Grant"
+        );
+    }
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

@@ -871,6 +871,7 @@ mod tests {
             neha::surface::BOT_RESPONSE_CAPABILITY,
             neha::surface::COMPACTION_CAPABILITY,
             neha::surface::CURSOR_EXPIRY_CAPABILITY,
+            neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
             neha::surface::EXPIRY_CAPABILITY,
             neha::surface::IN_FLIGHT_MODE_CAPABILITY,
             neha::surface::MEMORY_CAPABILITY,

@@ -1341,6 +1341,11 @@ async fn read_context(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         check_authority_state(&state, log)?;
+        if refuses_subagent_context(&state, log.run) {
+            return Err(ApiError::forbidden(
+                "a Subagent reads no Space management context",
+            ));
+        }
         state
             .reads_board(board, log.acting)
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
@@ -1363,6 +1368,17 @@ async fn read_context(
         .reads_board(board, log.acting)
         .ok_or_else(|| ApiError::not_found("no such Board"))?;
     Ok(answer)
+}
+
+/// Whether this Run is a Subagent, which never reads Space context.
+///
+/// The tool offer already withholds the management family from a Subagent;
+/// this is the hard boundary behind that offer.
+fn refuses_subagent_context(state: &State, run: Id) -> bool {
+    state
+        .runs
+        .get(&run)
+        .is_some_and(|run| run.subagent.is_some())
 }
 
 /// Reads the newest Messages of one Thread the Board owns.
@@ -1412,6 +1428,10 @@ async fn read_thread_tail(
         .files_in_scope(board, file_ids)
         .await
         .map_err(crate::commands::store_error)?;
+    // The answer envelope (board, thread, cursors) rides above the rows; the
+    // same 1 KiB reserve the Page body and the Bot API use keeps the whole
+    // document inside the history answer bound.
+    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
     let mut rows = Vec::new();
     let mut bytes = 2;
     for message in messages.iter().rev() {
@@ -1436,7 +1456,7 @@ async fn read_thread_tail(
         let size = serde_json::to_string(&row)
             .map(|row| row.len() + 1)
             .unwrap_or(usize::MAX);
-        if bytes + size > crate::bot::run::MAX_ANSWER_BYTES {
+        if bytes + size > budget {
             truncated = true;
             break;
         }
@@ -1448,16 +1468,30 @@ async fn read_thread_tail(
     if rows.is_empty()
         && let Some(newest) = messages.last()
     {
-        let text = truncated_utf8(&newest.text, crate::bot::run::MAX_ANSWER_BYTES / 2);
-        rows.push(json!({
-            "message": newest.id,
-            "author": newest.author,
-            "acting": newest.acting,
-            "text": text,
-            "file": newest.file,
-            "at": newest.at,
-            "seq": newest.seq,
-        }));
+        // JSON escaping can expand the text (a NUL costs six bytes), so cut
+        // until the serialized row itself fits the history answer bound.
+        let original = &newest.text;
+        let mut end = original.len().min(crate::bot::run::MAX_ANSWER_BYTES / 2);
+        loop {
+            while end > 0 && !original.is_char_boundary(end) {
+                end -= 1;
+            }
+            let row = json!({
+                "message": newest.id,
+                "author": newest.author,
+                "acting": newest.acting,
+                "text": &original[..end],
+                "file": newest.file,
+                "at": newest.at,
+                "seq": newest.seq,
+            });
+            let size = serde_json::to_string(&row).map_or(usize::MAX, |row| row.len());
+            if size <= budget || end == 0 {
+                rows.push(row);
+                break;
+            }
+            end = end.saturating_mul(3) / 4;
+        }
         truncated = true;
     }
     rows.reverse();
@@ -1501,17 +1535,7 @@ async fn read_library_page(
         .get(&view.sha256)
         .await
         .map_err(|_| ApiError::internal("the Page body could not be read"))?;
-    let truncated = body.len() > crate::bot::run::MAX_ANSWER_BYTES;
-    let content = String::from_utf8_lossy(if truncated {
-        let mut end = crate::bot::run::MAX_ANSWER_BYTES;
-        while end > 0 && std::str::from_utf8(&body[..end]).is_err() {
-            end -= 1;
-        }
-        &body[..end]
-    } else {
-        &body
-    })
-    .into_owned();
+    let (content, truncated) = bounded_page_content(&body);
     // A share change while the body was read fences the answer, exactly as
     // the Library read does after it collects its summaries.
     {
@@ -1542,16 +1566,30 @@ async fn read_library_page(
     }))
 }
 
-/// Returns one text cut to a byte budget on a character boundary.
-fn truncated_utf8(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
+/// Reads a Page body as text bounded by its serialized JSON size.
+///
+/// JSON escaping can expand a body several times (a NUL costs six bytes), so
+/// the cut is measured after escaping, not on the raw bytes.
+fn bounded_page_content(body: &[u8]) -> (String, bool) {
+    let text = String::from_utf8_lossy(body).into_owned();
+    let budget = crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024);
+    if serde_json::to_string(&text).is_ok_and(|json| json.len() <= budget) {
+        return (text, false);
     }
-    let mut end = max;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    let mut end = text.len().min(budget / 2);
+    loop {
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let candidate = &text[..end];
+        if serde_json::to_string(candidate).is_ok_and(|json| json.len() <= budget) {
+            return (candidate.to_owned(), true);
+        }
+        if end == 0 {
+            return (String::new(), true);
+        }
+        end = end.saturating_mul(3) / 4;
     }
-    text[..end].to_owned()
 }
 
 /// Returns the Tasks one Board read shows: the open work plus recent results.
@@ -1942,5 +1980,118 @@ mod tests {
             board_steps(&call),
             Some(vec![BoardStep::Grant(0), BoardStep::Fields])
         );
+    }
+
+    #[test]
+    fn a_page_body_is_bounded_after_json_escaping() {
+        // A NUL byte becomes six characters in JSON; a raw-byte cut at the
+        // budget would serialize far past it.
+        let (content, truncated) = bounded_page_content(&vec![0u8; 20 * 1024]);
+        assert!(truncated, "a NUL-heavy body is cut");
+        let size = serde_json::to_string(&content).unwrap().len();
+        assert!(
+            size <= crate::bot::run::MAX_ANSWER_BYTES.saturating_sub(1024),
+            "the escaped body fits the answer budget: {size}"
+        );
+    }
+
+    /// Builds one active Run, optionally a Subagent's, over a minimal Space.
+    fn state_with_run(subagent: Option<Id>) -> (State, Id) {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let event = |kind, author, acting, data, seq| neha::record::Event {
+            seq: neha::seq::Seq::from_i64(seq).unwrap(),
+            kind,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::UNIX_EPOCH,
+            author,
+            acting,
+            command: None,
+            data,
+        };
+        let mut state = State::default();
+        for event in [
+            event(
+                neha::record::EventKind::UserJoined,
+                neha::record::Author::User(owner),
+                None,
+                json!({"display_name": "Eve", "is_admin": false}),
+                1,
+            ),
+            event(
+                neha::record::EventKind::ComputerCreated,
+                neha::record::Author::User(owner),
+                None,
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/subagent",
+                }),
+                2,
+            ),
+            event(
+                neha::record::EventKind::BotCreated,
+                neha::record::Author::User(owner),
+                None,
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+                3,
+            ),
+            event(
+                neha::record::EventKind::ChatCreated,
+                neha::record::Author::User(owner),
+                None,
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+                4,
+            ),
+            event(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                    "subagent": subagent,
+                }),
+                5,
+            ),
+            event(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                Some(owner),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                    "subagent": subagent,
+                }),
+                6,
+            ),
+        ] {
+            crate::state::apply_event(&mut state, &event).unwrap();
+        }
+        (state, run)
+    }
+
+    #[test]
+    fn a_subagent_run_refuses_space_context() {
+        let (normal, normal_run) = state_with_run(None);
+        assert!(!refuses_subagent_context(&normal, normal_run));
+        let (subagent, subagent_run) = state_with_run(Some(Id::new()));
+        assert!(refuses_subagent_context(&subagent, subagent_run));
     }
 }

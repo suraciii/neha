@@ -491,12 +491,32 @@ fn format_task_list_lines(value: &Value) -> Vec<String> {
     }
     let mut lines = Vec::with_capacity(tasks.len() + 1);
     for task in tasks {
-        lines.push(format!(
+        let mut line = format!(
             "{}  {}  owner {}",
             escape_text(task["task"].as_str().unwrap_or("-")),
             escape_text(task["state"].as_str().unwrap_or("-")),
             escape_text(task["owner"].as_str().unwrap_or("-"))
-        ));
+        );
+        if let Some(assignee) = task["assignee"].as_str() {
+            line.push_str(&format!("  assignee {assignee}"));
+        }
+        if let Some(tags) = task["tags"].as_array().filter(|tags| !tags.is_empty()) {
+            let tags = tags
+                .iter()
+                .filter_map(Value::as_str)
+                .map(escape_text)
+                .collect::<Vec<_>>();
+            line.push_str(&format!("  tags {}", tags.join(", ")));
+        }
+        if let Some(needs) = task["needs"].as_array().filter(|needs| !needs.is_empty()) {
+            let needs = needs
+                .iter()
+                .filter_map(Value::as_str)
+                .map(escape_text)
+                .collect::<Vec<_>>();
+            line.push_str(&format!("  needs {}", needs.join(", ")));
+        }
+        lines.push(line);
     }
     let total = value["total"].as_u64().unwrap_or(tasks.len() as u64);
     if total > tasks.len() as u64 {
