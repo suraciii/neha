@@ -3526,7 +3526,10 @@ async fn a_client_reads_its_background_terminal_through_the_command_surface() {
         }),
     );
     let (result, _) = tokio::join!(inspect, async {
-        match next_host_frame(&mut local.device).await {
+        // The live sweep's calibration can ask this device for its processes
+        // while the read is in flight. Answer that listing instead of treating
+        // it as the read.
+        match next_salient_frame_live_background(&mut local.device, local.bot, &owner_key).await {
             HostFrame::ProcessPeek {
                 id,
                 session,
