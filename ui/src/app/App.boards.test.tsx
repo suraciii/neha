@@ -1,7 +1,7 @@
 // Standalone Boards in the browser client: the roster lists them, each opens
 // as its own container with Tasks, Canvas, and Library, and its Grants,
 // archive state, and search result never borrow a Chat or Group surface.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -671,8 +671,8 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(workspaceTrigger(view)).toBeTruthy());
     expect(view.container.querySelector(".roster__boards-head")).toBeNull();
     await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "#boards-view-archived")));
+    await waitFor(() => expect(view.getByRole("button", { name: /Archived/ })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Archived/ })));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
@@ -1064,8 +1064,8 @@ describe("a standalone Board", () => {
     space.extraBots = [space.otherBot];
     const view = renderApp();
     await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "#boards-view-archived")));
+    await waitFor(() => expect(view.getByRole("button", { name: /Archived/ })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Archived/ })));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());
@@ -1680,7 +1680,7 @@ describe("a standalone Board", () => {
     ).toBeTruthy();
   });
 
-  it("uses TabBar semantics with keyboard navigation on BoardView and BoardsIndex", async () => {
+  it("navigates BoardView tabs by keyboard and lists Boards by segmented choice", async () => {
     space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Old", archived: true })];
     const view = await openBoard();
     const tablist = element(view, '.board-view__tabs[role="tablist"]');
@@ -1699,14 +1699,18 @@ describe("a standalone Board", () => {
       expect(element(view, "#board-tab-tasks").getAttribute("aria-selected")).toBe("true"),
     );
 
-    // Boards index Active | Archived uses the same TabBar keyboard semantics.
+    // The Boards index shows two peer lists of the same page, not two panels,
+    // so it wears the segmented choice's pressed state instead of tab roles.
     await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(element(view, '.boards-page__views[role="tablist"]')).toBeTruthy());
-    expect(element(view, "#boards-view-active").getAttribute("aria-selected")).toBe("true");
-    flush(() => fireEvent.keyDown(element(view, ".boards-page__views"), { key: "ArrowRight" }));
-    await waitFor(() =>
-      expect(element(view, "#boards-view-archived").getAttribute("aria-selected")).toBe("true"),
-    );
+    const views = await waitFor(() => element<HTMLElement>(view, ".boards-page__views"));
+    const active = within(views).getByRole("button", { name: /Active/ });
+    const archived = within(views).getByRole("button", { name: /Archived/ });
+    expect(active.getAttribute("aria-pressed")).toBe("true");
+    expect(archived.getAttribute("aria-pressed")).toBe("false");
+    expect(views.querySelector('[role="tab"]')).toBeNull();
+    flush(() => fireEvent.click(archived));
+    await waitFor(() => expect(archived.getAttribute("aria-pressed")).toBe("true"));
+    expect(active.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("stops active Task Runs, retries or cancels failed Tasks, and maps StatePill tones in BoardThread", async () => {
@@ -1827,8 +1831,8 @@ describe("a standalone Board", () => {
     ];
     const view = renderApp();
     await chooseWorkspace(view, "Boards");
-    await waitFor(() => expect(element(view, "#boards-view-archived")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, "#boards-view-archived")));
+    await waitFor(() => expect(view.getByRole("button", { name: /Archived/ })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Archived/ })));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
     await waitFor(() => expect(element(view, ".board-view .page__titles h1")).toBeTruthy());

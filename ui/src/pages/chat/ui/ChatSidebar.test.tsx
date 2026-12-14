@@ -110,11 +110,14 @@ describe("ChatSidebar", () => {
   it("moves between tabs with the keyboard", () => {
     const activity = view();
     fireEvent.keyDown(element(activity.container, "#sidebar-activity"), { key: "ArrowRight" });
+    expect(activity.onTab).toHaveBeenCalledTimes(1);
     expect(activity.onTab).toHaveBeenCalledWith("library");
     fireEvent.keyDown(element(activity.container, "#sidebar-activity"), { key: "End" });
-    expect(activity.onTab).toHaveBeenCalledWith("library");
+    expect(activity.onTab).toHaveBeenCalledTimes(2);
+    expect(activity.onTab).toHaveBeenLastCalledWith("library");
     fireEvent.keyDown(element(activity.container, "#sidebar-activity"), { key: "Home" });
-    expect(activity.onTab).toHaveBeenCalledWith("activity");
+    expect(activity.onTab).toHaveBeenCalledTimes(3);
+    expect(activity.onTab).toHaveBeenLastCalledWith("activity");
     cleanup();
 
     const library = view({ tab: "library" });
