@@ -5,7 +5,7 @@ import type { VaultTemplate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { vaultTemplateLabel } from "@/shared/lib/vault";
 import Icon, { type IconName } from "@/shared/ui/Icon";
-import Popover from "@/shared/ui/Popover";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { VAULT_EVERYDAY_TEMPLATES, VAULT_TEMPLATES } from "../model/templates";
 
 /** The mark a credential carries wherever a row or a menu shows its type. */
@@ -26,64 +26,18 @@ export default function VaultAddMenu(props: {
 }) {
   const [open, setOpen] = createSignal(false);
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
-  let panel: HTMLDivElement | undefined;
   const technical = VAULT_TEMPLATES.filter(
     (template) => !VAULT_EVERYDAY_TEMPLATES.includes(template),
   );
 
-  function close(restore = false) {
-    setOpen(false);
-    if (restore) anchor()?.focus();
-  }
-
-  function items(): HTMLButtonElement[] {
-    return Array.from(panel?.querySelectorAll<HTMLButtonElement>("[role='menuitem']") ?? []);
-  }
-
-  // The panel mounts in a portal after this frame, so a keyboard opening waits
-  // for its items before moving the cursor into them.
-  function reveal(focusFirst = false) {
-    setOpen(true);
-    if (!focusFirst) return;
-    queueMicrotask(() => items()[0]?.focus());
-    setTimeout(() => items()[0]?.focus());
-  }
-
-  function onKeyDown(event: KeyboardEvent) {
-    if (!open()) {
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        reveal(true);
-      }
-      return;
-    }
-    const all = items();
-    const current = all.indexOf(document.activeElement as HTMLButtonElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      const next =
-        current < 0 ? (step > 0 ? 0 : all.length - 1) : (current + step + all.length) % all.length;
-      all[next]?.focus();
-    } else if (event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      all[event.key === "Home" ? 0 : all.length - 1]?.focus();
-    } else if (event.key === "Tab") {
-      close();
-    }
-  }
-
-  function pick(template: VaultTemplate) {
-    setOpen(false);
-    props.onPick(template);
-  }
-
   function choice(template: VaultTemplate) {
     return (
-      <button type="button" role="menuitem" class="vault-add__item" onClick={() => pick(template)}>
-        <Icon name={templateIcon[template]} size="sm" />
-        <span>{vaultTemplateLabel(template) ?? template}</span>
-      </button>
+      <MenuItem
+        class="vault-add__item"
+        icon={templateIcon[template]}
+        label={vaultTemplateLabel(template) ?? template}
+        onSelect={() => props.onPick(template)}
+      />
     );
   }
 
@@ -97,34 +51,33 @@ export default function VaultAddMenu(props: {
         title={props.compact ? t("vault.add") : undefined}
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
-        onClick={() => {
-          if (open()) close();
-          else reveal();
+        onClick={() => setOpen(!open())}
+        onKeyDown={(event) => {
+          // A keyboard reader opens the list from the control it stands on.
+          if (open() || event.key !== "ArrowDown") return;
+          event.preventDefault();
+          setOpen(true);
         }}
-        onKeyDown={onKeyDown}
       >
         <Icon name="plus" size="sm" />
         <Show when={!props.compact}>
           <span>{t("vault.add")}</span>
         </Show>
       </button>
-      <Popover
+      <MenuPanel
         anchor={anchor()}
         open={open()}
-        onClose={() => close(true)}
+        onClose={() => setOpen(false)}
         align="end"
         minWidth={216}
-        role="menu"
         label={t("vault.add")}
         class="vault-add__pop"
       >
-        <div ref={panel}>
-          <For each={VAULT_EVERYDAY_TEMPLATES}>{choice}</For>
-          <hr class="vault-add__rule" />
-          <p class="vault-add__label">{t("vault.add.technical")}</p>
-          <For each={technical}>{choice}</For>
-        </div>
-      </Popover>
+        <For each={VAULT_EVERYDAY_TEMPLATES}>{choice}</For>
+        <hr class="vault-add__rule" />
+        <p class="vault-add__label">{t("vault.add.technical")}</p>
+        <For each={technical}>{choice}</For>
+      </MenuPanel>
     </>
   );
 }

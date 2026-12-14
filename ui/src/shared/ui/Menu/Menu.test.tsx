@@ -1,0 +1,167 @@
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { type MenuCloseReason, MenuItem, MenuPanel } from "@/shared/ui/Menu";
+
+afterEach(() => {
+  forgetShortcutLayers();
+  // A portaled panel outlives the render container, so clear the body after
+  // the library's own unmount.
+  cleanup();
+  document.body.replaceChildren();
+});
+
+// Let the panel's post-mount focus microtask run without a wall-clock wait.
+async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+function activeLabel(): string | undefined {
+  return document.activeElement?.textContent?.trim();
+}
+
+// A menu that starts open over its own trigger, with one refused item, one
+// link, and one ordinary action to choose. The trigger records what the menu
+// looked like when the keyboard came back to it.
+function openMenu(options: { refuseAll?: boolean } = {}) {
+  const chosen = vi.fn();
+  const closed = vi.fn<(reason: MenuCloseReason) => void>();
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const [open, setOpen] = createSignal(true);
+  let menuOpenOnFocus: boolean | null = null;
+  let menuPresentOnFocus: boolean | null = null;
+
+  const view = render(() => (
+    <div>
+      <button
+        ref={setAnchor}
+        type="button"
+        aria-expanded={open() ? "true" : "false"}
+        onFocus={() => {
+          menuOpenOnFocus = open();
+          menuPresentOnFocus = document.querySelector("[role='menuitem']") !== null;
+        }}
+      >
+        More
+      </button>
+      <button type="button">Other</button>
+      <MenuPanel
+        anchor={anchor()}
+        open={open()}
+        label="Actions"
+        onClose={(reason) => {
+          closed(reason);
+          setOpen(false);
+        }}
+      >
+        <MenuItem label="Rename" disabled={options.refuseAll} onSelect={chosen} />
+        <MenuItem label="Disabled" disabled />
+        <MenuItem label="Docs" href="/docs" disabled={options.refuseAll} />
+      </MenuPanel>
+    </div>
+  ));
+  const trigger = view.getByText("More") as HTMLButtonElement;
+  return {
+    trigger,
+    chosen,
+    closed,
+    focusSeen: () => ({ open: menuOpenOnFocus, present: menuPresentOnFocus }),
+  };
+}
+
+describe("the menu panel", () => {
+  it("opens on its first enabled item and walks the enabled items", async () => {
+    openMenu();
+    await settle();
+    expect(activeLabel()).toBe("Rename");
+
+    // The refused row is skipped rather than announced as a stop.
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Docs");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowDown" });
+    expect(activeLabel()).toBe("Rename");
+    fireEvent.keyDown(document.activeElement as Element, { key: "ArrowUp" });
+    expect(activeLabel()).toBe("Docs");
+    fireEvent.keyDown(document.activeElement as Element, { key: "Home" });
+    expect(activeLabel()).toBe("Rename");
+    fireEvent.keyDown(document.activeElement as Element, { key: "End" });
+    expect(activeLabel()).toBe("Docs");
+  });
+
+  it("closes before it gives the keyboard back on Escape", async () => {
+    const { trigger, closed, focusSeen } = openMenu();
+    await settle();
+
+    expect(closeShortcutLayer()).toBe(true);
+    await settle();
+    expect(closed).toHaveBeenCalledWith("escape");
+    expect(document.activeElement).toBe(trigger);
+    // The trigger hears the focus with the menu already shut.
+    expect(focusSeen()).toEqual({ open: false, present: false });
+  });
+
+  it("keeps the keyboard on the control a press outside chose", async () => {
+    const { closed } = openMenu();
+    await settle();
+    const other = document.querySelectorAll<HTMLElement>("button")[1];
+    if (!other) throw new Error("no second control");
+    other.focus();
+
+    fireEvent.pointerDown(other);
+    expect(closed).toHaveBeenCalledWith("outside");
+    expect(document.activeElement).toBe(other);
+  });
+
+  it("moves Tab from the trigger, not from the portaled panel", async () => {
+    openMenu();
+    await settle();
+
+    fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
+    await settle();
+    // The panel lives at the end of the body, so the browser's own Tab would
+    // leave the trigger's neighbourhood; the panel walks the document instead.
+    expect(document.activeElement).toBe(document.querySelectorAll<HTMLElement>("button")[1]);
+  });
+
+  it("closes before it acts and leaves the trigger as the opener", async () => {
+    const { trigger, chosen, closed } = openMenu();
+    await settle();
+    let focusAtChoose: Element | null = null;
+
+    chosen.mockImplementation(() => {
+      focusAtChoose = document.activeElement;
+    });
+    fireEvent.click(document.activeElement as Element);
+
+    expect(closed).toHaveBeenCalledWith("select");
+    expect(chosen).toHaveBeenCalledTimes(1);
+    expect(focusAtChoose).toBe(trigger);
+    // The handler that closes the menu runs in the same event, so the panel's
+    // own DOM settles right after it; the keyboard is already on the trigger.
+    await settle();
+    expect(document.querySelector("[role='menuitem']")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("takes the keyboard itself when every item is refused", async () => {
+    const { closed } = openMenu({ refuseAll: true });
+    await settle();
+    expect(document.activeElement?.getAttribute("role")).toBe("menu");
+
+    fireEvent.keyDown(document.activeElement as Element, { key: "Tab" });
+    await settle();
+    expect(closed).toHaveBeenCalledWith("tab");
+    expect(activeLabel()).toBe("Other");
+  });
+
+  it("renders a link as a menu item without a button", async () => {
+    openMenu();
+    await settle();
+    const link = document.querySelector<HTMLAnchorElement>('a[role="menuitem"][href="/docs"]');
+    expect(link).toBeTruthy();
+    expect(link?.getAttribute("href")).toBe("/docs");
+  });
+});
