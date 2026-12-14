@@ -21,7 +21,7 @@ pub struct SpaceBootstrap {
     pub root_origin: String,
     /// Whether this Deployment offers direct (named-recipient) Space
     /// invitations. Absent from a Space built before the field existed; the
-    /// client reads that as true so Local/older Spaces keep their old UI.
+    /// client reads that as false, so an older Space keeps only shareable links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub direct_invitations: Option<bool>,

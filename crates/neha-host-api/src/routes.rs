@@ -26,7 +26,8 @@ pub struct DeploymentConfig {
     pub email_otp_enabled: bool,
     /// Whether this Deployment offers direct (named-recipient) Space
     /// invitations. Optional on the wire so an N-1 client still decodes; a
-    /// server that predates the field sends none, which clients read as true.
+    /// server that predates the field sends none, which clients read as false
+    /// and keep the shareable-link-only form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub direct_invitations: Option<bool>,
