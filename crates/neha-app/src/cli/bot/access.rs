@@ -4,7 +4,7 @@ use std::io::Write;
 
 use anyhow::{Result, anyhow, bail};
 use neha::surface::{BotUpdate, CommandCall};
-use neha_space::commands::responses::BotUpdateResult;
+use neha_space::commands::responses::{BotShowResult, BotUpdateResult};
 use neha_space::state::BotView;
 
 use super::owns_bot;
@@ -109,11 +109,21 @@ fn recorded_grant(
         .cloned()
 }
 
-/// Sends one access change and returns the updated Bot.
-pub(super) async fn update_access(credential: &Credential, update: BotUpdate) -> Result<BotView> {
-    let result: BotUpdateResult =
+/// Sends one access change and reads the Bot and its Home Computer back.
+///
+/// The update answer names only the Bot, so the Home Computer is read through
+/// the same `bot_show` answer `bot access` prints from; that answer is what
+/// says whether the Bot's file access is a native Local Computer's.
+pub(super) async fn update_access(
+    credential: &Credential,
+    update: BotUpdate,
+) -> Result<BotShowResult> {
+    let bot = update.bot;
+    let _: BotUpdateResult =
         client::command_typed(credential, CommandCall::BotUpdate(update)).await?;
-    Ok(result.bot)
+    let shown: BotShowResult =
+        client::command_typed(credential, CommandCall::BotShow { bot }).await?;
+    Ok(shown)
 }
 
 /// Prints one Bot's file access from a `bot show` answer or an access change.
@@ -131,6 +141,15 @@ pub(super) fn print_access(
         println!("  file access: the owner's");
         Ok(())
     }
+}
+
+/// Prints one Bot's file access from a `bot show` answer.
+pub(super) fn print_shown_access(credential: &Credential, shown: &BotShowResult) -> Result<()> {
+    print_access(
+        credential,
+        &shown.bot.bot,
+        is_native_local(&shown.computer.kind, shown.computer.sandboxed),
+    )
 }
 
 /// Returns whether a Computer is a current native Local Computer.

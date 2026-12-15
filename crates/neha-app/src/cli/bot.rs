@@ -23,7 +23,7 @@ mod memory;
 mod sharing;
 
 pub(super) use access::{checked_grant, revocable_grant};
-use access::{is_native_local, parse_full_access, print_access, update_access, write_access};
+use access::{is_native_local, parse_full_access, print_shown_access, update_access, write_access};
 use memory::{MemoryCommand, memory_rows};
 use neha::memory::MemoryScope;
 use sharing::{
@@ -703,11 +703,7 @@ async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
 async fn access(credential: &Credential, bot: Id) -> Result<()> {
     let shown: BotShowResult =
         client::command_typed(credential, CommandCall::BotShow { bot }).await?;
-    print_access(
-        credential,
-        &shown.bot.bot,
-        is_native_local(&shown.computer.kind, shown.computer.sandboxed),
-    )?;
+    print_shown_access(credential, &shown)?;
 
     Ok(())
 }
@@ -724,7 +720,7 @@ async fn grant(
     // The Space adds the folder to its current list, so a grant that
     // arrives with another change cannot overwrite it.
     let result = update_access(credential, grant_change(bot, granted, read_only, computer)).await?;
-    print_access(credential, &result, false)?;
+    print_shown_access(credential, &result)?;
 
     Ok(())
 }
@@ -754,7 +750,7 @@ async fn revoke(
     let revoked = revocable_grant(&path, recorded)?;
     let result =
         update_access(credential, revoke_change(bot, revoked, read_only, computer)).await?;
-    print_access(credential, &result, false)?;
+    print_shown_access(credential, &result)?;
 
     Ok(())
 }
@@ -819,7 +815,7 @@ async fn set_full_access(
         },
     )
     .await?;
-    print_access(credential, &result, false)?;
+    print_shown_access(credential, &result)?;
 
     Ok(())
 }

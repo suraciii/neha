@@ -267,6 +267,7 @@ where
         state.run_mut(&data.run),
         "a decided approval must belong to a started run",
     )?;
+    let quiet_watcher = run.quiet;
     waits::transition(
         run,
         WaitTransition::DecideApproval {
@@ -283,11 +284,18 @@ where
             // legacy one written before the field existed — covers this Run
             // only, so a wake cannot mint trust for the next one. A solo
             // owner's first-use card records the Bot-level first use.
+            //
+            // A quiet Watcher check is the one unattended exception: its
+            // first-use card is the standing-work admission gate and fires
+            // every interval, so the owner's one-time answer retires the
+            // Bot's first-use question for later checks. The card still
+            // offers no lasting whole-machine scope, and no answer can set
+            // the machine's Allow policy from an unattended check.
             let offered = state
                 .approvals()
                 .find(|view| view.approval == data.approval)
                 .and_then(|view| view.lasting_scope.clone());
-            if solo && offered.is_some() {
+            if solo && (offered.is_some() || (quiet_watcher && computer_owner == Some(acting))) {
                 state.insert_first_use_allowed((bot, acting, computer));
             } else {
                 state.insert_local_run(data.run);
@@ -650,6 +658,47 @@ impl State {
         self.approvals.iter().find(|view| view.approval == approval)
     }
 
+    /// Returns whether one Approval card's owner-local fields are hidden from
+    /// `account`.
+    fn hides_approval_path(&self, view: &ApprovalView, account: Id) -> bool {
+        let computer = match self.computer(&view.computer) {
+            Some(computer) if computer.kind == "local" => Some(Some(computer.owner)),
+            Some(_) => Some(None),
+            None => None,
+        };
+        crate::approval_text::hides_card_path(
+            computer,
+            self.bot(&view.bot).is_some_and(|bot| bot.owner == account),
+            account,
+        )
+    }
+
+    /// Returns one recorded Approval as `account` may read its full card.
+    ///
+    /// Another User's Local Computer directory belongs to its owner: the same
+    /// visibility rule as [`Self::approval_audience`] clears `cwd` and
+    /// recomputes `summary` without the directory. Every full-card output uses
+    /// this projection, so no command path leaks a hidden path.
+    pub(crate) fn approval_for_viewer(&self, view: &ApprovalView, account: Id) -> ApprovalView {
+        let mut visible = view.clone();
+        if self.hides_approval_path(view, account) {
+            visible.cwd = None;
+            visible.summary = crate::approval_text::hidden_approval_summary(
+                &view.tool,
+                &view.arguments,
+                view.path_style.unwrap_or_default(),
+            );
+            // A lasting scope or legacy folder grant can name the same Local
+            // directory the summary and cwd just dropped. None of them belong
+            // to a viewer who may not see that machine's folder.
+            visible.lasting_scope = None;
+            visible.lasting_scope_display = None;
+            visible.grant_folder = None;
+            visible.read_grant_folder = None;
+        }
+        visible
+    }
+
     /// Returns whether a Run has its Acting User present for a management
     /// write: a Run their Message started, not one the Board scheduled later.
     #[must_use]
@@ -713,6 +762,12 @@ impl State {
         if run.status != RunStatus::Waiting || run.approval != Some(view.approval) {
             return None;
         }
+        // Another User's Local Computer directory belongs to its owner:
+        // a card reader who is not that owner sees no host path. When the
+        // recorded Computer is unknown (for example a deleted Local Computer)
+        // fail closed for everyone but the Bot's owner, like RunContext. The
+        // stored summary is recomputed without the hidden directory too.
+        let visible = self.approval_for_viewer(view, account);
         Some(ApprovalAudienceView {
             approval: view.approval,
             conversation: view.chat,
@@ -724,21 +779,12 @@ impl State {
             tool: view.tool.clone(),
             server: view.server,
             arguments: Some(view.arguments.clone()),
-            summary: view.summary.clone(),
+            summary: visible.summary,
             reason: view.reason,
             review_reason: view.review_reason.clone(),
             cautions: view.cautions.clone(),
-            lasting_scope: view.lasting_scope.clone(),
-            // Another User's Local Computer directory belongs to its owner:
-            // a card reader who is not that owner sees no host path.
-            cwd: if self
-                .computer(&view.computer)
-                .is_some_and(|computer| computer.kind == "local" && computer.owner != account)
-            {
-                None
-            } else {
-                view.cwd.clone()
-            },
+            lasting_scope: visible.lasting_scope,
+            cwd: visible.cwd,
             waiting_on: view.acting,
             decided: view.decided,
             expires_at: view.expires_at,

@@ -563,7 +563,6 @@ const app: Record<AppKey, string> = {
   "bots.new.computer": "计算机",
   "bots.new.computer.offline": "离线或无法连接的计算机暂不能接管新 Bot。",
   "bots.new.instructions": "指令（可选）",
-  "bots.new.invalid": "Bot 没有创建。检查名称和图片后重试。",
   "bots.new.nameHint": "给这个 Bot 起个名字",
   "bots.new.nameRequired": "先给 Bot 起个名字。",
   "bots.new.noProvider": "这个 Space 还没有模型提供商，因此没有可供 Bot 使用的模型。",
@@ -1540,14 +1539,14 @@ const app: Record<AppKey, string> = {
   "settings.approvals.model.member": "只有 Space 所有者或管理员可以更改审批模型。",
   "settings.approvals.model.none": "没有可用的审批模型",
   "settings.approvals.model.note":
-    "审批模型用来判断常规外部写入。先使用 Space 指定的模型，其次是部署配置，然后是 Space 或部署的默认模型；以上都没有时，用你自己的个人模型审批你的运行。",
+    "审批模型用来判断常规外部写入、读取过外部内容后的本机变更，以及设置为「每次询问」的计算机上的操作。先使用 Space 指定的模型，其次是部署配置，然后是 Space 或部署的默认模型；以上都没有时，用你自己的个人模型审批你的运行。",
   "settings.approvals.model.unavailable": "这个审批模型现在无法使用：它的密钥或运行时不可用。",
   "settings.approvals.model.unreported": "这个 Space 没有报告审批模型。",
   "settings.approvals.model.select": "审批模型",
   "settings.approvals.model.title": "审批模型",
   "settings.approvals.neverAsk": "最少打扰",
   "settings.approvals.neverAsk.hint":
-    "在私聊和只有你一人的私密群组或看板中跳过常规确认；应用控制、SSH 操作、文件传输，以及这台计算机的首次使用仍会询问。",
+    "在私聊和只有你一人的私密群组或看板中跳过常规确认；应用控制、SSH 操作、文件传输、读取过外部内容后的本机变更，以及这台计算机的首次使用仍会询问。",
   "settings.approvals.neverAsk.summary":
     "私聊和只有你一人的私密群组或看板中的常规确认会跳过；应用控制和这台计算机的首次使用仍会询问。",
   "settings.approvals.standard": "标准",

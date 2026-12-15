@@ -198,14 +198,16 @@ function senderFrameBelongsToSpace(event, key) {
 
 /**
  * Whether a Space page may open the native folder picker now: its own main
- * frame is on the Space's origin, the window shows that Space, and this
- * machine can pick a folder for it at all.
+ * frame is on the Space's origin, the window shows that Space and is visible
+ * (not hidden to the tray or Dock), and this machine can pick a folder for it
+ * at all.
  */
 function mayOpenFolderPickerNow(event, key) {
   if (!isSpaceMainFrameSender(event)) return false;
   const frame = event.senderFrame;
   if (!frame || (typeof frame.isDestroyed === "function" && frame.isDestroyed())) return false;
   if (ctx.activeKey !== key || ctx.rootActive) return false;
+  if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible())) return false;
   if (!senderFrameBelongsToSpace(event, key)) return false;
   return mayPickLocalFolder(key);
 }

@@ -23,7 +23,7 @@ pub(crate) fn approval_cards_in(
                 state
                     .approval(audience.approval)
                     .map(|view| {
-                        let mut view = view.clone();
+                        let mut view = state.approval_for_viewer(view, account);
                         view.thread = audience.thread;
                         serde_json::to_value(&view).map_err(json_error)
                     })

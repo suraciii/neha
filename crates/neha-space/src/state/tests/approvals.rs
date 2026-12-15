@@ -1120,6 +1120,51 @@ fn a_first_use_answer_with_no_range_keeps_its_consent_inside_the_run() {
 }
 
 #[test]
+fn a_quiet_watcher_first_use_with_no_range_retires_the_bots_first_use() {
+    // A Watcher check fires repeatedly with nobody watching. Its first-use
+    // card offers no lasting whole-machine scope, but the owner's one-time
+    // answer still retires the Bot's first-use question for later checks.
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state.computers.get_mut(&computer).unwrap().kind = "local".to_owned();
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, owner, chat, run, 2);
+    state.runs.get_mut(&run).expect("the Run").quiet = true;
+    let mut data = approval_requested(chat, bot, computer, owner, run, Id::new());
+    data["reason"] = serde_json::json!("first_use_local");
+    data["tool"] = serde_json::json!("shell");
+    let approval = serde_json::from_value(data["approval"].clone()).unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            data,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, true, owner),
+        seq,
+    );
+    assert!(
+        state.first_use_allowed.contains(&(bot, owner, computer)),
+        "the Watcher check's one-time answer retires the first-use question"
+    );
+    assert!(
+        !state.local_run_allowed(run),
+        "the answer is not only a single-Run fallback"
+    );
+    assert!(
+        state.owner_computer_allowed.is_empty(),
+        "a no-range card never grants the machine's whole-Bot scope"
+    );
+}
+
+#[test]
 fn a_shared_group_answer_keeps_its_consent_inside_the_run() {
     let (mut state, owner, bot, _chat) = bot_state(1);
     let computer = state.bots[&bot].computer;
@@ -1361,8 +1406,15 @@ fn a_local_computers_approval_is_answered_by_its_owner() {
     let approval = Id::new();
     let mut asked = approval_requested(group, bot, computer, member, run, approval);
     asked["reason"] = serde_json::json!("first_use_local");
-    asked["tool"] = serde_json::json!("shell");
+    asked["tool"] = serde_json::json!("write_file");
+    asked["arguments"] = serde_json::json!({"path": "notes.txt", "content": "x"});
+    asked["summary"] =
+        serde_json::json!("write_file: /home/ada/private/notes.txt (in /home/ada/private)");
     asked["cwd"] = serde_json::json!("/home/ada/private");
+    asked["lasting_scope"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["lasting_scope_display"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["grant_folder"] = serde_json::json!("/home/ada/private");
+    asked["read_grant_folder"] = serde_json::json!("/home/ada/private");
     state
         .apply(&acted_event(
             EventKind::ApprovalRequested,
@@ -1424,6 +1476,193 @@ fn a_local_computers_approval_is_answered_by_its_owner() {
     assert!(state.local_run_allowed(run));
     assert!(state.first_use_allowed.is_empty());
     assert!(state.owner_computer_allowed.is_empty());
+}
+
+#[test]
+fn a_deleted_local_computers_approval_hides_its_directory() {
+    // Removing the Local Computer leaves the waiting card with an unknown
+    // Computer: its historical directory fails closed for everyone but the
+    // Bot's owner, matching RunContext.
+    let (mut state, owner, bot, _chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state
+        .computers
+        .get_mut(&computer)
+        .expect("the Bot's Computer")
+        .kind = "local".to_owned();
+    a_user(&mut state, owner, 18);
+    let member = Id::new();
+    a_user(&mut state, member, 19);
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            20,
+        ))
+        .unwrap();
+    for (member_ref, seq) in [
+        (serde_json::json!({"kind": "bot", "id": bot}), 21),
+        (serde_json::json!({"kind": "user", "id": member}), 22),
+    ] {
+        state
+            .apply(&event(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": member_ref,
+                    "added_by": owner,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, member, group, run, 23);
+    let approval = Id::new();
+    let mut asked = approval_requested(group, bot, computer, member, run, approval);
+    asked["reason"] = serde_json::json!("first_use_local");
+    asked["tool"] = serde_json::json!("write_file");
+    asked["arguments"] = serde_json::json!({"path": "notes.txt", "content": "x"});
+    asked["summary"] =
+        serde_json::json!("write_file: /home/ada/private/notes.txt (in /home/ada/private)");
+    asked["cwd"] = serde_json::json!("/home/ada/private");
+    asked["lasting_scope"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["lasting_scope_display"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["grant_folder"] = serde_json::json!("/home/ada/private");
+    asked["read_grant_folder"] = serde_json::json!("/home/ada/private");
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            member,
+            asked,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    let hidden_summary = "write_file: notes.txt";
+    let stored_summary = "write_file: /home/ada/private/notes.txt (in /home/ada/private)";
+    let live = state.approval(approval).expect("the waiting card").clone();
+    let member_card = state.approval_for_viewer(&live, member);
+    assert_eq!(
+        member_card.cwd, None,
+        "a known Local Computer hides its directory from a non-owner"
+    );
+    assert_eq!(member_card.summary, hidden_summary);
+    assert_eq!(
+        member_card.lasting_scope, None,
+        "a hidden card clears its lasting Files scope too"
+    );
+    assert_eq!(member_card.lasting_scope_display, None);
+    assert_eq!(member_card.grant_folder, None);
+    assert_eq!(member_card.read_grant_folder, None);
+    let owner_card = state.approval_for_viewer(&live, owner);
+    assert_eq!(owner_card.cwd.as_deref(), Some("/home/ada/private"));
+    assert_eq!(owner_card.summary, stored_summary);
+    assert_eq!(
+        owner_card.lasting_scope,
+        Some(neha::record::ApprovalScope::Files {
+            path: "/home/ada/private".to_owned()
+        })
+    );
+    assert_eq!(
+        owner_card.grant_folder.as_deref(),
+        Some("/home/ada/private")
+    );
+    state.bots.get_mut(&bot).expect("the Bot").computer = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::ComputerDeleted,
+            Author::User(owner),
+            owner,
+            serde_json::json!({"computer": computer}),
+            seq,
+        ))
+        .unwrap();
+    assert!(!state.computers.contains_key(&computer));
+    let stale = state
+        .approval(approval)
+        .expect("the historical card")
+        .clone();
+    let member_view = state
+        .approval_audience(&stale, member)
+        .expect("the actor reads the historical card");
+    assert_eq!(
+        member_view.cwd, None,
+        "a deleted Local Computer's directory fails closed for a non-owner"
+    );
+    assert_eq!(member_view.summary, hidden_summary);
+    assert_eq!(member_view.lasting_scope, None);
+    let text = serde_json::to_string(&member_view).unwrap();
+    assert!(
+        !text.contains("/home/ada/private"),
+        "the audience view carries no hidden directory: {text}"
+    );
+    let member_card = state.approval_for_viewer(&stale, member);
+    assert_eq!(member_card.cwd, None);
+    assert_eq!(member_card.summary, hidden_summary);
+    assert_eq!(member_card.lasting_scope, None);
+    assert_eq!(member_card.lasting_scope_display, None);
+    assert_eq!(member_card.grant_folder, None);
+    assert_eq!(member_card.read_grant_folder, None);
+    assert!(
+        !member_card.summary.contains("/home/ada/private"),
+        "the full card's summary drops the hidden directory"
+    );
+    let owner_view = state
+        .approval_audience(&stale, owner)
+        .expect("the Bot owner reads the historical card");
+    assert_eq!(
+        owner_view.cwd.as_deref(),
+        Some("/home/ada/private"),
+        "the Bot's owner still reads its recorded directory"
+    );
+    assert_eq!(owner_view.summary, stored_summary);
+    assert_eq!(
+        owner_view.lasting_scope,
+        Some(neha::record::ApprovalScope::Files {
+            path: "/home/ada/private".to_owned()
+        })
+    );
+    let owner_card = state.approval_for_viewer(&stale, owner);
+    assert_eq!(owner_card.cwd.as_deref(), Some("/home/ada/private"));
+    assert_eq!(owner_card.summary, stored_summary);
+
+    // A known non-Local Computer keeps both fields: only a Local owner or an
+    // unknown Computer hides a path.
+    let hosted = Id::new();
+    state.computers.insert(
+        hosted,
+        crate::entities::recorded_computer(
+            hosted,
+            owner,
+            "hosted".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "Hosted".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("a Hosted Computer view"),
+    );
+    let mut hosted_card = stale;
+    hosted_card.computer = hosted;
+    let shown = state.approval_for_viewer(&hosted_card, member);
+    assert_eq!(shown.cwd.as_deref(), Some("/home/ada/private"));
+    assert_eq!(shown.summary, stored_summary);
+    assert_eq!(
+        shown.lasting_scope,
+        Some(neha::record::ApprovalScope::Files {
+            path: "/home/ada/private".to_owned()
+        })
+    );
+    assert_eq!(shown.grant_folder.as_deref(), Some("/home/ada/private"));
 }
 
 #[test]

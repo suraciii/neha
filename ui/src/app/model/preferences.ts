@@ -44,6 +44,9 @@ export function createPreferences(deps: PreferenceDeps) {
   let inFlightModeVersion = 0;
   // The same guard for the recorded approval mode.
   let approvalModeVersion = 0;
+  // A review Model save reads the effective answer itself; a record event for
+  // that same save must not start a competing read while the save is in flight.
+  let reviewModelSaves = 0;
 
   function updateSettings(patch: Partial<SettingsState>) {
     if (patch.inFlightMode !== undefined) inFlightModeVersion += 1;
@@ -137,15 +140,26 @@ export function createPreferences(deps: PreferenceDeps) {
   // so a save lands with the Model that will really review.
   async function writeReviewModel(model: string | null): Promise<void> {
     const token = beginApprovalMode();
-    await deps.commands.command("space_review_model_set", { model });
+    reviewModelSaves += 1;
     try {
-      const answer = await deps.commands.command("preference_list");
-      settleApprovalMode(token, approvalPreferencesOf(answer));
-    } catch {
-      // The choice is saved; a failed refresh must not roll the picker back.
-      // The next Settings read fills the effective Model again.
-      updateSettings({ reviewModelConfigured: model });
+      await deps.commands.command("space_review_model_set", { model });
+      try {
+        const answer = await deps.commands.command("preference_list");
+        settleApprovalMode(token, approvalPreferencesOf(answer));
+      } catch {
+        // The choice is saved; a failed refresh must not roll the picker back.
+        // The next Settings read fills the effective Model again.
+        updateSettings({ reviewModelConfigured: model });
+      }
+    } finally {
+      reviewModelSaves -= 1;
     }
+  }
+  // Another client's review Model change re-reads the approval preferences.
+  // The local save's own answer is authoritative while it is in flight.
+  async function refreshApprovalPreferences(): Promise<void> {
+    if (reviewModelSaves > 0) return;
+    await readApprovalMode();
   }
 
   return {
@@ -155,5 +169,6 @@ export function createPreferences(deps: PreferenceDeps) {
     readApprovalMode,
     writeApprovalMode,
     writeReviewModel,
+    refreshApprovalPreferences,
   };
 }

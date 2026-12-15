@@ -200,10 +200,16 @@ describe("ApprovalsSection approval mode", () => {
     // The low-friction mode covers the owner's private containers, not only a
     // 1:1 Chat.
     expect(label(/Minimal prompts/)).toContain("single-owner private Groups or Boards");
+    // Minimal prompts still confirms Local changes after reading external content.
+    expect(label(/Minimal prompts/)).toContain("Local changes after reading external content");
     // Auto review is also the reviewer for tainted Local changes and the
     // per-machine Ask every time policy.
     expect(label(/Auto review/)).toContain("tainted Local changes");
     expect(label(/Auto review/)).toContain("Ask every time");
+    // The model note carries the same scope, not only routine external writes.
+    expect(view.container.textContent).toContain(
+      "The review model judges routine external writes, tainted Local changes, and actions on a machine set to Ask every time.",
+    );
   });
 });
 

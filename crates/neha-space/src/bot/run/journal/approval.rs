@@ -403,6 +403,17 @@ fn plan_approval_bound_with_taint(
     } else {
         None
     };
+    // A copy's card seals the source end too: the precheck resolved that
+    // Computer, and dispatch reads through the runtime it binds there, so a
+    // change to either machine while the card waits cannot move the bytes to
+    // a source or destination the User never saw. A Local source has no SSH
+    // settings to seal.
+    let transfer_from_settings = transfer_from.and_then(|source| {
+        let view = state.computers.get(&source)?;
+        view.ssh
+            .as_ref()
+            .map(|config| crate::ssh::settings_digest(config, &view.workspace))
+    });
     // A Computer whose known channel version predates the process frames
     // cannot serve any of these tools, and one older than
     // `PROCESS_CWD_WAIT_VERSION` cannot serve `cwd` or `wait_for_exit`.
@@ -884,7 +895,9 @@ fn plan_approval_bound_with_taint(
                 .arguments
                 .get("command")
                 .and_then(Value::as_str)
-                .is_some_and(crate::bot::approval::is_read_only_shell_command);
+                .is_some_and(|command| {
+                    crate::bot::approval::is_read_only_shell_command_for(command, style)
+                });
         let changes_machine = matches!(
             call.tool.as_str(),
             neha_loop::tools::WRITE_FILE
@@ -903,15 +916,12 @@ fn plan_approval_bound_with_taint(
         let attended = state.attended_for_management(&run);
         let local_card =
             |reason: ApprovalReason, lasting: Option<ApprovalScope>, auto_review: bool| {
-                // A Run nobody watches may not answer a rule or review card
-                // with persistent trust. The machine's first-use card is the
-                // one exception: it asks whether this Bot may run there at
-                // all, and the owner's own answer to it sets that consent.
-                let lasting = if attended || reason == ApprovalReason::FirstUseLocal {
-                    lasting
-                } else {
-                    None
-                };
+                // A Run nobody watches may not answer a rule, review, or
+                // first-use card with persistent whole-machine trust. The
+                // owner answers an unattended first-use card once; a watcher
+                // check still records the Bot's first use on replay, but the
+                // card itself offers no lasting machine consent.
+                let lasting = if attended { lasting } else { None };
                 let lasting_scope_display = lasting.as_ref().map(display_scope);
                 ApprovalPlan::Wait(Box::new(ApprovalCard {
                     bot: bot.id,
@@ -925,10 +935,10 @@ fn plan_approval_bound_with_taint(
                     lasting_scope_display,
                     grant_folder: None,
                     read_grant_folder: None,
-                    transfer_from: None,
+                    transfer_from,
                     cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
                     ssh_settings: None,
-                    transfer_from_settings: None,
+                    transfer_from_settings: transfer_from_settings.clone(),
                     auto_review,
                     dispatched: local_dispatched(),
                 }))
@@ -970,10 +980,10 @@ fn plan_approval_bound_with_taint(
                 lasting_scope_display,
                 grant_folder: None,
                 read_grant_folder: None,
-                transfer_from: None,
+                transfer_from,
                 cwd: approval_card_cwd(call, base_cwd.as_deref(), style),
                 ssh_settings: None,
-                transfer_from_settings: None,
+                transfer_from_settings: transfer_from_settings.clone(),
                 auto_review: false,
                 dispatched: local_dispatched(),
             })));
@@ -1423,16 +1433,6 @@ fn plan_approval_bound_with_taint(
     } else {
         None
     };
-    // A copy's card seals the source end too: the precheck resolved that
-    // Computer, and dispatch reads through the runtime it binds there, so a
-    // change to either machine while the card waits cannot move the bytes to
-    // a source or destination the User never saw.
-    let transfer_from_settings = transfer_from.and_then(|source| {
-        let view = state.computers.get(&source)?;
-        view.ssh
-            .as_ref()
-            .map(|config| crate::ssh::settings_digest(config, &view.workspace))
-    });
     let lasting_scope_display = lasting_scope.as_ref().map(display_scope);
     Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
         bot: bot.id,
@@ -1529,16 +1529,35 @@ pub(super) fn explicit_ask_rule_matches(
     let judged_cwd = if ssh { None } else { base_cwd.as_deref() };
     let script = script_call(state, bot.id, call).ok().flatten();
     let approval_tool = neha_loop::tools::approval_tool(&call.tool);
-    state.rules_of(bot.id).into_iter().any(|rule| {
-        rule.user == log.acting
-            && rule.tool == approval_tool
-            && rule.effect == RuleEffect::Ask
-            && match rule.computer.or(rule.app_computer) {
-                Some(covered) => covered == computer,
-                None => !ssh && computer == home,
-            }
-            && rule_matches_at_for_target(rule, judged, judged_cwd, script.as_ref(), style, ssh)
-    })
+    let tool_rules: Vec<RuleView> = state
+        .rules_of(bot.id)
+        .into_iter()
+        .filter(|rule| rule.user == log.acting && rule.tool == approval_tool)
+        .cloned()
+        .collect();
+    let covering: Vec<RuleView> = tool_rules
+        .iter()
+        .filter(|rule| match rule.computer.or(rule.app_computer) {
+            Some(covered) => covered == computer,
+            None => !ssh && computer == home,
+        })
+        .cloned()
+        .collect();
+    // Match the planner's ambiguity semantics: a compound command a prefix
+    // cannot judge must not be allowed by Auto review when the User added a
+    // narrow Ask rule while the reviewer thought.
+    let ambiguous_form = if ssh {
+        let ssh_guard = crate::ssh::read_only_refusal(&call.tool).is_some();
+        (ssh_guard && ambiguous_ssh_shell(call))
+            || ambiguous_rule_at(judged, &covering, judged_cwd, style)
+    } else {
+        ambiguous_rule_at(call, &tool_rules, log.cwd.as_deref(), style)
+    };
+    ambiguous_form
+        || covering.iter().any(|rule| {
+            rule.effect == RuleEffect::Ask
+                && rule_matches_at_for_target(rule, judged, judged_cwd, script.as_ref(), style, ssh)
+        })
 }
 
 /// Resolves the source of a `transfer_file` and refuses one whose two ends the
@@ -1873,6 +1892,38 @@ mod tests {
                 state.computer_order.push(id);
                 state.insert_computer_grant((id, self.bot.id));
             }
+            id
+        }
+
+        /// Adds one granted Local Computer with the given Workspace and name.
+        fn grant_local(&self, name: &str, workspace: &str) -> Id {
+            let id = Id::new();
+            let view = crate::entities::recorded_computer(
+                id,
+                self.bot.owner,
+                "local".to_owned(),
+                workspace.to_owned(),
+                name.to_owned(),
+                ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a granted Local Computer view");
+            {
+                let mut state = self.space.state.write().expect("the Space state");
+                state.computers.insert(id, view);
+                state.computer_order.push(id);
+                state.insert_computer_grant((id, self.bot.id));
+            }
+            let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+            self.space.plane.links.connect(
+                id,
+                frames,
+                crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            );
             id
         }
 
@@ -2665,6 +2716,78 @@ mod tests {
             }
             ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
             ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_transfer_card_records_and_seals_its_source() {
+        // Local → Local: the destination is the Local Home Computer and the
+        // source is a granted Local Computer. Every Local card path carries
+        // the resolved source, so resume can recheck a pause and dispatch
+        // cannot follow a rename.
+        let panel = panel_with("local", false, None).await;
+        let source = panel.grant_local("Laptop", "/home/ada/laptop");
+        for with_ask_rule in [false, true] {
+            if with_ask_rule {
+                write_tool_rule_for(&panel, "transfer_file", panel.computer, RuleEffect::Ask);
+            }
+            match panel.plan(
+                "transfer_file",
+                json!({
+                    "from_computer": "Laptop",
+                    "from_path": "notes.txt",
+                    "to_path": "notes.txt",
+                }),
+            ) {
+                ApprovalPlan::Wait(card) => {
+                    assert_eq!(card.computer, panel.computer);
+                    assert_eq!(card.transfer_from, Some(source));
+                    assert_eq!(
+                        card.transfer_from_settings, None,
+                        "a Local source seals no SSH settings"
+                    );
+                    if with_ask_rule {
+                        assert_eq!(card.reason, ApprovalReason::Rule);
+                    } else {
+                        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                    }
+                }
+                ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+                ApprovalPlan::Allow(_) => panic!("a Local to Local copy always asks"),
+            }
+        }
+
+        // SSH → Local: the Local destination card seals the SSH source's
+        // settings too, so moving the source while the card waits refuses it.
+        let panel = panel_with("local", false, None).await;
+        let source = panel.grant_ssh("Web Box", "/srv");
+        let expected = {
+            let state = panel.space.state.read().expect("the Space state");
+            let view = state.computers.get(&source).expect("the granted Computer");
+            let config = view.ssh.as_ref().expect("an SSH Computer's settings");
+            crate::ssh::settings_digest(config, &view.workspace)
+        };
+        match panel.plan(
+            "transfer_file",
+            json!({
+                "from_computer": "Web Box",
+                "from_path": "notes.txt",
+                "to_path": "notes.txt",
+            }),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, panel.computer);
+                assert_eq!(card.transfer_from, Some(source));
+                assert_eq!(
+                    card.transfer_from_settings.as_deref(),
+                    Some(expected.as_str()),
+                    "the Local destination card records the source SSH settings"
+                );
+                assert_eq!(card.ssh_settings, None);
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("an SSH to Local copy always asks"),
         }
     }
 
@@ -3513,6 +3636,16 @@ mod tests {
             ),
             "a narrow Ask rule does not block every Auto review shell call"
         );
+        assert!(
+            super::explicit_ask_rule_matches(
+                &state,
+                &log,
+                run,
+                bot,
+                &call("shell", json!({"command": "echo ok && rm -rf /"})),
+            ),
+            "a compound command an Ask prefix cannot judge must not be auto-allowed"
+        );
     }
 
     #[tokio::test]
@@ -3692,6 +3825,10 @@ mod tests {
             json!({"path": "notes.txt", "content": "done"}),
         ));
         assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert_eq!(
+            card.lasting_scope, None,
+            "an unattended first use offers no lasting whole-machine scope"
+        );
 
         // After the machine is allowed for this Bot, an unattended handoff Run
         // still asks: the Allow policy is the owner's watched-conversation
@@ -3762,6 +3899,36 @@ mod tests {
                 "tainted {command} is read-only and runs"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_windows_quoted_shell_remains_a_tainted_mutation() {
+        let panel = panel_with("local", false, None).await;
+        {
+            let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+            panel.space.plane.links.connect(
+                panel.computer,
+                frames,
+                crate::computer_link::AccessCapabilities {
+                    path_style: neha::folder::PathStyle::Windows,
+                    ..crate::computer_link::AccessCapabilities::SUPPORTED
+                },
+            );
+        }
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        // A plain quoted-free command stays a read-only pipeline on Windows.
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "grep todo src"})),
+            ApprovalPlan::Allow(_)
+        ));
+        // `cmd.exe` does not treat `'` as quoting, so the classifier refuses
+        // the bound command and the tainted call keeps its Review card.
+        let card = wait_card(panel.plan("shell", json!({"command": "grep 'todo' src"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
     }
 
     #[tokio::test]

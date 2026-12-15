@@ -66,7 +66,7 @@ fn approvals(state: &State, account: Id, items: &mut Vec<AttentionItem>) {
             continue;
         }
         let card = if !group || view.acting == account {
-            let mut view = view.clone();
+            let mut view = state.approval_for_viewer(view, account);
             view.thread = audience.thread;
             ApprovalCard::Full(full_card(&view))
         } else {

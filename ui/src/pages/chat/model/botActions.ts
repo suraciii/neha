@@ -355,11 +355,13 @@ export function createBotActions(deps: BotActionsDeps) {
 
   // A working folder is one path on the Bot's Local Computer; an empty value
   // goes back to the Computer's default folder (or the Bot's own folder). The
-  // refusal travels back so the field can say why the path was not accepted.
+  // refusal travels back so the field can say why the path was not accepted;
+  // that field owns the sentence, not the pane's banner.
   async function saveBotWorkingDir(folder: string | null): Promise<WriteOutcome> {
     const trimmed = folder?.trim() ?? "";
     return deps.updateBotOutcome(
       trimmed === "" ? { clear_working_dir: true } : { working_dir: trimmed },
+      { surfaceError: false },
     );
   }
 

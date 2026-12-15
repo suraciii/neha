@@ -2759,19 +2759,27 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
             "index": 0,
             "step": 1,
             "call": "call-1",
-            "tool": "shell",
-            "arguments": {"command": "cat /home/ada/private"},
-            "summary": "shell: cat /home/ada/private",
+            "tool": "write_file",
+            "arguments": {"path": "notes.txt", "content": "x"},
+            "summary": "write_file: /home/ada/private/notes.txt (in /home/ada/private)",
             "reason": "rule",
             "cautions": [],
             "cwd": "/home/ada/private",
+            "lasting_scope": {"files": {"path": "/home/ada/private"}},
+            "lasting_scope_display": {"files": {"path": "/home/ada/private"}},
+            "grant_folder": "/home/ada/private",
+            "read_grant_folder": "/home/ada/private",
+            "path_style": "posix",
         }),
     );
     requested.acting = Some(fixture.member);
     let capabilities = HashSet::new();
+    let hidden_summary = "write_file: notes.txt";
+    let stored_summary = "write_file: /home/ada/private/notes.txt (in /home/ada/private)";
 
     // The Acting User reads the complete card, but the machine's directory is
-    // not part of what another User receives.
+    // not part of what another User receives, in the directory or in the
+    // summary derived from it.
     let actor = full_projection(
         &fixture.state,
         fixture.member,
@@ -2780,6 +2788,12 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     )
     .expect("the Acting User reads the card");
     assert_eq!(actor.data["cwd"], Value::Null);
+    assert_eq!(actor.data["summary"], json!(hidden_summary));
+    assert_eq!(actor.data["lasting_scope"], Value::Null);
+    assert_eq!(actor.data["lasting_scope_display"], Value::Null);
+    assert_eq!(actor.data["grant_folder"], Value::Null);
+    assert_eq!(actor.data["read_grant_folder"], Value::Null);
+    assert!(!actor.data.to_string().contains("/home/ada/private"));
     assert!(
         actor.data.get("can_answer").is_none(),
         "the actor reads the complete card without the hint"
@@ -2795,6 +2809,9 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     .expect("a Group writer still reads the bounded card");
     assert_eq!(other.data["can_answer"], json!(false));
     assert_eq!(other.data["cwd"], Value::Null);
+    assert_eq!(other.data["summary"], json!(hidden_summary));
+    assert_eq!(other.data["lasting_scope"], Value::Null);
+    assert!(!other.data.to_string().contains("/home/ada/private"));
 
     // The Local Computer's owner may answer and sees the directory.
     let owner = full_projection(
@@ -2806,6 +2823,107 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     .expect("the machine owner reads the card");
     assert_eq!(owner.data["can_answer"], json!(true));
     assert_eq!(owner.data["cwd"], json!("/home/ada/private"));
+    assert_eq!(owner.data["summary"], json!(stored_summary));
+    assert_eq!(
+        owner.data["lasting_scope"],
+        json!({"files": {"path": "/home/ada/private"}})
+    );
+    // Once the Local Computer is gone, the recorded Computer is unknown: the
+    // historical directory fails closed for everyone but the Bot's owner.
+    fixture.state.computers.remove(&local);
+    let actor = full_projection(
+        &fixture.state,
+        fixture.member,
+        requested.clone(),
+        &capabilities,
+    )
+    .expect("the Acting User still reads the card");
+    assert_eq!(
+        actor.data["cwd"],
+        Value::Null,
+        "a deleted Local Computer hides its directory from a non-owner"
+    );
+    assert_eq!(actor.data["summary"], json!(hidden_summary));
+    assert_eq!(actor.data["lasting_scope"], Value::Null);
+    assert_eq!(actor.data["grant_folder"], Value::Null);
+    assert!(!actor.data.to_string().contains("/home/ada/private"));
+    let other = full_projection(
+        &fixture.state,
+        fixture.admin,
+        requested.clone(),
+        &capabilities,
+    )
+    .expect("a Group writer still reads the bounded card");
+    assert_eq!(other.data["cwd"], Value::Null);
+    assert_eq!(other.data["summary"], json!(hidden_summary));
+    assert_eq!(other.data["lasting_scope"], Value::Null);
+    assert!(!other.data.to_string().contains("/home/ada/private"));
+    let owner = full_projection(&fixture.state, fixture.owner, requested, &capabilities)
+        .expect("the Bot owner still reads the card");
+    assert_eq!(
+        owner.data["cwd"],
+        json!("/home/ada/private"),
+        "the Bot owner keeps the historical directory"
+    );
+    assert_eq!(owner.data["summary"], json!(stored_summary));
+    assert_eq!(
+        owner.data["lasting_scope"],
+        json!({"files": {"path": "/home/ada/private"}})
+    );
+
+    // A known non-Local Computer keeps its directory visible: only Local
+    // ownership (and an unknown Computer) hides a path.
+    let hosted = Id::new();
+    fixture.state.computers.insert(
+        hosted,
+        crate::entities::recorded_computer(
+            hosted,
+            fixture.owner,
+            "hosted".to_owned(),
+            "workspaces/hosted".to_owned(),
+            "Hosted".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("a Hosted Computer view"),
+    );
+    let mut hosted_request = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": hosted,
+            "chat": fixture.group,
+            "acting": fixture.member,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "write_file",
+            "arguments": {"path": "notes.txt", "content": "x"},
+            "summary": stored_summary,
+            "reason": "rule",
+            "cautions": [],
+            "cwd": "/home/ada/private",
+            "path_style": "posix",
+        }),
+    );
+    hosted_request.acting = Some(fixture.member);
+    let shown = full_projection(
+        &fixture.state,
+        fixture.member,
+        hosted_request,
+        &capabilities,
+    )
+    .expect("the Acting User reads the Hosted card");
+    assert_eq!(shown.data["cwd"], json!("/home/ada/private"));
+    assert_eq!(shown.data["summary"], json!(stored_summary));
 }
 
 #[test]

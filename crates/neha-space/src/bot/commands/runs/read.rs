@@ -236,7 +236,7 @@ pub(crate) async fn run_trace(
         .map_err(store_error)?;
     ensure_resolved_readable(context.state, account.id, &root)?;
     let outcome = read_command_state(context.state, |state| {
-        let result = trace(state, &plan, &summaries, &reasoning_text)?;
+        let result = trace(state, account.id, &plan, &summaries, &reasoning_text)?;
         serde_json::to_value(result).map_err(json_error)
     })?;
     ensure_result_size(&outcome.result, "a run trace exceeds one frame")?;
@@ -1253,6 +1253,7 @@ fn item_detail(
 
 fn trace(
     state: &State,
+    account: Id,
     plan: &TracePlan,
     summaries: &HashMap<u32, ReasoningSummary>,
     reasoning_text: &HashMap<u32, String>,
@@ -1260,6 +1261,7 @@ fn trace(
     let arguments = &plan.arguments;
     let direction = arguments.direction.unwrap_or(TraceDirection::Forward);
     let run = &plan.run;
+    let cwd = trace_cwd_for(state, run, account);
     let step_count = plan.all_steps.len();
     let (start, end) = (plan.start, plan.end);
 
@@ -1301,7 +1303,7 @@ fn trace(
             position: plan.position,
             approval: run.approval,
             question: run.question,
-            cwd: run.cwd.clone(),
+            cwd: cwd.clone(),
             steps: built.iter().map(|step| step.trace.clone()).collect(),
             has_earlier,
             has_later,
@@ -1316,6 +1318,30 @@ fn trace(
             return Ok(result);
         }
         cap = (cap / 2).max(1);
+    }
+}
+
+/// Returns the working directory one Run's trace may show its reader.
+///
+/// The Run's directory on a Local Computer belongs to that machine's owner.
+/// A recorded Computer the projection no longer knows (for example a deleted
+/// Computer or a legacy record) fails closed for everyone but the Bot's
+/// owner, matching RunContext.
+fn trace_cwd_for(state: &State, run: &RunView, account: Id) -> Option<String> {
+    match run
+        .computer
+        .and_then(|computer| state.computers.get(&computer))
+    {
+        Some(computer) if computer.kind == "local" => (computer.owner == account)
+            .then(|| run.cwd.clone())
+            .flatten(),
+        Some(_) => run.cwd.clone(),
+        None => state
+            .bots
+            .get(&run.bot)
+            .is_some_and(|bot| bot.owner == account)
+            .then(|| run.cwd.clone())
+            .flatten(),
     }
 }
 
@@ -1553,7 +1579,7 @@ mod tests {
     use neha::record::ActionStatus;
     use serde_json::{Value, json};
 
-    use super::{ActionView, State, clipped, one_line, summary, truncate_bytes};
+    use super::{ActionView, State, clipped, one_line, summary, trace_cwd_for, truncate_bytes};
 
     fn action(tool: &str, arguments: Value) -> ActionView {
         ActionView {
@@ -1627,5 +1653,71 @@ mod tests {
             "Screen"
         );
         assert_eq!(summary(&state, &action("screen_act", json!({}))), "Screen");
+    }
+
+    #[test]
+    fn a_run_trace_hides_a_local_or_unknown_directory_from_a_non_owner() {
+        use neha::id::Id;
+        use neha::record::ComputerSharing;
+
+        let owner = Id::new();
+        let other = Id::new();
+        let mut bot = crate::commands::fixtures::bot_view();
+        bot.owner = owner;
+        let local = Id::new();
+        let hosted = Id::new();
+        let mut state = State::default();
+        state.bots.insert(bot.id, bot.clone());
+        for (computer, kind) in [(local, "local"), (hosted, "hosted")] {
+            state.computers.insert(
+                computer,
+                crate::entities::recorded_computer(
+                    computer,
+                    owner,
+                    kind.to_owned(),
+                    "/home/ada/private".to_owned(),
+                    "Machine".to_owned(),
+                    ComputerSharing::Shared,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("a Computer view"),
+            );
+        }
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.bot = bot.id;
+        run.cwd = Some("/home/ada/private".to_owned());
+
+        run.computer = Some(local);
+        assert_eq!(
+            trace_cwd_for(&state, &run, owner).as_deref(),
+            Some("/home/ada/private")
+        );
+        assert_eq!(
+            trace_cwd_for(&state, &run, other),
+            None,
+            "a non-owner sees no Local directory"
+        );
+
+        // A known non-Local Computer is not another User's host directory.
+        run.computer = Some(hosted);
+        assert_eq!(
+            trace_cwd_for(&state, &run, other).as_deref(),
+            Some("/home/ada/private")
+        );
+
+        // A deleted or unrecorded Computer fails closed for non-owners; the
+        // Bot's owner still sees its own Run's directory.
+        for missing in [Some(Id::new()), None] {
+            run.computer = missing;
+            assert_eq!(trace_cwd_for(&state, &run, other), None);
+            assert_eq!(
+                trace_cwd_for(&state, &run, owner).as_deref(),
+                Some("/home/ada/private")
+            );
+        }
     }
 }

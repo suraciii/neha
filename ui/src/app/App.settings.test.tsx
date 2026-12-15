@@ -208,6 +208,80 @@ describe("the Settings dialog", () => {
     );
   });
 
+  it("reads another client's review Model change only while Approvals is open", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    space.models = [
+      base,
+      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "preference_list").length).toBeGreaterThan(0),
+    );
+    await drain();
+    const reads = () => space.asked.filter((name) => name === "preference_list").length;
+
+    space.reviewModelConfigured = "m2";
+    space.reviewModelEffective = { id: "m2", name: "mini", source: "space" };
+    const closed = reads();
+    record("neha.space.review_model", { model: "m2" });
+    await drain();
+    expect(reads()).toBe(closed);
+
+    await openSettingsSection(view, "General", "general");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    await drain();
+    const general = reads();
+    record("neha.space.review_model", { model: "m2" });
+    await drain();
+    expect(reads()).toBe(general);
+
+    flush(() => fireEvent.click(settingsSection(view, "Approvals", "approvals")));
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("Approval mode"));
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+    );
+  });
+
+  it("does not let a review Model event race the save in flight", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    space.models = [
+      base,
+      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    const select = within(element<HTMLElement>(view, ".settings")).getByRole("combobox", {
+      name: "Review model",
+    }) as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(3));
+
+    let releaseSave!: () => void;
+    const save = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    space.holds.space_review_model_set = [save];
+    const before = space.asked.filter((name) => name === "preference_list").length;
+    flush(() => fireEvent.change(select, { target: { value: "m2" } }));
+    await drain();
+
+    // The record event for this save arrives while the write is still held.
+    record("neha.space.review_model", { model: "m2" });
+    await drain();
+    expect(space.asked.filter((name) => name === "preference_list")).toHaveLength(before);
+
+    releaseSave();
+    await waitFor(() => expect(space.reviewModelSets).toEqual(["m2"]));
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+    );
+  });
+
   it("follows another client's switch to Auto review while Approvals is open", async () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());

@@ -253,6 +253,19 @@ describe("i18n", () => {
     }
   });
 
+  it("names tainted Local changes and Ask every time in both approval notes", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    expect(english["settings.approvals.model.note"]).toContain("tainted Local changes");
+    expect(english["settings.approvals.model.note"]).toContain("Ask every time");
+    expect(english["settings.approvals.neverAsk.hint"]).toContain(
+      "Local changes after reading external content",
+    );
+    expect(chinese["settings.approvals.model.note"]).toContain("读取过外部内容后的本机变更");
+    expect(chinese["settings.approvals.model.note"]).toContain("「每次询问」");
+    expect(chinese["settings.approvals.neverAsk.hint"]).toContain("读取过外部内容后的本机变更");
+  });
+
   it("keeps implementation copy out of the client", () => {
     expect(t("auth.fine")).not.toContain("HttpOnly");
     expect(t("auth.password.hint")).not.toContain("byte");

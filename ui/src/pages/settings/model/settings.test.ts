@@ -9,6 +9,7 @@ import {
   type ComputerSshCreate,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
+  ProtocolError,
   type SpaceBootstrap,
   type SpaceInvitation,
   type SpaceMember,
@@ -679,6 +680,22 @@ describe("Local Computer default working folder", () => {
     ).toEqual({ ok: false, error: expect.any(Error) });
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeInstanceOf(Error);
+  });
+
+  it("keeps an invalid folder inline without a pane banner", async () => {
+    const refusal = new ProtocolError("invalid_argument", "a working directory must be absolute");
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_update") throw refusal;
+      return undefined;
+    });
+
+    await expect(
+      settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, "/missing"),
+    ).resolves.toEqual({ ok: false, error: refusal });
+
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
   });
 });
 

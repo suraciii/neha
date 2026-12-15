@@ -135,6 +135,58 @@ describe("preferences", () => {
     expect(state.reviewModelEffective).toEqual({ id: "m2", name: "Haiku", source: "space" });
   });
 
+  it("lets a review Model save settle without a competing event read", async () => {
+    const { state, command, preferences } = setup();
+    const saving = deferred<{ model: string }>();
+    const ownRead = deferred<{
+      approval_mode: "auto";
+      auto_review_available: boolean;
+      review_model_configured: string | null;
+      review_model_effective: { id: string; name: string; source: "space" } | null;
+    }>();
+    command.mockReturnValueOnce(saving.promise).mockReturnValueOnce(ownRead.promise);
+
+    const write = preferences.writeReviewModel("m2");
+    // The record event for the save arrives before the command answers.
+    await preferences.refreshApprovalPreferences();
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["space_review_model_set"]);
+
+    saving.resolve({ model: "m2" });
+    await Promise.resolve();
+    // Another event during the save's own read still leaves that answer alone.
+    await preferences.refreshApprovalPreferences();
+    expect(command.mock.calls.map(([name]) => name)).toEqual([
+      "space_review_model_set",
+      "preference_list",
+    ]);
+
+    ownRead.resolve({
+      approval_mode: "auto",
+      auto_review_available: true,
+      review_model_configured: "m2",
+      review_model_effective: { id: "m2", name: "Mini", source: "space" },
+    });
+    await write;
+    expect(state.reviewModelConfigured).toBe("m2");
+    expect(state.reviewModelEffective).toEqual({ id: "m2", name: "Mini", source: "space" });
+  });
+
+  it("reads another client's approval change after the save settles", async () => {
+    const { state, command, preferences } = setup();
+    command.mockResolvedValueOnce({
+      approval_mode: "standard",
+      auto_review_available: true,
+      review_model_configured: null,
+      review_model_effective: { id: "m1", name: "Atlas", source: "default" },
+    });
+
+    await preferences.refreshApprovalPreferences();
+
+    expect(command).toHaveBeenCalledWith("preference_list");
+    expect(state.approvalMode).toBe("standard");
+    expect(state.reviewModelEffective).toEqual({ id: "m1", name: "Atlas", source: "default" });
+  });
+
   it("keeps the review Model fields when only the approval mode changes", async () => {
     const { state, command, preferences } = setup();
     state.autoReviewAvailable = true;

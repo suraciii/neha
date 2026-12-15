@@ -7,6 +7,8 @@
 
 use neha::folder::{PathStyle, has_safe_components, lexical_for, parent_for, path_is_within};
 
+use crate::approval_text::recorded_cwd_for;
+pub(crate) use crate::approval_text::{resolve_action_path_for, sanitize_text};
 pub(crate) use neha::folder::action_path_for;
 
 use neha::id::Id;
@@ -655,6 +657,24 @@ fn long_option_is_read_only(argument: &str) -> bool {
 /// must be an allowlisted read-only command.
 #[must_use]
 pub(crate) fn is_read_only_shell_command(command: &str) -> bool {
+    is_read_only_shell_command_for(command, PathStyle::Posix)
+}
+
+/// Returns whether one shell command is a conservative read-only pipeline for
+/// a target with the given path style.
+///
+/// Windows shells differ from POSIX shells in ways an ASCII reader cannot see:
+/// PowerShell treats an unquoted comma as an array separator and an unquoted
+/// `@` as splatting, while `cmd.exe` does not treat an ASCII single quote as
+/// quoting at all. The classifier fails closed on those forms: unquoted `,`
+/// and `@` are refused everywhere, and on Windows any single quote is refused
+/// because PowerShell read-only commands need no quoting that `cmd.exe` would
+/// misread, while a POSIX shell's single-quoted literal remains allowed.
+#[must_use]
+pub(crate) fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
+    if style == PathStyle::Windows && command.contains('\'') {
+        return false;
+    }
     // These characters change how a shell reads the same text, or escape out
     // of the whitelist's view of it. Check the untrimmed text so a non-ASCII
     // space at an edge is refused rather than trimmed away.
@@ -912,8 +932,11 @@ fn read_only_git(args: &[&str]) -> bool {
 ///
 /// The classifier sees the text before the shell expands it, and an unquoted
 /// `*` can turn into an option (`date *` with a file named `-s2020`), so any
-/// unquoted expansion counts as a mutation. A single-quoted form is literal
-/// text and stays allowed; inside double quotes a `$` still expands.
+/// unquoted expansion counts as a mutation. PowerShell also splits an unquoted
+/// comma into array elements (`rg "a","--pre=evil" x`) and expands an unquoted
+/// `@` as splatting (`rg @args x`), so both count as expansions too. A
+/// single-quoted form is literal text and stays allowed; inside double quotes
+/// a `$` still expands.
 fn unquoted_expansion(command: &str) -> bool {
     let mut single = false;
     let mut double = false;
@@ -935,7 +958,7 @@ fn unquoted_expansion(command: &str) -> bool {
         match character {
             '\'' => single = true,
             '"' => double = true,
-            '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' => return true,
+            '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' | ',' | '@' => return true,
             _ => {}
         }
     }
@@ -1193,15 +1216,7 @@ fn tool_name_tokens(name: &str) -> Vec<String> {
 
 /// The skill and script a `run_skill_script` call names.
 pub(crate) fn script_fields(call: &LoopCall) -> (Option<&str>, Option<&str>) {
-    script_fields_call(&call.arguments)
-}
-
-/// The skill and script a `run_skill_script` action's arguments name.
-fn script_fields_call(arguments: &Value) -> (Option<&str>, Option<&str>) {
-    (
-        arguments.get("skill").and_then(Value::as_str),
-        arguments.get("script").and_then(Value::as_str),
-    )
+    crate::approval_text::script_fields(&call.arguments)
 }
 
 impl ScriptCall {
@@ -1388,18 +1403,6 @@ pub(crate) fn action_path(path: &str) -> Option<String> {
     action_path_for(path, PathStyle::Posix)
 }
 
-/// Returns a recorded working directory in the form rules and cards read it.
-///
-/// The Space recorded the directory already normalized at the edge where the
-/// User typed it, so it keeps every component, including a last component
-/// that ends in a space. That raw-path normalization must not run again here:
-/// trimming would resolve relative paths — and name the folder on a card —
-/// against another directory than the run works in. A record this version
-/// cannot read as a folder has no comparable form (`None`).
-fn recorded_cwd_for(cwd: &str, style: PathStyle) -> Option<String> {
-    neha::folder::normalize_recorded_for(cwd, style).ok()
-}
-
 /// The target a raw action path names for this run.
 ///
 /// With no named working directory a relative path is still relative to the
@@ -1412,29 +1415,6 @@ fn recorded_cwd_for(cwd: &str, style: PathStyle) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn resolve_action_path(path: &str, cwd: Option<&str>) -> Option<String> {
     resolve_action_path_for(path, cwd, PathStyle::Posix)
-}
-
-pub(crate) fn resolve_action_path_for(
-    path: &str,
-    cwd: Option<&str>,
-    style: PathStyle,
-) -> Option<String> {
-    let path = action_path_for(path, style)?;
-    if style.is_absolute(&path) {
-        return Some(path);
-    }
-    let Some(cwd) = cwd else {
-        return Some(path);
-    };
-    let base = recorded_cwd_for(cwd, style)?;
-    Some(lexical_for(
-        &format!(
-            "{}{}{path}",
-            base.trim_end_matches(style.separator()),
-            style.separator()
-        ),
-        style,
-    ))
 }
 
 /// The directory a lasting path rule for this action would cover.
@@ -1961,22 +1941,6 @@ fn under_grants_matching(
     grants
         .iter()
         .any(|grant| within_root(path, grant, style, case_insensitive))
-}
-
-/// Escapes control characters so a card cannot hide or rewrite itself.
-pub(crate) fn sanitize_text(text: &str) -> String {
-    let mut clean = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\n' => clean.push_str("\\n"),
-            '\r' => clean.push_str("\\r"),
-            '\t' => clean.push_str("\\t"),
-            ch if ch.is_control() => clean.push_str(&format!("\\u{{{:04x}}}", ch as u32)),
-            ch => clean.push(ch),
-        }
-    }
-
-    clean
 }
 
 #[cfg(test)]
@@ -2626,6 +2590,7 @@ mod tests {
 
 #[cfg(test)]
 mod read_tests {
+    use neha::folder::PathStyle;
     use neha::record::ApprovalScope;
     use neha_loop::RecordedCall as LoopCall;
     use serde_json::json;
@@ -3099,6 +3064,64 @@ mod read_tests {
                 "{command:?} must not classify as read-only"
             );
         }
+    }
+
+    #[test]
+    fn a_read_only_shell_command_refuses_powershell_and_windows_bypasses() {
+        // PowerShell folds an unquoted comma into separate array elements and
+        // splats an unquoted `@`; the same text would look like one harmless
+        // quoted word to an ASCII splitter.
+        for command in [
+            r#"rg "a","--pre=evil.cmd" x"#,
+            r#"fd "a","-x","calc.exe""#,
+            r#"git diff "a","--output=C:/evil.txt""#,
+            r#"git branch --list "a","-D","main""#,
+            r#"env "a=1","calc.exe""#,
+            "rg @args x",
+            "fd @paths",
+            "env @args",
+            "date @args",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Posix),
+                "POSIX and PowerShell both must refuse {command:?}"
+            );
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "Windows must refuse {command:?}"
+            );
+        }
+
+        // `cmd.exe` does not treat `'` as quoting, so the ASCII single-quoted
+        // words PowerShell's own read-only commands do not need are refused.
+        for command in [
+            "rg 'a --pre=evil.cmd b' x",
+            "fd 'a -x calc.exe b'",
+            "find . 'a -delete b'",
+            "grep 'foo' src",
+            "find . -name '*.rs'",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "Windows must refuse the single-quoted form {command:?}"
+            );
+        }
+        // POSIX shells still read the same normal quoting as one literal word.
+        for command in [
+            "grep -R 'todo' src",
+            "find . -name '*.rs'",
+            "printf 'hello\\n'",
+        ] {
+            assert!(
+                super::is_read_only_shell_command_for(command, PathStyle::Posix),
+                "POSIX quoting stays read-only for {command:?}"
+            );
+        }
+        // A plain Windows read-only pipeline without single quotes still passes.
+        assert!(super::is_read_only_shell_command_for(
+            r#"rg "a,b" src"#,
+            PathStyle::Windows
+        ));
     }
 
     #[test]
