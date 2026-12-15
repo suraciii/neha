@@ -116,10 +116,11 @@ impl InjectCancel {
     }
 }
 
-/// The largest text one in-process IBus commit carries. XIM-sized commits stay
-/// below what an XIM client accepts in one commit packet.
+/// The largest text one in-process IBus commit carries. A normal channel text
+/// is one signal; only a larger Bot `Type` action is split to keep each
+/// D-Bus request bounded.
 #[cfg(target_os = "linux")]
-const IBUS_CHUNK_CHARS: usize = 256;
+const IBUS_CHUNK_CHARS: usize = 4096;
 
 /// Whether the display's first two keyboard levels can type a character.
 #[cfg(target_os = "linux")]
@@ -131,12 +132,13 @@ fn mapped_character(driver: &ScreenDriver, character: char) -> bool {
 /// XTest otherwise.
 ///
 /// Mapped characters never rewrite the keyboard map, including ASCII level-one
-/// letters. A mixed string without controls is committed wholly through the
-/// focused engine: XIM commits and XTest keys are not ordered against each
-/// other, so sending some characters on each transport can reorder the text.
-/// Text carrying a newline or tab keeps the bounded XTest transport so Return
-/// and Tab keep their key semantics. Without an engine, when the browser does
-/// not own X focus, or for a non-IBus client, the whole string keeps XTest.
+/// letters and Return/Tab; held modifiers are restored. A mixed string without
+/// controls is committed wholly through the focused engine: IBus commits and
+/// XTest keys are not ordered against each other, so sending some characters
+/// on each transport can reorder the text. A mixed string carrying a newline or
+/// tab keeps the bounded XTest transport so Return and Tab keep their key
+/// semantics. Without an engine, when the browser does not own X focus, or for
+/// a non-IBus client, the whole string keeps XTest.
 #[cfg(target_os = "linux")]
 fn type_text_with_input(
     driver: &ScreenDriver,
@@ -147,23 +149,23 @@ fn type_text_with_input(
     if cancel.is_cancelled() || text.is_empty() {
         return Ok(0);
     }
-    // A newline or tab names a control key, not literal text. XIM commits and
-    // XTest controls are not ordered, so an event with one keeps the bounded
-    // XTest transport rather than committing the control as a character.
-    if text
-        .chars()
-        .any(|character| matches!(character, '\n' | '\t'))
-    {
-        return driver
-            .type_text_cancellable(text, cancel)
-            .map_err(|error| error.to_string());
-    }
     if text
         .chars()
         .all(|character| mapped_character(driver, character))
     {
         return driver
             .type_mapped_text_cancellable(text, cancel)
+            .map_err(|error| error.to_string());
+    }
+    // The string has an unmapped character. A newline or tab names a control
+    // key, not literal text; IBus commits and XTest controls are not ordered,
+    // so keep the bounded XTest transport rather than committing the control.
+    if text
+        .chars()
+        .any(|character| matches!(character, '\n' | '\t'))
+    {
+        return driver
+            .type_text_cancellable(text, cancel)
             .map_err(|error| error.to_string());
     }
     let Some((input, _)) = input
@@ -371,7 +373,7 @@ impl ScreenBackend for Desktops {
 impl Desktops {
     /// Injects one viewer event into one Bot's isolated desktop, stopping a
     /// long text submission at a cancellation boundary.
-    #[cfg(any(feature = "daemon", test))]
+    #[cfg(any(feature = "daemon", feature = "test-support", test))]
     pub(crate) fn inject_cancellable(
         &self,
         bot: &str,

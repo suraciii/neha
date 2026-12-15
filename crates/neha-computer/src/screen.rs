@@ -237,6 +237,12 @@ struct Desktop {
     /// stops its thread, so it lives exactly as long as this desktop.
     #[cfg(target_os = "linux")]
     input: Option<Arc<crate::ibus_input::IbusInput>>,
+    /// Whether an input method that was running still needs a replacement.
+    ///
+    /// A repair that is cancelled after taking the old daemon out of the
+    /// table leaves this set, so the next ensure retries the rebuild.
+    #[cfg(target_os = "linux")]
+    input_needs_restart: bool,
     /// The X server's process id, so every later watch can ask whether the
     /// endpoint it is about to use is still this desktop's.
     x_pid: u32,
@@ -477,23 +483,25 @@ impl Desktops {
         };
         if stale {
             self.stop(bot).await;
-        } else if let Some(address) = self.address(bot) {
+        } else if self.address(bot).is_some() {
             // A desktop keeps its display while its X server answers. The
             // window manager or the browser may have quit under it (OOM, a
             // Bot's `pkill`, a crash): replace the program here instead of
             // serving a screen that will never show a window.
-            let repaired = {
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .expect("the desktop table is not poisoned");
-                match inner.get_mut(bot) {
-                    Some(desktop) => self.repair(bot, desktop),
-                    None => Ok(()),
-                }
-            };
+            let repaired = self.repair(bot).await;
             match repaired {
-                Ok(()) => return Ok(address),
+                Ok(Some(address)) => return Ok(address),
+                // The desktop was stopped while the input method was being
+                // rebuilt. A shutdown must report Unavailable; otherwise a new
+                // desktop is started below instead of returning the stale
+                // cached address.
+                Ok(None) => {
+                    if self.closed.load(Ordering::SeqCst) {
+                        return Err(ScreenError::Unavailable(
+                            "this Computer stopped serving screens".to_owned(),
+                        ));
+                    }
+                }
                 // A program this Computer cannot start again leaves the
                 // desktop unusable: the whole group is replaced below.
                 Err(_) => self.stop(bot).await,
@@ -541,6 +549,8 @@ impl Desktops {
                 ibus: started.ibus,
                 #[cfg(target_os = "linux")]
                 input: started.input,
+                #[cfg(target_os = "linux")]
+                input_needs_restart: false,
                 x_pid: started.x_pid,
             },
         );
@@ -560,31 +570,35 @@ impl Desktops {
         }
     }
 
+    /// Replaces an input method that quit, then a window manager or browser.
+    ///
+    /// The input-method rebuild is the only part that waits for a program to
+    /// start, so it runs outside the desktop-table lock; the sync repair below
+    /// re-checks that the same X server owns the display before writing back.
+    async fn repair(&self, bot: &str) -> Result<Option<ScreenAddress>, ScreenError> {
+        #[cfg(target_os = "linux")]
+        self.restore_input_method(bot).await?;
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("the desktop table is not poisoned");
+        match inner.get_mut(bot) {
+            Some(desktop) => {
+                let address = desktop.address.clone();
+                self.repair_programs(bot, desktop)?;
+                Ok(Some(address))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// Replaces a desktop's window manager or browser that quit.
     ///
     /// `try_wait` also reaps a child that has exited, so a crashed browser
     /// leaves no `<defunct>` behind. The X server is not replaced here: the
     /// caller only repairs a desktop whose server still answers.
-    fn repair(&self, bot: &str, desktop: &mut Desktop) -> Result<(), ScreenError> {
+    fn repair_programs(&self, bot: &str, desktop: &mut Desktop) -> Result<(), ScreenError> {
         let display = format!(":{}", desktop.address.display);
-        #[cfg(target_os = "linux")]
-        if let Some(ibus) = desktop.ibus.as_mut() {
-            let ibus_pid = ibus.id();
-            let exited = ibus.try_wait().map_err(|error| {
-                ScreenError::Starting(format!("the input method could not be watched: {error}"))
-            })?;
-            if exited.is_some() {
-                kill_group(ibus_pid);
-                desktop.ibus = None;
-                // Dropping the old handle stops its engine thread. The browser
-                // keeps the same private address, so a live Chromium can
-                // reconnect to the replacement daemon.
-                desktop.input = None;
-                let (ibus, input) = start_input_method(&self.settings, desktop.address.display);
-                desktop.ibus = ibus;
-                desktop.input = input;
-            }
-        }
         // A reaped child's id is gone; the process group id is still the
         // leader's, so capture it before `try_wait` reaps the leader.
         let manager_pid = desktop.manager.id();
@@ -644,6 +658,88 @@ impl Desktops {
             }
             desktop.browser = browser;
         }
+        Ok(())
+    }
+
+    /// Restarts the private input method when its daemon exited.
+    ///
+    /// The old engine handle is dropped and the replacement engine is started
+    /// without holding the desktop-table lock. If the Bot's desktop was
+    /// stopped or replaced meanwhile, the new instance is ended instead of
+    /// being attached to a different X server.
+    #[cfg(target_os = "linux")]
+    async fn restore_input_method(&self, bot: &str) -> Result<(), ScreenError> {
+        let exited = {
+            let mut inner = self
+                .inner
+                .lock()
+                .expect("the desktop table is not poisoned");
+            let Some(desktop) = inner.get_mut(bot) else {
+                return Ok(());
+            };
+            let ibus_pid = if let Some(ibus) = desktop.ibus.as_mut() {
+                // Capture the group id before `try_wait` reaps the leader;
+                // after reaping, `id()` returns None.
+                let ibus_pid = ibus.id();
+                let exited = ibus.try_wait().map_err(|error| {
+                    ScreenError::Starting(format!("the input method could not be watched: {error}"))
+                })?;
+                if exited.is_none() {
+                    return Ok(());
+                }
+                ibus_pid
+            } else if desktop.input_needs_restart {
+                None
+            } else {
+                return Ok(());
+            };
+            desktop.ibus = None;
+            let old_input = desktop.input.take();
+            desktop.input_needs_restart = true;
+            (desktop.address.display, desktop.x_pid, ibus_pid, old_input)
+        };
+        let (display, x_pid, ibus_pid, old_input) = exited;
+        kill_group(ibus_pid);
+        // Dropping the old handle stops its engine thread. The browser keeps
+        // the same private address, so a live Chromium can reconnect to the
+        // replacement daemon.
+        drop(old_input);
+        let (ibus, input) = start_input_method(&self.settings, display).await;
+        let mut ibus = ibus;
+        let mut input = input;
+        let attached = {
+            let mut inner = self
+                .inner
+                .lock()
+                .expect("the desktop table is not poisoned");
+            let same_desktop = inner.get(bot).is_some_and(|desktop| {
+                desktop.x_pid == x_pid && desktop.address.display == display
+            });
+            if same_desktop {
+                let desktop = inner.get_mut(bot).expect("the desktop was just found");
+                desktop.ibus = ibus.take();
+                desktop.input = input.take();
+                desktop.input_needs_restart = false;
+                true
+            } else {
+                false
+            }
+        };
+        if attached {
+            return Ok(());
+        }
+        let directory = crate::ibus_input::bus_path(display)
+            .parent()
+            .expect("the IBus socket has a parent directory")
+            .to_path_buf();
+        let cleanup = tokio::spawn(async move {
+            if let Some(child) = ibus {
+                end(vec![child]).await;
+            }
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            drop(input);
+        });
+        let _ = cleanup.await;
         Ok(())
     }
 
@@ -832,6 +928,16 @@ impl Desktops {
             })
     }
 
+    /// Returns the private input method's process id, for a test.
+    #[cfg(all(test, target_os = "linux"))]
+    fn input_method_pid(&self, bot: &str) -> Option<u32> {
+        self.inner
+            .lock()
+            .expect("the desktop table is not poisoned")
+            .get(bot)
+            .and_then(|desktop| desktop.ibus.as_ref().and_then(Child::id))
+    }
+
     /// Stops a Bot's desktop and everything it started.
     pub async fn stop(&self, bot: &str) {
         let desktop = self
@@ -852,10 +958,12 @@ impl Desktops {
                 children.push(ibus);
             }
             end(children).await;
+            // Keep the input method's display lock until its directory is
+            // cleaned, so a replacement start cannot race this teardown.
+            clean_display(display).await;
             #[cfg(target_os = "linux")]
             drop(desktop.input);
             guard.disarm();
-            clean_display(display).await;
         }
     }
 
@@ -903,12 +1011,14 @@ impl Desktops {
             .collect();
         for desktop in guarded {
             end(desktop.children).await;
+            let display = desktop.display;
+            // Hold the input method's display lock until the directory is
+            // cleaned, so a replacement start cannot race this teardown.
+            clean_display(display).await;
             #[cfg(target_os = "linux")]
             drop(desktop.input);
-            let display = desktop.display;
             let mut guard = desktop.guard;
             guard.disarm();
-            clean_display(display).await;
         }
     }
 
@@ -971,7 +1081,7 @@ impl Desktops {
             return Err(error);
         }
         #[cfg(target_os = "linux")]
-        let (ibus, input) = start_input_method(&self.settings, address.display);
+        let (ibus, input) = start_input_method(&self.settings, address.display).await;
         #[cfg(target_os = "linux")]
         if let Some(child) = &ibus {
             guard.watch(child);
@@ -1351,17 +1461,15 @@ fn browser_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // Chromium's X11 input method forwards keys only through ibus-x11 (XIM);
-    // its GTK IBus module connects but does not deliver key events here. Only
-    // this browser gets XIM: a legacy XIM client started by the Bot keeps its
-    // own environment and therefore the bounded XTest fallback. The
-    // environment is set only when the engine is registered.
+    // Chromium's GTK IBus module connects to the private engine directly and
+    // receives its CommitText signals; the daemon does not need an XIM server.
+    // Only this browser gets the IBus environment: a legacy XIM client started
+    // by the Bot keeps its own environment and the bounded XTest fallback.
     if let Some(address) = ibus_address {
         browser.envs([
             ("IBUS_ADDRESS", address),
-            ("GTK_IM_MODULE", "xim"),
-            ("QT_IM_MODULE", "xim"),
-            ("XMODIFIERS", "@im=ibus"),
+            ("GTK_IM_MODULE", "ibus"),
+            ("QT_IM_MODULE", "ibus"),
             ("IBUS_ENABLE_SYNC_MODE", "1"),
         ]);
     }
@@ -1409,7 +1517,6 @@ fn ibus_command(program: &str, display: u16, directory: &Path) -> Command {
         .env("DISPLAY", format!(":{display}"))
         .env("LANG", DESKTOP_LANG)
         .arg(format!("--address={}", crate::ibus_input::address(display)))
-        .arg("--xim")
         .args([
             "--cache=none",
             "--panel=disable",
@@ -1422,33 +1529,146 @@ fn ibus_command(program: &str, display: u16, directory: &Path) -> Command {
     command
 }
 
+/// A started input method that has not yet been attached to a desktop.
+///
+/// Dropping it before `into_parts` cleans the daemon, its engine and the
+/// private directory; a cancelled caller can therefore never orphan them.
 #[cfg(target_os = "linux")]
-fn start_input_method(
+struct StartedInputMethod {
+    child: Option<Child>,
+    input: Option<Arc<crate::ibus_input::IbusInput>>,
+    directory: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl StartedInputMethod {
+    fn into_parts(mut self) -> (Child, Arc<crate::ibus_input::IbusInput>) {
+        let child = self.child.take().expect("the started daemon is owned");
+        let input = self.input.take().expect("the started engine is owned");
+        (child, input)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for StartedInputMethod {
+    fn drop(&mut self) {
+        let Some(child) = self.child.take() else {
+            return;
+        };
+        let input = self.input.take();
+        let directory = std::mem::take(&mut self.directory);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                end(vec![child]).await;
+                let _ = tokio::fs::remove_dir_all(&directory).await;
+                drop(input);
+            });
+        } else {
+            kill_group(child.id());
+            let _ = std::fs::remove_dir_all(&directory);
+            drop(input);
+        }
+    }
+}
+
+/// Serializes the start and cleanup of each display's private input method.
+///
+/// A cancelled desktop start can leave its detached engine-start task running;
+/// its replacement must not prepare or remove the same directory concurrently.
+#[cfg(target_os = "linux")]
+fn input_display_lock(display: u16) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<u16, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut locks = LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        locks
+            .entry(display)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+#[cfg(target_os = "linux")]
+async fn start_input_method(
     settings: &DesktopSettings,
     display: u16,
 ) -> (Option<Child>, Option<Arc<crate::ibus_input::IbusInput>>) {
-    let Some(program) = settings.ibus.as_deref() else {
+    let Some(program) = settings.ibus.clone() else {
         return (None, None);
     };
-    let Ok(directory) = prepare_ibus_directory(display) else {
-        return (None, None);
-    };
-    let Ok(child) = start(
-        ibus_command(program, display, &directory),
-        "the input method",
-    ) else {
-        return (None, None);
-    };
-    match crate::ibus_input::IbusInput::start(display) {
-        Ok(input) => (Some(child), Some(Arc::new(input))),
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "the private IBus engine did not start; using the XTest input fallback"
-            );
-            kill_group(child.id());
-            (None, None)
+    let (sender, receiver) = tokio::sync::oneshot::channel::<Result<StartedInputMethod, ()>>();
+    // The detached task owns the child until the caller receives it. If the
+    // caller is cancelled, dropping the result cleans up instead of leaking
+    // the daemon; keeping the blocking engine start here also means the
+    // caller never waits while holding the desktop-table lock.
+    tokio::spawn(async move {
+        // The lock stays with the task until the daemon and its directory are
+        // gone, or it moves into the engine when the caller receives it.
+        let guard = input_display_lock(display).lock_owned().await;
+        let Ok(directory) = prepare_ibus_directory(display) else {
+            let _ = sender.send(Err(()));
+            return;
+        };
+        let Ok(child) = start(
+            ibus_command(&program, display, &directory),
+            "the input method",
+        ) else {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            let _ = sender.send(Err(()));
+            return;
+        };
+        let started =
+            tokio::task::spawn_blocking(move || crate::ibus_input::IbusInput::start(display)).await;
+        match started {
+            Ok(Ok(mut input)) => {
+                input.hold_display_lock(guard);
+                let owned = StartedInputMethod {
+                    child: Some(child),
+                    input: Some(Arc::new(input)),
+                    directory,
+                };
+                if let Err(error) = sender.send(Ok(owned)) {
+                    // The caller was cancelled while waiting for the channel;
+                    // clean up before releasing the display lock.
+                    let mut owned = error.expect("a failed send carries the started input method");
+                    let child = owned.child.take();
+                    let input = owned.input.take();
+                    let directory = std::mem::take(&mut owned.directory);
+                    if let Some(child) = child {
+                        end(vec![child]).await;
+                    }
+                    let _ = tokio::fs::remove_dir_all(&directory).await;
+                    drop(input);
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    error = %error,
+                    "the private IBus engine did not start; using the XTest input fallback"
+                );
+                end(vec![child]).await;
+                let _ = tokio::fs::remove_dir_all(&directory).await;
+                let _ = sender.send(Err(()));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "the private IBus engine task did not finish; using the XTest input fallback"
+                );
+                end(vec![child]).await;
+                let _ = tokio::fs::remove_dir_all(&directory).await;
+                let _ = sender.send(Err(()));
+            }
         }
+    });
+    match receiver.await {
+        Ok(Ok(owned)) => {
+            let (child, input) = owned.into_parts();
+            (Some(child), Some(input))
+        }
+        _ => (None, None),
     }
 }
 
@@ -1873,6 +2093,15 @@ mod tests {
         if super::lock_is_held(&files.lock) || files.x11.exists() || files.vnc.exists() {
             return None;
         }
+        reserve_display_name(display)
+    }
+
+    /// Claims a display number in the tests' reservation table.
+    ///
+    /// This is separate from the socket checks so a test that binds the RFB
+    /// socket itself can claim the number before binding it; otherwise a
+    /// concurrent `TestDisplays` block could pick the same display.
+    fn reserve_display_name(display: u16) -> Option<std::path::PathBuf> {
         let path = std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
         match std::fs::read_to_string(&path) {
             Ok(contents) => match contents.trim().parse::<i32>() {
@@ -1942,11 +2171,11 @@ mod tests {
         }
     }
 
-    /// The browser reaches the private engine through both GTK and XIM; only
-    /// this command gets XIM, so a legacy XIM client started elsewhere keeps
-    /// the bounded XTest path.
+    /// The browser reaches the private engine through its GTK IBus module;
+    /// only this command gets the IBus environment, so a legacy XIM client
+    /// started elsewhere keeps the bounded XTest path.
     #[test]
-    fn the_browser_uses_the_private_ibus_and_xim() {
+    fn the_browser_uses_the_private_ibus() {
         let command = super::browser_command(
             &settings("x"),
             ":90",
@@ -1966,10 +2195,10 @@ mod tests {
             environment("IBUS_ADDRESS"),
             Some("unix:path=/tmp/neha-ibus-90/bus.sock".into())
         );
-        assert_eq!(environment("GTK_IM_MODULE"), Some("xim".into()));
-        assert_eq!(environment("QT_IM_MODULE"), Some("xim".into()));
+        assert_eq!(environment("GTK_IM_MODULE"), Some("ibus".into()));
+        assert_eq!(environment("QT_IM_MODULE"), Some("ibus".into()));
         assert_eq!(environment("IBUS_ENABLE_SYNC_MODE"), Some("1".into()));
-        assert_eq!(environment("XMODIFIERS"), Some("@im=ibus".into()));
+        assert_eq!(environment("XMODIFIERS"), None);
     }
 
     /// The browser formats and renders text through the container locale, so
@@ -2279,28 +2508,57 @@ mod tests {
     /// answers on is skipped, and a stale file is removed only after a connect
     /// proves that no live server answers on it.
     #[cfg(unix)]
-    fn listen_on() -> (ScreenAddress, tokio::net::UnixListener) {
+    fn listen_on() -> ListeningDisplay {
         for display in 200u16..=60_000 {
             let files = super::display_files(display);
             if super::lock_is_held(&files.lock) || files.x11.exists() {
                 continue;
             }
+            let Some(reservation) = reserve_display_name(display) else {
+                continue;
+            };
             let address = ScreenAddress::of(display);
             match tokio::net::UnixListener::bind(&address.vnc_socket) {
-                Ok(listener) => return (address, listener),
+                Ok(listener) => {
+                    return ListeningDisplay {
+                        address,
+                        listener: Some(listener),
+                        reservation,
+                    };
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
                     if std::os::unix::net::UnixStream::connect(&address.vnc_socket).is_ok() {
+                        let _ = std::fs::remove_file(&reservation);
                         continue;
                     }
                     let _ = std::fs::remove_file(&address.vnc_socket);
                     if let Ok(listener) = tokio::net::UnixListener::bind(&address.vnc_socket) {
-                        return (address, listener);
+                        return ListeningDisplay {
+                            address,
+                            listener: Some(listener),
+                            reservation,
+                        };
                     }
                 }
-                Err(_) => continue,
+                Err(_) => {}
             }
+            let _ = std::fs::remove_file(&reservation);
         }
         panic!("the host has no free display number to listen on");
+    }
+
+    /// A listening RFB socket plus the display reservation that keeps other
+    /// tests off its number.
+    struct ListeningDisplay {
+        address: ScreenAddress,
+        listener: Option<tokio::net::UnixListener>,
+        reservation: std::path::PathBuf,
+    }
+
+    impl Drop for ListeningDisplay {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.reservation);
+        }
     }
 
     #[cfg(unix)]
@@ -2644,6 +2902,380 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_input_method_that_never_answers_is_reaped_and_removed() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let displays = TestDisplays::new(2);
+        let ibus_pid_file = root.path().join("ibus.pid");
+        let idle = script("sleep 60");
+        let ibus = script(&format!(
+            "#!/bin/sh\necho $$ > '{}'\nsleep 60\n",
+            ibus_pid_file.display()
+        ));
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle.clone(),
+            browser: idle,
+            ibus: Some(ibus),
+            displays: displays.range(),
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+        let served = desktops
+            .ensure("bot-1")
+            .await
+            .expect("the desktop still serves without an input method");
+        assert!(!desktops.input_method_ready("bot-1"));
+        let pid = std::fs::read_to_string(&ibus_pid_file)
+            .expect("the fake input method records its pid")
+            .trim()
+            .parse::<u32>()
+            .expect("the recorded pid is numeric");
+        assert!(
+            !process_exists(pid),
+            "a failed input-method start is killed and reaped"
+        );
+        assert!(
+            !super::display_files(served.display).ibus.exists(),
+            "the failed input method removes its private directory"
+        );
+        desktops.stop("bot-1").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_crashed_input_method_is_restarted_for_the_same_desktop() {
+        if std::process::Command::new("ibus-daemon")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: this machine has no ibus-daemon");
+            return;
+        }
+        let root = tempfile::tempdir().expect("a temporary root");
+        let displays = TestDisplays::new(2);
+        let idle = script("sleep 60");
+        let helper_pid_file = root.path().join("ibus-helper.pid");
+        let ibus = script(&format!(
+            "sleep 60 &\necho $! > '{}'\nexec ibus-daemon \"$@\"\n",
+            helper_pid_file.display()
+        ));
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle.clone(),
+            browser: idle,
+            ibus: Some(ibus),
+            displays: displays.range(),
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+        let served = desktops.ensure("bot-1").await.expect("the desktop starts");
+        assert!(desktops.input_method_ready("bot-1"));
+        let helper_pid = std::fs::read_to_string(&helper_pid_file)
+            .expect("the wrapper records its group helper")
+            .trim()
+            .parse::<u32>()
+            .expect("the helper pid is numeric");
+        let first_pid = desktops
+            .input_method_pid("bot-1")
+            .expect("the input method has a pid");
+        unsafe {
+            libc::kill(first_pid as i32, libc::SIGKILL);
+        }
+        wait_until_exited(first_pid);
+        let repaired = desktops
+            .ensure("bot-1")
+            .await
+            .expect("the desktop is repaired");
+        assert_eq!(repaired, served, "the display and X server stay");
+        assert!(
+            desktops.input_method_ready("bot-1"),
+            "the replacement engine registers"
+        );
+        let second_pid = desktops
+            .input_method_pid("bot-1")
+            .expect("the replacement input method has a pid");
+        assert_ne!(first_pid, second_pid, "the input method is replaced");
+        assert!(
+            !process_exists(first_pid),
+            "the crashed input method is reaped, not left as a zombie"
+        );
+        for _ in 0..100 {
+            if !process_exists(helper_pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !process_exists(helper_pid),
+            "the crashed daemon's group helper is killed after reaping the leader"
+        );
+        desktops.stop("bot-1").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_cancelled_start_does_not_race_an_immediate_retry() {
+        if std::process::Command::new("ibus-daemon")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: this machine has no ibus-daemon");
+            return;
+        }
+        let root = tempfile::tempdir().expect("a temporary root");
+        let displays = TestDisplays::new(1);
+        let count_file = root.path().join("ibus-attempts");
+        let pids_file = root.path().join("ibus-pids");
+        let idle = script("sleep 60");
+        let ibus = script(&format!(
+            "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 1 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi\n",
+            count = count_file.display(),
+            pids = pids_file.display()
+        ));
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle.clone(),
+            browser: idle,
+            ibus: Some(ibus),
+            displays: displays.range(),
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Arc::new(Desktops::new_with_ready(
+            root.path(),
+            settings,
+            Arc::new(|_, _| true),
+        ));
+        let first = tokio::spawn({
+            let desktops = Arc::clone(&desktops);
+            async move { desktops.ensure("bot-1").await }
+        });
+        for _ in 0..400 {
+            let pids = std::fs::read_to_string(&pids_file).unwrap_or_default();
+            if pids.lines().next().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let first_pid = std::fs::read_to_string(&pids_file)
+            .expect("the first fake input method records its pid")
+            .lines()
+            .next()
+            .expect("the first pid is recorded")
+            .parse::<u32>()
+            .expect("the first pid is numeric");
+        first.abort();
+        let _ = first.await;
+
+        let served = desktops
+            .ensure("bot-1")
+            .await
+            .expect("the immediate retry starts after the cancelled attempt");
+        assert!(
+            desktops.input_method_ready("bot-1"),
+            "the retry's engine survives the old cleanup"
+        );
+        for _ in 0..100 {
+            if !process_exists(first_pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !process_exists(first_pid),
+            "the cancelled attempt's daemon is cleaned"
+        );
+        assert!(
+            super::display_files(served.display).ibus.exists(),
+            "the old cleanup does not remove the retry's private directory"
+        );
+        assert!(
+            desktops.input_method_ready("bot-1"),
+            "the retry's engine remains registered"
+        );
+        desktops.stop("bot-1").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_cancelled_repair_retries_the_input_method() {
+        if std::process::Command::new("ibus-daemon")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: this machine has no ibus-daemon");
+            return;
+        }
+        let root = tempfile::tempdir().expect("a temporary root");
+        let displays = TestDisplays::new(1);
+        let count_file = root.path().join("ibus-attempts");
+        let pids_file = root.path().join("ibus-pids");
+        let idle = script("sleep 60");
+        let ibus = script(&format!(
+            "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 2 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi\n",
+            count = count_file.display(),
+            pids = pids_file.display()
+        ));
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle.clone(),
+            browser: idle,
+            ibus: Some(ibus),
+            displays: displays.range(),
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Arc::new(Desktops::new_with_ready(
+            root.path(),
+            settings,
+            Arc::new(|_, _| true),
+        ));
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        assert!(desktops.input_method_ready("bot-1"));
+        let first_pid = desktops
+            .input_method_pid("bot-1")
+            .expect("the input method has a pid");
+        unsafe {
+            libc::kill(first_pid as i32, libc::SIGKILL);
+        }
+        wait_until_exited(first_pid);
+        let repair = tokio::spawn({
+            let desktops = Arc::clone(&desktops);
+            async move { desktops.ensure("bot-1").await }
+        });
+        for _ in 0..400 {
+            let pids = std::fs::read_to_string(&pids_file).unwrap_or_default();
+            if pids.lines().count() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let second_pid = std::fs::read_to_string(&pids_file)
+            .expect("the repair records its attempt")
+            .lines()
+            .nth(1)
+            .expect("the repair pid is recorded")
+            .parse::<u32>()
+            .expect("the repair pid is numeric");
+        repair.abort();
+        let _ = repair.await;
+
+        let served = desktops
+            .ensure("bot-1")
+            .await
+            .expect("the next ensure retries the repair");
+        assert!(
+            desktops.input_method_ready("bot-1"),
+            "the retried repair registers its engine"
+        );
+        for _ in 0..100 {
+            if !process_exists(second_pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !process_exists(second_pid),
+            "the cancelled repair daemon is cleaned"
+        );
+        assert!(
+            super::display_files(served.display).ibus.exists(),
+            "the retried repair keeps its private directory"
+        );
+        desktops.stop("bot-1").await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stop_during_repair_replaces_the_desktop_instead_of_returning_it() {
+        if std::process::Command::new("ibus-daemon")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: this machine has no ibus-daemon");
+            return;
+        }
+        let root = tempfile::tempdir().expect("a temporary root");
+        let displays = TestDisplays::new(2);
+        let count_file = root.path().join("ibus-attempts");
+        let pids_file = root.path().join("ibus-pids");
+        let idle = script("sleep 60");
+        let ibus = script(&format!(
+            "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 2 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi\n",
+            count = count_file.display(),
+            pids = pids_file.display()
+        ));
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle.clone(),
+            browser: idle,
+            ibus: Some(ibus),
+            displays: displays.range(),
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Arc::new(Desktops::new_with_ready(
+            root.path(),
+            settings,
+            Arc::new(|_, _| true),
+        ));
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        assert!(desktops.input_method_ready("bot-1"));
+        let first_pid = desktops
+            .input_method_pid("bot-1")
+            .expect("the input method has a pid");
+        unsafe {
+            libc::kill(first_pid as i32, libc::SIGKILL);
+        }
+        wait_until_exited(first_pid);
+        let repair = tokio::spawn({
+            let desktops = Arc::clone(&desktops);
+            async move { desktops.ensure("bot-1").await }
+        });
+        for _ in 0..400 {
+            let pids = std::fs::read_to_string(&pids_file).unwrap_or_default();
+            if pids.lines().count() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let second_pid = std::fs::read_to_string(&pids_file)
+            .expect("the repair records its attempt")
+            .lines()
+            .nth(1)
+            .expect("the repair pid is recorded")
+            .parse::<u32>()
+            .expect("the repair pid is numeric");
+        desktops.stop("bot-1").await;
+        let replacement = repair
+            .await
+            .expect("the ensure task finishes")
+            .expect("the repair falls through to a replacement desktop");
+        assert_eq!(
+            desktops.address("bot-1"),
+            Some(replacement.clone()),
+            "a stopped desktop is not returned as still running"
+        );
+        assert!(
+            desktops.input_method_ready("bot-1"),
+            "the replacement desktop has its own input method"
+        );
+        for _ in 0..100 {
+            if !process_exists(second_pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !process_exists(second_pid),
+            "the abandoned repair daemon is cleaned"
+        );
+        desktops.stop("bot-1").await;
+    }
+
+    #[cfg(target_os = "linux")]
     fn wait_until_exited(pid: u32) {
         // `WNOWAIT` reports the exit without reaping it, so the desktop's own
         // `try_wait` still sees the child and reaps it.
@@ -2791,7 +3423,8 @@ mod tests {
         let root = tempfile::tempdir().expect("a temporary root");
         // Something else holds the display and stays up, so the display is
         // skipped instead of serving the stranger's picture.
-        let (address, stranger) = listen_on();
+        let listening = listen_on();
+        let address = listening.address.clone();
         let settings = DesktopSettings {
             displays: address.display..=address.display,
             ready_limit: Duration::from_millis(300),
@@ -2803,7 +3436,7 @@ mod tests {
             .await
             .expect_err("another server holds the display");
         assert!(matches!(error, ScreenError::Unavailable(_)), "{error}");
-        drop(stranger);
+        drop(listening);
         std::fs::remove_file(&address.vnc_socket).expect("the test socket is removed");
     }
 
@@ -2814,8 +3447,9 @@ mod tests {
         // A server that crashed leaves its socket file behind. It must not make
         // the display unusable forever. A dropped listener leaves exactly that:
         // an AF_UNIX socket nothing answers on.
-        let (address, listener) = listen_on();
-        drop(listener);
+        let mut listening = listen_on();
+        let address = listening.address.clone();
+        drop(listening.listener.take());
         let settings = DesktopSettings {
             displays: address.display..=address.display,
             ..settings(&script("sleep 60"))
@@ -2832,6 +3466,7 @@ mod tests {
             "the stale socket file is removed before the start"
         );
         desktops.stop("bot-1").await;
+        drop(listening);
     }
 
     /// Builds a display's files inside one test's own directory.

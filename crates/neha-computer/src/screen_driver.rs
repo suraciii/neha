@@ -455,6 +455,20 @@ fn parse_keyboard_layout(
     layout
 }
 
+/// Whether `pid` belongs to `group`, refusing values the kernel would see as
+/// negative or the "current process" sentinel.
+#[cfg(target_os = "linux")]
+fn process_in_group(pid: u32, group: u32) -> bool {
+    let (Ok(pid), Ok(group)) = (libc::pid_t::try_from(pid), libc::pid_t::try_from(group)) else {
+        return false;
+    };
+    if pid <= 0 || group <= 0 {
+        return false;
+    }
+    // SAFETY: pid is strictly positive, so getpgid queries that process only.
+    unsafe { libc::getpgid(pid) == group }
+}
+
 /// The X server one desktop's drawable lives on, and what it takes to touch it.
 #[cfg(target_os = "linux")]
 pub struct ScreenDriver {
@@ -686,11 +700,7 @@ impl ScreenDriver {
         let Some(pid) = self.focused_process() else {
             return false;
         };
-        if pid == group {
-            return true;
-        }
-        // SAFETY: getpgid only reads the process table for a positive pid.
-        unsafe { libc::getpgid(pid as i32) == group as i32 }
+        process_in_group(pid, group)
     }
 
     /// Injects one event a viewer sent while holding control.
@@ -2338,6 +2348,31 @@ mod tests {
             super::take_remap_settle(&mut budget),
             super::REMAP_SETTLE_FALLBACK,
             "a spent budget falls back to the previous bounded settle"
+        );
+    }
+
+    #[test]
+    fn process_group_checks_reject_invalid_ids_and_match_only_the_real_group() {
+        assert!(!super::process_in_group(0, 0));
+        assert!(!super::process_in_group(0, 1));
+        assert!(!super::process_in_group(1, 0));
+        assert!(
+            !super::process_in_group(u32::MAX, 1),
+            "an X property past pid_t::MAX must not wrap"
+        );
+        assert!(
+            !super::process_in_group(1, u32::MAX),
+            "a group past pid_t::MAX must not wrap"
+        );
+        let pid = std::process::id();
+        // SAFETY: getpgid(0) asks for the calling process's own group.
+        let group = libc::pid_t::try_from(unsafe { libc::getpgid(0) })
+            .expect("the test process has a positive group");
+        assert!(group > 0);
+        assert!(super::process_in_group(pid, group as u32));
+        assert!(
+            !super::process_in_group(pid, group.wrapping_add(1) as u32),
+            "a different group does not match"
         );
     }
 }

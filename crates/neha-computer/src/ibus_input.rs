@@ -9,16 +9,14 @@
 //! it and stops the engine's thread.
 //!
 //! The text path triggers commits in this process: [`IbusInput::commit`] asks
-//! the engine's connection to emit IBus's `CommitText` signal for one bounded
-//! chunk, and waits only for that D-Bus signal to leave this process. No X
-//! key event, keyboard-map change, or sentinel key is involved, so repeated
-//! chunks cannot race with XIM key delivery.
+//! the engine's connection to emit IBus's `CommitText` signal and waits only
+//! for that D-Bus signal to leave this process. No X key event, keyboard-map
+//! change, or sentinel key is involved.
 //!
 //! The engine is still a normal IBus engine: clients send unrelated keys
-//! through the daemon, and Chromium on the Hosted desktop forwards its keys
-//! through the daemon's XIM server (`GTK_IM_MODULE=xim` and
-//! `XMODIFIERS=@im=ibus`). Its GTK IBus module reaches the engine only for
-//! focus and cursor updates. Every key passes through to the client.
+//! through the daemon, and Chromium on the Hosted desktop connects with its
+//! GTK IBus module (`GTK_IM_MODULE=ibus`) to receive `CommitText`. The daemon
+//! needs no XIM server. Every key passes through to the client.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -358,8 +356,10 @@ fn component_variant() -> Result<OwnedVariant, String> {
 /// thread.
 pub(crate) struct IbusInput {
     shared: Arc<Shared>,
-    shutdown: Arc<tokio::sync::Notify>,
+    shutdown: tokio::sync::watch::Sender<bool>,
     commits: tokio::sync::mpsc::UnboundedSender<CommitRequest>,
+    /// Held while this engine owns its display's input-method directory.
+    _display_lock: Option<tokio::sync::OwnedMutexGuard<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -373,11 +373,10 @@ impl IbusInput {
     /// behind, and the caller keeps its XTest fallback.
     pub(crate) fn start(display: u16) -> Result<Self, String> {
         let shared = Arc::new(Shared::new());
-        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready, registered) = std::sync::mpsc::channel::<Result<(), String>>();
         let (commits, commit_requests) = tokio::sync::mpsc::unbounded_channel();
         let thread_shared = Arc::clone(&shared);
-        let thread_shutdown = Arc::clone(&shutdown);
         let bus_address = address(display);
         let handle = thread::Builder::new()
             .name(format!("neha-ibus-{display}"))
@@ -386,7 +385,7 @@ impl IbusInput {
                     thread_shared,
                     bus_address,
                     ready,
-                    thread_shutdown,
+                    shutdown_rx,
                     commit_requests,
                 );
             })
@@ -396,6 +395,7 @@ impl IbusInput {
                 shared,
                 shutdown,
                 commits,
+                _display_lock: None,
                 thread: Some(handle),
             }),
             Ok(Err(error)) => {
@@ -412,6 +412,12 @@ impl IbusInput {
     /// Whether the daemon has given this engine focus.
     pub(crate) fn focused(&self) -> bool {
         self.shared.focused()
+    }
+
+    /// Keeps this display's input-method start serialized until the engine
+    /// and its daemon are gone.
+    pub(crate) fn hold_display_lock(&mut self, guard: tokio::sync::OwnedMutexGuard<()>) {
+        self._display_lock = Some(guard);
     }
 
     /// Emits `CommitText` for one chunk through this engine's connection.
@@ -442,7 +448,7 @@ impl IbusInput {
 impl Drop for IbusInput {
     fn drop(&mut self) {
         self.shared.close();
-        self.shutdown.notify_one();
+        let _ = self.shutdown.send(true);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -454,7 +460,7 @@ fn run_engine_thread(
     shared: Arc<Shared>,
     bus_address: String,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
-    shutdown: Arc<tokio::sync::Notify>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut commit_requests: tokio::sync::mpsc::UnboundedReceiver<CommitRequest>,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -485,7 +491,8 @@ fn run_engine_thread(
     runtime.block_on(async {
         loop {
             tokio::select! {
-                () = shutdown.notified() => break,
+                biased;
+                () = wait_cancelled(&mut shutdown) => break,
                 () = connection.closed() => break,
                 request = commit_requests.recv() => {
                     let Some(request) = request else { break };
@@ -493,41 +500,61 @@ fn run_engine_thread(
                         Err("the IBus engine does not have focus".to_owned())
                     } else {
                         match IbusText::new(&request.text).and_then(IbusText::into_variant) {
-                            Ok(variant) => match tokio::time::timeout(
-                                COMMIT_TIMEOUT,
-                                connection.emit_signal(
+                            Ok(variant) => {
+                                guarded_emit(
+                                    &mut shutdown,
+                                    connection.emit_signal(
                                     None::<&str>,
                                     ENGINE_PATH,
                                     ENGINE_INTERFACE,
                                     "CommitText",
                                     &(variant,),
                                 ),
-                            )
-                            .await
-                            {
-                                Ok(Ok(())) => {
-                                    // Give the daemon's XIM server time to hand
-                                    // this commit to the client before the
-                                    // next request replaces its queue slot.
-                                    tokio::time::sleep(Duration::from_millis(20)).await;
-                                    Ok(())
-                                }
-                                Ok(Err(error)) => {
-                                    Err(format!("the CommitText signal failed: {error}"))
-                                }
-                                Err(_) => {
-                                    Err("timed out emitting the CommitText signal".to_owned())
-                                }
-                            },
+                                )
+                                .await
+                            }
                             Err(error) => Err(error),
                         }
                     };
+                    let cancelled = *shutdown.borrow();
                     let _ = request.reply.send(result);
+                    if cancelled {
+                        break;
+                    }
                 }
             }
         }
     });
     shared.close();
+}
+
+/// Resolves when the owner asks the engine thread to stop.
+async fn wait_cancelled(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    if *shutdown.borrow() {
+        return;
+    }
+    let _ = shutdown.changed().await;
+}
+
+/// Emits one signal, stopping as soon as shutdown is requested.
+async fn guarded_emit<F>(
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    emit: F,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = zbus::Result<()>>,
+{
+    tokio::select! {
+        biased;
+        () = wait_cancelled(shutdown) => {
+            Err("the IBus engine closed before emitting CommitText".to_owned())
+        }
+        emitted = tokio::time::timeout(COMMIT_TIMEOUT, emit) => match emitted {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(format!("the CommitText signal failed: {error}")),
+            Err(_) => Err("timed out emitting the CommitText signal".to_owned()),
+        },
+    }
 }
 
 /// Connects and activates the engine, retrying while the daemon comes up.
@@ -713,6 +740,72 @@ mod tests {
         assert_eq!(
             <&str>::try_from(&desc_fields[2]).expect("the engine name is a string"),
             ENGINE_NAME
+        );
+    }
+
+    #[test]
+    fn dropping_an_in_flight_engine_returns_quickly() {
+        struct SignalOnPoll(Option<std::sync::mpsc::Sender<()>>);
+        impl std::future::Future for SignalOnPoll {
+            type Output = zbus::Result<()>;
+
+            fn poll(
+                mut self: std::pin::Pin<&mut Self>,
+                _context: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Self::Output> {
+                if let Some(ready) = self.0.take() {
+                    let _ = ready.send(());
+                }
+                std::task::Poll::Pending
+            }
+        }
+
+        let shared = Arc::new(Shared::new());
+        let (shutdown, mut shutdown_rx) = tokio::sync::watch::channel(false);
+        let (commits, mut requests) = tokio::sync::mpsc::unbounded_channel::<CommitRequest>();
+        let (ready, in_flight) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("the test runtime starts");
+            runtime.block_on(async move {
+                let Some(request) = requests.recv().await else {
+                    return;
+                };
+                let result = guarded_emit(&mut shutdown_rx, SignalOnPoll(Some(ready))).await;
+                let _ = request.reply.send(result);
+            });
+        });
+        let (reply, response) = std::sync::mpsc::sync_channel(1);
+        commits
+            .send(CommitRequest {
+                text: "blocked".to_owned(),
+                reply,
+            })
+            .expect("the request queues");
+        in_flight
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the engine thread is inside the in-flight emit");
+        let input = IbusInput {
+            shared,
+            shutdown,
+            commits,
+            _display_lock: None,
+            thread: Some(thread),
+        };
+        let started = std::time::Instant::now();
+        drop(input);
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "Drop must interrupt an in-flight commit instead of waiting for its timeout"
+        );
+        assert!(
+            response
+                .recv_timeout(Duration::from_millis(200))
+                .expect("the interrupted request replies")
+                .is_err(),
+            "the interrupted commit reports that the engine closed"
         );
     }
 }

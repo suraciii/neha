@@ -2328,6 +2328,7 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
          <body style=\"margin:0;background:#fff\">\
          <input id=\"i\" autofocus style=\"display:block;width:700px;height:50px;margin:20px;font-size:24px\" oninput=\"scheduleTitle()\">\
          <input id=\"j\" style=\"display:block;width:300px;height:40px;margin:20px;font-size:20px\" onfocus=\"document.title='focus-j'\">\
+         <input id=\"k\" style=\"display:block;width:300px;height:40px;margin:20px;font-size:20px\" onfocus=\"document.title='focus-k'\">\
          <div id=\"s\" style=\"position:absolute;left:20px;top:100px;width:300px;height:200px;overflow:auto\" onscroll=\"document.title='scroll:'+this.scrollLeft+','+this.scrollTop\">\
          <div style=\"width:2000px;height:2000px\"></div></div>\
          <script>\
@@ -2483,7 +2484,7 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         })
     };
 
-    // The channel limit exercises the engine's bounded chunks; the observer
+    // The channel limit exercises the engine's normal text path; the observer
     // below proves no keycode is borrowed.
     let mut text = String::from("你好世界，测试123 🙂 Hello, World!");
     let mut seen: std::collections::HashSet<char> = text.chars().collect();
@@ -2539,6 +2540,52 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(title, typed, "the Type action appends through the engine");
+
+    // Pure mapped text with Shift characters and a Tab/Return stays on the
+    // no-remap path; the observer below proves no spare keycode was borrowed.
+    assert_eq!(
+        desktops
+            .inject_cancellable_for_test(
+                "bot-1",
+                &ControlEvent::Text {
+                    text: "Hello, A!@#\t".to_owned(),
+                },
+                &InjectCancel::new(),
+            )
+            .expect("pure mapped text with a Tab reaches the desktop"),
+        InjectOutcome::Applied
+    );
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == "focus-j" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        title, "focus-j",
+        "pure mapped Tab moves focus as a key event"
+    );
+    assert_eq!(
+        desktops
+            .inject_cancellable_for_test(
+                "bot-1",
+                &ControlEvent::Text {
+                    text: "Z!\n".to_owned(),
+                },
+                &InjectCancel::new(),
+            )
+            .expect("pure mapped text with Return reaches the desktop"),
+        InjectOutcome::Applied
+    );
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == "key:Enter" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(title, "key:Enter", "pure mapped Return stays a key event");
     stop_polling.store(true, std::sync::atomic::Ordering::Relaxed);
     poller.join().expect("the keyboard-map observer finishes");
     assert!(
@@ -2546,6 +2593,7 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         "the composed text never borrows a keycode or changes the keyboard map"
     );
     // Cancellation before the first character sends nothing.
+    let title_before_cancel = title.clone();
     let cancelled = InjectCancel::new();
     cancelled.cancel();
     assert_eq!(
@@ -2562,7 +2610,10 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
     title = window_title(&connection, window).unwrap_or_default();
-    assert_eq!(title, typed, "a cancelled text did not change the input");
+    assert_eq!(
+        title, title_before_cancel,
+        "a cancelled text did not change the input"
+    );
     assert_eq!(
         keyboard_mapping(&display),
         before,
@@ -2570,8 +2621,32 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     );
 
     // A mixed text carrying a control keeps the XTest transport so Return
-    // and Tab keep their key meaning in Chromium.
+    // and Tab keep their key meaning in Chromium. Focus is on j after the
+    // pure-mapped Tab above; its Tab moves to k, then Enter stays a key event.
     let controls = InjectCancel::new();
+    assert_eq!(
+        desktops
+            .inject_cancellable_for_test(
+                "bot-1",
+                &ControlEvent::Text {
+                    text: "你好\t".to_owned(),
+                },
+                &controls,
+            )
+            .expect("the mixed tab text reaches the desktop"),
+        InjectOutcome::Applied
+    );
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == "focus-k" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        title, "focus-k",
+        "a mixed text sends tab as a Tab key event that moves focus"
+    );
     assert_eq!(
         desktops
             .inject_cancellable_for_test(
@@ -2579,9 +2654,9 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
                 &ControlEvent::Text {
                     text: "你好\n".to_owned(),
                 },
-                &controls,
+                &InjectCancel::new(),
             )
-            .expect("the mixed text reaches the desktop"),
+            .expect("the mixed newline text reaches the desktop"),
         InjectOutcome::Applied
     );
     for _ in 0..400 {
@@ -2594,29 +2669,6 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     assert_eq!(
         title, "key:Enter",
         "a mixed text sends newline as a Return key event"
-    );
-    assert_eq!(
-        desktops
-            .inject_cancellable_for_test(
-                "bot-1",
-                &ControlEvent::Text {
-                    text: "你好\t".to_owned(),
-                },
-                &InjectCancel::new(),
-            )
-            .expect("the mixed tab text reaches the desktop"),
-        InjectOutcome::Applied
-    );
-    for _ in 0..400 {
-        title = window_title(&connection, window).unwrap_or_default();
-        if title == "focus-j" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(
-        title, "focus-j",
-        "a mixed text sends tab as a Tab key event that moves focus"
     );
     driver.key_sym(0xff7f, true).expect("Num_Lock presses");
     driver.key_sym(0xff7f, false).expect("Num_Lock releases");
@@ -2720,15 +2772,24 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
                 window_inventory(&connection, root_window)
             )
         });
-        connection
-            .set_input_focus(
-                x11rb::protocol::xproto::InputFocus::PARENT,
-                xterm_window,
-                x11rb::CURRENT_TIME,
-            )
-            .expect("the terminal is focused")
-            .check()
-            .expect("the terminal focus is checked");
+        let mut focused = false;
+        for _ in 0..400 {
+            if connection
+                .set_input_focus(
+                    x11rb::protocol::xproto::InputFocus::PARENT,
+                    xterm_window,
+                    x11rb::CURRENT_TIME,
+                )
+                .expect("the terminal focus is asked for")
+                .check()
+                .is_ok()
+            {
+                focused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(focused, "the terminal focus is checked");
         connection.flush().expect("the terminal focus is flushed");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
