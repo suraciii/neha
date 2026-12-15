@@ -1,8 +1,8 @@
 # Plugins
 
-A Plugin adds MCP tools and Skills to Bots. It is a directory that
+A Plugin adds MCP tools, Skills, or both to Bots. It is a directory that
 follows version 1.0.0 of the Agent Plugins specification: a `plugin.json`
-manifest, skills under `skills/`, and MCP servers in `mcp.json`.
+manifest, Skills under `skills/`, and, when it has MCP servers, `mcp.json`.
 
 Installing one is reading it. Nothing in a Plugin runs while it is installed,
 and removing it leaves the record's history as it was.

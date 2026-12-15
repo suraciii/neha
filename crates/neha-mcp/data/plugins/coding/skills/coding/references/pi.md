@@ -8,7 +8,7 @@ Install after User confirmation.
 
 - macOS and Linux (recommended; ships a private Node):
   `curl -fsSL https://pi.dev/install.sh | sh`
-  Installs to `~/.pi/agent/bin/pi`. `neha-computer` already probes `~/.pi/agent/bin`, so `neha computer run` needs no restart.
+  Installs to `~/.pi/agent/bin/pi`. On a Local Computer, `neha-computer` already probes `~/.pi/agent/bin`, so `neha computer run` needs no restart. On an SSH Computer, use the absolute path or add `~/.pi/agent/bin` to the PATH your shell uses.
 - Windows:
   `powershell -c "irm https://pi.dev/install.ps1 | iex"`
   The default `bash` tool needs Git for Windows. For native PowerShell, set `"defaultTools": ["read", "powershell", "edit", "write"]` in `~/.pi/agent/settings.json`, or pass `--tools +powershell,-bash`.
@@ -41,4 +41,4 @@ With `--mode json`, `pi` still exits `0` when the assistant `stopReason` is `"er
 
 ## Export an HTML report
 
-`pi --export <path-to-jsonl> <out.html>` needs the real session file path, such as `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl`. A bare session ID fails with File not found. The exported HTML can be delivered with `neha page save`.
+`pi --export <path-to-jsonl> <out.html>` needs the real session file path, such as `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl`. A bare session ID fails with File not found. On a Local Computer the exported HTML can be delivered with `neha page save`; on an SSH Computer, return it through the available file transfer or attachment path.
