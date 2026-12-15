@@ -7,6 +7,7 @@ import {
   LONG_PRESS_MS,
   longPressProgress,
   PINCH_CHANGE,
+  POINTER_FRAME_MS,
   TOUCH_SLOP,
   type TouchMode,
   TWO_FINGER_TAP_MS,
@@ -15,7 +16,7 @@ import {
 
 export type { TouchMode } from "./trackpad";
 
-// The mouse, touch, and wheel gestures a viewer sends while it holds a screen,
+// The mouse, pen, touch, and wheel gestures a viewer sends while it holds a screen,
 // and the reader's own gestures on the picture.
 //
 // The picture is its own connection and the desktop's own input path; this
@@ -60,6 +61,10 @@ export interface ScreenView {
   panBy(dx: number, dy: number): void;
   // Toggles between the whole display and a closer look, around one point.
   toggleZoom(clientX: number, clientY: number): void;
+  // Steps the zoom in or out around the frame, as the toolbar buttons do.
+  zoomStep?(direction: -1 | 1): void;
+  // Toggles between Fit and 100%, as the toolbar's zoom capsule does.
+  toggleFitHundred?(): void;
 }
 
 export interface InputOptions {
@@ -89,6 +94,17 @@ export interface InputOptions {
   // appears and moves, and with null when the cursor is gone (left trackpad,
   // lost control, blur, detach).
   onCursor?: (point: { x: number; y: number } | null) => void;
+  // Trackpad mode: a single finger is moving or dragging the virtual cursor.
+  // Called with true whenever that movement drives the cursor, and with false
+  // when the finger lifts or is cancelled, a second finger takes over, the
+  // gesture is aborted, or the control or mode changes. The panel runs edge
+  // auto-pan only while this is true.
+  onCursorMotion?: (active: boolean) => void;
+  // Trackpad mode's starting point in display pixels for a new cursor. The
+  // panel returns the visible viewport's center so entering the trackpad on a
+  // zoomed picture starts where the reader is looking. A missing answer keeps
+  // the display's center.
+  cursorStart?: () => { x: number; y: number } | null;
   // Direct touch's long press: the progress ring from arm to completion, in
   // display pixels. Called with null when the press ends or is cancelled.
   onLongPress?: (state: { progress: number; x: number; y: number } | null) => void;
@@ -151,9 +167,10 @@ export const KEYSYMS: Readonly<Record<string, number>> = {
 };
 
 export interface KeysymOptions {
-  // Whether a non-ASCII character becomes its Unicode keysym. A text path
-  // wants only keys that have a fixed X keysym; a modified key asks for the
-  // Unicode keysym so the desktop sees the character the reader typed.
+  // Whether a non-ASCII character may become a keysym. A text path passes
+  // false so only named and ASCII keys are key events and everything else is
+  // text; a modified key keeps the default so the desktop sees the character
+  // the reader typed.
   unicode?: boolean;
 }
 
@@ -162,8 +179,10 @@ export interface KeysymOptions {
  * no use for the key.
  *
  * A printable ASCII character is its code point. A named key is its fixed
- * keysym. A non-ASCII character is its Unicode keysym, which only a key press
- * with modifiers uses; text without modifiers travels as text instead.
+ * keysym. A Latin-1 character uses its own X keysym, and a higher character
+ * its Unicode keysym; both are only for a key press with modifiers, because
+ * text without modifiers travels as text instead. C1 controls and DEL have no
+ * keysym. Passing `unicode: false` keeps only named and ASCII keys.
  */
 export function keysymFor(key: string, options: KeysymOptions = {}): number | null {
   const named = KEYSYMS[key];
@@ -172,8 +191,14 @@ export function keysymFor(key: string, options: KeysymOptions = {}): number | nu
   if (code === undefined) return null;
   if (key.length !== (code > 0xffff ? 2 : 1)) return null;
   if (code >= 0x20 && code <= 0x7e) return code;
+  // C1 controls and DEL have no key; they are not text either.
+  if (code >= 0x7f && code <= 0x9f) return null;
   if (code >= 0xd800 && code <= 0xdfff) return null;
-  if (code > 0x7e && options.unicode !== false) return 0x01000000 | code;
+  if (options.unicode === false) return null;
+  // Latin-1 characters use their own X keysym; higher characters use the
+  // Unicode keysym range.
+  if (code >= 0xa0 && code <= 0xff) return code;
+  if (code > 0xff) return 0x01000000 | code;
   return null;
 }
 
@@ -191,6 +216,19 @@ const PROGRESS_INTERVAL_MS = 16;
 const PAN_STALE_MS = 120;
 // The release velocity averages the last ~80ms of a pan's samples.
 const PAN_VELOCITY_WINDOW_MS = 80;
+// A frame interval longer than this is treated as jank, not as a slower
+// screen; the pointer acceleration stays bounded.
+const MAX_CURSOR_FRAME_MS = 50;
+// A shorter interval than this is two callbacks of one frame, not a faster
+// screen; the acceleration keeps its 60Hz calibration.
+const MIN_CURSOR_FRAME_MS = 4;
+// Two watched taps this close together and near the same point toggle the
+// picture zoom, as a double click does with a mouse.
+const WATCH_DOUBLE_TAP_SLOP = 24;
+// A touch double tap also makes the browser synthesize a mouse dblclick right
+// after its pointerup. The synthesized copy arrives close to the double tap
+// that already toggled the zoom, and a real mouse press clears the guard.
+const TOUCH_SYNTHETIC_DBLCLICK_MS = 800;
 
 /** Returns the X button a browser pointer button names. */
 function buttonFor(button: number): number | null {
@@ -229,6 +267,7 @@ interface Touch {
   id: number;
   startX: number;
   startY: number;
+  startedAt: number;
   x: number;
   y: number;
   // A finger left over after a two-finger gesture: it neither moves the cursor
@@ -253,6 +292,9 @@ interface SingleState {
   // Trackpad: a second touch close after the previous tap, so it may become
   // the second click or start a tap-and-drag.
   secondTap: boolean;
+  // Trackpad: the first touch has left the tap slop and now drives the
+  // virtual cursor; movement below the slop waits in pendingDx/pendingDy.
+  cursorDriven: boolean;
   // Movement waiting for a drag to start: direct scroll pixels, or a trackpad
   // second touch's movement before its cursor starts following it.
   pendingDx: number;
@@ -351,6 +393,12 @@ export function attachInput(
   // Trackpad mode: when the previous tap landed, so a quick second touch can
   // double click or start a tap-and-drag.
   let lastTapAt: number | null = null;
+  // Watching: the previous short one-finger tap, so a second one can toggle
+  // the picture zoom.
+  let lastWatchTap: { x: number; y: number; at: number } | null = null;
+  // When the adapter's own touch/pen double tap toggled the zoom, so the
+  // browser's synthesized dblclick for the same taps is not counted twice.
+  let lastSyntheticDblclickAt: number | null = null;
   // A mouse drag or one-finger touch pan that pans a watched picture.
   let panning: { x: number; y: number; source: "mouse" | "touch" } | null = null;
   // The controlled mouse position waiting for the next animation frame, and
@@ -367,6 +415,13 @@ export function attachInput(
   let cursorRemote: { x: number; y: number } | null = null;
   let pendingCursor: { dx: number; dy: number } | null = null;
   let cursorFrame: number | null = null;
+  // The time of the last animation frame that applied cursor movement, for
+  // the 120Hz-aware acceleration. A frame's own timestamp is used so tests and
+  // real frames agree; a synchronous flush clears it.
+  let lastCursorFrameAt: number | null = null;
+  // Whether a single trackpad finger is currently driving the cursor, so the
+  // panel's edge auto-pan can start on true and stop on false.
+  let cursorMotionActive = false;
   // Whether a long-press ring is on screen, so the panel is told to clear it.
   let longPressShown = false;
   // The last local pan's motion sample, for its release velocity.
@@ -389,6 +444,24 @@ export function attachInput(
     pointAt(event.clientX, event.clientY);
   const readMode = (): TouchMode => options.touchMode?.() ?? "direct";
   const readScroll = (): boolean => options.scrollMode?.() === true;
+  // A pen behaves like direct touch: it taps and drags under its tip and never
+  // asks the hidden field for a soft keyboard.
+  const isTouchLike = (event: PointerEvent): boolean =>
+    event.pointerType === "touch" || event.pointerType === "pen";
+  const modeFor = (event: PointerEvent): TouchMode =>
+    event.pointerType === "pen" ? "direct" : readMode();
+  const activeTouches = (): Touch[] => [...touches.values()].filter((touch) => !touch.inert);
+
+  function startCursorMotion() {
+    cursorMotionActive = true;
+    options.onCursorMotion?.(true);
+  }
+
+  function endCursorMotion() {
+    if (!cursorMotionActive) return;
+    cursorMotionActive = false;
+    options.onCursorMotion?.(false);
+  }
 
   function capture(pointerId: number) {
     if (typeof canvas.setPointerCapture !== "function") return;
@@ -478,13 +551,22 @@ export function attachInput(
     options.onCursor?.(point);
   }
 
-  // Makes sure the cursor exists, starting at the centre of the display and
-  // clamping it when the display resized. Returns its integer point.
+  // Makes sure the cursor exists, starting where the panel asks (the visible
+  // viewport's centre) or the display's centre, and clamping it when the
+  // display resized. Returns its integer point.
   function ensureCursor(): { x: number; y: number } | null {
     const size = options.displaySize();
     if (!size || size.width <= 0 || size.height <= 0) return null;
-    if (!cursor) cursor = { x: Math.floor(size.width / 2), y: Math.floor(size.height / 2) };
-    else cursor = clampCursor(cursor.x, cursor.y, size);
+    if (!cursor) {
+      const start = options.cursorStart?.() ?? null;
+      if (start && Number.isFinite(start.x) && Number.isFinite(start.y)) {
+        cursor = clampCursor(start.x, start.y, size);
+      } else {
+        cursor = { x: Math.floor(size.width / 2), y: Math.floor(size.height / 2) };
+      }
+    } else {
+      cursor = clampCursor(cursor.x, cursor.y, size);
+    }
     const point = cursorPoint();
     if (point) showCursor(point);
     return point;
@@ -493,7 +575,7 @@ export function attachInput(
   // Applies the finger movement accumulated since the last frame to the
   // virtual cursor. The client delta is converted to display pixels through
   // the canvas's rendered size before the acceleration curve.
-  function flushCursor() {
+  function flushCursor(timeStamp?: number) {
     cancelCursorFrame();
     const delta = pendingCursor;
     pendingCursor = null;
@@ -503,9 +585,25 @@ export function attachInput(
     if (!size || size.width <= 0 || size.height <= 0) return;
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
+    // A frame timestamp measures the interval since the previous cursor
+    // frame; a synchronous flush has no interval to report and keeps the 60Hz
+    // calibration.
+    let dtMs = POINTER_FRAME_MS;
+    if (typeof timeStamp === "number" && Number.isFinite(timeStamp)) {
+      if (lastCursorFrameAt !== null) {
+        const elapsed = timeStamp - lastCursorFrameAt;
+        if (elapsed >= MIN_CURSOR_FRAME_MS) {
+          dtMs = Math.min(elapsed, MAX_CURSOR_FRAME_MS);
+        }
+      }
+      lastCursorFrameAt = timeStamp;
+    } else {
+      lastCursorFrameAt = null;
+    }
     const moved = acceleratePointer(
       delta.dx * (size.width / rect.width),
       delta.dy * (size.height / rect.height),
+      dtMs,
     );
     if (!cursor && !ensureCursor()) return;
     if (!cursor) return;
@@ -530,9 +628,9 @@ export function attachInput(
       return;
     }
     if (cursorFrame !== null) return;
-    cursorFrame = requestAnimationFrame(() => {
+    cursorFrame = requestAnimationFrame((timeStamp) => {
       cursorFrame = null;
-      flushCursor();
+      flushCursor(timeStamp);
     });
   }
 
@@ -792,6 +890,7 @@ export function attachInput(
       s.pendingDx = 0;
       s.pendingDy = 0;
       scheduleCursorMove(dx, dy);
+      startCursorMotion();
     }
   }
 
@@ -807,7 +906,7 @@ export function attachInput(
   // ---- Pinch and two-finger gestures --------------------------------------
 
   function startPinch(timeStamp: number) {
-    const values = [...touches.values()].filter((touch) => !touch.inert);
+    const values = activeTouches();
     const [first, second] = values;
     if (!first || !second) {
       pinch = null;
@@ -826,7 +925,7 @@ export function attachInput(
   }
 
   function startTrackpadTwoFinger(timeStamp: number) {
-    const [first, second] = [...touches.values()];
+    const [first, second] = activeTouches();
     if (!first || !second) {
       twoFinger = null;
       return;
@@ -856,7 +955,7 @@ export function attachInput(
   function moveTrackpadTwoFinger(event: PointerEvent) {
     const gesture = twoFinger;
     if (!gesture) return;
-    const [first, second] = [...touches.values()];
+    const [first, second] = activeTouches();
     if (!first || !second) return;
     const distance = Math.hypot(second.x - first.x, second.y - first.y);
     const centerX = (first.x + second.x) / 2;
@@ -953,12 +1052,16 @@ export function attachInput(
     pinch = null;
     twoFinger = null;
     lastTapAt = null;
+    lastWatchTap = null;
+    lastSyntheticDblclickAt = null;
     panning = null;
     panMotion = null;
     wheelY = 0;
     wheelX = 0;
     dropPendingPointer();
     dropPendingCursor();
+    lastCursorFrameAt = null;
+    endCursorMotion();
     const hadLongPress = longPressShown;
     longPressShown = false;
     const hadCursor = cursor !== null || cursorShown !== null || cursorRemote !== null;
@@ -999,11 +1102,15 @@ export function attachInput(
     pinch = null;
     twoFinger = null;
     lastTapAt = null;
+    lastWatchTap = null;
+    lastSyntheticDblclickAt = null;
     if (panning?.source === "touch") panning = null;
     panMotion = null;
     wheelY = 0;
     wheelX = 0;
     dropPendingCursor();
+    lastCursorFrameAt = null;
+    endCursorMotion();
     const hadLongPress = longPressShown;
     longPressShown = false;
     const hadCursor = cursor !== null || cursorShown !== null || cursorRemote !== null;
@@ -1075,17 +1182,21 @@ export function attachInput(
     event.preventDefault();
     flushPointer();
     capture(event.pointerId);
+    const startedAt = now();
     const touch: Touch = {
       id: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
+      startedAt,
       x: event.clientX,
       y: event.clientY,
       inert: false,
     };
     touches.set(event.pointerId, touch);
     const controlled = options.controlled();
-    const mode = readMode();
+    const mode = modeFor(event);
+    if (controlled) lastWatchTap = null;
+    if (touches.size > 1) lastWatchTap = null;
 
     if (touches.size === 1) {
       if (!controlled) {
@@ -1094,7 +1205,6 @@ export function attachInput(
         beginPanMotion(event.clientX, event.clientY, event.timeStamp);
         return;
       }
-      const startedAt = now();
       if (mode === "trackpad") {
         ensureCursor();
         const secondTap = lastTapAt !== null && startedAt - lastTapAt <= DOUBLE_TAP_MS;
@@ -1109,6 +1219,7 @@ export function attachInput(
           longPressed: false,
           scrolling: false,
           secondTap,
+          cursorDriven: false,
           pendingDx: 0,
           pendingDy: 0,
           armTimer: null,
@@ -1132,6 +1243,7 @@ export function attachInput(
         longPressed: false,
         scrolling: false,
         secondTap: false,
+        cursorDriven: false,
         pendingDx: 0,
         pendingDy: 0,
         armTimer: null,
@@ -1157,9 +1269,12 @@ export function attachInput(
           touch.inert = true;
           return;
         }
-        // Finish any cursor movement the first finger was still carrying
-        // before a two-finger gesture or a release takes over.
-        flushCursor();
+        // A second finger landing does not apply the first finger's buffered
+        // cursor movement: the two-finger gesture owns the picture now, so a
+        // pending frame is dropped instead of shifting the cursor.
+        dropPendingCursor();
+        lastCursorFrameAt = null;
+        endCursorMotion();
         if (single) {
           if (single.sent && single.mode === "trackpad") {
             const at = cursorPoint();
@@ -1198,13 +1313,14 @@ export function attachInput(
     const dy = event.clientY - touch.y;
     touch.x = event.clientX;
     touch.y = event.clientY;
+    if (touch.inert) return;
     const controlled = options.controlled();
-    const mode = readMode();
+    const mode = modeFor(event);
 
-    if (touches.size >= 2) {
+    if (activeTouches().length >= 2) {
       if (!controlled) {
         if (pinch) {
-          const [first, second] = [...touches.values()];
+          const [first, second] = activeTouches();
           if (!first || !second) return;
           const distance = Math.hypot(second.x - first.x, second.y - first.y);
           const centerX = (first.x + second.x) / 2;
@@ -1225,7 +1341,7 @@ export function attachInput(
         return;
       }
       if (!pinch) return;
-      const [first, second] = [...touches.values()];
+      const [first, second] = activeTouches();
       if (!first || !second) return;
       const distance = Math.hypot(second.x - first.x, second.y - first.y);
       const centerX = (first.x + second.x) / 2;
@@ -1242,8 +1358,10 @@ export function attachInput(
     }
 
     if (!controlled) {
-      if (touch.inert) return;
       if (panning?.source === "touch") {
+        if (Math.hypot(touch.x - touch.startX, touch.y - touch.startY) >= TOUCH_SLOP) {
+          lastWatchTap = null;
+        }
         options.view?.panBy(dx, dy);
         panning = { x: event.clientX, y: event.clientY, source: "touch" };
         movePanMotion(event.clientX, event.clientY, event.timeStamp, dx !== 0 || dy !== 0);
@@ -1255,18 +1373,31 @@ export function attachInput(
       if (touch.inert || !single || single.id !== event.pointerId || single.mode !== "trackpad") {
         return;
       }
-      if (single.secondTap && !single.sent) {
-        // The second touch waits for a drag or a hold before moving the
-        // cursor, so a plain second tap clicks where the cursor already is.
+      if (!single.sent && !single.cursorDriven) {
+        // Before a first touch leaves the tap slop its movement is buffered:
+        // a tap's jitter must not move the cursor, and a tap that lifts
+        // discards it. A second touch waits for a drag or a hold the same
+        // way, so a plain second tap clicks where the cursor already is.
         single.pendingDx += dx;
         single.pendingDy += dy;
-        if (Math.hypot(touch.x - single.startX, touch.y - single.startY) > TOUCH_SLOP) {
-          startTapDrag(single);
+        const moved = Math.hypot(touch.x - single.startX, touch.y - single.startY);
+        if (single.secondTap) {
+          if (moved >= TOUCH_SLOP) startTapDrag(single);
+          return;
         }
+        if (moved < TOUCH_SLOP) return;
+        single.cursorDriven = true;
+        const pendingX = single.pendingDx;
+        const pendingY = single.pendingDy;
+        single.pendingDx = 0;
+        single.pendingDy = 0;
+        scheduleCursorMove(pendingX, pendingY);
+        startCursorMotion();
         return;
       }
       // Both a hover and a held drag move the virtual cursor relatively.
       scheduleCursorMove(dx, dy);
+      startCursorMotion();
       return;
     }
 
@@ -1290,7 +1421,7 @@ export function attachInput(
       clearLongPressTimers(single);
       clearLongPressRing();
     }
-    if (moved > TOUCH_SLOP) {
+    if (moved >= TOUCH_SLOP) {
       if (options.scrollMode?.() === true) {
         single.scrolling = true;
         const scrollX = single.pendingDx;
@@ -1317,17 +1448,17 @@ export function attachInput(
     flushPointer();
     touch.x = event.clientX;
     touch.y = event.clientY;
+    if (touch.inert) {
+      touches.delete(event.pointerId);
+      return;
+    }
     const controlled = options.controlled();
 
     if (twoFinger) {
-      if (touches.size > 2) {
-        touches.delete(event.pointerId);
-        return;
-      }
       // The first finger to lift decides whether the pair was a tap, a
       // pinch, or a scroll; the remaining finger is inert until it lifts.
       const two = twoFinger;
-      const [first, second] = [...touches.values()];
+      const [first, second] = activeTouches();
       const distance =
         first && second ? Math.hypot(second.x - first.x, second.y - first.y) : two.startDistance;
       const centerX = first && second ? (first.x + second.x) / 2 : two.startCenterX;
@@ -1345,8 +1476,7 @@ export function attachInput(
       twoFinger = null;
       single = null;
       touches.delete(event.pointerId);
-      const remaining = [...touches.values()][0];
-      if (remaining) remaining.inert = true;
+      for (const remaining of activeTouches()) remaining.inert = true;
       if (tap) {
         // A short, still two-finger tap is the trackpad's right click.
         cursorClick(3);
@@ -1359,9 +1489,9 @@ export function attachInput(
       return;
     }
 
-    if (pinch && touches.size === 2) {
+    if (pinch && activeTouches().some((entry) => entry.id === event.pointerId)) {
       touches.delete(event.pointerId);
-      const remaining = [...touches.values()][0];
+      const remaining = activeTouches()[0];
       pinch = null;
       single = null;
       if (controlled) {
@@ -1376,6 +1506,31 @@ export function attachInput(
         else finishPan(event.timeStamp);
       }
       return;
+    }
+
+    // Watching: a short one-finger tap that did not pan. Two taps close
+    // together in time and place toggle the picture zoom, as a double click
+    // does with a mouse.
+    if (!controlled && !single && !pinch && !twoFinger && activeTouches().length === 1) {
+      const moved = Math.hypot(touch.x - touch.startX, touch.y - touch.startY);
+      const elapsed = now() - touch.startedAt;
+      if (moved < TOUCH_SLOP && elapsed < LONG_PRESS_MS) {
+        const at = now();
+        const previous = lastWatchTap;
+        if (
+          previous &&
+          at - previous.at <= DOUBLE_TAP_MS &&
+          Math.hypot(touch.x - previous.x, touch.y - previous.y) <= WATCH_DOUBLE_TAP_SLOP
+        ) {
+          lastWatchTap = null;
+          lastSyntheticDblclickAt = now();
+          options.view?.toggleZoom(touch.x, touch.y);
+        } else {
+          lastWatchTap = { x: touch.x, y: touch.y, at };
+        }
+      } else {
+        lastWatchTap = null;
+      }
     }
 
     if (single?.id === event.pointerId) {
@@ -1401,12 +1556,13 @@ export function attachInput(
               options.onRipple?.({ kind: "left", x: at.x, y: at.y });
             }
           }
-        } else if (moved < TOUCH_SLOP && elapsed < LONG_PRESS_MS) {
+        } else if (!s.cursorDriven && moved < TOUCH_SLOP && elapsed < LONG_PRESS_MS) {
           cursorClick(1);
           lastTapAt = now();
         } else {
           lastTapAt = null;
         }
+        endCursorMotion();
         single = null;
       } else {
         const s = single;
@@ -1443,6 +1599,12 @@ export function attachInput(
 
   function onTouchCancel(event: PointerEvent) {
     const touch = touches.get(event.pointerId);
+    // An inert third finger's cancel belongs to no gesture; the first two
+    // fingers keep scrolling, pinching, or panning.
+    if (touch?.inert === true) {
+      touches.delete(event.pointerId);
+      return;
+    }
     const s = single;
     if (s?.id === event.pointerId) {
       if (s.sent) {
@@ -1458,6 +1620,9 @@ export function attachInput(
       if (s.mode === "trackpad") dropPendingCursor();
       single = null;
     }
+    endCursorMotion();
+    lastWatchTap = null;
+    lastCursorFrameAt = null;
     touches.delete(event.pointerId);
     pinch = null;
     if (twoFinger) {
@@ -1475,7 +1640,9 @@ export function attachInput(
 
   function onPointerDown(event: PointerEvent) {
     reconcile();
-    if (event.pointerType === "touch") {
+    // A real mouse press owns any dblclick that follows it.
+    if (!isTouchLike(event)) lastSyntheticDblclickAt = null;
+    if (isTouchLike(event)) {
       onTouchDown(event);
       return;
     }
@@ -1506,7 +1673,7 @@ export function attachInput(
 
   function onPointerUp(event: PointerEvent) {
     reconcile();
-    if (event.pointerType === "touch") {
+    if (isTouchLike(event)) {
       onTouchUp(event);
       return;
     }
@@ -1534,7 +1701,7 @@ export function attachInput(
   // or the canvas went away. Every button that pointer held goes up.
   function onPointerCancel(event: PointerEvent) {
     reconcile();
-    if (event.pointerType === "touch") {
+    if (isTouchLike(event)) {
       onTouchCancel(event);
       return;
     }
@@ -1552,7 +1719,7 @@ export function attachInput(
 
   function onPointerMove(event: PointerEvent) {
     reconcile();
-    if (event.pointerType === "touch") {
+    if (isTouchLike(event)) {
       onTouchMove(event);
       return;
     }
@@ -1594,6 +1761,16 @@ export function attachInput(
   // controlled one keeps both clicks for the desktop.
   function onDoubleClick(event: MouseEvent) {
     if (options.controlled()) return;
+    if (
+      lastSyntheticDblclickAt !== null &&
+      now() - lastSyntheticDblclickAt <= TOUCH_SYNTHETIC_DBLCLICK_MS
+    ) {
+      // The touch/pen double tap already toggled the zoom in onTouchUp; the
+      // browser's synthesized dblclick for the same taps is not a second one.
+      lastSyntheticDblclickAt = null;
+      event.preventDefault();
+      return;
+    }
     event.preventDefault();
     options.view?.toggleZoom(event.clientX, event.clientY);
   }
@@ -1623,6 +1800,15 @@ export function attachInput(
         break;
       case "ArrowDown":
         options.view.panBy(0, -step);
+        break;
+      case "+":
+        options.view.zoomStep?.(1);
+        break;
+      case "-":
+        options.view.zoomStep?.(-1);
+        break;
+      case "0":
+        options.view.toggleFitHundred?.();
         break;
       default:
         return;

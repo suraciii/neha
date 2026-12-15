@@ -31,6 +31,9 @@ const opened = vi.hoisted(() => ({
   options: [] as ScreenOptions[],
   inputOptions: [] as InputOptions[],
   display: { width: 1280, height: 800 },
+  // noVNC sets `outline: none` inline on its canvas; a test can mimic that
+  // before the panel attaches.
+  inlineOutline: null as string | null,
 }));
 
 vi.mock("../model/screen", async (importOriginal) => {
@@ -48,6 +51,7 @@ vi.mock("../model/screen", async (importOriginal) => {
       const canvas = document.createElement("canvas");
       canvas.width = opened.display.width;
       canvas.height = opened.display.height;
+      if (opened.inlineOutline !== null) canvas.style.outline = opened.inlineOutline;
       target.appendChild(canvas);
       const screen = {
         claim: vi.fn(),
@@ -140,10 +144,12 @@ function screenActivity(
     status?: "running" | "succeeded" | "failed" | "unknown";
     action?: string;
     run?: string;
+    bot?: string | null;
   } = {},
 ): RunActivity {
   return {
     run: options.run ?? "r1",
+    bot: options.bot,
     step: 1,
     actions: [
       {
@@ -293,6 +299,7 @@ beforeEach(() => {
   opened.options.length = 0;
   opened.inputOptions.length = 0;
   opened.display = { width: 1280, height: 800 };
+  opened.inlineOutline = null;
 });
 
 afterEach(() => {
@@ -326,7 +333,7 @@ describe("the screen panel's controls", () => {
       "the Bot is paused",
     );
     expect(view.container.querySelector(".screen__takeover")?.textContent).toBe(
-      "You have the screen · Esc to exit",
+      "You have the screen · Ctrl+Alt+Esc to release focus",
     );
 
     fireEvent.click(control(view));
@@ -718,8 +725,9 @@ describe("the screen panel's text input", () => {
     // Touch before control keeps the desktop auto-focus out of the way.
     pointerEvent(root, "pointerdown", "touch");
     flush(() => current().callbacks.onControl(true));
+    // The key row works without a text capability; only paste waits for it.
     expect(view.container.querySelector(".screen__paste")).toBeNull();
-    expect(view.container.querySelector(".screen__keyboard")).toBeNull();
+    expect(view.container.querySelector(".screen__keyboard")).not.toBeNull();
 
     flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
     expect(view.container.querySelector(".screen__paste")).not.toBeNull();
@@ -728,6 +736,7 @@ describe("the screen panel's text input", () => {
     pointerEvent(root, "pointerdown", "mouse");
     expect(view.container.querySelector(".screen__keyboard")).toBeNull();
     expect(view.container.querySelector(".screen__paste")).not.toBeNull();
+    expect(view.container.querySelector(".screen__keys-btn")).not.toBeNull();
 
     // A reconnect forgets what the previous connection offered.
     flush(() => current().callbacks.onState("failed", "the screen did not start"));
@@ -1027,15 +1036,15 @@ describe("the screen's Vault blind fill", () => {
     expect(picker?.getAttribute("aria-label")).toBe("Fill from Vault");
     const text = picker?.textContent ?? "";
     expect(text).toContain("Corp login");
+    // The preview distinguishes same-named logins; secrets never appear.
+    expect(text).toContain("ada · intranet.example");
     expect(text).toContain("Site");
     expect(text).toContain("Username");
     expect(text).toContain("Password");
-    // The other template is not a login and offers nothing; no saved value
+    // The other template is not a login and offers nothing; no saved secret
     // ever reaches the panel.
     expect(text).not.toContain("Bastion SSH");
-    expect(text).not.toContain("ada");
     expect(text).not.toContain("hunter2-secret");
-    expect(text).not.toContain("intranet.example");
     expect(text).not.toContain("10.0.0.5");
     expect(view.container.textContent).not.toContain("hunter2-secret");
 
@@ -1105,7 +1114,9 @@ describe("the screen's Vault blind fill", () => {
     fireEvent.click(button(view, "screen__vault-btn"));
     flush();
     expect(view.container.querySelector(".screen__vault")).not.toBeNull();
-    expect(document.activeElement?.getAttribute("aria-label")).toBe("Fill Site from Corp login");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Fill Username from Corp login",
+    );
     fireEvent.keyDown(document.body, { key: "Escape" });
     flush();
     expect(view.container.querySelector(".screen__vault")).toBeNull();
@@ -1120,6 +1131,8 @@ describe("the screen's Vault blind fill", () => {
     flush();
     expect(view.container.querySelector(".screen__vault")).toBeNull();
     expect(current().screen.vaultFill).not.toHaveBeenCalled();
+    // On a desktop an outside press returns typing focus to the bridge.
+    expect(document.activeElement).toBe(bridge);
   });
 
   it("offers the Vault key from the keyboard accessory row and returns to typing", () => {
@@ -1252,7 +1265,7 @@ describe("the screen's desktop controls", () => {
       live();
       flush(() => current().callbacks.onControl(true));
       expect(view.container.querySelector(".screen__takeover")?.textContent).toBe(
-        "You have the screen · Esc to exit",
+        "You have the screen · Ctrl+Alt+Esc to release focus",
       );
       vi.advanceTimersByTime(2500);
       flush();
@@ -1348,7 +1361,14 @@ describe("the phone's touch modes and overlays", () => {
       );
       expect(placed[0]).toBeCloseTo(100 * (390 / 1280), 2);
       expect(placed[1]).toBeCloseTo((640 - 800 * (390 / 1280)) / 2 + 50 * (390 / 1280), 2);
-      expect(view.container.querySelector(".screen__ripple-ring")).not.toBeNull();
+      const firstRing = view.container.querySelector(".screen__ripple-ring");
+      expect(firstRing).not.toBeNull();
+      // A second click inside 600ms replaces the ring node so the animation
+      // replays instead of sitting finished.
+      flush(() => inputOptions().onRipple?.({ kind: "left", x: 100, y: 50 }));
+      const secondRing = view.container.querySelector(".screen__ripple-ring");
+      expect(secondRing).not.toBeNull();
+      expect(secondRing).not.toBe(firstRing);
       vi.advanceTimersByTime(600);
       flush();
       expect(view.container.querySelector(".screen__ripple")).toBeNull();
@@ -1498,7 +1518,7 @@ function stubMatchMedia(matchesFor: (query: string) => boolean) {
 }
 
 describe("the landscape phone's floating chrome", () => {
-  it("collapses the pills to an edge handle and follows the media query", () => {
+  it("starts collapsed in landscape, toggles to the pills, and follows the media query", () => {
     let landscape = true;
     const media = stubMatchMedia((query) =>
       query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
@@ -1506,11 +1526,7 @@ describe("the landscape phone's floating chrome", () => {
     try {
       const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
       live();
-      expect(view.container.querySelector(".screen--compact")).not.toBeNull();
-      expect(view.container.querySelector(".screen__chrome-toggle")).not.toBeNull();
-
-      fireEvent.click(button(view, "screen__chrome-toggle"));
-      flush();
+      // A room opened directly in landscape starts with the picture alone.
       expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
       const handle = button(view, "screen__handle");
       expect(handle.getAttribute("aria-label")).toBe("Show controls");
@@ -1521,12 +1537,53 @@ describe("the landscape phone's floating chrome", () => {
       expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
       expect(view.container.querySelector(".screen__chrome-toggle")).not.toBeNull();
 
+      fireEvent.click(button(view, "screen__chrome-toggle"));
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+
       // Turning back to portrait drops the floating chrome and its toggle.
       landscape = false;
       media.fire();
       flush();
-      expect(view.container.querySelector(".screen--compact")).toBeNull();
       expect(view.container.querySelector(".screen__chrome-toggle")).toBeNull();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      expect(view.container.querySelector(".screen__handle")).toBeNull();
+
+      // Rotating into landscape again collapses the pills once more.
+      landscape = true;
+      media.fire();
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+      view.unmount();
+    } finally {
+      media.restore();
+    }
+  });
+
+  it("opens with the chrome expanded when an error is already showing in landscape", () => {
+    let landscape = true;
+    const media = stubMatchMedia((query) =>
+      query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
+    );
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
+      live();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+
+      // An error reopens the pills; rotating out and back keeps them open while
+      // the error is still showing.
+      flush(() => current().callbacks.onError("the screen did not start"));
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      landscape = false;
+      media.fire();
+      flush();
+      landscape = true;
+      media.fire();
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+        "the screen did not start",
+      );
       view.unmount();
     } finally {
       media.restore();
@@ -1622,26 +1679,39 @@ describe("the screen's local motion", () => {
       flush(() => current().callbacks.onControl(true));
       fireEvent.click(ariaButton(view, "Trackpad"));
       flush();
-      expect(frames.pending()).toBeGreaterThan(0);
+      // An idle trackpad cursor never runs an animation frame.
+      expect(frames.pending()).toBe(0);
 
-      // Put the virtual cursor at the right edge of the display.
+      // A finger moving the cursor into the right edge band starts the follow
+      // loop; lifting the finger or leaving the band stops it at once.
       flush(() => inputOptions().onCursor?.({ x: 1279, y: 400 }));
+      expect(frames.pending()).toBe(0);
+      flush(() => inputOptions().onCursorMotion?.(true));
+      expect(frames.pending()).toBeGreaterThan(0);
       const before = stage()?.style.transform ?? "";
       frames.step(16);
       flush();
       const after = stage()?.style.transform ?? "";
       expect(after).not.toBe(before);
 
-      // A centre cursor pushes no edge, so the picture holds still.
+      // A centre cursor pushes no edge, so the follow loop stops holding still.
       flush(() => inputOptions().onCursor?.({ x: 640, y: 400 }));
       frames.step(32);
       flush();
+      expect(frames.pending()).toBe(0);
       const centred = stage()?.style.transform ?? "";
       frames.step(48);
       flush();
       expect(stage()?.style.transform).toBe(centred);
 
-      // Leaving trackpad stops the loop.
+      // Lifting the finger ends the gesture even while the cursor stays at the
+      // edge: the loop never keeps running from its position alone.
+      flush(() => inputOptions().onCursor?.({ x: 1279, y: 400 }));
+      expect(frames.pending()).toBeGreaterThan(0);
+      flush(() => inputOptions().onCursorMotion?.(false));
+      expect(frames.pending()).toBe(0);
+
+      // Leaving trackpad stops the loop and clears the cursor.
       fireEvent.click(ariaButton(view, "Direct touch"));
       flush();
       expect(frames.pending()).toBe(0);
@@ -1717,7 +1787,7 @@ describe("the watched screen's Bot intent", () => {
     }
   });
 
-  it("ignores another Computer, a read-only watch, and falls back to the followed activity", () => {
+  it("ignores another Computer, keeps a read-only watch's intent, and falls back to the followed activity", () => {
     const computer = { id: "p1" } as Computer;
     const [activities, setActivities] = createSignal<RunActivity[]>([]);
     const view = render(() => (
@@ -1744,7 +1814,7 @@ describe("the watched screen's Bot intent", () => {
     expect(single.container.querySelector(".screen__intent")?.textContent).toBe("Scrolling…");
     single.unmount();
 
-    // A read-only Local watch never shows a Bot's gesture as control feedback.
+    // A read-only Local watch still shows what the Bot is doing on that screen.
     const locked = render(() => (
       <ScreenPanel
         bot="b1"
@@ -1755,9 +1825,103 @@ describe("the watched screen's Bot intent", () => {
       />
     ));
     live();
-    expect(locked.container.querySelector(".screen__intent")).toBeNull();
-    expect(locked.container.querySelector(".screen__intent-ring")).toBeNull();
+    expect(locked.container.querySelector(".screen__intent")?.textContent).toBe(
+      "Moving the pointer…",
+    );
     locked.unmount();
+  });
+
+  it("matches a Home Computer action to the shown Bot and keeps other Bots out", () => {
+    const [activities, setActivities] = createSignal<RunActivity[]>([]);
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        activities={activities()}
+      />
+    ));
+    live();
+    sizeViewport(view, 390, 640);
+    flush();
+    // The backend records Home Computer actions with computer: null. Only the
+    // shown Bot's Home action belongs here; another Bot in a Group shares no
+    // gesture on this screen.
+    flush(() =>
+      setActivities([
+        screenActivity({ kind: "click", point: { x: 100, y: 50 } }, { computer: null, bot: "b2" }),
+      ]),
+    );
+    expect(view.container.querySelector(".screen__intent")).toBeNull();
+    expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+
+    flush(() =>
+      setActivities([
+        screenActivity({ kind: "click", point: { x: 100, y: 50 } }, { computer: null, bot: "b1" }),
+      ]),
+    );
+    expect(view.container.querySelector(".screen__intent")?.textContent).toBe("Clicking…");
+    expect(view.container.querySelector(".screen__intent-ring")).not.toBeNull();
+
+    // A read-only Local watch of the same Bot still shows its Home gesture.
+    const locked = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        readOnly
+        computer={{ id: "p1" } as Computer}
+        activity={screenActivity(
+          { kind: "click", point: { x: 100, y: 50 } },
+          { computer: null, bot: "b1" },
+        )}
+      />
+    ));
+    live();
+    expect(locked.container.querySelector(".screen__intent")?.textContent).toBe("Clicking…");
+    expect(locked.container.querySelector(".screen__intent-ring")).not.toBeNull();
+  });
+
+  it("replays the Bot ring animation for consecutive actions with a fresh node", () => {
+    vi.useFakeTimers();
+    try {
+      const [activities, setActivities] = createSignal<RunActivity[]>([]);
+      const view = render(() => (
+        <ScreenPanel
+          bot="b1"
+          onClose={() => {}}
+          computer={{ id: "p1" } as Computer}
+          activities={activities()}
+        />
+      ));
+      live();
+      sizeViewport(view, 390, 640);
+      flush();
+      flush(() =>
+        setActivities([
+          screenActivity(
+            { kind: "click", point: { x: 100, y: 50 } },
+            { computer: "p1", action: "a1" },
+          ),
+        ]),
+      );
+      const first = view.container.querySelector(".screen__intent-ring");
+      expect(first).not.toBeNull();
+      flush(() =>
+        setActivities([
+          screenActivity(
+            { kind: "click", point: { x: 100, y: 50 } },
+            { computer: "p1", action: "a2" },
+          ),
+        ]),
+      );
+      const second = view.container.querySelector(".screen__intent-ring");
+      expect(second).not.toBeNull();
+      // A new DOM node restarts the CSS animation within the 600ms window.
+      expect(second).not.toBe(first);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("scales a picture point to a larger display and clears the ring on a view change", () => {
@@ -1892,7 +2056,7 @@ describe("the screen's Computer workbench", () => {
     const toggle = button(view, "screen__workbench-toggle");
     expect(toggle.getAttribute("aria-label")).toBe("Processes and files");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toBe("");
+    expect(toggle.textContent).toBe("Panels");
 
     flush(() => current().callbacks.onControl(true));
     expect(view.container.querySelector(".screen__workbench-toggle")).toBeNull();
@@ -1915,7 +2079,7 @@ describe("the screen's Computer workbench", () => {
     expect(view.container.querySelector(".screen__chrome")).toBeNull();
     expect(view.container.querySelector(".screen__foot")).toBeNull();
     expect(blur).toHaveBeenCalled();
-    expect(workbenchLabels(view)).toEqual(["Screen", "Files"]);
+    expect(workbenchLabels(view)).toEqual(["Screen", "Chat files"]);
     expect(view.container.querySelector(".computer-files .file-card__name")?.textContent).toBe(
       "notes.txt",
     );
@@ -1948,7 +2112,9 @@ describe("the screen's Computer workbench", () => {
     );
     fireEvent.click(button(view, "screen__workbench-toggle"));
     flush();
-    await waitFor(() => expect(workbenchLabels(view)).toEqual(["Screen", "Processes", "Files"]));
+    await waitFor(() =>
+      expect(workbenchLabels(view)).toEqual(["Screen", "Processes", "Chat files"]),
+    );
     expect(view.container.querySelector(".screen__workbench")).not.toBeNull();
 
     fireEvent.click(workbenchTab(view, "Processes"));
@@ -1959,7 +2125,7 @@ describe("the screen's Computer workbench", () => {
     expect(view.container.querySelector(".computer__processes")?.textContent).toContain(
       "Background processes",
     );
-    fireEvent.click(workbenchTab(view, "Files"));
+    fireEvent.click(workbenchTab(view, "Chat files"));
     flush();
     expect(view.container.querySelector(".computer-files .file-card__name")?.textContent).toBe(
       "notes.txt",
@@ -2046,7 +2212,7 @@ describe("the screen's Computer workbench", () => {
         ));
         live();
         const toggle = button(view, "screen__workbench-toggle");
-        expect(toggle.textContent).toBe("");
+        expect(toggle.textContent).toBe("Panels");
         expect(
           view.container.querySelector(".screen__head .screen__workbench-toggle"),
         ).not.toBeNull();
@@ -2055,12 +2221,1039 @@ describe("the screen's Computer workbench", () => {
         expect(
           view.container.querySelector(".screen__viewport > .screen__workbench"),
         ).not.toBeNull();
-        expect(workbenchLabels(view)).toEqual(["Screen", "Files"]);
+        expect(workbenchLabels(view)).toEqual(["Screen", "Chat files"]);
         expect(view.container.querySelector(".screen__workbench-body")).not.toBeNull();
         view.unmount();
       }
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: previous });
     }
+  });
+});
+
+// The hidden field keeps the browser focus while the reader holds the screen;
+// the canvas is only a picture and never takes focus away from typing.
+describe("the screen's focus and canvas lifecycle", () => {
+  it("keeps native presses on the controlled canvas from stealing typing focus", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    const canvas = view.container.querySelector("canvas");
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!canvas || !bridge) throw new Error("the panel is missing its picture or bridge");
+
+    // Watching keeps the canvas in the Tab order for arrow-key panning.
+    expect(canvas.tabIndex).toBe(0);
+
+    flush(() => current().callbacks.onControl(true));
+    expect(canvas.tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(bridge);
+
+    // noVNC's focusOnClick is off; even a native press directly on the canvas
+    // leaves focus on the hidden typing field.
+    canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    canvas.dispatchEvent(new Event("touchstart", { bubbles: true, cancelable: true }));
+    flush();
+    expect(document.activeElement).toBe(bridge);
+
+    // Typing still travels to the remote desktop after that press.
+    current().screen.send.mockClear();
+    fireEvent.keyDown(bridge, { key: "a", code: "KeyA" });
+    flush();
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 97,
+      pressed: true,
+    });
+
+    // Giving the screen back makes the watched canvas a Tab stop again.
+    flush(() => current().callbacks.onControl(false));
+    expect(canvas.tabIndex).toBe(0);
+  });
+
+  it("reattaches input to a replacement canvas after a reconnect without dropping the bridge", () => {
+    const observers: { callback: ResizeObserverCallback; targets: Element[] }[] = [];
+    class FakeResizeObserver {
+      private entry: { callback: ResizeObserverCallback; targets: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.targets.push(target);
+      }
+      unobserve() {}
+      disconnect() {
+        this.entry.targets = [];
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+      live();
+      flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+      flush(() => current().callbacks.onControl(true));
+      const host = view.container.querySelector(".screen__view");
+      const oldCanvas = host?.querySelector("canvas");
+      const bridge = view.container.querySelector(".screen__ime-bridge");
+      if (!host || !oldCanvas || !bridge) throw new Error("the panel is missing its canvas");
+      const oldOptions = inputOptions();
+      const canvasObserver = () =>
+        observers.find((entry) =>
+          entry.targets.includes(view.container.querySelector("canvas") as Element),
+        );
+
+      // A weak-network reconnect replaces the frame buffer's canvas inside the
+      // same host; the old one is removed and a new one appended.
+      oldCanvas.remove();
+      const replacement = document.createElement("canvas");
+      replacement.width = 1280;
+      replacement.height = 800;
+      replacement.style.outline = "none";
+      host.appendChild(replacement);
+      current().callbacks.onViewerReady?.();
+      flush();
+
+      // The replacement's inline noVNC outline is cleared by the reattach too.
+      expect(replacement.style.outline).toBe("");
+
+      expect(inputOptions()).not.toBe(oldOptions);
+      // The hidden text bridge keeps its node and focus across the reconnect.
+      expect(view.container.querySelector(".screen__ime-bridge")).toBe(bridge);
+      expect(document.activeElement).toBe(bridge);
+      expect(replacement.tabIndex).toBe(-1);
+      expect(canvasObserver()?.targets).toContain(replacement);
+
+      Object.defineProperty(replacement, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          left: 0,
+          top: 0,
+          width: 1280,
+          height: 800,
+          right: 1280,
+          bottom: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }),
+      });
+
+      // A mouse click reaches the desktop through the new canvas.
+      current().screen.send.mockClear();
+      const down = new Event("pointerdown", { bubbles: true, cancelable: true });
+      for (const [name, value] of Object.entries({
+        pointerType: "mouse",
+        pointerId: 1,
+        clientX: 640,
+        clientY: 400,
+        button: 0,
+      })) {
+        Object.defineProperty(down, name, { value });
+      }
+      replacement.dispatchEvent(down);
+      flush();
+      expect(current().screen.send).toHaveBeenCalledWith({ kind: "pointer", x: 640, y: 400 });
+      expect(current().screen.send).toHaveBeenCalledWith({
+        kind: "button",
+        button: 1,
+        pressed: true,
+      });
+      const up = new Event("pointerup", { bubbles: true, cancelable: true });
+      for (const [name, value] of Object.entries({
+        pointerType: "mouse",
+        pointerId: 1,
+        clientX: 640,
+        clientY: 400,
+        button: 0,
+      })) {
+        Object.defineProperty(up, name, { value });
+      }
+      replacement.dispatchEvent(up);
+      flush();
+      expect(current().screen.send).toHaveBeenCalledWith({
+        kind: "button",
+        button: 1,
+        pressed: false,
+      });
+
+      // The wheel reaches the desktop and a modifier wheel still zooms locally.
+      sizeViewport(view, 390, 640);
+      const viewport = view.container.querySelector<HTMLElement>(".screen__viewport");
+      observers
+        .find((candidate) => candidate.targets.includes(viewport as Element))
+        ?.callback([], {} as ResizeObserver);
+      flush();
+      Object.defineProperty(viewport, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({
+          left: 0,
+          top: 0,
+          width: 390,
+          height: 640,
+          right: 390,
+          bottom: 640,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }),
+      });
+      current().screen.send.mockClear();
+      replacement.dispatchEvent(
+        new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          deltaY: 40,
+          clientX: 640,
+          clientY: 400,
+        }),
+      );
+      flush();
+      expect(current().screen.send.mock.calls.some(([event]) => event.kind === "wheel")).toBe(true);
+      const stage = view.container.querySelector<HTMLElement>(".screen__stage");
+      const beforeZoom = stage?.style.transform ?? "";
+      replacement.dispatchEvent(
+        new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          deltaY: -120,
+          clientX: 640,
+          clientY: 400,
+          ctrlKey: true,
+        }),
+      );
+      flush();
+      expect(stage?.style.transform).not.toBe(beforeZoom);
+
+      // A size change on the replacement canvas updates the picture.
+      replacement.width = 1920;
+      replacement.height = 1080;
+      const entry = observers.find((candidate) => candidate.targets.includes(replacement));
+      entry?.callback([], {} as ResizeObserver);
+      flush();
+      expect(view.container.querySelector<HTMLElement>(".screen__view")?.style.width).toBe(
+        "1920px",
+      );
+      expect(
+        view.container.querySelector<HTMLElement>(".screen__viewport")?.style.aspectRatio,
+      ).toBe("1920 / 1080");
+
+      // A second replacement announced only through the live state also
+      // rebinds the input adapter and keeps the same text bridge.
+      const third = document.createElement("canvas");
+      third.width = 1280;
+      third.height = 800;
+      replacement.remove();
+      host.appendChild(third);
+      current().callbacks.onState("live", null);
+      flush();
+      expect(canvasObserver()?.targets).toContain(third);
+      expect(view.container.querySelector(".screen__ime-bridge")).toBe(bridge);
+      expect(third.tabIndex).toBe(-1);
+      view.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+// The picker holds the reader's view and typing focus while a soft keyboard is
+// up, filters long login lists, and follows the parent's authoritative list.
+describe("the screen's Vault picker lifecycle", () => {
+  it("freezes the zoomed view and returns typing focus after a picked click", () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={[vaultEntry()]} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    sizeViewport(view, 390, 640);
+    flush();
+    // Zoom while watching, then take the screen on a phone.
+    for (let step = 0; step < 6; step += 1) {
+      fireEvent.click(ariaButton(view, "Zoom in"));
+      flush();
+    }
+    const fitted = view.container.querySelector<HTMLElement>(".screen__stage")?.style.transform;
+    touchControlled(view);
+    const canvas = view.container.querySelector("canvas");
+    if (!canvas) throw new Error("no screen canvas");
+    Object.defineProperty(canvas, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 1280,
+        height: 800,
+        right: 1280,
+        bottom: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    pointerEvent(canvas, "pointerdown", "touch", 640, 400);
+    pointerEvent(canvas, "pointerup", "touch", 640, 400);
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    sizeViewport(view, 390, 300);
+    flush();
+    const stage = () =>
+      view.container.querySelector<HTMLElement>(".screen__stage")?.style.transform ?? "";
+    const revealed = stage();
+    expect(revealed).not.toBe(fitted);
+
+    // Opening the picker blurs the bridge in the browser; the keyboard state
+    // and the revealed view stay frozen while the picker is open.
+    fireEvent.click(ariaButton(view, "Vault"));
+    flush();
+    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(view.container.querySelector(".screen__keys")).not.toBeNull();
+    expect(stage()).toBe(revealed);
+
+    // Picking a field restores typing focus and keeps the keyboard row open.
+    fireEvent.click(ariaButton(view, "Fill Username from Corp login"));
+    flush();
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    expect(document.activeElement).toBe(bridge);
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.container.querySelector(".screen__keys")).not.toBeNull();
+    expect(current().screen.vaultFill).toHaveBeenCalledWith("corp-login", "username");
+
+    // Hiding the keyboard puts the pre-keyboard fit back.
+    fireEvent.click(ariaButton(view, "Hide keyboard"));
+    flush();
+    sizeViewport(view, 390, 640);
+    flush();
+    expect(stage()).toBe(fitted);
+  });
+
+  it("does not return typing focus on a phone when the picker is dismissed by an outside press", () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={[vaultEntry()]} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    sizeViewport(view, 390, 640);
+    touchControlled(view);
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    fireEvent.click(ariaButton(view, "Vault"));
+    flush();
+    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+
+    const outside = new Event("pointerdown", { bubbles: true, cancelable: true });
+    document.body.dispatchEvent(outside);
+    flush();
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    const bridge = view.container.querySelector(".screen__ime-bridge");
+    expect(document.activeElement).not.toBe(bridge);
+    expect(view.container.querySelector(".screen__keys")).toBeNull();
+  });
+
+  it("filters long login lists and replaces its own fetch with the parent's list", async () => {
+    const entries = Array.from({ length: 7 }, (_, index) =>
+      vaultEntry({
+        entry: `e${index}`,
+        name: `login-${index}`,
+        label: `Shared login ${index}`,
+        values: {
+          url: `https://${index}.example`,
+          username: `user${index}`,
+          password: `secret-${index}`,
+        },
+      }),
+    );
+    const [parent, setParent] = createSignal<VaultEntry[] | undefined>(entries);
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={parent()} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    flush(() => current().callbacks.onControl(true));
+    fireEvent.click(button(view, "screen__vault-btn"));
+    flush();
+    const picker = () => view.container.querySelector(".screen__vault");
+    expect(picker()?.textContent).toContain("user0 · 0.example");
+    const filter = picker()?.querySelector<HTMLInputElement>(".screen__vault-filter");
+    if (!filter) throw new Error("a long login list has no filter");
+    fireEvent.input(filter, { target: { value: "user6" } });
+    flush();
+    expect(picker()?.textContent).toContain("user6 · 6.example");
+    expect(picker()?.textContent).not.toContain("user0 · 0.example");
+    expect(picker()?.querySelectorAll(".screen__vault-field").length).toBe(3);
+    fireEvent.input(filter, { target: { value: "nothing-matches" } });
+    flush();
+    expect(picker()?.querySelector(".screen__vault-empty")?.textContent).toBe(
+      "No saved login matches.",
+    );
+
+    // The parent's loaded list replaces the panel's own entries.
+    setParent([
+      vaultEntry({
+        entry: "parent",
+        name: "parent-login",
+        label: "Parent login",
+        values: { url: "https://parent.example", username: "parent-user", password: "pw" },
+      }),
+    ]);
+    flush();
+    fireEvent.input(filter, { target: { value: "" } });
+    flush();
+    expect(picker()?.textContent).toContain("Parent login");
+    expect(picker()?.textContent).not.toContain("Shared login 0");
+
+    // Deleting the last parent entry removes the button and closes the picker
+    // instead of resurrecting the panel's earlier fetch.
+    setParent([]);
+    flush();
+    expect(picker()).toBeNull();
+    expect(view.container.querySelector(".screen__vault-btn")).toBeNull();
+  });
+
+  it("uses the parent list instead of keeping its own fetched entries", async () => {
+    const fetched = vaultEntry({ entry: "fetched", name: "fetched-login", label: "Fetched login" });
+    const commands = {
+      command: vi.fn(async () => ({ entries: [fetched], requests: [] })),
+    } as unknown as Commands;
+    const [parent, setParent] = createSignal<VaultEntry[] | undefined>(undefined);
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={parent()} commands={commands} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    flush(() => current().callbacks.onControl(true));
+    await waitFor(() => expect(view.container.querySelector(".screen__vault-btn")).not.toBeNull());
+    fireEvent.click(button(view, "screen__vault-btn"));
+    flush();
+    expect(view.container.querySelector(".screen__vault")?.textContent).toContain("Fetched login");
+
+    setParent([
+      vaultEntry({
+        entry: "parent",
+        name: "parent-login",
+        label: "Parent login",
+        values: { url: "https://parent.example", username: "parent-user", password: "pw" },
+      }),
+    ]);
+    flush();
+    expect(view.container.querySelector(".screen__vault")?.textContent).toContain("Parent login");
+    expect(view.container.querySelector(".screen__vault")?.textContent).not.toContain(
+      "Fetched login",
+    );
+
+    setParent([]);
+    flush();
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.container.querySelector(".screen__vault-btn")).toBeNull();
+  });
+
+  it("keeps Tab inside the Vault picker while a phone room holds focus", () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} immersive vaultEntries={[vaultEntry()]} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    pointerEvent(view.container.querySelector(".screen") as Element, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    fireEvent.click(ariaButton(view, "Vault"));
+    flush();
+    const first = ariaButton(view, "Fill Username from Corp login");
+    const last = ariaButton(view, "Fill Site from Corp login");
+    expect(document.activeElement).toBe(first);
+    last.focus();
+    fireEvent.keyDown(last, { key: "Tab" });
+    flush();
+    expect(document.activeElement).toBe(first);
+    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+  });
+});
+
+// The workbench entry names itself, counts running processes, and returns
+// focus deliberately when its selected tab empties.
+describe("the screen workbench discoverability", () => {
+  it("shows its label, the running process count, and the open state", async () => {
+    const { commands } = processCommands([processSession()]);
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        commands={commands}
+        files={{ f1: chatFile("f1", "notes.txt") }}
+      />
+    ));
+    live();
+    await waitFor(() =>
+      expect(button(view, "screen__workbench-toggle").getAttribute("aria-label")).toBe(
+        "Processes and files · 1 running",
+      ),
+    );
+    const toggle = button(view, "screen__workbench-toggle");
+    expect(toggle.textContent).toContain("Panels");
+    expect(toggle.querySelector(".screen__workbench-count")?.textContent).toBe("1");
+    fireEvent.click(toggle);
+    flush();
+    expect(toggle.getAttribute("aria-label")).toBe("Back to screen");
+    expect(toggle.textContent).toContain("Screen");
+    expect(toggle.querySelector(".screen__workbench-count")).toBeNull();
+  });
+
+  it("restores focus to the trigger or canvas when its tab content disappears", async () => {
+    const { commands } = processCommands([processSession()]);
+    const [files, setFiles] = createSignal<Record<string, FileSummary>>({
+      f1: chatFile("f1", "notes.txt"),
+    });
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        commands={commands}
+        files={files()}
+      />
+    ));
+    live();
+    await waitFor(() =>
+      expect(button(view, "screen__workbench-toggle").getAttribute("aria-label")).toBe(
+        "Processes and files · 1 running",
+      ),
+    );
+    fireEvent.click(button(view, "screen__workbench-toggle"));
+    flush();
+    fireEvent.click(workbenchTab(view, "Chat files"));
+    flush();
+    setFiles({});
+    flush();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(button(view, "screen__workbench-toggle")),
+    );
+    expect(view.container.querySelector(".screen__workbench")).toBeNull();
+    view.unmount();
+
+    // With no other tab left the trigger itself is gone; focus moves to the
+    // watched canvas rather than document.body.
+    const [onlyFiles, setOnlyFiles] = createSignal<Record<string, FileSummary>>({
+      f1: chatFile("f1", "notes.txt"),
+    });
+    const second = render(() => <ScreenPanel bot="b1" onClose={() => {}} files={onlyFiles()} />);
+    live();
+    fireEvent.click(button(second, "screen__workbench-toggle"));
+    flush();
+    setOnlyFiles({});
+    flush();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(second.container.querySelector("canvas")),
+    );
+  });
+});
+
+// Layout, focus migration, and landscape chrome on the phone and desktop card.
+describe("the screen's expanded and landscape surfaces", () => {
+  it("keeps the inline card full width with the real picture ratio", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    const viewport = view.container.querySelector<HTMLElement>(".screen__viewport");
+    expect(viewport?.style.maxWidth).toBe("");
+    expect(viewport?.style.aspectRatio).toBe("1280 / 800");
+  });
+
+  it("keeps the read-only label in the phone room", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} readOnly immersive />);
+    live();
+    const control = view.container.querySelector(".screen__control");
+    expect(control?.textContent).toBe("Read-only");
+    expect(control?.classList.contains("screen__control--readonly")).toBe(true);
+  });
+
+  it("moves focus into the expanded card", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    fireEvent.click(ariaButton(view, "Full screen"));
+    flush();
+    expect(document.activeElement).toBe(button(view, "screen__close"));
+    view.unmount();
+
+    const controlled = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onControl(true));
+    fireEvent.click(ariaButton(controlled, "Full screen"));
+    flush();
+    expect(document.activeElement).toBe(controlled.container.querySelector(".screen__ime-bridge"));
+  });
+
+  it("clears the stage transition after the programmatic change settles", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+      live();
+      sizeViewport(view, 390, 640);
+      flush();
+      fireEvent.click(ariaButton(view, "Zoom in"));
+      flush();
+      const stage = () =>
+        view.container.querySelector<HTMLElement>(".screen__stage")?.classList ?? null;
+      expect(stage()?.contains("screen__stage--animate")).toBe(true);
+      vi.advanceTimersByTime(199);
+      flush();
+      expect(stage()?.contains("screen__stage--animate")).toBe(true);
+      vi.advanceTimersByTime(1);
+      flush();
+      expect(stage()?.contains("screen__stage--animate")).toBe(false);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("collapses the landscape chrome on rotation and reopens it for an error", () => {
+    let landscape = false;
+    const media = stubMatchMedia((query) =>
+      query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
+    );
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
+      live();
+      expect(view.container.querySelector(".screen__chrome-toggle")).toBeNull();
+
+      landscape = true;
+      media.fire();
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+      expect(button(view, "screen__handle")).toBeTruthy();
+
+      // An error reopens the chrome and stays visible as its own alert.
+      flush(() => current().callbacks.onError("the screen did not start"));
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+        "the screen did not start",
+      );
+
+      // Rotating again while the error is showing keeps the chrome open.
+      landscape = false;
+      media.fire();
+      flush();
+      landscape = true;
+      media.fire();
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      view.unmount();
+    } finally {
+      media.restore();
+    }
+  });
+});
+
+// Direct-touch edge strip, soft-keyboard reveals, and the desktop Keys popover.
+describe("the screen's touch edge and soft keyboard", () => {
+  function edgeDrag(strip: HTMLElement, type: string, y: number, x = 380) {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    for (const [name, value] of Object.entries({
+      pointerType: "touch",
+      pointerId: 7,
+      clientX: x,
+      clientY: y,
+    })) {
+      Object.defineProperty(event, name, { value });
+    }
+    strip.dispatchEvent(event);
+    flush();
+  }
+
+  it("forwards a tap on the right-edge strip as a remote left click", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    touchControlled(view);
+    const strip = view.container.querySelector<HTMLElement>(".screen__edge-scroll");
+    if (!strip) throw new Error("no edge scroll strip");
+    current().screen.send.mockClear();
+    edgeDrag(strip, "pointerdown", 200);
+    edgeDrag(strip, "pointerup", 200);
+    expect(current().screen.send.mock.calls.map(([event]) => event)).toEqual([
+      { kind: "pointer", x: 380, y: 200 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+  });
+
+  it("clears the edge-scroll remainder when the drag reverses", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    touchControlled(view);
+    const strip = view.container.querySelector<HTMLElement>(".screen__edge-scroll");
+    if (!strip) throw new Error("no edge scroll strip");
+    current().screen.send.mockClear();
+    edgeDrag(strip, "pointerdown", 200);
+    // Up 30px, then down twice by 20px. Without a direction reset the residual
+    // +30 would cancel the first 20, leaving no wheel turn at all.
+    edgeDrag(strip, "pointermove", 170);
+    edgeDrag(strip, "pointermove", 190);
+    edgeDrag(strip, "pointermove", 210);
+    edgeDrag(strip, "pointerup", 210);
+    expect(current().screen.send.mock.calls.map(([event]) => event)).toEqual([
+      { kind: "wheel", delta: -1 },
+    ]);
+  });
+
+  it("reveals the focused point in the 40% band and repeats as the frame shrinks", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    sizeViewport(view, 390, 640);
+    flush();
+    for (let step = 0; step < 6; step += 1) {
+      fireEvent.click(ariaButton(view, "Zoom in"));
+      flush();
+    }
+    touchControlled(view);
+    const canvas = view.container.querySelector("canvas");
+    if (!canvas) throw new Error("no screen canvas");
+    Object.defineProperty(canvas, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 1280,
+        height: 800,
+        right: 1280,
+        bottom: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    pointerEvent(canvas, "pointerdown", "touch", 640, 400);
+    pointerEvent(canvas, "pointerup", "touch", 640, 400);
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    const stage = () =>
+      view.container.querySelector<HTMLElement>(".screen__stage")?.style.transform ?? "";
+    const placement = (transform: string) => {
+      const x = Number(transform.match(/translate3d\(([-\d.]+)px/)?.[1] ?? 0);
+      const y = Number(transform.match(/translate3d\([-\d.]+px,\s*([-\d.]+)px/)?.[1] ?? 0);
+      const scale = Number(transform.match(/scale\(([-\d.]+)\)/)?.[1] ?? 1);
+      return { x, y, scale };
+    };
+
+    sizeViewport(view, 390, 300);
+    flush();
+    const first = placement(stage());
+    // Display point (640, 400) lands two-fifths down the visible 300px room.
+    expect(first.y + 400 * first.scale).toBeCloseTo(300 * 0.4, 0);
+
+    // A further shrink that leaves the point outside the visible band reveals
+    // it again at the new 40% line instead of keeping the old position.
+    sizeViewport(view, 390, 100);
+    flush();
+    const second = placement(stage());
+    expect(second.y + 400 * second.scale).toBeCloseTo(100 * 0.4, 0);
+    expect(second.y).not.toBeCloseTo(first.y, 1);
+  });
+
+  it("uses the trackpad cursor as the point the keyboard must keep visible", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    sizeViewport(view, 390, 640);
+    flush();
+    for (let step = 0; step < 6; step += 1) {
+      fireEvent.click(ariaButton(view, "Zoom in"));
+      flush();
+    }
+    touchControlled(view);
+    fireEvent.click(ariaButton(view, "Trackpad"));
+    flush();
+    const canvas = view.container.querySelector("canvas");
+    if (!canvas) throw new Error("no screen canvas");
+    Object.defineProperty(canvas, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        left: 0,
+        top: 0,
+        width: 1280,
+        height: 800,
+        right: 1280,
+        bottom: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }),
+    });
+    // A finger far from the cursor must not become the focus point.
+    pointerEvent(canvas, "pointerdown", "touch", 20, 20);
+    pointerEvent(canvas, "pointerup", "touch", 20, 20);
+    flush(() => inputOptions().onCursor?.({ x: 640, y: 400 }));
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    sizeViewport(view, 390, 300);
+    flush();
+    const transform =
+      view.container.querySelector<HTMLElement>(".screen__stage")?.style.transform ?? "";
+    const y = Number(transform.match(/translate3d\([-\d.]+px,\s*([-\d.]+)px/)?.[1] ?? 0);
+    const scale = Number(transform.match(/scale\(([-\d.]+)\)/)?.[1] ?? 1);
+    expect(y + 400 * scale).toBeCloseTo(300 * 0.4, 0);
+  });
+
+  it("blurs the bridge when the visual viewport returns after a keyboard shrink", () => {
+    const viewportTarget = new EventTarget() as EventTarget & { height: number };
+    viewportTarget.height = 640;
+    const previous = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: viewportTarget,
+    });
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+      live();
+      flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+      sizeViewport(view, 390, 640);
+      flush();
+      touchControlled(view);
+      fireEvent.click(ariaButton(view, "Show keyboard"));
+      flush();
+      const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+      expect(document.activeElement).toBe(bridge);
+      expect(view.container.querySelector(".screen__keys")).not.toBeNull();
+
+      // The keyboard shrinks the visual viewport, then the system closes it
+      // without blurring the field.
+      viewportTarget.height = 480;
+      viewportTarget.dispatchEvent(new Event("resize"));
+      sizeViewport(view, 390, 480);
+      flush();
+      expect(view.container.querySelector(".screen__keys")).not.toBeNull();
+
+      viewportTarget.height = 640;
+      sizeViewport(view, 390, 640);
+      viewportTarget.dispatchEvent(new Event("resize"));
+      flush();
+      expect(document.activeElement).not.toBe(bridge);
+      expect(view.container.querySelector(".screen__keys")).toBeNull();
+      view.unmount();
+    } finally {
+      if (previous) Object.defineProperty(window, "visualViewport", previous);
+      else Reflect.deleteProperty(window, "visualViewport");
+    }
+  });
+
+  it("keeps desktop Keys working without a text capability and traps Tab", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", false, false)));
+    flush(() => current().callbacks.onControl(true));
+    expect(view.container.querySelector(".screen__paste")).toBeNull();
+    fireEvent.click(button(view, "screen__keys-btn"));
+    flush();
+    const popover = view.container.querySelector(".screen__keys-pop");
+    expect(popover).not.toBeNull();
+    expect(popover?.textContent).toContain("Esc");
+    expect(popover?.textContent).toContain("Tab");
+    expect(popover?.textContent).not.toContain("Paste to screen");
+    const buttons = [...(popover?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    if (!first || !last) throw new Error("the Keys popover has no buttons");
+    expect(document.activeElement).toBe(first);
+    last.focus();
+    fireEvent.keyDown(last, { key: "Tab" });
+    flush();
+    expect(document.activeElement).toBe(first);
+
+    // An outside press closes it and swallows the completion click.
+    const reachedBody = vi.fn();
+    document.body.addEventListener("click", reachedBody);
+    try {
+      document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      expect(view.container.querySelector(".screen__keys-pop")).toBeNull();
+      document.body.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(reachedBody).not.toHaveBeenCalled();
+    } finally {
+      document.body.removeEventListener("click", reachedBody);
+    }
+  });
+
+  it("starts the trackpad cursor at the visible viewport centre and draws its hotspot at the tip", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    sizeViewport(view, 390, 640);
+    flush();
+    for (let step = 0; step < 6; step += 1) {
+      fireEvent.click(ariaButton(view, "Zoom in"));
+      flush();
+    }
+    const transform =
+      view.container.querySelector<HTMLElement>(".screen__stage")?.style.transform ?? "";
+    const x = Number(transform.match(/translate3d\(([-\d.]+)px/)?.[1] ?? 0);
+    const y = Number(transform.match(/translate3d\([-\d.]+px,\s*([-\d.]+)px/)?.[1] ?? 0);
+    const scale = Number(transform.match(/scale\(([-\d.]+)\)/)?.[1] ?? 1);
+    const start = inputOptions().cursorStart?.();
+    expect(start).not.toBeNull();
+    expect(start?.x).toBeCloseTo((195 - x) / scale, 0);
+    expect(start?.y).toBeCloseTo((320 - y) / scale, 0);
+
+    touchControlled(view);
+    fireEvent.click(ariaButton(view, "Trackpad"));
+    flush();
+    flush(() => inputOptions().onCursor?.({ x: 100, y: 50 }));
+    const cursor = view.container.querySelector<SVGElement>(".screen__cursor");
+    expect(cursor?.style.transform).toContain("translate(-5.3px, -3.5px)");
+  });
+});
+
+describe("the screen's remaining f1 regressions", () => {
+  it("names the takeover notice by input mode and keeps the Chinese wording", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    pointerEvent(root, "pointerdown", "touch");
+    flush(() => current().callbacks.onControl(true));
+    expect(view.container.querySelector(".screen__takeover")?.textContent).toBe(
+      "You have the screen",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.querySelector(".screen__takeover")?.textContent).toBe("已接管");
+    fireEvent.click(ariaButton(view, "开始输入"));
+    flush();
+    expect(ariaButton(view, "右方向键")).toBeTruthy();
+    expect(ariaButton(view, "Ctrl")).toBeTruthy();
+    view.unmount();
+  });
+
+  it("leaves the rings alone when a clamped pan cannot move the picture", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+      live();
+      touchControlled(view);
+      sizeViewport(view, 390, 640);
+      flush();
+      flush(() => inputOptions().onRipple?.({ kind: "left", x: 100, y: 50 }));
+      expect(view.container.querySelector(".screen__ripple")).not.toBeNull();
+      // Fitted: there is nowhere to pan, so the transform stays the same and
+      // the transient ring must not be cleared as if the view had moved.
+      flush(() => inputOptions().view?.panBy(20, 20));
+      flush();
+      expect(view.container.querySelector(".screen__ripple")).not.toBeNull();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("passes zoom shortcuts to the picture view and restores Keys focus after outside press", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    flush(() => current().callbacks.onControl(true));
+    sizeViewport(view, 390, 640);
+    flush();
+    const stage = () =>
+      view.container.querySelector<HTMLElement>(".screen__stage")?.style.transform ?? "";
+    const before = stage();
+    flush(() => inputOptions().view?.zoomStep?.(1));
+    expect(stage()).not.toBe(before);
+    const zoomed = stage();
+    flush(() => inputOptions().view?.toggleFitHundred?.());
+    expect(stage()).not.toBe(zoomed);
+
+    fireEvent.click(button(view, "screen__keys-btn"));
+    flush();
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    flush();
+    expect(view.container.querySelector(".screen__keys-pop")).toBeNull();
+    expect(document.activeElement).toBe(view.container.querySelector(".screen__ime-bridge"));
+  });
+});
+
+describe("the screen's completion-click swallow", () => {
+  it("swallows a delayed click after an outside press and leaves later presses alone", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(() => (
+        <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={[vaultEntry()]} />
+      ));
+      live();
+      flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+      flush(() => current().callbacks.onControl(true));
+      const vaultButton = button(view, "screen__vault-btn");
+      const under = document.createElement("button");
+      under.type = "button";
+      const acted = vi.fn();
+      under.addEventListener("click", acted);
+      document.body.append(under);
+
+      // A real press elsewhere dismisses the picker on pointerdown; the browser
+      // delivers its click only after pointerup, often a long task later.
+      fireEvent.click(vaultButton);
+      flush();
+      expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      expect(view.container.querySelector(".screen__vault")).toBeNull();
+      under.dispatchEvent(new Event("pointerup", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(150);
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).not.toHaveBeenCalled();
+
+      // The next genuine press and its click are never swallowed.
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).toHaveBeenCalledTimes(1);
+
+      // A fresh pointerdown disarms the swallow even when the completion click
+      // never arrives before the next press.
+      fireEvent.click(vaultButton);
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).toHaveBeenCalledTimes(2);
+
+      // A bounded fallback releases an arm that receives no click at all.
+      fireEvent.click(vaultButton);
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).toHaveBeenCalledTimes(3);
+
+      // Unmounting while armed removes the listener and its fallback timer.
+      fireEvent.click(vaultButton);
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      view.unmount();
+      flush();
+      expect(vi.getTimerCount()).toBe(0);
+      under.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the watched canvas's keyboard focus ring", () => {
+  it("clears noVNC's inline outline so keyboard focus is visible only while watched", () => {
+    opened.inlineOutline = "none";
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    const canvas = view.container.querySelector("canvas");
+    if (!canvas) throw new Error("no screen canvas");
+    // Attaching removed the inline style that outranked the stylesheet ring.
+    expect(canvas.style.outline).toBe("");
+    expect(canvas.tabIndex).toBe(0);
+
+    // A later inline write is cleared again when the tab stop changes; the
+    // controlled canvas is out of the Tab order and the watched one returns.
+    canvas.style.outline = "none";
+    flush(() => current().callbacks.onControl(true));
+    expect(canvas.tabIndex).toBe(-1);
+    expect(canvas.style.outline).toBe("");
+    flush(() => current().callbacks.onControl(false));
+    expect(canvas.tabIndex).toBe(0);
+    expect(canvas.style.outline).toBe("");
+    view.unmount();
   });
 });

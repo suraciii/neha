@@ -1752,7 +1752,9 @@ export default function ComputersSection(
   }
 
   async function chooseScreenGeometry(computer: Computer, geometry: ScreenGeometry): Promise<void> {
-    if (props.busy || screenGeometryOf(computer) === geometry) return;
+    // The Space applies the resolution to a running desktop, so an offline
+    // Computer refuses it; the control stays disabled until it is awake.
+    if (props.busy || !computer.online || screenGeometryOf(computer) === geometry) return;
     props.onNote(null);
     setScreenGeometryDraft({ computer: computer.id, geometry });
     if (await props.onSetScreenGeometry(computer, geometry)) {
@@ -1769,10 +1771,13 @@ export default function ComputersSection(
         <div class="computer-policy">
           <h3 class="computer-bots__title">{t("settings.computers.screen.title")}</h3>
           <p class="computer-policy__hint">{t("settings.computers.screen.hint")}</p>
+          <Show when={!computer.online}>
+            <p class="computer-policy__hint">{t("settings.computers.screen.offline")}</p>
+          </Show>
           <SegmentedControl<ScreenGeometry>
             label={t("settings.computers.screen.title")}
             value={screenGeometryOf(computer)}
-            disabled={props.busy}
+            disabled={props.busy || !computer.online}
             items={[
               {
                 value: "standard",

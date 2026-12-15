@@ -308,28 +308,74 @@ describe("latestScreenIntent", () => {
     });
   });
 
-  it("treats a missing Computer id as Home and matches actions with no Computer", () => {
-    const activities = [
+  it("matches Home actions only for the shown Bot and named Computers only for themselves", () => {
+    // The Space records every screen action on a Bot's Home Computer with
+    // `computer: null`; the Bot whose screen is open supplies the Home.
+    const home = [
       activity("r1", [
-        action({ action: "a1", computer: "c1", screen: { kind: "move" } }),
-        action({ action: "a2", computer: null, screen: { kind: "click", point: { x: 4, y: 5 } } }),
+        action({ action: "a1", computer: null, screen: { kind: "click", point: { x: 4, y: 5 } } }),
       ]),
     ];
-    expect(latestScreenIntent(activities, null)).toEqual({
+    expect(latestScreenIntent(home, "p5", "bot-1")).toEqual({
       kind: "click",
       point: { x: 4, y: 5 },
     });
-    expect(latestScreenIntent(activities, undefined)).toEqual({
+    // Without the Bot context a Home action cannot prove it belongs here.
+    expect(latestScreenIntent(home, "p5")).toBeNull();
+    expect(latestScreenIntent(home, null, "bot-1")).toEqual({
       kind: "click",
       point: { x: 4, y: 5 },
     });
-    expect(latestScreenIntent(activities, "c1")).toEqual({ kind: "move" });
-    // An old record action with no computer field matches only Home.
+
+    // An action with a Computer matches only that Computer, whatever the Bot.
+    const named = [
+      activity("r1", [action({ action: "a1", computer: "c2", screen: { kind: "move" } })]),
+    ];
+    expect(latestScreenIntent(named, "c1", "bot-1")).toBeNull();
+    expect(latestScreenIntent(named, "c2", "bot-1")).toEqual({ kind: "move" });
+    expect(latestScreenIntent(named, "c2")).toEqual({ kind: "move" });
+
+    // A Group's other Bot's Home action never crosses onto this Bot's screen...
+    const otherBot = [
+      activity("r1", [action({ action: "a1", computer: null, screen: { kind: "drag" } })], "bot-2"),
+    ];
+    expect(latestScreenIntent(otherBot, "p5", "bot-1")).toBeNull();
+    expect(latestScreenIntent(otherBot, "p5", "bot-2")).toEqual({ kind: "drag" });
+    // ...and a newer other-Bot action does not hide the shown Bot's older one.
+    const group = [
+      activity(
+        "r1",
+        [
+          action({
+            action: "a1",
+            computer: null,
+            screen: { kind: "click", point: { x: 1, y: 1 } },
+          }),
+        ],
+        "bot-1",
+      ),
+      activity(
+        "r2",
+        [action({ action: "a2", computer: null, screen: { kind: "move", point: { x: 2, y: 2 } } })],
+        "bot-2",
+      ),
+    ];
+    expect(latestScreenIntent(group, "p5", "bot-1")).toEqual({
+      kind: "click",
+      point: { x: 1, y: 1 },
+    });
+    expect(latestScreenIntent(group, "p5", "bot-2")).toEqual({
+      kind: "move",
+      point: { x: 2, y: 2 },
+    });
+
+    // An old record action with no computer field is Home too, and an old
+    // activity with no Bot belongs to the shown Bot's Home.
     const old = [
       activity("r1", [action({ action: "a1", computer: undefined, screen: { kind: "key" } })]),
     ];
-    expect(latestScreenIntent(old, null)).toEqual({ kind: "key" });
-    expect(latestScreenIntent(old, "c1")).toBeNull();
+    expect(latestScreenIntent(old, "p5", "bot-1")).toEqual({ kind: "key" });
+    expect(latestScreenIntent(old, "p5")).toBeNull();
   });
 
   it("returns null without activities", () => {

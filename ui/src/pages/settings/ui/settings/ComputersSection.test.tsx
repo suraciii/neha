@@ -2579,6 +2579,20 @@ describe("ComputersSection screen size", () => {
     expect(onNote).not.toHaveBeenCalledWith("settings.computers.screen.saved");
   });
 
+  it("disables the size control while the Computer is offline and says why", () => {
+    const view = renderSection({
+      computers: [makeComputer({ online: false, screen_geometry: "standard" })],
+    });
+    const detail = openDetail(view, "Work");
+    const group = screenSizeGroup(detail);
+    const buttons = [...group.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.length).toBe(2);
+    expect(buttons.every((button) => button.disabled)).toBe(true);
+    expect(detail.textContent).toContain(
+      "This Computer is offline. Wake it before changing its screen size.",
+    );
+  });
+
   it("shows the control only where the Computer actually offers a Screen", () => {
     const local = renderSection({
       computers: [makeComputer({ kind: "local", name: "Laptop", screen: false })],
