@@ -2924,6 +2924,8 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "neha"
 version = "2026.12.1"
 dependencies = [
+ "aho-corasick",
+ "base64 0.23.1",
  "hmac",
  "jiff 1.0.3",
  "libc",
@@ -3111,7 +3113,9 @@ dependencies = [
  "neha-computer",
  "neha-gateway",
  "neha-host-api",
+ "neha-model-client",
  "neha-space",
+ "neha-supervisor-client",
  "p256",
  "proptest",
  "rand 0.10.4",
@@ -3159,7 +3163,6 @@ dependencies = [
 name = "neha-mcp"
 version = "2026.12.1"
 dependencies = [
- "aho-corasick",
  "axum",
  "base64 0.23.1",
  "flate2",
@@ -3182,6 +3185,30 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "neha-model-client"
+version = "2026.12.1"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "eventsource-stream",
+ "flate2",
+ "futures-util",
+ "neha",
+ "neha-loop",
+ "neha-net",
+ "neha-telemetry",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3214,7 +3241,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bytes",
- "eventsource-stream",
  "flate2",
  "futures-util",
  "hkdf",
@@ -3226,10 +3252,12 @@ dependencies = [
  "neha-crypto",
  "neha-loop",
  "neha-mcp",
+ "neha-model-client",
  "neha-net",
  "neha-space-api",
  "neha-sql",
  "neha-ssh",
+ "neha-supervisor-client",
  "neha-telemetry",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -3296,6 +3324,20 @@ dependencies = [
  "serde",
  "sha2",
  "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "neha-supervisor-client"
+version = "2026.12.1"
+dependencies = [
+ "axum",
+ "neha",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "socket2",
  "tokio",
  "tracing",
 ]

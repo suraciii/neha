@@ -10,11 +10,16 @@ publish.workspace = true
 layer = "domain"
 
 [features]
+# Exposes test-only helpers (redaction form lists and test clients) to workspace tests.
+test-support = []
+
 # Cross-process contracts the Cluster Gateway and Supervisors share. It stays
 # off for crates that only read the Record, so they never link a MAC.
 cluster = ["dep:hmac", "dep:subtle"]
 
 [dependencies]
+aho-corasick = "1"
+base64.workspace = true
 ts-rs.workspace = true
 jiff.workspace = true
 serde = { workspace = true, features = ["derive"] }

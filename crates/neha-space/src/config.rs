@@ -608,6 +608,7 @@ impl Default for AddressMode {
     }
 }
 
+pub use neha::catalog::CatalogConfig;
 pub use neha_net::net::SecurityPolicy;
 
 /// The resolved policy one deployment runs under.
@@ -935,7 +936,7 @@ pub enum WorkerPlan {
     /// Workers explicitly disabled (`NEHA_WORKERS_DISABLED=true`) or absent on a stateless Host.
     Disabled,
     /// Worker containers managed by a configured Supervisor (`NEHA_WORKER_SUPERVISOR_URL`).
-    Supervisor(Box<crate::workers::WorkerConfig>),
+    Supervisor(Box<neha_supervisor_client::WorkerConfig>),
 }
 
 impl WorkerPlan {
@@ -951,11 +952,11 @@ impl WorkerPlan {
         Self::from_env_lookup(deployment, space_resources, |name| std::env::var_os(name))
     }
 
-    /// Builds a [`WorkerPlan`] from an optional [`crate::workers::WorkerConfig`]
+    /// Builds a [`WorkerPlan`] from an optional [`neha_supervisor_client::WorkerConfig`]
     /// and a disabled flag, matching the Space's Hosted Computer backend rules.
     #[must_use]
     pub fn from_parts(
-        worker_config: Option<crate::workers::WorkerConfig>,
+        worker_config: Option<neha_supervisor_client::WorkerConfig>,
         workers_disabled: bool,
     ) -> Self {
         if let Some(config) = worker_config {
@@ -997,7 +998,7 @@ impl WorkerPlan {
 
     /// Returns the Supervisor configuration when [`Self::Supervisor`] is selected.
     #[must_use]
-    pub fn supervisor(&self) -> Option<&crate::workers::WorkerConfig> {
+    pub fn supervisor(&self) -> Option<&neha_supervisor_client::WorkerConfig> {
         match self {
             Self::Supervisor(config) => Some(config.as_ref()),
             Self::LocalOnly | Self::Disabled => None,
@@ -1006,7 +1007,7 @@ impl WorkerPlan {
 
     /// Consumes this plan and returns the Supervisor configuration when present.
     #[must_use]
-    pub fn into_supervisor(self) -> Option<crate::workers::WorkerConfig> {
+    pub fn into_supervisor(self) -> Option<neha_supervisor_client::WorkerConfig> {
         match self {
             Self::Supervisor(config) => Some(*config),
             Self::LocalOnly | Self::Disabled => None,
@@ -1027,7 +1028,7 @@ impl WorkerPlan {
             ParsedWorkerMode::LocalOnly => Ok(Self::LocalOnly),
             ParsedWorkerMode::Disabled => Ok(Self::Disabled),
             ParsedWorkerMode::Supervisor(url) => Ok(Self::Supervisor(Box::new(
-                crate::workers::WorkerConfig::from_supervisor_url_lookup(url, lookup),
+                neha_supervisor_client::WorkerConfig::from_supervisor_url_lookup(url, lookup),
             ))),
         }
     }
@@ -1507,27 +1508,6 @@ impl Default for LimitsConfig {
             max_subagent_deliveries: 8,
             subagent_wall_clock: Duration::from_secs(30 * 60),
             subagent_max_actions: 100,
-        }
-    }
-}
-
-/// The models.dev catalog.
-#[derive(Clone, Debug)]
-pub struct CatalogConfig {
-    /// The address the catalog is fetched from.
-    pub url: String,
-    /// How many hours a cached catalog stays fresh; 0 disables background refresh.
-    pub refresh_hours: u64,
-}
-
-/// The default refresh interval of a cached catalog.
-const DEFAULT_REFRESH_HOURS: u64 = 24;
-
-impl Default for CatalogConfig {
-    fn default() -> Self {
-        Self {
-            url: crate::catalog::DEFAULT_URL.to_owned(),
-            refresh_hours: DEFAULT_REFRESH_HOURS,
         }
     }
 }

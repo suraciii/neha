@@ -11,7 +11,7 @@ use reqwest::Url;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
+use neha_net::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 
 /// The largest Model-list response accepted from an endpoint.
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -62,7 +62,7 @@ pub enum DiscoveryError {
 
 /// Whether a discovery error means the endpoint answered without a readable
 /// `/models` listing, rather than an auth, network, or policy failure.
-pub(crate) fn is_unsupported_listing(error: &DiscoveryError) -> bool {
+pub fn is_unsupported_listing(error: &DiscoveryError) -> bool {
     matches!(
         error,
         DiscoveryError::InvalidListing
@@ -78,7 +78,7 @@ pub(crate) fn is_unsupported_listing(error: &DiscoveryError) -> bool {
 /// TTS/STT, image/video generators, and moderation utilities. Filtering these
 /// clear non-chat families keeps live discovery focused while never blocking
 /// manual Model declarations or catalog entries known to call tools.
-pub(crate) fn is_likely_chat_model(id: &str) -> bool {
+pub fn is_likely_chat_model(id: &str) -> bool {
     let lower = id.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return false;
@@ -121,7 +121,7 @@ pub async fn discover_models(
     base_url: &str,
     api_key: &str,
     protocol: ProviderProtocol,
-    security: crate::config::SecurityPolicy,
+    security: neha_net::net::SecurityPolicy,
 ) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
     discover_models_with_timeout(
         base_url,
@@ -140,7 +140,7 @@ pub async fn discover_models_with_timeout(
     base_url: &str,
     api_key: &str,
     protocol: ProviderProtocol,
-    security: crate::config::SecurityPolicy,
+    security: neha_net::net::SecurityPolicy,
     timeout: Duration,
 ) -> Result<Vec<DiscoveredModel>, DiscoveryError> {
     let url = listing_url(base_url, protocol)?;
@@ -223,7 +223,7 @@ fn authenticate(
 /// Refuses address literals outside the deployment's outbound policy.
 fn ensure_destination_allowed(
     url: &Url,
-    security: &crate::config::SecurityPolicy,
+    security: &neha_net::net::SecurityPolicy,
 ) -> Result<(), DiscoveryError> {
     if endpoint_is_allowed(security, url.host_str().unwrap_or_default(), false) {
         Ok(())
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn non_public_destinations_are_refused_before_a_request() {
-        let strict = crate::config::SecurityPolicy {
+        let strict = neha_net::net::SecurityPolicy {
             allow_private_endpoints: false,
             ..Default::default()
         };

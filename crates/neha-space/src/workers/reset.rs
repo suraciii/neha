@@ -1,108 +1,16 @@
-//! Worker resets: local tracking and the settle-before-release lease.
+//! Worker resets: the settle-before-release lease and Space-local tracking.
 //!
-//! The tracked state lives on [`WorkerRuntime`]; these are the rules that
-//! guard it. The background reconciliation that retries a lost Supervisor
-//! answer stays in `workers.rs`, where it also settles the command row and
-//! wakes Runs.
+//! The Supervisor reset protocol DTOs and polling state machine live in
+//! `neha-supervisor-client`; this module keeps the [`WorkerRuntime`] tracking
+//! registry and the [`WorkerResetLease`] that settles a confirmed reset's
+//! command row before releasing the Computer.
 
 use std::sync::Arc;
 
-use neha::cluster::ResetState;
 use neha::id::Id;
+use neha_supervisor_client::{ResetError, ResetPostOutcome, ResetStatusError, ResetTracking};
 
 use super::WorkerRuntime;
-
-/// A reset outcome the Space can classify as safe or still unknown.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ResetError {
-    /// The Supervisor gave a final answer; the local reset mark may be cleared.
-    Definitive(String),
-    /// The request may still be running; the local reset mark must remain.
-    Unknown(String),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct ResetStatus {
-    pub(super) state: ResetState,
-    pub(super) generation: u64,
-}
-
-#[derive(Debug)]
-pub(super) enum ResetStatusError {
-    /// The Supervisor has no Worker (and no Workspace) for this Computer.
-    NotFound,
-    Unavailable,
-    Invalid,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct ResetTracking {
-    pub(super) op_id: Id,
-    pub(super) computer: Id,
-    /// The command whose answer this reset still owes.
-    ///
-    /// When recovery confirms the Supervisor completed, it settles this
-    /// command's row with `result` before releasing the Computer, so a same-id
-    /// retry replays the recorded answer instead of clearing the Workspace
-    /// again after Runs resumed.
-    pub(super) command: Id,
-    /// The result the original command records once the reset is confirmed.
-    pub(super) result: serde_json::Value,
-    pub(super) before: u64,
-    pub(super) target: Option<u64>,
-    pub(super) started: tokio::time::Instant,
-    pub(super) unreadable_since: Option<tokio::time::Instant>,
-    pub(super) none_since: Option<tokio::time::Instant>,
-    pub(super) saw_running: bool,
-    pub(super) foreground: bool,
-    /// Set once the Supervisor has confirmed this reset complete, so a retry
-    /// of a failed `settle_command` still settles the row even if the
-    /// Supervisor later restarts and loses its in-memory reset status.
-    pub(super) confirmed_complete: bool,
-}
-
-#[derive(Debug)]
-pub(super) enum ResetPostOutcome {
-    Accepted(u64),
-    Rejected(ResetError),
-    /// The Supervisor has no Worker to reset.
-    NotFound,
-    Unknown,
-}
-
-#[derive(Debug)]
-pub(super) enum ResetPoll {
-    Complete,
-    Failed(ResetError),
-    Released,
-    Pending,
-    Unavailable,
-    Invalid(ResetError),
-}
-
-impl ResetError {
-    /// Returns the actionable message for the caller.
-    #[must_use]
-    pub fn message(&self) -> &str {
-        match self {
-            Self::Definitive(message) | Self::Unknown(message) => message,
-        }
-    }
-
-    /// Whether the Supervisor's result is still unknown.
-    #[must_use]
-    pub fn is_unknown(&self) -> bool {
-        matches!(self, Self::Unknown(_))
-    }
-}
-
-impl std::fmt::Display for ResetError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.message())
-    }
-}
-
-impl std::error::Error for ResetError {}
 
 /// Holds a confirmed Worker reset's tracking entry until the caller settles
 /// its command row in the record.

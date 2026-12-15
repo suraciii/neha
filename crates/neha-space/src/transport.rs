@@ -10,7 +10,9 @@ use std::sync::Arc;
 use reqwest::Client;
 
 use crate::config::SecurityPolicy;
-use crate::model::{ModelClient, ModelError};
+use neha_model_client::catalog::build_http_client as build_catalog_http_client;
+use neha_model_client::{ModelClient, ModelError};
+use neha_supervisor_client::build_http_client as build_worker_http_client;
 
 /// A failure to build one process-owned HTTP pool.
 #[derive(Debug, thiserror::Error)]
@@ -39,11 +41,10 @@ impl SharedTransport {
     /// Builds each pool once under the deployment's egress policy.
     pub fn new(security: SecurityPolicy) -> Result<Self, SharedTransportError> {
         let model = Arc::new(ModelClient::new(security.clone())?);
-        let catalog = Arc::new(crate::catalog::build_http_client(&security)?);
+        let catalog = Arc::new(build_catalog_http_client(&security)?);
         let oauth = Arc::new(crate::oauth::build_http_client(&security));
         let push = Arc::new(crate::push::build_http_client());
-        let worker =
-            Arc::new(crate::workers::build_http_client().map_err(SharedTransportError::Worker)?);
+        let worker = Arc::new(build_worker_http_client().map_err(SharedTransportError::Worker)?);
 
         Ok(Self {
             model,

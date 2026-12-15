@@ -7,7 +7,7 @@ use axum::response::Response;
 use axum::routing::post;
 
 use super::{image_data_url, tool_picture_text};
-use crate::model::{
+use crate::{
     ChatMessage, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError, ThinkingApi,
     ThinkingLevel, Usage, bodies, event_stream, mapping, provider, record, recorder, request,
     screenshot_call, screenshot_result, sse, tool_image,
@@ -630,7 +630,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
     );
     let body = serde_json::to_value(super::request_body(
         &official,
-        &crate::model::Reasoning::None,
+        &crate::Reasoning::None,
         Vec::new(),
         true,
         true,
@@ -642,7 +642,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
     // A refused private call sends no tools at all, so nothing can be called.
     let body = serde_json::to_value(super::request_body(
         &official,
-        &crate::model::Reasoning::None,
+        &crate::Reasoning::None,
         Vec::new(),
         true,
         false,
@@ -661,7 +661,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
     );
     let body = serde_json::to_value(super::request_body(
         &proxy,
-        &crate::model::Reasoning::None,
+        &crate::Reasoning::None,
         Vec::new(),
         false,
         true,
@@ -773,19 +773,19 @@ async fn a_tool_choice_rejection_retries_without_tools() {
 
 #[test]
 fn a_prompt_cache_key_rejection_names_only_the_exact_field() {
-    let rejection = |body: serde_json::Value| crate::model::ModelError::Request {
+    let rejection = |body: serde_json::Value| crate::ModelError::Request {
         status: 400,
         detail: body.to_string(),
         body: body.to_string(),
     };
-    assert!(crate::model::rejects_named_field(
+    assert!(crate::rejects_named_field(
         &rejection(serde_json::json!({"error": {
             "message": "Unsupported parameter: prompt_cache_key",
             "param": "prompt_cache_key",
         }})),
         "prompt_cache_key"
     ));
-    assert!(crate::model::rejects_named_field(
+    assert!(crate::rejects_named_field(
         &rejection(serde_json::json!({"error": {
             "code": "unknown_parameter",
             "message": "Unknown parameter 'prompt_cache_key'",
@@ -793,7 +793,7 @@ fn a_prompt_cache_key_rejection_names_only_the_exact_field() {
         "prompt_cache_key"
     ));
     assert!(
-        !crate::model::rejects_named_field(
+        !crate::rejects_named_field(
             &rejection(serde_json::json!({"error": {
                 "param": "prompt_cache_key_extra",
                 "message": "Unsupported parameter",
@@ -803,7 +803,7 @@ fn a_prompt_cache_key_rejection_names_only_the_exact_field() {
         "a sibling parameter never triggers the fallback"
     );
     assert!(
-        !crate::model::rejects_named_field(
+        !crate::rejects_named_field(
             &rejection(serde_json::json!({"error": {
                 "message": "the prompt_cache_key is invalid",
             }})),

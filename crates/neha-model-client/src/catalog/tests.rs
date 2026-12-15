@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,14 +20,13 @@ use super::{
     Catalog, CatalogCache, CatalogConfig, CatalogStore, DEFAULT_URL, WireReasoningOption, is_due,
     thinking_mapping,
 };
-use crate::home::Home;
 use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 
-fn home() -> (tempfile::TempDir, Home) {
+fn home() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
+    let root = dir.path().to_path_buf();
 
-    (dir, home)
+    (dir, root)
 }
 
 fn config(url: &str) -> CatalogConfig {
@@ -37,8 +36,8 @@ fn config(url: &str) -> CatalogConfig {
     }
 }
 
-fn open(home: &Home, config: &CatalogConfig) -> CatalogStore {
-    CatalogStore::open(home, config, crate::config::SecurityPolicy::default())
+fn open(root: &Path, config: &CatalogConfig) -> CatalogStore {
+    CatalogStore::open(root, config, neha_net::net::SecurityPolicy::default())
 }
 
 fn catalog_from(document: &str) -> Catalog {
@@ -180,8 +179,8 @@ fn fake_catalog() -> String {
 
 #[tokio::test]
 async fn the_seed_parses_offline() {
-    let (_dir, home) = home();
-    let store = open(&home, &config("http://127.0.0.1:9/api.json"));
+    let (_dir, root) = home();
+    let store = open(&root, &config("http://127.0.0.1:9/api.json"));
 
     let catalog = store.catalog().await.unwrap();
     assert!(
@@ -197,7 +196,7 @@ async fn the_seed_parses_offline() {
     assert!(catalog.model_count() > 10_000, "{}", catalog.model_count());
     assert!(catalog.provider("openai").is_some());
     assert!(
-        !home.root().join("catalog").join("catalog.json").exists(),
+        !root.join("catalog").join("catalog.json").exists(),
         "reading the seed must not write a cache"
     );
 
@@ -216,15 +215,15 @@ async fn the_seed_parses_offline() {
 
 #[tokio::test]
 async fn a_memory_cache_neither_reads_nor_writes_a_local_file() {
-    let (_dir, home) = home();
-    let cache = home.root().join("catalog").join("catalog.json");
+    let (_dir, root) = home();
+    let cache = root.join("catalog").join("catalog.json");
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
     std::fs::write(&cache, b"not a catalog").unwrap();
     let server = fake_server(vec![Reply::ok("\"fake\"", &fake_catalog())]).await;
     let store = CatalogStore::with_cache(
         &config(&server.url),
         CatalogCache::Memory,
-        crate::config::SecurityPolicy::default(),
+        neha_net::net::SecurityPolicy::default(),
     );
 
     assert!(store.status().await.unwrap().builtin);
@@ -235,8 +234,8 @@ async fn a_memory_cache_neither_reads_nor_writes_a_local_file() {
 
 #[tokio::test]
 async fn the_gate_selects_the_providers_the_space_can_speak_to() {
-    let (_dir, home) = home();
-    let catalog = open(&home, &config(DEFAULT_URL)).catalog().await.unwrap();
+    let (_dir, root) = home();
+    let catalog = open(&root, &config(DEFAULT_URL)).catalog().await.unwrap();
 
     let openai = catalog.provider("openai").unwrap();
     assert_eq!(openai.protocol(), Some(ProviderProtocol::OpenAiResponses));
@@ -271,8 +270,8 @@ async fn the_gate_selects_the_providers_the_space_can_speak_to() {
 
 #[tokio::test]
 async fn the_seed_offers_only_levels_an_adapter_can_spell() {
-    let (_dir, home) = home();
-    let catalog = open(&home, &config(DEFAULT_URL)).catalog().await.unwrap();
+    let (_dir, root) = home();
+    let catalog = open(&root, &config(DEFAULT_URL)).catalog().await.unwrap();
     let openai = catalog.provider("openai").unwrap();
 
     let pro = &openai.models["gpt-5.2-pro"];
@@ -763,10 +762,10 @@ fn a_cache_is_due_after_its_refresh_interval() {
 
 #[tokio::test]
 async fn a_stale_cache_is_reported_as_stale() {
-    let (_dir, home) = home();
+    let (_dir, root) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
     let config = config(&server.url);
-    let store = open(&home, &config);
+    let store = open(&root, &config);
     let written = store.refresh().await.unwrap();
     let cache_path = written.status.cache_path;
     let old = super::unix_now() - 2 * 24 * 60 * 60;
@@ -776,7 +775,7 @@ async fn a_stale_cache_is_reported_as_stale() {
     envelope["checked_at"] = json!(old);
     std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
 
-    let reopened = open(&home, &config);
+    let reopened = open(&root, &config);
     let status = reopened.status().await.unwrap();
     assert!(status.stale);
     assert!(status.age_seconds.unwrap() >= 2 * 24 * 60 * 60);
@@ -787,7 +786,7 @@ async fn a_stale_cache_is_reported_as_stale() {
         refresh_hours: 0,
         ..config
     };
-    let reopened = open(&home, &never);
+    let reopened = open(&root, &never);
     assert!(
         !reopened.status().await.unwrap().stale,
         "zero hours disables staleness"
@@ -796,10 +795,10 @@ async fn a_stale_cache_is_reported_as_stale() {
 
 #[tokio::test]
 async fn a_refresh_writes_the_cache_and_reports_the_change() {
-    let (_dir, home) = home();
+    let (_dir, root) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
     let config = config(&server.url);
-    let store = open(&home, &config);
+    let store = open(&root, &config);
 
     let refresh = store.refresh().await.unwrap();
 
@@ -823,7 +822,7 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
     assert_eq!(envelope["source"], json!(server.url));
     assert_eq!(envelope["etag"], json!("v1"));
 
-    let reopened = open(&home, &config);
+    let reopened = open(&root, &config);
     let cached = reopened.catalog().await.unwrap();
     assert_eq!(cached.provider_count(), 1);
     assert!(cached.provider("fake").is_some());
@@ -838,13 +837,13 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
 
 #[tokio::test]
 async fn a_not_modified_answer_keeps_the_cached_catalog() {
-    let (_dir, home) = home();
+    let (_dir, root) = home();
     let server = fake_server(vec![
         Reply::ok("abc", &fake_catalog()),
         Reply::not_modified(),
     ])
     .await;
-    let store = open(&home, &config(&server.url));
+    let store = open(&root, &config(&server.url));
 
     let first = store.refresh().await.unwrap();
     let second = store.refresh().await.unwrap();
@@ -863,7 +862,7 @@ async fn a_not_modified_answer_keeps_the_cached_catalog() {
 
 #[tokio::test]
 async fn a_failed_refresh_keeps_the_last_known_good_catalog() {
-    let (_dir, home) = home();
+    let (_dir, root) = home();
     let server = fake_server(vec![
         Reply::ok("good", &fake_catalog()),
         Reply::answer(500),
@@ -875,7 +874,7 @@ async fn a_failed_refresh_keeps_the_last_known_good_catalog() {
         ),
     ])
     .await;
-    let store = open(&home, &config(&server.url));
+    let store = open(&root, &config(&server.url));
 
     let first = store.refresh().await.unwrap();
     let cache_path = Path::new(&first.status.cache_path);
@@ -907,16 +906,16 @@ async fn a_failed_refresh_keeps_the_last_known_good_catalog() {
 
 #[tokio::test]
 async fn an_unusable_cache_falls_back_to_the_seed() {
-    let (_dir, home) = home();
+    let (_dir, root) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
     let config = config(&server.url);
-    let store = open(&home, &config);
+    let store = open(&root, &config);
     let written = store.refresh().await.unwrap();
     let cache_path = written.status.cache_path.clone();
     let valid = std::fs::read(&cache_path).unwrap();
 
     std::fs::write(&cache_path, b"this is not a cache").unwrap();
-    let store = open(&home, &config);
+    let store = open(&root, &config);
     let catalog = store.catalog().await.unwrap();
     assert!(catalog.provider_count() > 300);
     assert!(store.status().await.unwrap().builtin);
@@ -925,27 +924,27 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
         let mut envelope: serde_json::Value = serde_json::from_slice(&valid).unwrap();
         envelope["version"] = json!(unsupported_version);
         std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
-        let store = open(&home, &config);
+        let store = open(&root, &config);
         let catalog = store.catalog().await.unwrap();
         assert!(catalog.provider_count() > 300);
         assert!(store.status().await.unwrap().builtin);
     }
 
     std::fs::write(&cache_path, &valid).unwrap();
-    let store = open(&home, &config);
+    let store = open(&root, &config);
     assert_eq!(store.catalog().await.unwrap().provider_count(), 1);
     assert!(!store.status().await.unwrap().builtin);
 }
 
 #[tokio::test]
 async fn a_fresh_home_does_not_fetch_in_the_background() {
-    let (_dir, home) = home();
+    let (_dir, root) = home();
     let server = fake_server(vec![Reply::ok("v1", &fake_catalog())]).await;
-    let store = Arc::new(open(&home, &config(&server.url)));
+    let store = Arc::new(open(&root, &config(&server.url)));
 
     store.spawn_background();
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
-    assert!(!home.root().join("catalog").join("catalog.json").exists());
+    assert!(!root.join("catalog").join("catalog.json").exists());
 }

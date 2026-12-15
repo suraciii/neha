@@ -491,7 +491,7 @@ impl DrainPolicy {
     /// Space; without one, Hosted Workers must stop in this process.
     pub fn graceful(handoff: bool) -> Self {
         Self {
-            budget: Some(neha_space::model::MODEL_ATTEMPT_TIMEOUT),
+            budget: Some(neha_model_client::MODEL_ATTEMPT_TIMEOUT),
             handoff,
         }
     }
@@ -1301,9 +1301,9 @@ impl DeploymentRuntime {
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
                 account_changes: tokio::sync::Mutex::new(()),
                 mail_http,
-                catalog: neha_space::model::catalog::CatalogStore::with_cache(
-                    &neha_space::config::CatalogConfig::default(),
-                    neha_space::model::catalog::CatalogCache::Memory,
+                catalog: neha_model_client::CatalogStore::with_cache(
+                    &neha::catalog::CatalogConfig::default(),
+                    neha_model_client::CatalogCache::Memory,
                     security,
                 ),
                 env_registration_mode: crate::RegistrationMode::InviteOnly,
@@ -1766,9 +1766,9 @@ impl DeploymentRuntime {
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
                 account_changes: tokio::sync::Mutex::new(()),
                 mail_http,
-                catalog: neha_space::model::catalog::CatalogStore::with_cache(
-                    &neha_space::config::CatalogConfig::default(),
-                    neha_space::model::catalog::CatalogCache::Memory,
+                catalog: neha_model_client::CatalogStore::with_cache(
+                    &neha::catalog::CatalogConfig::default(),
+                    neha_model_client::CatalogCache::Memory,
                     security,
                 ),
                 env_registration_mode,
@@ -2098,9 +2098,9 @@ impl DeploymentRuntime {
                 password_work: Arc::new(tokio::sync::Semaphore::new(4)),
                 account_changes: tokio::sync::Mutex::new(()),
                 mail_http,
-                catalog: neha_space::model::catalog::CatalogStore::with_cache(
-                    &neha_space::config::CatalogConfig::default(),
-                    neha_space::model::catalog::CatalogCache::Memory,
+                catalog: neha_model_client::CatalogStore::with_cache(
+                    &neha::catalog::CatalogConfig::default(),
+                    neha_model_client::CatalogCache::Memory,
                     security,
                 ),
                 env_registration_mode: crate::RegistrationMode::InviteOnly,

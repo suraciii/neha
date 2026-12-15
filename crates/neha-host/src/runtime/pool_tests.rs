@@ -22,7 +22,7 @@ use neha_space::proxy::ProxyConfig;
 use neha_space::space_backend::{
     DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError,
 };
-use neha_space::workers::WorkerConfig;
+use neha_supervisor_client::WorkerConfig;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tower::ServiceExt as _;

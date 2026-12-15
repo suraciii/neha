@@ -320,7 +320,7 @@ async fn two_hostings_keep_their_own_deployment_policy() {
             &multi.shared_transport,
             "http://127.0.0.1:1/v1/chat",
         ),
-        Err(neha_space::model::ModelError::Transport { .. })
+        Err(neha_model_client::ModelError::Transport { .. })
     ));
 }
 
@@ -421,12 +421,12 @@ impl Fixture {
         Self::start_with(None).await
     }
 
-    async fn start_with(worker_config: Option<neha_space::workers::WorkerConfig>) -> Self {
+    async fn start_with(worker_config: Option<neha_supervisor_client::WorkerConfig>) -> Self {
         Self::start_with_options(worker_config, None, Storage::Local).await
     }
 
     async fn start_with_deployment(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
+        worker_config: Option<neha_supervisor_client::WorkerConfig>,
         deployment: neha_space::config::DeploymentMode,
     ) -> Self {
         Self::start_with_options_and_multi_for_deployment(
@@ -444,7 +444,7 @@ impl Fixture {
     }
 
     async fn start_with_options(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
+        worker_config: Option<neha_supervisor_client::WorkerConfig>,
         mailer: Option<Mailer>,
         storage: Storage,
     ) -> Self {
@@ -468,7 +468,7 @@ impl Fixture {
     }
 
     async fn start_with_options_and_multi(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
+        worker_config: Option<neha_supervisor_client::WorkerConfig>,
         mailer: Option<Mailer>,
         storage: Storage,
         multi_space: bool,
@@ -484,7 +484,7 @@ impl Fixture {
     }
 
     async fn start_with_options_and_multi_for_deployment(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
+        worker_config: Option<neha_supervisor_client::WorkerConfig>,
         mailer: Option<Mailer>,
         storage: Storage,
         multi_space: bool,
@@ -502,7 +502,7 @@ impl Fixture {
     }
 
     async fn start_with_options_and_multi_for_deployment_and_auth(
-        worker_config: Option<neha_space::workers::WorkerConfig>,
+        worker_config: Option<neha_supervisor_client::WorkerConfig>,
         mailer: Option<Mailer>,
         storage: Storage,
         multi_space: bool,
@@ -1800,7 +1800,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
     let supervisor_task = tokio::spawn(async move {
         let _ = axum::serve(listener, supervisor).await;
     });
-    let config = neha_space::workers::WorkerConfig::for_test(
+    let config = neha_supervisor_client::WorkerConfig::for_test(
         format!("http://{supervisor_address}"),
         "supervisor-token",
         false,

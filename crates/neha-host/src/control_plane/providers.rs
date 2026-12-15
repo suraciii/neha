@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use neha::id::Id;
 use neha::time::Timestamp;
 
-use neha_space::model::{discover_models, discover_models_with_timeout};
+use neha_model_client::{discover_models, discover_models_with_timeout};
 
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
 use super::store::{

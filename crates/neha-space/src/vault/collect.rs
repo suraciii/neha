@@ -1,4 +1,4 @@
-//! Space-side secret set constructors backed by [`neha_mcp::redact`].
+//! Space-side secret set constructors backed by [`neha::redact`].
 
 #[cfg(test)]
 mod tests {

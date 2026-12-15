@@ -48,7 +48,7 @@ deny = [
   { crate = "russh-sftp", wrappers = ["neha-ssh"], reason = "SFTP protocol access must stay behind one dedicated wrapper crate" },
   { crate = "opentelemetry-prometheus", wrappers = ["neha-telemetry"], reason = "Prometheus export must stay behind one telemetry wrapper crate" },
   { crate = "sad-web-push", wrappers = ["neha-space"], reason = "Web Push delivery must stay behind one delivery wrapper crate" },
-  { crate = "eventsource-stream", wrappers = ["neha-space"], reason = "Model SSE streaming must stay behind one model wrapper crate" },
+  { crate = "eventsource-stream", wrappers = ["neha-model-client"], reason = "Model SSE streaming must stay behind one model wrapper crate" },
 ]
 
 [sources]

@@ -5,7 +5,7 @@ use axum::http::HeaderMap;
 use axum::routing::post;
 use serde_json::json;
 
-use crate::model::{
+use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, ThinkingApi, ThinkingLevel, Usage, bodies, event_stream, mapping, provider,
     record, recorder, request, screenshot_call, screenshot_result, sse_reply, tool_image, wire,
@@ -1419,7 +1419,7 @@ fn single_text_sse(text: &str) -> String {
 #[test]
 fn anthropic_sends_two_cache_breakpoints_on_the_system_and_last_message() {
     let request = cache_breakpoint_request("https://api.anthropic.com/v1");
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, true);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true);
     let body = serde_json::to_value(body).unwrap();
 
     assert_eq!(body["system"][0]["type"], "text");
@@ -1510,7 +1510,7 @@ fn anthropic_never_caches_a_blank_system() {
         ChatMessage::new(ChatRole::System, "\n"),
         ChatMessage::new(ChatRole::User, "second"),
     ];
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, false);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, false);
     let body = serde_json::to_value(body).unwrap();
 
     assert!(
@@ -1532,7 +1532,7 @@ fn anthropic_never_caches_a_blank_system() {
 fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
     let mut request = cache_breakpoint_request("https://api.anthropic.com/v1");
     request.disable_tools = true;
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, true);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true);
     let body = serde_json::to_value(body).unwrap();
     assert_eq!(body["tool_choice"]["type"], "none");
     assert_eq!(
@@ -1541,7 +1541,7 @@ fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
     );
 
     request.disable_tools = false;
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, true);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, true);
     let body = serde_json::to_value(body).unwrap();
     assert!(
         body.get("tool_choice").is_none(),
@@ -1550,7 +1550,7 @@ fn anthropic_sends_tool_choice_none_only_when_a_private_call_disables_tools() {
 
     // A refused private call sends no tools at all, so nothing can be called.
     request.disable_tools = true;
-    let (body, _) = super::anthropic_body(&request, &crate::model::Reasoning::None, true, false);
+    let (body, _) = super::anthropic_body(&request, &crate::Reasoning::None, true, false);
     let body = serde_json::to_value(body).unwrap();
     assert!(body.get("tools").is_none(), "{body}");
     assert!(body.get("tool_choice").is_none(), "{body}");

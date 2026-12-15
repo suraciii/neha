@@ -1556,7 +1556,7 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
     let supervisor_task = tokio::spawn(async move {
         let _ = axum::serve(listener, supervisor).await;
     });
-    let config = neha_space::workers::WorkerConfig::for_test(
+    let config = neha_supervisor_client::WorkerConfig::for_test(
         format!("http://{address}"),
         "supervisor-token",
         false,

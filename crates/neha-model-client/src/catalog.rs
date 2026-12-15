@@ -14,17 +14,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
+use neha::catalog::CatalogConfig;
 use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use neha::usage::{ModelPricing, TierPricing, usd_f64_to_micro_usd};
+use neha_net::net::SecurityPolicy;
 use reqwest::StatusCode;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::CatalogConfig;
-use crate::home::Home;
-/// The address the catalog is normally fetched from.
-pub const DEFAULT_URL: &str = "https://models.dev/api.json";
+pub use neha::catalog::DEFAULT_URL;
 
 /// Where a catalog cache keeps its bytes.
 #[derive(Clone, Debug)]
@@ -51,7 +50,7 @@ impl CatalogCache {
 }
 
 /// The seed shipped with the build.
-const SEED: &[u8] = include_bytes!("../../data/models.dev.json.gz");
+const SEED: &[u8] = include_bytes!("../data/models.dev.json.gz");
 
 /// The version of the cache file this build reads and writes.
 const CACHE_VERSION: u32 = 3;
@@ -79,7 +78,7 @@ const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com/v1";
 
 /// Reads the catalog and keeps the last good copy in memory.
 pub struct CatalogStore {
-    security: crate::config::SecurityPolicy,
+    security: SecurityPolicy,
     cache: CatalogCache,
     config: CatalogConfig,
     /// The Hosting-owned pool, or `None` for an independent standalone store.
@@ -109,12 +108,8 @@ struct CacheMetadata {
 impl CatalogStore {
     /// Opens the local-file catalog cache used by existing callers.
     #[must_use]
-    pub fn open(
-        home: &Home,
-        config: &CatalogConfig,
-        security: crate::config::SecurityPolicy,
-    ) -> Self {
-        Self::with_cache(config, CatalogCache::local(home.root()), security)
+    pub fn open(root: &Path, config: &CatalogConfig, security: SecurityPolicy) -> Self {
+        Self::with_cache(config, CatalogCache::local(root), security)
     }
 
     /// Opens the catalog with an explicit cache; nothing is read or fetched yet.
@@ -122,7 +117,7 @@ impl CatalogStore {
     pub fn with_cache(
         config: &CatalogConfig,
         cache: CatalogCache,
-        security: crate::config::SecurityPolicy,
+        security: SecurityPolicy,
     ) -> Self {
         Self {
             security,
@@ -136,13 +131,13 @@ impl CatalogStore {
 
     /// Opens the catalog with an explicit cache and an existing connection pool.
     #[must_use]
-    pub(crate) fn with_cache_and_http(
+    pub fn with_cache_and_http(
         config: &CatalogConfig,
         cache: CatalogCache,
         http: Arc<reqwest::Client>,
     ) -> Self {
         Self {
-            security: crate::config::SecurityPolicy::default(),
+            security: SecurityPolicy::default(),
             cache,
             config: config.clone(),
             http: Some(http),
@@ -153,7 +148,7 @@ impl CatalogStore {
 
     /// Returns the injected pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
+    pub fn http_for_test(&self) -> Option<&Arc<reqwest::Client>> {
         self.http.as_ref()
     }
 
@@ -182,7 +177,11 @@ impl CatalogStore {
     /// and validated, so a broken answer never replaces a working cache.
     pub async fn refresh(&self) -> Result<CatalogRefresh, CatalogError> {
         let result = self.refresh_inner().await;
-        crate::metrics::install().catalog_refresh(if result.is_ok() { "ok" } else { "failed" });
+        neha_telemetry::metrics::install().catalog_refresh(if result.is_ok() {
+            "ok"
+        } else {
+            "failed"
+        });
         result
     }
 
@@ -455,11 +454,9 @@ impl CatalogStore {
 }
 
 /// Builds the catalog pool with the standalone refresh policy.
-pub(crate) fn build_http_client(
-    security: &crate::config::SecurityPolicy,
-) -> Result<reqwest::Client, reqwest::Error> {
+pub fn build_http_client(security: &SecurityPolicy) -> Result<reqwest::Client, reqwest::Error> {
     let builder = reqwest::Client::builder().timeout(FETCH_TIMEOUT);
-    crate::net::apply_outbound_policy(builder, security, false)?.build()
+    neha_net::net::apply_outbound_policy(builder, security, false)?.build()
 }
 
 /// The typed form of the cache file.
@@ -742,7 +739,7 @@ impl CatalogModel {
     }
 }
 
-pub use neha_space_api::catalog::{CatalogRefresh, CatalogStatus};
+pub use neha::catalog::{CatalogRefresh, CatalogStatus};
 
 /// Why a catalog fetch or cache write failed.
 #[derive(Debug, Error)]

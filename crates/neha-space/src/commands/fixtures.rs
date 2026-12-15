@@ -77,8 +77,11 @@ impl TestSpace {
                 .unwrap(),
         );
         let identity = Identity::open(&home).await.unwrap();
-        let catalog =
-            CatalogStore::open(&home, &CatalogConfig::default(), SecurityPolicy::default());
+        let catalog = CatalogStore::open(
+            home.root(),
+            &CatalogConfig::default(),
+            SecurityPolicy::default(),
+        );
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
         crate::metrics::install_mcp_telemetry();

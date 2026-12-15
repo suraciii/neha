@@ -1206,7 +1206,7 @@ async fn deployment_provider_preview_lists_models_without_persisting() {
 
 #[tokio::test]
 async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
-    let worker_config = neha_space::workers::WorkerConfig::for_test(
+    let worker_config = neha_supervisor_client::WorkerConfig::for_test(
         "http://127.0.0.1:9",
         "supervisor-token",
         false,
@@ -1361,7 +1361,7 @@ async fn deployment_provider_add_keeps_only_selected_discovered_models() {
 
 #[tokio::test]
 async fn billing_policy_pause_and_space_suspend_wake_open_space_workers() {
-    let worker_config = neha_space::workers::WorkerConfig::for_test(
+    let worker_config = neha_supervisor_client::WorkerConfig::for_test(
         "http://127.0.0.1:9",
         "supervisor-token",
         false,
