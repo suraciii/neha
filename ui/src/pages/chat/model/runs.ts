@@ -119,6 +119,7 @@ export function failActivity(
     plan: (mine ? mine.plan : plan).map((entry) => ({ ...entry })),
     files: mine ? [...mine.files] : [],
     error,
+    failed: true,
     usage: usage ?? mine?.usage ?? null,
   };
 }

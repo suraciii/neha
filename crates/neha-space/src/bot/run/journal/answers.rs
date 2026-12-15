@@ -583,8 +583,7 @@ pub(super) fn space_management_summary(
         ),
         Management::MoveBot(arguments) => {
             let from = state
-                .bots
-                .get(&arguments.bot)
+                .owned_bot(arguments.bot, acting)
                 .map(|bot| {
                     crate::bot::management::visible_computer_name(state, acting, bot.computer)
                 })

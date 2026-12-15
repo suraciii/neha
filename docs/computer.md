@@ -122,10 +122,17 @@ sudo /usr/local/bin/neha computer service install --system --space https://neha.
 ```
 
 The system unit lives at `/etc/systemd/system/neha-computer.service` and runs
-as the account that invoked `sudo` (never root). `uninstall`, `start`, `stop`,
-`restart`, and `status --json` take the same `--system` flag. A deployment that
-keeps the pairing under a dedicated `NEHA_COMPUTER_HOME` must pass that same
-value to pairing and to the `sudo` install, for example
+as the account that invoked `sudo` (never root). A `--system` install (or any
+install run as root) never creates a missing `--workspace` directory as root:
+create it as the account that runs the service first, for example
+`sudo -u ada mkdir -p /srv/neha-workspace`, and keep it writable by that
+account. A user install run as your own account creates a missing
+`--workspace` only after validation passes. `uninstall`, `start`, `stop`,
+`restart`, and `status --json` take the same `--system` flag. `uninstall` also
+removes a unit file that systemd reports as not loaded, so an orphaned unit
+can be cleaned up. A deployment that keeps the pairing under a dedicated
+`NEHA_COMPUTER_HOME` must pass that same value to pairing and to the `sudo`
+install, for example
 `sudo env NEHA_COMPUTER_HOME=/var/lib/neha-computer /usr/local/bin/neha computer
 service install --system --space https://neha.example.com`; the unit pins it.
 If the install lacks permission to write the unit or talk to systemd, the
@@ -280,7 +287,7 @@ $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>
 
 The Space creates that directory when the Bot first works there. A Space restart keeps the root and the directories, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.
 
-A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
+A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. While you watch, the Chat's Screen panel names the Bot's current screen action and offers a workbench for the Computer's Processes and the Chat's Files; [Screen](screen.md) covers both. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 
 In a Cluster deployment with S3 storage and `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0, a Hosted Computer that stays unused for the archive window has its Workspace archived and its volume released. The next wake restores the Workspace before the Worker starts. The Computer shows the starting state while it restores, and a client that knows the restore state says that it is restoring the Workspace. Docker and Compose Supervisors do not implement archive or restore.
 

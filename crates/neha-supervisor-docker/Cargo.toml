@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.arch]
+layer = "app"
+
 [features]
 # The container's own command-line front end: clap, the diagnostics
 # subscriber, and the shared `bin` entry point. The library stays usable by

@@ -20,6 +20,7 @@ A review is complete only when it names the authoritative owner, the affected wi
 
 ## Module boundaries
 
+- When adding or moving a crate or cross-crate boundary, verify that its `domain` / `infra` / `app` assignment is honest, ports stay coarse-grained, and shared `infra` crates own one concrete capability rather than a grab-bag ([eng/architecture.md](eng/architecture.md#three-layer-workspace-architecture)).
 - A new module must own a rule that no other module owns. Moving code without moving ownership is not a refactor.
 - A public type must express a domain concept. A wrapper that only forwards calls is a shallow layer; remove it or deepen it.
 - Keep error messages stable when callers or tests match them. A message change is a behavior change.

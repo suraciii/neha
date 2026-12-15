@@ -1625,6 +1625,12 @@ fn append_recorded_space_management(
     let mut recorded: Vec<String> = Vec::new();
     for reply in state.run_replies(run) {
         for call in &reply.calls {
+            // A refused call never ran and was never offered a schema. A
+            // hallucinated Space call in a new Run must not become legacy
+            // history that bypasses `load_tools` after a pause or restart.
+            if call.refused.is_some() {
+                continue;
+            }
             if call.server.is_some() {
                 continue;
             }
@@ -2728,6 +2734,66 @@ mod tests {
         let mut tools = Vec::new();
         super::append_recorded_space_management(&other, Some(run), true, &mut tools);
         assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn a_refused_call_never_restores_a_space_management_schema() {
+        use neha::record::{RecordedCall, RunReply};
+
+        let run = Id::new();
+        let reply = |calls: Vec<(&str, Option<&str>)>| RunReply {
+            run,
+            step: 1,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: calls
+                .into_iter()
+                .enumerate()
+                .map(|(index, (tool, refused))| RecordedCall {
+                    call: format!("call-{index}"),
+                    tool: tool.to_owned(),
+                    server: None,
+                    model_name: None,
+                    arguments: json!({}),
+                    refused: refused.map(str::to_owned),
+                })
+                .collect(),
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        };
+        let restore = |replies: Vec<RunReply>| {
+            let mut state = State::default();
+            state.replies.insert(run, replies);
+            let shared = SharedState::from_state(state);
+            let mut tools = Vec::new();
+            super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+            tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>()
+        };
+
+        // A hallucinated Space call the loop refused never ran, so resuming
+        // the Run must not resurrect its schema.
+        assert!(
+            restore(vec![reply(vec![(
+                neha_loop::tools::SPACE_MOVE_BOT,
+                Some("the tool is not offered"),
+            )])])
+            .is_empty()
+        );
+
+        // A refused loader loaded nothing either: an accepted legacy Space
+        // call keeps its schema instead of being hidden behind load_tools
+        // history it never created.
+        assert_eq!(
+            restore(vec![
+                reply(vec![(
+                    neha_loop::tools::LOAD_TOOLS,
+                    Some("the tool is not offered"),
+                )]),
+                reply(vec![(neha_loop::tools::SPACE_INFO, None)]),
+            ]),
+            [neha_loop::tools::SPACE_INFO]
+        );
     }
 
     #[test]

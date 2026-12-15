@@ -41,6 +41,65 @@ function updatedEvent(data: Record<string, unknown>): RecordEvent {
   } as unknown as RecordEvent;
 }
 
+function actionStartedEvent(data: Record<string, unknown>): RecordEvent {
+  return {
+    seq: "6",
+    kind: "neha.action.started",
+    version: 1,
+    at: "2026-01-02T10:00:00.000Z",
+    author: { kind: "bot", id: "b1" },
+    data: {
+      run: "r1",
+      step: 2,
+      action: "a1",
+      tool: "screen_act",
+      server: null,
+      computer: "c1",
+      ...data,
+    },
+  } as unknown as RecordEvent;
+}
+
+function actionHost() {
+  const startAction = vi.fn();
+  const rememberActionIntent = vi.fn();
+  const cachedActionIntent = vi.fn(() => null);
+  const forgetActionIntent = vi.fn();
+  const forgetRunIntents = vi.fn();
+  const stub = {
+    notifications: { applyEvent: () => false },
+    desktop: { notify: vi.fn() },
+    groupEvents: {},
+    standingWork: { applyEvent: () => false },
+    run: { keepsRun: () => true, settleRacedWait: vi.fn() },
+    activity: {
+      startAction,
+      finishAction: vi.fn(),
+      finishStoppedAction: vi.fn(),
+      rememberActionIntent,
+      cachedActionIntent,
+      forgetActionIntent,
+      forgetRunIntents,
+    },
+    chat: { computers: [] },
+    computers: {
+      noteSshAction: vi.fn(),
+      takeSshAction: vi.fn(() => false),
+      showsSshComputer: vi.fn(() => false),
+      refreshOpenComputers: vi.fn(),
+    },
+    scheduler: { queueRefresh: vi.fn() },
+  } as unknown as RecordHost;
+  return {
+    host: stub,
+    startAction,
+    rememberActionIntent,
+    cachedActionIntent,
+    forgetActionIntent,
+    forgetRunIntents,
+  };
+}
+
 describe("Bot update events", () => {
   it("updates a shared Bot's description without another read", () => {
     const world = host(bot("Old"));
@@ -67,5 +126,101 @@ describe("Bot update events", () => {
     expect(patched?.description).toBeUndefined();
     expect(patch?.activeBot?.description).toBeUndefined();
     expect(patch?.pageBot?.description).toBeUndefined();
+  });
+});
+
+describe("Action started events", () => {
+  it("buffers a safe intent before the Run is followed and forgets it when the action ends", () => {
+    const world = actionHost();
+    // The initial record replay can arrive before the Chat selects this Run.
+    (world.host.run as unknown as { keepsRun: () => boolean }).keepsRun = () => false;
+    const started = actionStartedEvent({
+      arguments: { actions: [{ kind: "left_click", x: 12, y: 34 }] },
+    });
+    handleRecordEvent(world.host, started);
+    expect(world.rememberActionIntent).toHaveBeenCalledWith("r1", "a1", {
+      kind: "click",
+      point: { x: 12, y: 34 },
+    });
+    expect(world.startAction).not.toHaveBeenCalled();
+
+    handleRecordEvent(world.host, {
+      ...started,
+      kind: "neha.action.finished",
+      data: { ...started.data, status: "unknown" },
+    } as unknown as RecordEvent);
+    expect(world.forgetActionIntent).toHaveBeenCalledWith("r1", "a1");
+  });
+
+  it("derives a screen intent from screen_act arguments and drops typed text", () => {
+    const world = actionHost();
+    handleRecordEvent(
+      world.host,
+      actionStartedEvent({
+        arguments: {
+          actions: [
+            { kind: "left_click", x: 12, y: 34, text: "hunter2" },
+            { kind: "type", text: "hunter2" },
+          ],
+        },
+      }),
+    );
+    expect(world.startAction).toHaveBeenCalledTimes(1);
+    expect(world.startAction).toHaveBeenCalledWith("r1", 2, "a1", "screen_act", null, "c1", {
+      kind: "click",
+      point: { x: 12, y: 34 },
+    });
+    expect(JSON.stringify(world.startAction.mock.calls)).not.toContain("hunter2");
+  });
+
+  it("names a typed secret only by kind, with no entry or field", () => {
+    const world = actionHost();
+    handleRecordEvent(
+      world.host,
+      actionStartedEvent({
+        arguments: {
+          actions: [{ kind: "type_secret", entry: "amazon-login", field: "password" }],
+        },
+      }),
+    );
+    expect(world.startAction).toHaveBeenCalledWith("r1", 2, "a1", "screen_act", null, "c1", {
+      kind: "secret",
+    });
+    const serialized = JSON.stringify(world.startAction.mock.calls);
+    expect(serialized).not.toContain("amazon-login");
+    expect(serialized).not.toContain("password");
+  });
+
+  it("derives a screenshot intent and leaves other tools without one", () => {
+    const shot = actionHost();
+    handleRecordEvent(shot.host, actionStartedEvent({ tool: "screenshot", arguments: {} }));
+    expect(shot.startAction).toHaveBeenCalledWith("r1", 2, "a1", "screenshot", null, "c1", {
+      kind: "screenshot",
+    });
+
+    const shell = actionHost();
+    handleRecordEvent(
+      shell.host,
+      actionStartedEvent({ tool: "shell", arguments: { command: "ls" } }),
+    );
+    expect(shell.startAction).toHaveBeenCalledWith("r1", 2, "a1", "shell", null, "c1", null);
+
+    const external = actionHost();
+    handleRecordEvent(
+      external.host,
+      actionStartedEvent({
+        server: "mcp-server",
+        arguments: { actions: [{ kind: "left_click", x: 1, y: 2 }] },
+      }),
+    );
+    expect(external.startAction).toHaveBeenCalledWith(
+      "r1",
+      2,
+      "a1",
+      "screen_act",
+      "mcp-server",
+      "c1",
+      null,
+    );
   });
 });
