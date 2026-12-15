@@ -1010,7 +1010,7 @@ const app = {
   "localOnboarding.body":
     "Allow your Bots to run commands and read and write files as your system user in private conversations and personal groups. You can change this to Ask once, Ask every time, or pause later in Settings → Approvals.",
   "localOnboarding.error": "Couldn't finish this step. Try again.",
-  "localOnboarding.folder": "Default project folder (optional)",
+  "localOnboarding.folder": "Default working folder (optional)",
   "localOnboarding.folderHint": "New Runs start here unless the Bot has its own working folder.",
   "localOnboarding.notNow": "Not now",
   "localOnboarding.title": "Run Bots on this computer",

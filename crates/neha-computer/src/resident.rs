@@ -61,6 +61,7 @@ pub fn bot_runtime(
     bot: &str,
     access: &AccessFrame,
     working_dir: Option<&str>,
+    working_dir_fallback: bool,
     worker: bool,
 ) -> Result<Arc<LocalRuntime>, String> {
     if worker {
@@ -74,6 +75,7 @@ pub fn bot_runtime(
         bot,
         access,
         working_dir,
+        working_dir_fallback,
     )
 }
 
@@ -84,7 +86,11 @@ pub fn bot_runtime(
 /// configuration rather than a directory the User named for the Run. A Local
 /// Computer then runs in the Bot's own folder and tells the Model, while an
 /// explicit run directory that does not exist keeps failing. A Hosted worker
-/// keeps its existing behavior.
+/// keeps its existing behavior. A missing folder, a non-directory path
+/// component, or an existing non-directory falls back; a permission denial or
+/// other I/O error keeps the path so opening reports the real error. The
+/// runtime repeats the fallback at open time, so a folder removed after this
+/// check still falls back safely.
 #[cfg_attr(not(feature = "daemon"), allow(dead_code))]
 pub(crate) fn working_directory_with_fallback(
     working_dir: Option<&str>,
@@ -94,15 +100,34 @@ pub(crate) fn working_directory_with_fallback(
     let Some(path) = working_dir else {
         return (None, None);
     };
-    if !fallback || worker || Path::new(path).is_dir() {
+    if !fallback || worker {
         return (Some(path.to_owned()), None);
     }
-    (
-        None,
-        Some(format!(
-            "note: configured working folder \"{}\" was not found; using Bot workspace",
-            visible_folder(path)
-        )),
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => (Some(path.to_owned()), None),
+        Ok(_) => (None, Some(configured_folder_fallback_note(path))),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            (None, Some(configured_folder_fallback_note(path)))
+        }
+        // A permission or other metadata error is the action's to report:
+        // opening the directory below preserves the real error instead of
+        // silently running in the Bot's folder.
+        Err(_) => (Some(path.to_owned()), None),
+    }
+}
+
+/// Returns the note a Local action carries after falling back to the Bot's
+/// folder for a configured working folder that is missing or not a folder.
+#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
+pub(crate) fn configured_folder_fallback_note(path: &str) -> String {
+    format!(
+        "note: configured working folder \"{}\" was not found; using Bot workspace",
+        visible_folder(path)
     )
 }
 
@@ -139,16 +164,18 @@ fn machine(
     bot: &str,
     access: &AccessFrame,
     working_dir: Option<&str>,
+    working_dir_fallback: bool,
 ) -> Result<Arc<LocalRuntime>, String> {
     let base = machine_base(workspace, hidden, denied, runtimes, bot)?;
     let runtime = base
-        .with_request_access(
+        .with_request_access_fallback(
             access.full_access,
             &access.write_roots,
             &access.read_roots,
             working_dir,
             access.current_grants.as_deref(),
             access.current_read_grants.as_deref(),
+            working_dir_fallback,
         )
         .map_err(|error| error.to_string())?;
 
@@ -212,6 +239,7 @@ pub async fn read_for_run(
     bot: &str,
     access: &AccessFrame,
     working_dir: Option<&str>,
+    working_dir_fallback: bool,
     worker: bool,
     path: &str,
 ) -> Result<Vec<u8>, String> {
@@ -223,6 +251,7 @@ pub async fn read_for_run(
         bot,
         access,
         working_dir,
+        working_dir_fallback,
         worker,
     )?;
     runtime
@@ -249,6 +278,7 @@ pub fn open_delivery(
     _full_access: bool,
     _write_roots: &[String],
     working_dir: Option<&str>,
+    working_dir_fallback: bool,
     worker: bool,
 ) -> Result<LocalRuntime, String> {
     if worker {
@@ -259,8 +289,16 @@ pub fn open_delivery(
         })
     } else {
         machine_base(workspace, hidden, denied, runtimes, bot).and_then(|base| {
-            base.with_machine_access(false, &[], working_dir)
-                .map_err(|error| error.to_string())
+            base.with_request_access_fallback(
+                false,
+                &[],
+                &[],
+                working_dir,
+                Some(&[]),
+                Some(&[]),
+                working_dir_fallback,
+            )
+            .map_err(|error| error.to_string())
         })
     }
 }
@@ -327,6 +365,50 @@ mod tests {
             working_directory_with_fallback(None, true, false),
             (None, None)
         );
+
+        // A file or a path under a file is not a folder and falls back.
+        let file = temp.path().join("plain.txt");
+        std::fs::write(&file, "not a folder").unwrap();
+        for path in [file.clone(), file.join("child")] {
+            let text = path.to_string_lossy().into_owned();
+            let (directory, note) = working_directory_with_fallback(Some(&text), true, false);
+            assert_eq!(directory, None, "{path:?}");
+            assert!(note.is_some(), "{path:?}");
+        }
+
+        // A permission denial is not a missing folder: preserve the path so
+        // opening it reports the real error.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            struct Restore(PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ =
+                        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+
+            let parent = temp.path().join("locked");
+            let child = parent.join("project");
+            std::fs::create_dir_all(&child).unwrap();
+            let restore = Restore(parent.clone());
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::metadata(&child).is_err() {
+                let text = child.to_string_lossy().into_owned();
+                let (directory, note) = working_directory_with_fallback(Some(&text), true, false);
+                assert_eq!(directory.as_deref(), Some(text.as_str()));
+                assert_eq!(note, None);
+            }
+            drop(restore);
+        }
+
+        // Another metadata error is preserved the same way.
+        let invalid = format!("{}/bad\0path", temp.path().display());
+        let (directory, note) = working_directory_with_fallback(Some(&invalid), true, false);
+        assert_eq!(directory.as_deref(), Some(invalid.as_str()));
+        assert_eq!(note, None);
 
         // A path with a control character renders on one line.
         let multiline = temp.path().join("a\nb").to_string_lossy().into_owned();

@@ -193,6 +193,11 @@ fn viewed_bot(
         value["read_grants"] = json!([]);
         value["computer_access"] = json!({});
         value["granted_computers"] = json!([]);
+        if let Some(object) = value.as_object_mut() {
+            // A working folder names a path on the owner's machine; a shared
+            // reader sees the same shape as a Bot with no folder configured.
+            object.remove("working_dir");
+        }
     } else {
         value["granted_computers"] = json!(state.granted_computers(bot.id));
     }

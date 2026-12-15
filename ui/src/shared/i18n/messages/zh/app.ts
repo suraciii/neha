@@ -980,7 +980,7 @@ const app: Record<AppKey, string> = {
   "localOnboarding.body":
     "允许你的 Bot 在私人对话和个人群组中，以你的系统账户身份运行命令、读写文件。你随时可以在「设置 → 审批」中改为「首次确认」「每次询问」或「暂停」。",
   "localOnboarding.error": "这一步未完成，请重试。",
-  "localOnboarding.folder": "默认项目文件夹（可选）",
+  "localOnboarding.folder": "默认工作目录（可选）",
   "localOnboarding.folderHint": "如果 Bot 没有自己的工作文件夹，新运行会从这里开始。",
   "localOnboarding.notNow": "暂不",
   "localOnboarding.title": "在这台计算机上运行 Bot",

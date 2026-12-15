@@ -7,7 +7,7 @@ import FolderField from "@/shared/ui/FolderField";
 
 // The Local Space's first-run step. It states plainly what allowing Bots on
 // this computer means, and records the choice once: Allow writes the Allow
-// execution policy (and an optional default project folder) before completing;
+// execution policy (and an optional default working folder) before completing;
 // Not now completes without changing the policy, so Ask once stays in force.
 export default function LocalOnboarding(props: {
   accountId: string;

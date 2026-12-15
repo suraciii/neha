@@ -445,3 +445,186 @@ async fn a_windows_local_computer_checks_folders_in_its_path_style() {
     );
     assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
 }
+
+#[tokio::test]
+async fn shared_readers_do_not_see_the_owners_working_folders() {
+    let fixture = setup().await;
+    let context = fixture.space.context();
+    let session = session();
+    let bot_path = "/home/ada/project";
+    let computer_path = "/home/ada/default";
+
+    execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            working_dir: Some(bot_path.to_owned()),
+            ..empty_update(fixture.local_bot)
+        }),
+    )
+    .await
+    .unwrap();
+    execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::ComputerUpdate(ComputerUpdate {
+            computer: fixture.laptop,
+            sharing: None,
+            default_working_dir: Some(computer_path.to_owned()),
+            clear_default_working_dir: false,
+        }),
+    )
+    .await
+    .unwrap();
+
+    let member = account(false);
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "working-folder-share",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member.id),
+                    json!({"display_name": "Eve", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::BotAccessChanged,
+                    Author::User(fixture.owner.id),
+                    json!({"bot": fixture.local_bot, "access": {"kind": "everyone"}}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let owner_show = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotShow {
+            bot: fixture.local_bot,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner_show.result["bot"]["working_dir"], bot_path);
+    assert_eq!(
+        owner_show.result["computer"]["default_working_dir"],
+        computer_path
+    );
+
+    let owner_bots = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotList,
+    )
+    .await
+    .unwrap();
+    let owner_row = owner_bots
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(fixture.local_bot))
+        .expect("the owner sees its Bot");
+    assert_eq!(owner_row["working_dir"], bot_path);
+
+    let owner_computers = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::ComputerList,
+    )
+    .await
+    .unwrap();
+    let owner_computer = owner_computers
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(fixture.laptop))
+        .expect("the owner sees its Computer");
+    assert_eq!(owner_computer["default_working_dir"], computer_path);
+
+    let member_show = execute(
+        &context,
+        &member,
+        &session,
+        Id::new(),
+        CommandCall::BotShow {
+            bot: fixture.local_bot,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        member_show.result["bot"].get("working_dir").is_none(),
+        "a shared reader does not learn the Bot's working folder: {}",
+        member_show.result
+    );
+    assert!(
+        member_show.result["computer"]
+            .get("default_working_dir")
+            .is_none(),
+        "a shared reader does not learn the Computer's default folder: {}",
+        member_show.result
+    );
+    assert_eq!(member_show.result["computer"]["workspace"], "");
+    let text = member_show.result.to_string();
+    assert!(
+        !text.contains(bot_path) && !text.contains(computer_path),
+        "no owner-local path reaches the shared reader: {text}"
+    );
+
+    let member_bots = execute(&context, &member, &session, Id::new(), CommandCall::BotList)
+        .await
+        .unwrap();
+    let member_row = member_bots
+        .result
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(fixture.local_bot))
+        .expect("the shared reader sees the Bot");
+    assert!(member_row.get("working_dir").is_none(), "{member_row}");
+    assert!(
+        !member_bots.result.to_string().contains(bot_path),
+        "the Bot list leaks no working folder: {}",
+        member_bots.result
+    );
+
+    let member_computers = execute(
+        &context,
+        &member,
+        &session,
+        Id::new(),
+        CommandCall::ComputerList,
+    )
+    .await
+    .unwrap();
+    assert!(
+        member_computers
+            .result
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != json!(fixture.laptop)),
+        "the owner's Computer is not in a shared reader's list: {}",
+        member_computers.result
+    );
+    assert!(
+        !member_computers.result.to_string().contains(computer_path),
+        "the Computer list leaks no default folder: {}",
+        member_computers.result
+    );
+}

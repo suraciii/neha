@@ -3733,6 +3733,9 @@ pub(crate) fn viewed_computer_for(
     let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
         view.workspace = String::new();
+        // A configured default working folder names a path on the owner's
+        // machine, like the Workspace it sits in.
+        view.default_working_dir = None;
         // The host, the account, the pinned key, the sign-in method, and a
         // failure detail are the owner's alone. A reader of a shared Bot sees
         // only the coarse state a grant needs.

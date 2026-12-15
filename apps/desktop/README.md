@@ -138,7 +138,7 @@ Starting the bundled Local Space starts this computer's Local Computer, which
 asks for the owner's consent before its Bots run commands natively. On the first
 Local Space start while this machine is still at Ask first, the Local Space page
 shows one explicit acknowledgment; confirming it sets the Local Computer to Allow
-and offers an optional default project folder, while **Not now** keeps the
+and offers an optional default working folder, while **Not now** keeps the
 current policy (Ask first on a new Computer). A machine whose policy is already
 Allow, Ask every, or Paused keeps that policy and skips the prompt.
 

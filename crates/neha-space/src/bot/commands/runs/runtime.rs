@@ -3013,7 +3013,11 @@ impl RedactingRuntime<'_> {
             .saturating_add(crate::remote::TIMEOUT_GRACE);
         // A sleeping Hosted destination binds here, with its Run demand, and
         // writes through the narrow one-shot frame: never the Home runtime.
-        crate::remote::RemoteRuntime::lazy(
+        let (working_dir, working_dir_fallback) = match destination {
+            RunRuntime::Remote(remote) => remote.working_dir_config(),
+            _ => (None, false),
+        };
+        let mut runtime = crate::remote::RemoteRuntime::lazy(
             self.remote_connector(&plane, computer, owner, kind == "hosted", "action"),
             self.bot,
             plane.links.ids(),
@@ -3026,9 +3030,14 @@ impl RedactingRuntime<'_> {
             current_grants: None,
             current_read_grants: None,
         })
-        .with_env(self.system_env.clone())
-        .write_bytes(path, bytes)
-        .await
+        .with_env(self.system_env.clone());
+        if let Some(directory) = working_dir {
+            runtime = runtime.with_working_dir(directory);
+        }
+        if working_dir_fallback {
+            runtime = runtime.with_working_dir_fallback(true);
+        }
+        runtime.write_bytes(path, bytes).await
     }
 
     /// Whether the Space dials one Computer itself instead of through a channel.
@@ -4517,6 +4526,99 @@ mod tests {
                 .expect_err("a write outside the rule's directory needs a card"),
             DIRECT_SSH_DECISION_CHANGED,
             "the bound snapshot no longer reaches the directory the rule covers"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transfer_write_carries_the_destination_working_directory_or_refuses_old_daemons() {
+        use neha_computer::channel::HostFrame;
+
+        let panel = pending(
+            "transfer_file",
+            json!({"from_path": "x", "to_path": "copied.txt"}),
+            None,
+            None,
+        )
+        .await;
+
+        // The current daemon receives the Run's pinned working folder on the
+        // destination write, so a relative transfer lands in that folder.
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        let link =
+            panel
+                .space
+                .plane
+                .links
+                .connect(panel.home, frames, AccessCapabilities::SUPPORTED);
+        let destination = RunRuntime::Remote(
+            RemoteRuntime::new(
+                Arc::clone(&link),
+                panel.bot,
+                panel.space.plane.links.ids(),
+                Duration::from_secs(5),
+            )
+            .with_working_dir("/configured")
+            .with_working_dir_fallback(true),
+        );
+        let runtime = redacting(&panel, destination);
+        let write =
+            runtime.write_transfer(panel.home, &runtime.inner, "copied.txt", b"hello".to_vec());
+        tokio::pin!(write);
+        let frame = tokio::select! {
+            frame = outgoing.recv() => frame.expect("the destination receives the write frame"),
+            result = &mut write => panic!("the write finished before framing: {result:?}"),
+        };
+        let HostFrame::Write {
+            id,
+            working_dir,
+            working_dir_fallback,
+            ..
+        } = frame
+        else {
+            panic!("expected a write frame, got {frame:?}");
+        };
+        assert_eq!(working_dir.as_deref(), Some("/configured"));
+        assert!(working_dir_fallback);
+        link.deliver(id, Answer::Bytes(Vec::new()));
+        write.await.unwrap();
+
+        // A v20 daemon ignores the working-directory fields; a relative
+        // transfer to it is refused before any Write frame is sent.
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        let link = panel.space.plane.links.connect_with_version(
+            panel.home,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::WRITE_WORKING_DIR_VERSION - 1,
+            None,
+        );
+        let destination = RunRuntime::Remote(
+            RemoteRuntime::new(
+                Arc::clone(&link),
+                panel.bot,
+                panel.space.plane.links.ids(),
+                Duration::from_millis(200),
+            )
+            .with_working_dir("/configured")
+            .with_working_dir_fallback(true),
+        );
+        let runtime = redacting(&panel, destination);
+        let refused = runtime
+            .write_transfer(panel.home, &runtime.inner, "copied.txt", b"hello".to_vec())
+            .await;
+        let Err(neha_computer::ByteError::Failed(message)) = refused else {
+            panic!(
+                "a v20 daemon must refuse a relative transfer into the working folder: {refused:?}"
+            );
+        };
+        assert!(message.contains("channel version 20"), "{message}");
+        assert!(message.contains("21"), "{message}");
+        assert!(
+            outgoing.try_recv().is_err(),
+            "no Write frame reaches a daemon that cannot honor the folder"
         );
     }
 

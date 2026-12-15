@@ -1479,8 +1479,9 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 activity.finish(None);
                 return result;
             }
-            let (working_dir, fallback_note) = crate::resident::working_directory_with_fallback(
-                working_dir.as_deref(),
+            let requested_working_dir = working_dir;
+            let (working_dir, precheck_note) = crate::resident::working_directory_with_fallback(
+                requested_working_dir.as_deref(),
                 working_dir_fallback,
                 worker,
             );
@@ -1492,11 +1493,19 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &bot,
                 &access,
                 working_dir.as_deref(),
+                working_dir_fallback,
                 worker,
             ) {
                 Ok(runtime) => runtime,
                 Err(message) => return DeviceFrame::Failed { id, message },
             };
+            let fallback_note = precheck_note.or_else(|| {
+                runtime.cwd_fallback().then(|| {
+                    crate::resident::configured_folder_fallback_note(
+                        requested_working_dir.as_deref().unwrap_or_default(),
+                    )
+                })
+            });
             // A Bot's shell gets no desktop handle: the screen is the
             // daemon's own, and a shell that could name a display would act
             // on the screen without a screen action the record sees. The
@@ -1551,6 +1560,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &bot,
                 &access,
                 working_dir.as_deref(),
+                working_dir_fallback,
                 worker,
                 &path,
             )
@@ -1586,6 +1596,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 access.full_access,
                 &access.write_roots,
                 working_dir.as_deref(),
+                working_dir_fallback,
                 worker,
             ) {
                 Ok(runtime) => match decode_bytes(&bytes) {
@@ -2325,6 +2336,7 @@ mod background_channel_tests {
 
 #[cfg(test)]
 mod working_dir_tests {
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     use neha::id::Id;
@@ -2332,6 +2344,35 @@ mod working_dir_tests {
     use crate::channel::{AccessFrame, WireAction};
     use crate::daemon::test_support::{config, empty_runtimes, execute_frame};
     use crate::{ActionStatus, DeviceFrame, HostFrame};
+
+    #[cfg(unix)]
+    struct RestorePermissions(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(
+                &self.0,
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            );
+        }
+    }
+
+    /// Creates a configured directory under an unreadable parent. Returns the
+    /// directory's path, a guard that restores the parent, and whether the
+    /// running user can actually observe the permission denial.
+    #[cfg(unix)]
+    fn locked_folder(temp: &tempfile::TempDir) -> (String, RestorePermissions, bool) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = temp.path().join("locked");
+        let child = parent.join("project");
+        std::fs::create_dir_all(&child).unwrap();
+        let restore = RestorePermissions(parent.clone());
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let inaccessible = std::fs::metadata(&child).is_err();
+        (child.to_string_lossy().into_owned(), restore, inaccessible)
+    }
 
     fn read_marker(bot: &str, working_dir: Option<String>, fallback: bool) -> HostFrame {
         HostFrame::Action {
@@ -2489,6 +2530,70 @@ mod working_dir_tests {
     }
 
     #[tokio::test]
+    async fn a_file_configured_folder_falls_back_for_an_action() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        std::fs::write(workspace.join(&bot).join("marker.txt"), "bot-marker").unwrap();
+        let file = temp.path().join("blocked");
+        std::fs::write(&file, "not a folder").unwrap();
+        let file_text = file.to_string_lossy().into_owned();
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_marker(&bot, Some(file_text.clone()), true),
+        )
+        .await;
+        let DeviceFrame::Result { status, output, .. } = answer else {
+            panic!("a non-folder configured path falls back: {answer:?}");
+        };
+        assert_eq!(status, ActionStatus::Succeeded);
+        let expected = format!(
+            "note: configured working folder \"{file_text}\" was not found; using Bot workspace\n"
+        );
+        assert!(output.text.starts_with(&expected), "{:?}", output.text);
+        assert!(output.text.contains("bot-marker"), "{:?}", output.text);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_permission_denied_configured_folder_fails_an_action() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        std::fs::write(workspace.join(&bot).join("marker.txt"), "bot-marker").unwrap();
+        let (configured, restore, inaccessible) = locked_folder(&temp);
+        if !inaccessible {
+            return;
+        }
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_marker(&bot, Some(configured), true),
+        )
+        .await;
+        drop(restore);
+        assert!(
+            matches!(answer, DeviceFrame::Failed { ref message, .. } if message.contains("Permission denied")),
+            "the real permission error is reported instead of falling back: {answer:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_read_falls_back_only_for_a_configured_missing_folder() {
         use base64::Engine as _;
 
@@ -2533,6 +2638,77 @@ mod working_dir_tests {
             matches!(answer, DeviceFrame::Failed { .. }),
             "an explicit missing folder stays refused: {answer:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_read_falls_back_for_a_non_folder_but_keeps_permission_errors() {
+        use base64::Engine as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        std::fs::write(workspace.join(&bot).join("marker.txt"), "bot-marker").unwrap();
+        let file = temp.path().join("blocked");
+        std::fs::write(&file, "not a folder").unwrap();
+        let file_text = file.to_string_lossy().into_owned();
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_frame(&bot, Some(file_text.clone()), true),
+        )
+        .await;
+        let DeviceFrame::Bytes { bytes, .. } = answer else {
+            panic!("a non-folder configured path falls back: {answer:?}");
+        };
+        assert_eq!(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(bytes)
+                .unwrap(),
+            b"bot-marker"
+        );
+
+        // An explicit file path is not replaced.
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_frame(&bot, Some(file_text), false),
+        )
+        .await;
+        assert!(
+            matches!(answer, DeviceFrame::Failed { .. }),
+            "an explicit non-folder stays refused: {answer:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            let (configured, restore, inaccessible) = locked_folder(&temp);
+            if inaccessible {
+                let answer = execute_frame(
+                    &config,
+                    &[],
+                    &[],
+                    &runtimes,
+                    &current,
+                    read_frame(&bot, Some(configured), true),
+                )
+                .await;
+                drop(restore);
+                assert!(
+                    matches!(answer, DeviceFrame::Failed { ref message, .. } if message.contains("Permission denied")),
+                    "the permission error is preserved: {answer:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -2583,6 +2759,173 @@ mod working_dir_tests {
             "an explicit missing folder stays refused: {answer:?}"
         );
         assert!(!workspace.join(&bot).join("refused.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_write_falls_back_for_a_non_folder_but_keeps_permission_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        let file = temp.path().join("blocked");
+        std::fs::write(&file, "not a folder").unwrap();
+        let file_text = file.to_string_lossy().into_owned();
+        let config = config(workspace.clone());
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            write_frame(&bot, Some(file_text.clone()), true, "written.txt", "hello"),
+        )
+        .await;
+        assert!(
+            matches!(
+                answer,
+                DeviceFrame::Result {
+                    status: ActionStatus::Succeeded,
+                    ..
+                }
+            ),
+            "a non-folder configured path falls back: {answer:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join(&bot).join("written.txt")).unwrap(),
+            "hello"
+        );
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            write_frame(&bot, Some(file_text), false, "refused.txt", "no"),
+        )
+        .await;
+        assert!(
+            matches!(answer, DeviceFrame::Failed { .. }),
+            "an explicit non-folder stays refused: {answer:?}"
+        );
+        assert!(!workspace.join(&bot).join("refused.txt").exists());
+
+        #[cfg(unix)]
+        {
+            let (configured, restore, inaccessible) = locked_folder(&temp);
+            if inaccessible {
+                let answer = execute_frame(
+                    &config,
+                    &[],
+                    &[],
+                    &runtimes,
+                    &current,
+                    write_frame(&bot, Some(configured), true, "permission-refused.txt", "no"),
+                )
+                .await;
+                drop(restore);
+                assert!(
+                    matches!(answer, DeviceFrame::Failed { ref message, .. } if message.contains("Permission denied")),
+                    "the permission error is preserved: {answer:?}"
+                );
+                assert!(
+                    !workspace.join(&bot).join("permission-refused.txt").exists(),
+                    "a denied folder must not write into the Bot's folder"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_folder_that_disappears_before_open_falls_back_for_action_read_and_write()
+    {
+        use base64::Engine as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        std::fs::write(workspace.join(&bot).join("marker.txt"), "bot-marker").unwrap();
+        let config = config(workspace.clone());
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let vanished = |name: &str| {
+            let project = temp.path().join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::remove_dir(&project).unwrap();
+            project.to_string_lossy().into_owned()
+        };
+
+        let action = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_marker(&bot, Some(vanished("action-project")), true),
+        )
+        .await;
+        let DeviceFrame::Result { status, output, .. } = action else {
+            panic!("a disappeared configured folder falls back: {action:?}");
+        };
+        assert_eq!(status, ActionStatus::Succeeded);
+        assert!(
+            output.text.starts_with("note: configured working folder"),
+            "{}",
+            output.text
+        );
+        assert!(output.text.contains("bot-marker"), "{}", output.text);
+
+        let read = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_frame(&bot, Some(vanished("read-project")), true),
+        )
+        .await;
+        let DeviceFrame::Bytes { bytes, .. } = read else {
+            panic!("a disappeared configured folder falls back for a read: {read:?}");
+        };
+        assert_eq!(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(bytes)
+                .unwrap(),
+            b"bot-marker"
+        );
+
+        let write = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            write_frame(
+                &bot,
+                Some(vanished("write-project")),
+                true,
+                "written.txt",
+                "hello",
+            ),
+        )
+        .await;
+        assert!(
+            matches!(
+                write,
+                DeviceFrame::Result {
+                    status: ActionStatus::Succeeded,
+                    ..
+                }
+            ),
+            "a disappeared configured folder falls back for a write: {write:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join(&bot).join("written.txt")).unwrap(),
+            "hello"
+        );
     }
 
     #[tokio::test]

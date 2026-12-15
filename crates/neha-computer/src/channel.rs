@@ -1,7 +1,7 @@
 //! The wire protocol between a Space and a real Computer.
 //!
-//! One frame is one JSON object. A Space accepts [`CHANNEL_VERSION`] and the
-//! preceding version, and both ends refuse a frame larger than
+//! One frame is one JSON object. A Space accepts [`MIN_CHANNEL_VERSION`]
+//! through [`CHANNEL_VERSION`], and both ends refuse a frame larger than
 //! [`MAX_CHANNEL_FRAME_BYTES`]. A field that
 //! carries bytes holds them as base64 in the URL-safe alphabet without
 //! padding (RFC 4648 §5), so a frame stays plain JSON text.
@@ -67,10 +67,35 @@ use neha::folder::PathStyle;
 /// submission, an optional horizontal axis on [`ControlEvent::Wheel`], the
 /// text and horizontal-wheel capability bits and platform name on
 /// [`DeviceFrame::Hello`], and [`DeviceFrame::ControlRejected`] for one event
-/// the screen cannot take without ending its session. A Space accepts version
-/// 20 and version 19 during a rolling upgrade and sends no text event or
-/// horizontal wheel to a version 19 Computer.
-pub const CHANNEL_VERSION: u32 = 20;
+/// the screen cannot take without ending its session. A Space sends no text
+/// event or horizontal wheel to a Computer that does not declare the new
+/// capabilities.
+///
+/// Version 21 adds the Run's working directory to
+/// [`HostFrame::Write`] so a relative File delivery resolves inside that
+/// folder instead of the Bot's own folder, and carries the configured-folder
+/// fallback marker with it. A Space accepts versions 18 through 21 during a
+/// rolling upgrade and sends neither Write field to a version 20 or older
+/// Computer: a relative write that needs the working folder is refused with an
+/// upgrade message before serialization instead of landing in the Bot's
+/// folder.
+pub const CHANNEL_VERSION: u32 = 21;
+
+/// The oldest Computer channel version this Space still accepts.
+///
+/// A version 17 daemon is refused before it can claim the Computer, so it never
+/// receives an action it cannot serve.
+pub const MIN_CHANNEL_VERSION: u32 = 18;
+
+/// The channel version that first carries the Run's working directory on
+/// [`HostFrame::Write`].
+///
+/// A File delivery is a write rather than an action: an older daemon ignores
+/// the new fields and resolves a relative path in the Bot's folder, which is a
+/// different file when the Run works in a configured folder. A Space refuses
+/// that relative write on an older daemon, and omits the fields when the path
+/// is absolute or no working directory applies.
+pub const WRITE_WORKING_DIR_VERSION: u32 = 21;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -435,6 +460,12 @@ pub enum HostFrame {
         /// The bytes, as URL-safe base64 without padding.
         bytes: String,
         /// The directory this run works in; absent means the Bot's folder.
+        ///
+        /// A Space sends this field only to a Computer that speaks
+        /// `WRITE_WORKING_DIR_VERSION`. An older Computer receives the
+        /// pre-version frame without it for an absolute path, and a relative
+        /// delivery that would resolve in another folder is refused before
+        /// serialization.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
         /// Whether `working_dir` came from configuration, so a missing folder
@@ -1252,9 +1283,10 @@ mod tests {
     use super::{
         CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame,
         HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
-        MAX_CONTROL_TEXT_CHARS, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-        PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
-        SECRET_SCREEN_VERSION, SyncedProcessSession, WatchReason, WireAction, WirePicture,
+        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION,
+        PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs,
+        ProcessReadView, ProcessSignal, SECRET_SCREEN_VERSION, SyncedProcessSession,
+        WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
 
@@ -1263,8 +1295,10 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 20);
+    fn the_channel_is_pinned_to_version_twenty_one_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 21);
+        assert_eq!(MIN_CHANNEL_VERSION, 18);
+        assert_eq!(WRITE_WORKING_DIR_VERSION, 21);
         assert_eq!(CONTROL_INPUT_VERSION, 20);
         assert_eq!(LOCAL_NATIVE_VERSION, 19);
         assert_eq!(CANCEL_VERSION, 12);
@@ -1281,6 +1315,8 @@ mod tests {
         const { assert!(PROCESS_PEEK_VERSION <= CHANNEL_VERSION) };
         const { assert!(CONTROL_INPUT_VERSION <= CHANNEL_VERSION) };
         const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
+        const { assert!(MIN_CHANNEL_VERSION <= WRITE_WORKING_DIR_VERSION) };
+        const { assert!(WRITE_WORKING_DIR_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);

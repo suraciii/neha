@@ -240,7 +240,7 @@ A Bot's ask for a User to take control of a Screen. The User may take control or
 _Avoid_: takeover request, escalation, interrupt, help request
 
 **Workspace**:
-The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, a Local Computer keeps it on the machine, and an SSH Computer works in the remote account's own tree, where the Space creates no Workspace and no Bot directory. On a Hosted or Local Computer, each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
+The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, a Local Computer keeps it on the machine, and an SSH Computer works in the remote account's own tree, where the Space creates no Workspace and no Bot directory. By default, each Bot on a Hosted or Local Computer works in its own directory inside its Computer's Workspace; on a Local Computer, a configured **Working folder** overrides that directory for a Run. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
 _Avoid_: home, volume, sandbox disk
 
 **Working folder**:

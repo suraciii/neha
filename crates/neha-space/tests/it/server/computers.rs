@@ -2607,12 +2607,12 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
     running.shutdown().await;
 }
 
-/// A Computer that speaks the Space's adjacent older channel version still
-/// receives process frames when that version already introduced them.
+/// A Computer that speaks an older supported channel version still receives
+/// process frames when that version already introduced them.
 ///
-/// A channel bump must not drop an adjacent-version daemon's process support:
-/// the Space accepts `CHANNEL_VERSION - 1` and gates the process frames on
-/// [`neha_computer::PROCESS_VERSION`], not on the newest version.
+/// A channel bump must not drop an older daemon's process support: the Space
+/// accepts the rolling window through `CHANNEL_VERSION` and gates the process
+/// frames on [`neha_computer::PROCESS_VERSION`], not on the newest version.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_adjacent_version_computer_still_receives_process_frames() {
     let (_dir, running, invite) = running().await;
@@ -2901,13 +2901,11 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
     socket.close(None).await.unwrap();
 }
 
-/// A Computer speaking channel v17 (`PROCESS_BACKGROUND_VERSION - 1`)
-/// connects during a rolling upgrade, refuses a background start before
-/// writing an Approval Card, and receives no `ProcessStart` frame.
+/// A Computer speaking channel v17 (`PROCESS_BACKGROUND_VERSION - 1`) is
+/// refused by the connection window before it can claim the Computer.
 ///
-/// Version 17 is the oldest channel this Space accepts, and it still serves
-/// plain Run-bound sessions: only the persistent background fields are
-/// refused, so a rolling upgrade keeps every earlier process tool working.
+/// Version 18 is the oldest channel this Space accepts and it still serves the
+/// existing Run-bound process frames.
 #[tokio::test(flavor = "multi_thread")]
 async fn channel_v17_computer_is_refused_by_the_connection_window() {
     let (_dir, running, invite) = running().await;

@@ -2545,7 +2545,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::sync::Arc;
 
 use neha_computer::channel::{
-    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, WireAction, WirePicture,
+    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MIN_CHANNEL_VERSION, WireAction,
+    WirePicture,
 };
 use neha_computer::{Action, ActionStatus, ToolOutput};
 
