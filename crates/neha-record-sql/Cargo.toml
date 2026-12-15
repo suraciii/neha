@@ -1,0 +1,26 @@
+[package]
+name = "neha-record-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "infra"
+
+[features]
+default = []
+# PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
+postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-sql/postgres", "neha/cluster"]
+test-support = ["neha/test-support", "neha-record/test-support", "neha-sql/test-support"]
+
+[dependencies]
+neha = { path = "../neha" }
+neha-record = { path = "../neha-record" }
+neha-sql = { path = "../neha-sql" }
+sqlx = { workspace = true, features = ["runtime-tokio"] }
+uuid = { workspace = true, optional = true, features = ["v7"] }
+
+[lints]
+workspace = true

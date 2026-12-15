@@ -32,6 +32,7 @@ pub mod seq;
 pub mod ssh;
 pub mod surface;
 pub mod time;
+pub mod tool;
 pub mod usage;
 pub mod vault;
 

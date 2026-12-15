@@ -397,7 +397,7 @@ impl State {
 
     /// Returns the structured shell result of a quiet check.
     #[must_use]
-    pub fn standing_run_shell(&self, run: Id) -> Option<&neha_computer::ShellOutput> {
+    pub fn standing_run_shell(&self, run: Id) -> Option<&neha::computer::ShellOutput> {
         self.runs.get(&run)?.actions.last()?.shell.as_deref()
     }
 

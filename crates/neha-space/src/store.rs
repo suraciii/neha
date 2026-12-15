@@ -1527,7 +1527,7 @@ impl StoreReader {
     pub(crate) async fn standing_baseline(
         &self,
         request: read::StandingBaselineRequest,
-    ) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+    ) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
         self.backend
             .projection_read(read::ReadRequest::StandingBaseline(request))
             .await?

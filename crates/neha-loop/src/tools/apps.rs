@@ -1,9 +1,7 @@
 //! The Local Computer's window and accessibility-ref tools.
 use super::{Action, MAX_TYPE_CHARS, ScreenCommand, SpaceCall, ToolSpec};
+use neha::tool::APP_TYPE_SECRET as TYPE_SECRET;
 use serde_json::{Value, json};
-
-/// The built-in tool that blindly types a Vault secret into a Local app control.
-pub const TYPE_SECRET: &str = "app_type_secret";
 
 /// These names are a distinct consent family from Hosted pointer input.
 pub const NAMES: [&str; 7] = [

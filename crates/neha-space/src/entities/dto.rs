@@ -798,7 +798,7 @@ copy_dto!(ActionDto, ActionView {
     finished: bool = "Default::default",
     status: ActionStatus = "default_action_status",
     output: String = "String::new",
-    shell: Option<Box<neha_computer::ShellOutput>> = "Default::default",
+    shell: Option<Box<neha::computer::ShellOutput>> = "Default::default",
     truncated: bool = "Default::default",
     omitted_bytes: u64 = "Default::default",
     error: Option<String> = "Default::default",

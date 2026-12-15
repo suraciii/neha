@@ -3223,6 +3223,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-record"
+version = "2026.12.1"
+dependencies = [
+ "neha",
+ "neha-loop",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
+name = "neha-record-sql"
+version = "2026.12.1"
+dependencies = [
+ "neha",
+ "neha-record",
+ "neha-sql",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
 name = "neha-sandbox"
 version = "2026.12.1"
 dependencies = [
@@ -3254,6 +3276,8 @@ dependencies = [
  "neha-mcp",
  "neha-model-client",
  "neha-net",
+ "neha-record",
+ "neha-record-sql",
  "neha-space-api",
  "neha-sql",
  "neha-ssh",
@@ -3270,7 +3294,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "socket2",
  "sqlx",
  "subtle",
  "tar",
@@ -3292,6 +3315,7 @@ name = "neha-space-api"
 version = "2026.12.1"
 dependencies = [
  "neha",
+ "neha-record",
  "serde",
  "serde_json",
  "ts-rs",

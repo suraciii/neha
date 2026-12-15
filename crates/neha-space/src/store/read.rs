@@ -170,9 +170,10 @@ impl HistoryRequest {
                 .collect(),
             include_subagent_catalog: run.subagent.is_none()
                 && replies.iter().any(|reply| {
-                    reply.calls.iter().any(|call| {
-                        call.server.is_none() && neha_loop::tools::is_subagent(&call.tool)
-                    })
+                    reply
+                        .calls
+                        .iter()
+                        .any(|call| call.server.is_none() && neha::tool::is_subagent(&call.tool))
                 }),
         }
     }
@@ -1218,7 +1219,7 @@ pub(crate) enum ReadResponse {
     BotReplied(bool),
     HandoffCount(u64),
     StandingHistory(Option<Vec<StandingWorkFireView>>),
-    StandingBaseline(Option<neha_computer::ShellOutput>),
+    StandingBaseline(Option<neha::computer::ShellOutput>),
     PushNotifications(PushNotifications),
     PendingDeliveries(Vec<RunView>),
     LaneRuns(LaneRuns),
@@ -1416,7 +1417,7 @@ impl ReadResponse {
 
     pub(crate) fn standing_baseline(
         self,
-    ) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+    ) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
         match self {
             Self::StandingBaseline(shell) => Ok(shell),
             _ => Err(Self::wrong_response("Standing Work baseline")),
@@ -2551,7 +2552,7 @@ fn optional_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>,
 #[derive(Debug)]
 pub(crate) enum StandingBaselineCandidate {
     /// The firing proves baseline ownership; the last Action may still omit a shell.
-    Shell(Option<neha_computer::ShellOutput>),
+    Shell(Option<neha::computer::ShellOutput>),
     /// A malformed candidate makes the projection fall back to Hot state.
     Invalid,
 }
@@ -2611,7 +2612,7 @@ pub(crate) fn standing_baseline_from_rows(
     rows: impl IntoIterator<Item = StandingBaselineCandidateRow>,
     outcomes: impl IntoIterator<Item = String>,
     request: &StandingBaselineRequest,
-) -> Option<neha_computer::ShellOutput> {
+) -> Option<neha::computer::ShellOutput> {
     let (command, interval, generation) = request.comparable_identity()?;
     let manual = i64::from(request.manual);
     let rows = rows.into_iter().collect::<Vec<_>>();

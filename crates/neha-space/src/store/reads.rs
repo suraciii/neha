@@ -2746,7 +2746,7 @@ async fn read_standing_history(
 async fn read_standing_baseline(
     exec: &mut DbExec<'_>,
     request: StandingBaselineRequest,
-) -> Result<Option<neha_computer::ShellOutput>, StoreError> {
+) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
     if request.comparable_identity().is_none() {
         return Ok(None);
     }

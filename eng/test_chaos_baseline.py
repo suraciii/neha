@@ -121,5 +121,92 @@ class BaselineGeneratorTest(unittest.TestCase):
             module.find_baseline(39)
 
 
+class MovedSchemaPathTest(unittest.TestCase):
+    """The schema moved from neha-space to neha-record-sql."""
+
+    OLD = "crates/neha-space/src/schema.rs"
+    NEW = "crates/neha-record-sql/src/schema.rs"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "repo"
+        self.remote = Path(self.tmp.name) / "remote.git"
+        self.root.mkdir()
+        self._git("init", "-q", "-b", "main")
+        self._git("config", "user.email", "test@example.com")
+        self._git("config", "user.name", "test")
+        (self.root / "crates/neha-space/src").mkdir(parents=True)
+        (self.root / "eng").mkdir()
+        shutil.copy(SCRIPT, self.root / "eng" / "chaos_baseline.py")
+
+        self._write_old(37)
+        self._commit("schema 37")
+        self.older = self._sha("HEAD")
+
+        self._write_old(38)
+        self._commit("schema 38")
+
+        # The schema file moves while the version stays 38.
+        destination = self.root / self.NEW
+        destination.parent.mkdir(parents=True)
+        (self.root / self.OLD).rename(destination)
+        self._commit("move schema into neha-record-sql")
+        self.baseline = self._sha("HEAD")
+
+        self._write_new(39)
+        self._commit("schema 39")
+
+        # A later edit keeps schema 39; it must not be mistaken for the bump.
+        (self.root / self.NEW).write_text(
+            "// later edit\npub const SCHEMA_VERSION: i64 = 39;\n", encoding="utf-8"
+        )
+        self._commit("later edit")
+
+        self._git("init", "-q", "--bare", str(self.remote))
+        self._git("remote", "add", "origin", str(self.remote))
+        self._git("push", "-q", "origin", "main")
+        self._git("fetch", "-q", "origin", "main")
+        self.module = load_module(self.root)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def _write_old(self, version: int) -> None:
+        (self.root / self.OLD).write_text(
+            f"pub const SCHEMA_VERSION: i64 = {version};\n", encoding="utf-8"
+        )
+
+    def _write_new(self, version: int) -> None:
+        (self.root / self.NEW).write_text(
+            f"pub const SCHEMA_VERSION: i64 = {version};\n", encoding="utf-8"
+        )
+
+    def _commit(self, message: str) -> None:
+        self._git("add", ".")
+        self._git("commit", "-q", "-m", message)
+
+    def _sha(self, rev: str) -> str:
+        return subprocess.check_output(
+            ["git", "rev-parse", rev], cwd=self.root, text=True
+        ).strip()
+
+    def test_current_schema_reads_the_new_path(self) -> None:
+        self.assertEqual(self.module.current_schema(), 39)
+
+    def test_find_baseline_across_the_move(self) -> None:
+        self.assertEqual(self.module.find_baseline(39), self.baseline)
+
+    def test_schema_at_falls_back_for_old_commits(self) -> None:
+        self.assertEqual(self.module.schema_at(self.older), 37)
+        self.assertEqual(self.module.schema_at(self.baseline), 38)
+
+    def test_validate_accepts_a_lock_on_the_move_commit(self) -> None:
+        self.module.write_lock(38, self.baseline)
+        self.assertEqual(self.module.validate(), (38, self.baseline, 39))
+
+
 if __name__ == "__main__":
     unittest.main()

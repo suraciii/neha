@@ -144,20 +144,18 @@ pub(crate) fn approval_summary(
     style: PathStyle,
 ) -> String {
     let detail = match tool {
-        neha_loop::tools::RUN_SKILL_SCRIPT => {
+        neha::tool::RUN_SKILL_SCRIPT => {
             let (skill, script) = script_fields(arguments);
             match (skill, script) {
                 (Some(skill), Some(script)) => Some(format!("{skill} {script}")),
                 _ => None,
             }
         }
-        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START => arguments
+        neha::tool::SHELL | neha::tool::PROCESS_START => arguments
             .get("command")
             .and_then(Value::as_str)
             .map(|command| command.trim().to_owned()),
-        neha_loop::tools::READ_FILE
-        | neha_loop::tools::WRITE_FILE
-        | neha_loop::tools::LIST_FILES => {
+        neha::tool::READ_FILE | neha::tool::WRITE_FILE | neha::tool::LIST_FILES => {
             arguments.get("path").and_then(Value::as_str).map(|path| {
                 // Show the path the daemon will actually read or write.
                 resolve_action_path_for(path, cwd, style)
@@ -165,27 +163,29 @@ pub(crate) fn approval_summary(
                     .unwrap_or_else(|| path.trim().to_owned())
             })
         }
-        neha_loop::tools::SCREEN_ACT => arguments
-            .get("actions")
-            .and_then(Value::as_array)
-            .and_then(|actions| {
-                let secrets: Vec<String> = actions
-                    .iter()
-                    .filter(|action| {
-                        action.get("kind").and_then(Value::as_str) == Some("type_secret")
-                    })
-                    .filter_map(|action| {
-                        let entry = action.get("entry").and_then(Value::as_str)?;
-                        let field = action.get("field").and_then(Value::as_str);
-                        Some(match field {
-                            Some(field) => format!("type secret \"{entry}\" ({field})"),
-                            None => format!("type secret \"{entry}\""),
+        neha::tool::SCREEN_ACT => {
+            arguments
+                .get("actions")
+                .and_then(Value::as_array)
+                .and_then(|actions| {
+                    let secrets: Vec<String> = actions
+                        .iter()
+                        .filter(|action| {
+                            action.get("kind").and_then(Value::as_str) == Some("type_secret")
                         })
-                    })
-                    .collect();
-                (!secrets.is_empty()).then(|| secrets.join(", "))
-            }),
-        neha_loop::tools::APP_TYPE_SECRET => {
+                        .filter_map(|action| {
+                            let entry = action.get("entry").and_then(Value::as_str)?;
+                            let field = action.get("field").and_then(Value::as_str);
+                            Some(match field {
+                                Some(field) => format!("type secret \"{entry}\" ({field})"),
+                                None => format!("type secret \"{entry}\""),
+                            })
+                        })
+                        .collect();
+                    (!secrets.is_empty()).then(|| secrets.join(", "))
+                })
+        }
+        neha::tool::APP_TYPE_SECRET => {
             let entry = arguments
                 .get("entry")
                 .and_then(Value::as_str)

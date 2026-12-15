@@ -18,7 +18,6 @@ use neha::seq::Seq;
 pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
 use neha::time::Timestamp;
 use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
-use neha_loop::tools;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use access::{
@@ -306,11 +305,11 @@ fn requested_plan(call: &neha::record::RecordedCall) -> Option<Vec<PlanEntry>> {
     if call.server.is_some() || call.refused.is_some() {
         return None;
     }
-    let arguments = serde_json::to_string(&call.arguments).ok()?;
-    match tools::parse(&call.tool, &arguments).ok()? {
-        tools::Call::Plan(plan) => Some(plan.entries),
-        _ => None,
+    if call.tool != neha::tool::PLAN {
+        return None;
     }
+    let arguments = serde_json::to_string(&call.arguments).ok()?;
+    neha::tool::parse_plan_arguments(&arguments).ok()
 }
 
 /// Priority of a Subagent Run when picking the turn to present: a waiting turn

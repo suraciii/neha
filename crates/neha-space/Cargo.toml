@@ -19,6 +19,8 @@ test-support = [
     "neha-mcp/test-support",
     "neha-model-client/test-support",
     "neha-net/test-support",
+    "neha-record/test-support",
+    "neha-record-sql/test-support",
     "neha-sql/test-support",
     "neha-space-api/test-support",
     "neha-ssh/test-support",
@@ -26,7 +28,7 @@ test-support = [
     "neha-telemetry/test-support",
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
-postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-sql/postgres"]
+postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-record-sql/postgres", "neha-sql/postgres"]
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
@@ -45,6 +47,8 @@ neha-loop = { path = "../neha-loop" }
 neha-mcp = { path = "../neha-mcp" }
 neha-model-client = { path = "../neha-model-client" }
 neha-net = { path = "../neha-net", features = ["cluster"] }
+neha-record = { path = "../neha-record" }
+neha-record-sql = { path = "../neha-record-sql" }
 neha-space-api = { path = "../neha-space-api" }
 neha-sql = { path = "../neha-sql" }
 neha-ssh = { path = "../neha-ssh" }
@@ -75,7 +79,6 @@ opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 proptest.workspace = true
 tracing-opentelemetry.workspace = true
-socket2 = "0.6"
 neha-blob = { path = "../neha-blob", features = ["test-support"] }
 neha = { path = "../neha", features = ["cluster", "test-support"] }
 neha-mcp = { path = "../neha-mcp", features = ["test-support"] }

@@ -24,10 +24,21 @@ if [[ -z ${NEHA_TEST_OLD_BINARY:-} ]]; then
   if ! git cat-file -e "$old_ref^{commit}" 2>/dev/null; then
     git fetch --no-tags --depth=1 origin "$old_ref"
   fi
-  current_schema=$(sed -n 's/^pub const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);/\1/p' \
-    crates/neha-space/src/schema.rs)
-  old_schema=$(git show "$old_ref:crates/neha-space/src/schema.rs" |
-    sed -n 's/^pub const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);/\1/p')
+  current_schema=""
+  for schema_path in crates/neha-record-sql/src/schema.rs crates/neha-space/src/schema.rs; do
+    if [[ -f "$schema_path" ]]; then
+      current_schema=$(sed -n 's/^pub const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);/\1/p' "$schema_path")
+      break
+    fi
+  done
+  old_schema=""
+  for schema_path in crates/neha-record-sql/src/schema.rs crates/neha-space/src/schema.rs; do
+    if git cat-file -e "$old_ref:$schema_path" 2>/dev/null; then
+      old_schema=$(git show "$old_ref:$schema_path" |
+        sed -n 's/^pub const SCHEMA_VERSION: i64 = \([0-9][0-9]*\);/\1/p')
+      break
+    fi
+  done
   if [[ -z ${current_schema:-} || -z ${old_schema:-} ]]; then
     echo "cannot read SCHEMA_VERSION for the checkout or $old_ref" >&2
     exit 1

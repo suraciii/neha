@@ -456,7 +456,7 @@ where
     if !group && let (Some(server), Some(acting)) = (data.server, acting) {
         state.insert_mcp_call((bot, acting, server, data.tool.clone()));
     }
-    let screenshot = data.server.is_none() && tools::observes_screen(&data.tool, true);
+    let screenshot = data.server.is_none() && neha::tool::observes_screen(&data.tool, true);
     state.insert_run_decision(data.run, data.decision);
     if screenshot && let Some(pair) = pair {
         let generation = state.screen_generation(pair.0, pair.1);
@@ -526,9 +526,11 @@ where
     // screenshot, and a server's tool that merely shares the name,
     // leave the guard on.
     let screenshot = data.server.is_none()
-        && tools::observes_screen(&data.tool, recorded_image)
+        && neha::tool::observes_screen(&data.tool, recorded_image)
         && data.status == neha::record::ActionStatus::Succeeded;
-    if screenshot && tools::clears_observation(&data.tool) && state.handoff_run_contains(&data.run)
+    if screenshot
+        && neha::tool::clears_observation(&data.tool)
+        && state.handoff_run_contains(&data.run)
     {
         // The observation is recorded, but the reply that asked
         // the input without it is still running: the guard clears
@@ -949,7 +951,7 @@ impl State {
                 action.server.is_some()
                     || !(Self::action_has_no_visible_effect(&action.tool)
                         || (view.origin == neha::record::RunOrigin::ProcessEvent
-                            && action.tool == neha_loop::tools::PROCESS_WRITE))
+                            && action.tool == neha::tool::PROCESS_WRITE))
             })
         }) || self.run_deleted_credential(run)
     }
@@ -963,7 +965,7 @@ impl State {
         self.run_replies(run).iter().any(|reply| {
             reply.calls.iter().any(|call| {
                 call.server.is_none()
-                    && call.tool == neha_loop::tools::DELETE_CREDENTIAL
+                    && call.tool == neha::tool::DELETE_CREDENTIAL
                     && self
                         .vault_answers
                         .contains_key(&(run, reply.step, call.call.clone()))
@@ -1006,33 +1008,33 @@ impl State {
     pub(crate) fn action_has_no_visible_effect(tool: &str) -> bool {
         matches!(
             tool,
-            neha_loop::tools::READ_FILE
-                | neha_loop::tools::LIST_FILES
-                | neha_loop::tools::SKILL
-                | neha_loop::tools::SCREENSHOT
-                | neha_loop::tools::LIST_MEMORIES
-                | neha_loop::tools::SEARCH_HISTORY
-                | neha_loop::tools::READ_HISTORY
-                | neha_loop::tools::GROUP_READ
-                | neha_loop::tools::GROUP_SEARCH
-                | neha_loop::tools::CANVAS_READ
-                | neha_loop::tools::PLAN
-                | neha_loop::tools::TASK_LIST
-                | neha_loop::tools::SUBAGENT_LIST
-                | neha_loop::tools::REMEMBER
-                | neha_loop::tools::FORGET
-                | neha_loop::tools::REQUEST_CREDENTIAL
-                | neha_loop::tools::LIST_CREDENTIALS
-                | neha_loop::tools::ASK_USER
-                | neha_loop::tools::REQUEST_TAKEOVER
+            neha::tool::READ_FILE
+                | neha::tool::LIST_FILES
+                | neha::tool::SKILL
+                | neha::tool::SCREENSHOT
+                | neha::tool::LIST_MEMORIES
+                | neha::tool::SEARCH_HISTORY
+                | neha::tool::READ_HISTORY
+                | neha::tool::GROUP_READ
+                | neha::tool::GROUP_SEARCH
+                | neha::tool::CANVAS_READ
+                | neha::tool::PLAN
+                | neha::tool::TASK_LIST
+                | neha::tool::SUBAGENT_LIST
+                | neha::tool::REMEMBER
+                | neha::tool::FORGET
+                | neha::tool::REQUEST_CREDENTIAL
+                | neha::tool::LIST_CREDENTIALS
+                | neha::tool::ASK_USER
+                | neha::tool::REQUEST_TAKEOVER
                 // A meta tool that only loads tool schemas from the Space,
                 // under its current name or the legacy one a record keeps.
-                | neha_loop::tools::LOAD_TOOLS
-                | neha_loop::tools::LEGACY_LOAD_MCP_TOOLS
+                | neha::tool::LOAD_TOOLS
+                | neha::tool::LEGACY_LOAD_MCP_TOOLS
                 // Reading a process adds no observable change; a ProcessEvent
                 // Run's watch renewal must be able to stay silent.
-                | neha_loop::tools::PROCESS_READ
-                | neha_loop::tools::PROCESS_LIST
+                | neha::tool::PROCESS_READ
+                | neha::tool::PROCESS_LIST
         )
     }
 
