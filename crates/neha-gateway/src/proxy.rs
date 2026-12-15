@@ -1503,7 +1503,7 @@ async fn handle(
                     }
                     if !is_api
                         && !is_websocket_upgrade(request.headers())
-                        && !state.single_origin_shell_has_owner(address).await
+                        && !state.single_origin_shell_routes_to_space(address).await
                     {
                         return state.forward_root(request, peer).await;
                     }
@@ -1554,23 +1554,33 @@ enum RouteKind {
 }
 
 impl State {
-    /// Returns whether a SingleOrigin browser-shell request has a live default
-    /// Space owner in the current membership snapshot, and otherwise belongs
-    /// to the Host root origin.
+    /// Returns whether a SingleOrigin browser-shell request belongs to the
+    /// default Space rather than the Host root origin.
     ///
-    /// Unresolved owners use the same single-flight, completion-cooldown path
-    /// as public routing, so repeated root requests cannot bypass the refresh
-    /// budget.
-    async fn single_origin_shell_has_owner(&self, address: &str) -> bool {
+    /// A Space in a remote compute pool always routes through the regular Space
+    /// path so the cross-pool gateway or its fail-closed 503 decides; it must
+    /// never fall back to the local Host root. A local Space still needs a live
+    /// owner to replace the Host shell, and unknown Spaces keep the Host
+    /// fallback. Unresolved owners use the same single-flight,
+    /// completion-cooldown path as public routing, so repeated root requests
+    /// cannot bypass the refresh budget.
+    async fn single_origin_shell_routes_to_space(&self, address: &str) -> bool {
         let selector = SpaceSelector::Address(address);
-        if let Ok(snapshot) = self.snapshot()
-            && let Some(placement) = self.cached_space(selector, Instant::now())
-            && self.owner(&placement, &snapshot).is_some()
-        {
-            return true;
+        if let Some(placement) = self.cached_space(selector, Instant::now()) {
+            if !self.is_local_pool(&placement.compute_pool) {
+                return true;
+            }
+            if let Ok(snapshot) = self.snapshot()
+                && self.owner(&placement, &snapshot).is_some()
+            {
+                return true;
+            }
         }
         match self.resolve_unresolved_owner(selector).await {
-            Ok((snapshot, Some(placement))) => self.owner(&placement, &snapshot).is_some(),
+            Ok((snapshot, Some(placement))) => {
+                !self.is_local_pool(&placement.compute_pool)
+                    || self.owner(&placement, &snapshot).is_some()
+            }
             _ => false,
         }
     }

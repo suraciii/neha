@@ -1159,6 +1159,8 @@ pub async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), 
         "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT, compute_pool TEXT NOT NULL DEFAULT 'default');\n\
          ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT;\n\
          ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS compute_pool TEXT NOT NULL DEFAULT 'default';\n\
+         ALTER TABLE cluster_nodes ALTER COLUMN compute_pool SET DEFAULT 'default';\n\
+         ALTER TABLE cluster_nodes ALTER COLUMN compute_pool SET NOT NULL;\n\
          CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL);\n\
          CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at);\n\
          ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID;\n\
@@ -1169,6 +1171,42 @@ pub async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), 
          ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false;\n\
          CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version);\n\
          CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool);\n",
+    )
+    .execute(&mut *connection)
+    .await?;
+    ensure_cluster_compute_pool_index(connection).await?;
+    Ok(())
+}
+
+/// The exact `cluster_nodes_compute_pool` index shape schema 46 requires.
+const CLUSTER_COMPUTE_POOL_INDEX_PRESENT: &str = "SELECT EXISTS(SELECT 1 \
+     FROM pg_catalog.pg_index i \
+     JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
+     JOIN pg_catalog.pg_class tbl ON tbl.oid = i.indrelid \
+     JOIN pg_catalog.pg_namespace n ON n.oid = tbl.relnamespace \
+     JOIN pg_catalog.pg_attribute a ON a.attrelid = tbl.oid AND a.attnum = i.indkey[0] \
+     WHERE n.nspname = current_schema() \
+       AND idx.relname = 'cluster_nodes_compute_pool' \
+       AND tbl.relname = 'cluster_nodes' \
+       AND i.indisvalid AND i.indpred IS NULL AND i.indexprs IS NULL \
+       AND i.indnatts = 1 AND a.attname = 'compute_pool')";
+
+/// Repairs the `cluster_nodes_compute_pool` index if an older or partial
+/// baseline created it under the right name with the wrong key.
+async fn ensure_cluster_compute_pool_index(
+    connection: &mut PgConnection,
+) -> Result<(), SchemaError> {
+    let correct: bool = sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
+        .fetch_one(&mut *connection)
+        .await?;
+    if correct {
+        return Ok(());
+    }
+    sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool)",
     )
     .execute(&mut *connection)
     .await?;
@@ -1638,28 +1676,27 @@ pub async fn v45_tables_present(connection: &mut PgConnection) -> Result<bool, S
         == 10)
 }
 
-/// Returns whether the schema 46 Cluster node compute pool column and index
-/// exist.
+/// Returns whether the schema 46 Cluster node compute pool column has its
+/// `NOT NULL DEFAULT 'default'` contract and its index keys `compute_pool`.
 pub async fn v46_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    Ok(sqlx::query_scalar(
+    let column: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
-                       FROM pg_catalog.pg_attribute a \
-                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                       WHERE n.nspname = current_schema() \
-                         AND c.relname = 'cluster_nodes' \
-                         AND c.relkind IN ('r', 'p', 'v', 'f') \
-                         AND a.attname = 'compute_pool' AND a.attnum > 0 \
-                         AND NOT a.attisdropped AND a.attnotnull) \
-          AND EXISTS(SELECT 1 \
-                     FROM pg_catalog.pg_class c \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = current_schema() \
-                       AND c.relname = 'cluster_nodes_compute_pool' \
-                       AND c.relkind IN ('i', 'I'))",
+                       FROM information_schema.columns \
+                       WHERE table_schema = current_schema() \
+                         AND table_name = 'cluster_nodes' \
+                         AND column_name = 'compute_pool' \
+                         AND data_type = 'text' \
+                         AND is_nullable = 'NO' \
+                         AND column_default = '''default''::text')",
     )
     .fetch_one(&mut *connection)
-    .await?)
+    .await?;
+    if !column {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
+        .fetch_one(&mut *connection)
+        .await?)
 }
 
 pub async fn check_version(
@@ -2608,7 +2645,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v46_cluster_compute_pool_requires_the_column_and_index() {
+    async fn postgres_v46_cluster_compute_pool_requires_the_column_and_index_contract() {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
@@ -2625,6 +2662,55 @@ mod tests {
         assert!(
             !super::v46_schema_present(&mut connection).await.unwrap(),
             "the compute pool index is part of schema 46"
+        );
+        super::ensure_cluster_schema(&mut connection).await.unwrap();
+        assert!(super::v46_schema_present(&mut connection).await.unwrap());
+        sqlx::query("DROP INDEX cluster_nodes_compute_pool")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        // The right index name over the wrong key must not satisfy schema 46.
+        sqlx::query("CREATE INDEX cluster_nodes_compute_pool ON cluster_nodes(pod_addr)")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v46_schema_present(&mut connection).await.unwrap(),
+            "a compute pool index on the wrong column must fail the v46 probe"
+        );
+        super::ensure_cluster_schema(&mut connection).await.unwrap();
+        assert!(super::v46_schema_present(&mut connection).await.unwrap());
+        let index_column: String = sqlx::query_scalar(
+            "SELECT a.attname FROM pg_catalog.pg_index i \
+             JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
+             JOIN pg_catalog.pg_class tbl ON tbl.oid = i.indrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = tbl.relnamespace \
+             JOIN pg_catalog.pg_attribute a \
+               ON a.attrelid = tbl.oid AND a.attnum = i.indkey[0] \
+             WHERE n.nspname = current_schema() \
+               AND idx.relname = 'cluster_nodes_compute_pool'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(index_column, "compute_pool");
+        sqlx::query("ALTER TABLE cluster_nodes ALTER COLUMN compute_pool DROP DEFAULT")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v46_schema_present(&mut connection).await.unwrap(),
+            "a compute pool column without DEFAULT 'default' must fail the v46 probe"
+        );
+        super::ensure_cluster_schema(&mut connection).await.unwrap();
+        assert!(super::v46_schema_present(&mut connection).await.unwrap());
+        sqlx::query("ALTER TABLE cluster_nodes ALTER COLUMN compute_pool DROP NOT NULL")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v46_schema_present(&mut connection).await.unwrap(),
+            "a nullable compute pool column must fail the v46 probe"
         );
         super::ensure_cluster_schema(&mut connection).await.unwrap();
         assert!(super::v46_schema_present(&mut connection).await.unwrap());

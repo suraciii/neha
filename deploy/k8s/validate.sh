@@ -888,6 +888,7 @@ edge_gateway = one(
 )
 edge_gateway_env = env(edge_gateway["spec"]["template"]["spec"]["containers"][0])
 assert edge_gateway_env["NEHA_LOCAL_COMPUTE_POOLS"] == "default"
+assert edge_gateway_env["NEHA_GATEWAY_TRUSTED_PROXIES"] == "10.42.0.0/16"
 assert edge_gateway_env["NEHA_COMPUTE_POOL_GATEWAYS"] == (
     "pool-b=https://pool-b.neha.example.com"
 )
@@ -925,7 +926,9 @@ assert pool_gateway_env["NEHA_GATEWAY_POOL_ONLY"] == "1"
 assert pool_gateway_env["NEHA_GATEWAY_ROOT_UPSTREAMS"] == ""
 assert pool_gateway_env["NEHA_LOCAL_COMPUTE_POOLS"] == "pool-b"
 assert pool_gateway_env["NEHA_COMPUTE_POOL_GATEWAYS"] == ""
-assert pool_gateway_env["NEHA_GATEWAY_TRUSTED_PROXIES"] == "198.51.100.0/24"
+assert pool_gateway_env["NEHA_GATEWAY_TRUSTED_PROXIES"] == (
+    "198.51.100.0/24,10.244.0.0/16"
+)
 assert "NEHA_GATEWAY_SINGLE_SPACE_ADDRESS" not in pool_gateway_env
 pool_space_env = env(
     one(compute_pools_pool, "Deployment", "neha-space", "neha-system")["spec"][

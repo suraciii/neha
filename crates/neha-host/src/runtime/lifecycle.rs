@@ -18,6 +18,10 @@ use crate::types::HostingError;
 
 use super::*;
 
+/// The open failure that reports a Host-database read error rather than a
+/// Space that no longer exists.
+const OPEN_STORAGE_UNAVAILABLE: &str = "the Space storage is unavailable";
+
 impl DeploymentRuntime {
     /// Returns the per-Space shutdown mutex that serializes every teardown of `id`.
     async fn shutdown_lock(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
@@ -185,9 +189,7 @@ impl DeploymentRuntime {
         epoch: u64,
     ) -> Result<(), HostingError> {
         if !self.placement.hosts_spaces() {
-            let pool = self.space_compute_pool(id).await?.ok_or_else(|| {
-                HostingError::Unavailable("the Space compute pool is unavailable".to_owned())
-            })?;
+            let pool = self.required_space_compute_pool(id).await?;
             if self.compute_pool_is_local(&pool) {
                 let address = self.healthy_space_node(&pool).await?;
                 self.post_stop_workers(&address, id, keep_data, epoch)
@@ -521,7 +523,7 @@ impl DeploymentRuntime {
             .store
             .space_by_address(address)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
             .ok_or(StatusCode::NOT_FOUND)?;
         if let Ok(pending) = self.cp.store.pending_space_member_cleanups(space.id).await
             && !pending.is_empty()
@@ -684,7 +686,7 @@ impl DeploymentRuntime {
             .store
             .space_by_address(address)
             .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
             .ok_or(StatusCode::NOT_FOUND)?;
         // A Space in another compute pool is served by that pool's Pods. Refuse
         // it before any lease claim, runtime open, or Supervisor call, and
@@ -751,7 +753,10 @@ impl DeploymentRuntime {
             .get_or_init(|| async {
                 #[cfg(any(test, feature = "test-support"))]
                 pause_open(space.id).await;
-                let current = self.cp.store.space(space.id).await.ok().flatten();
+                let current = match self.cp.store.space(space.id).await {
+                    Ok(current) => current,
+                    Err(_) => return Err(OPEN_STORAGE_UNAVAILABLE.to_owned()),
+                };
                 if current.is_none_or(|current| {
                     current.compute_pool != self.compute_pool
                         || current.deleted_at.is_some()
@@ -797,7 +802,7 @@ impl DeploymentRuntime {
                         drop(spaces);
                         self.abort_unpublished_open(space.id, &cell, runtime, false)
                             .await;
-                        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
                     }
                 };
                 // The host-row read above awaits under the lock, so a fence or
@@ -855,6 +860,9 @@ impl DeploymentRuntime {
                 // right destination, whatever the local failure was.
                 if self.pod_is_draining() {
                     return Err(StatusCode::MISDIRECTED_REQUEST);
+                }
+                if error == OPEN_STORAGE_UNAVAILABLE {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
                 tracing::warn!(
                     target: "neha::hosting",
@@ -1213,10 +1221,7 @@ impl DeploymentRuntime {
     /// Wakes one active Space through the Gateway, or locally when none exists.
     #[cfg(feature = "postgres")]
     pub(crate) async fn wake_space(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
-        let pool = self
-            .space_compute_pool(id)
-            .await?
-            .unwrap_or_else(|| self.compute_pool.clone());
+        let pool = self.required_space_compute_pool(id).await?;
         if self.compute_pool_is_local(&pool) {
             if let Some(gateway) = self.gateway_url() {
                 return self
@@ -1340,9 +1345,7 @@ impl DeploymentRuntime {
         id: Id,
     ) -> Result<(), HostingError> {
         let path = format!("/internal/spaces/{id}/unfreeze");
-        let pool = self.space_compute_pool(id).await?.ok_or_else(|| {
-            HostingError::Unavailable("the Space compute pool is unavailable".to_owned())
-        })?;
+        let pool = self.required_space_compute_pool(id).await?;
         if self.compute_pool_is_local(&pool) {
             if let Some(gateway) = self.gateway_url() {
                 let target = Self::internal_target(gateway, &path, None)?;

@@ -13,12 +13,14 @@ for the full contract and rollout order.
 
 | Component | Applied to | What it does |
 | --- | --- | --- |
-| `edge-gateway/` | The Edge cluster that serves the public domain and runs the Host | Maps remote pool `pool-b` in `NEHA_COMPUTE_POOL_GATEWAYS`, lets the Host assign new Spaces to `pool-b`, adds the Gateway egress NetworkPolicy to the remote L4 endpoint on TCP 443 |
-| `pool-gateway/` | A remote pure compute cluster with no Host | Sets `NEHA_GATEWAY_POOL_ONLY=1` and `NEHA_LOCAL_COMPUTE_POOLS=pool-b`, clears `NEHA_GATEWAY_ROOT_UPSTREAMS`, removes the Host and public Ingress, sets the Space Pods to `pool-b`, and admits only the Edge source network to the Gateway on TCP 7337 |
+| [`edge-gateway/`](edge-gateway/README.md) | The Edge cluster that serves the public domain and runs the Host | Maps remote pool `pool-b` in `NEHA_COMPUTE_POOL_GATEWAYS`, keeps this cluster's Pod CIDR trusted, lets the Host assign new Spaces to `pool-b`, and adds the Gateway egress NetworkPolicy to the remote L4 endpoint on TCP 443 |
+| [`pool-gateway/`](pool-gateway/README.md) | A remote pure compute cluster with no Host | Sets `NEHA_GATEWAY_POOL_ONLY=1` and `NEHA_LOCAL_COMPUTE_POOLS=pool-b`, clears `NEHA_GATEWAY_ROOT_UPSTREAMS`, removes the Host and public Ingress, sets the Space Pods to `pool-b`, trusts both this pool's Pod CIDR and the Edge source network, and admits only the Edge source network to the Gateway on TCP 7337 |
 
 Neither component ships a tunnel, NLB, or PrivateLink. They ship the
 deployment configuration and the NetworkPolicies; provide the L4 endpoint and
-the network route yourself.
+the network route yourself. The Gateway speaks plain HTTP on port 7337: the
+L4 endpoint terminates TLS on port 443 and forwards decrypted HTTP to the
+Pool Gateway Service on 7337.
 
 ## Compose and apply
 
@@ -62,18 +64,24 @@ or many; the remote pool always speaks the multi-Space protocol.
 | Setting | Example | Requirement |
 | --- | --- | --- |
 | Remote pool name | `pool-b` | Matches `[a-z0-9][a-z0-9-]{0,31}`; the same name appears in the Edge Host `NEHA_COMPUTE_POOLS`, the Edge Gateway `NEHA_COMPUTE_POOL_GATEWAYS`, and the Pool Space `NEHA_COMPUTE_POOL` |
-| Remote pool endpoint | `https://pool-b.neha.example.com` | L4 TCP endpoint (NLB, PrivateLink, or VPC private address). It must pass any `<space>.<domain>` `Host` header unchanged. Do not use an L7 ingress that requires SNI == Host |
+| Remote pool endpoint | `https://pool-b.neha.example.com` | L4 endpoint on TCP 443 (NLB, PrivateLink, or VPC private address) that terminates TLS and forwards decrypted HTTP to the Pool Gateway Service on TCP 7337. The Gateway itself listens on plain HTTP 7337 and does not terminate TLS; never point the `https://` URL directly at a ClusterIP or Pod on 7337. The endpoint must pass any `<space>.<domain>` `Host` header unchanged; do not use an L7 ingress that requires SNI == Host |
 | Endpoint address | `203.0.113.10/32` in `edge-egress-policy.yaml` | The IP or CIDR of that L4 endpoint; Edge Gateway egress allows only this destination on TCP 443 |
-| Edge source network | `198.51.100.0/24` | The source network the Pool Gateway sees for Edge Gateway traffic (Edge egress NAT range, VPC peering range, or the L4 endpoint's source when it re-originates TCP). It must be the same CIDR in `pool-ingress-policy.yaml` and `NEHA_GATEWAY_TRUSTED_PROXIES` |
+| Edge source network | `198.51.100.0/24` | The source network the Pool Gateway sees for Edge Gateway traffic (Edge egress NAT range, VPC peering range, or the L4 endpoint's source when it re-originates TCP). This CIDR appears in `pool-ingress-policy.yaml` and in `NEHA_GATEWAY_TRUSTED_PROXIES`, which also carries the pool cluster Pod CIDR |
+| Edge cluster Pod CIDR | `10.42.0.0/16` | The Edge Gateway keeps this cluster's Pod CIDR in `NEHA_GATEWAY_TRUSTED_PROXIES` so local Host and Space Pods can call `/internal/*` and send forwarded headers |
+| Pool cluster Pod CIDR | `10.244.0.0/16` | The Pool Gateway must also trust this cluster's Pod CIDR, because its local Space Pods call `/internal/*` for wake, handoff, and control. Pod CIDRs across the two clusters may overlap; this is a local trust entry, not a cross-cluster route |
 | Edge Host pools | `NEHA_COMPUTE_POOLS=default,pool-b` | Every non-local pool must have a Gateway mapping, and the Host's `NEHA_LOCAL_COMPUTE_POOLS` stays `default` so the Host never dials across the cluster |
 | Gateway secret | `neha-gateway-secret` | Both Gateways share the same HMAC secret, database, and domain; Edge re-signs forwarded requests for the Pool Gateway |
 | Database, S3, domain, images | Cluster overlay placeholders | Both clusters share PostgreSQL; configure each cluster's object store, domain, and image tags as for the Cluster overlay |
 
-Keep Pod CIDRs out of `NEHA_GATEWAY_TRUSTED_PROXIES` and the NetworkPolicy
-source when the two clusters use overlapping Pod CIDRs. They are allowed to
-overlap because each Gateway only loads `cluster_nodes` rows for its
-`NEHA_LOCAL_COMPUTE_POOLS` and forwards remote pools by configured URL; a Pod
-CIDR in a trusted-proxy list or policy would defeat that isolation.
+Each Gateway trusts its own cluster's Pod CIDR. The Pool Gateway trusts both its
+own Pod CIDR and the Edge source network: local Space Pods call `/internal/*`
+through the local Pool Gateway for wake, handoff, and control, while the Edge
+source network is what makes forwarded `X-Forwarded-For`/`X-Forwarded-Proto`
+and Edge-side `/internal/*` trustworthy. Add no public or unrelated range. The
+clusters' Pod CIDRs may overlap because each Gateway loads `cluster_nodes` only
+for its `NEHA_LOCAL_COMPUTE_POOLS` and forwards a remote pool by configured URL,
+not by a remote Pod address; do not add the remote cluster's Pod CIDR to the
+Edge Gateway's trusted list.
 
 ## NetworkPolicy contract
 
@@ -93,7 +101,10 @@ pod selector, and no public catch-all range. Every other Gateway ingress rule
 still selects the in-cluster Worker namespace or `neha-system` Pods. Keep those
 rules when customizing the component; dropping `allow-gateway-to-system`,
 `allow-supervisor-to-gateway`, or `allow-cluster-postgres` breaks the remote
-pool.
+pool. The `NEHA_GATEWAY_TRUSTED_PROXIES` list is not the same as the ingress
+policy: it must include both the local Pod CIDR and the Edge source network,
+while `allow-pool-gateway-from-edge` admits only the Edge source network on
+TCP 7337 because the in-cluster rules already admit the local Pods.
 
 ## Verification
 
@@ -111,13 +122,32 @@ either component. `deploy/k8s/validate.sh` renders both components with
 Run the release expand Job before starting schema change Pods; the compute-pool
 columns are `host_spaces.compute_pool` (Host schema 15) and
 `cluster_nodes.compute_pool` (Space schema 46, with index
-`cluster_nodes_compute_pool`). Then roll the Pool Gateway and its Space Pods,
-the Edge Gateway, and finally the Host that assigns new Spaces to the remote
-pool. The Pool Gateway must be reachable before the Edge Gateway starts
-forwarding to it; a Space assigned to `pool-b` without a reachable Pool Gateway
-answers `503` instead of falling back to a local Pod. After every N-1 Space and
-Host Pod has exited, run the contract Job as described in
-[Roll out a release](../../../../../docs/cluster.md#roll-out-a-release).
+`cluster_nodes_compute_pool`). Then use this order:
+
+1. expand Job;
+2. Pool Gateway;
+3. Edge Gateway;
+4. remote pool Space Pods (and their local Supervisor);
+5. contract Job;
+6. Host with the non-default pool in `NEHA_COMPUTE_POOLS`.
+
+The order matters. The Pool Gateway must be reachable before the Edge Gateway
+forwards to it. The Edge Gateway must be upgraded before any remote-pool Space
+Pod registers in `cluster_nodes`: an N-1 Gateway reads every `cluster_nodes`
+row without a compute-pool filter, so a cold Space's wake could select a remote
+Pod with an unreachable cross-cluster address, or with overlapping Pod CIDRs
+could dial a different pool's Pod at the same IP. If you cannot keep the
+remote Space Deployment scaled down until the Edge Gateway is ready, upgrade
+the Edge Gateway first and scale the remote pool up only afterwards.
+
+The contract Job refuses while an N-1 Space Pod heartbeats. Add the
+non-default pool to the Host `NEHA_COMPUTE_POOLS` only after the contract
+advances Space to 46/46 and Host to 15/15: the Host refuses to create a
+non-default-pool Space while an old Space binary (which has no pool guard) is
+still registered, and it fails closed with `503 Unavailable` instead of
+silently using `default`. A Space assigned to `pool-b` without a reachable
+Pool Gateway answers `503` instead of falling back to a local Pod.
+
 For rollback, remove the remote pool from the Edge Host `NEHA_COMPUTE_POOLS`
 first so no new Space lands there, restore the Edge Gateway map and egress
 policy, and only then scale down the remote pool.

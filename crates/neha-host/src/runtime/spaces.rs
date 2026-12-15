@@ -152,35 +152,27 @@ impl DeploymentRuntime {
         Ok(ran)
     }
 
-    /// Picks the compute pool with the fewest Spaces, in `NEHA_COMPUTE_POOLS`
-    /// order.
+    /// Refuses new Space allocation while a previous release's Space Pod is
+    /// live.
     ///
-    /// Equal loads go to the earlier configured pool, so repeated creates
-    /// rotate through the list deterministically. A pool removed from the list
-    /// stops receiving new Spaces while the Spaces already in it stay put.
-    async fn select_compute_pool(&self) -> Result<String, HostingError> {
-        let Some(first) = self.compute_pools.first() else {
-            return Err(HostingError::Message(
-                "NEHA_COMPUTE_POOLS must name at least one compute pool".to_owned(),
-            ));
-        };
-        let spaces = self.cp.store.all_spaces().await?;
-        let mut selected = first;
-        let mut selected_load = spaces
-            .iter()
-            .filter(|space| space.compute_pool == *first)
-            .count();
-        for pool in &self.compute_pools[1..] {
-            let load = spaces
-                .iter()
-                .filter(|space| space.compute_pool == *pool)
-                .count();
-            if load < selected_load {
-                selected = pool;
-                selected_load = load;
-            }
+    /// An N-1 Space Pod has no compute-pool filters or ownership guard, so it
+    /// could touch a newer pool's rows or dial a remote pool's overlapping Pod
+    /// IPs. Default-only deployments keep creating Spaces because they never
+    /// have a non-default candidate; a deployment that wants non-default pools
+    /// must finish the rollout's contract first.
+    async fn ensure_compute_pool_allocation_is_safe(&self) -> Result<(), HostingError> {
+        let default_pool = neha_host_api::store::default_compute_pool();
+        if !self.compute_pools.iter().any(|pool| pool != &default_pool) {
+            return Ok(());
         }
-        Ok(selected.clone())
+        if self.cp.store.has_old_active_cluster_nodes().await? {
+            return Err(HostingError::Unavailable(
+                "wait for all previous Space Pods to finish; enable non-default compute pools \
+                 after the contract"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Creates one Space and its owner Membership.
@@ -234,24 +226,34 @@ impl DeploymentRuntime {
         let id = Id::new();
         // A SingleOrigin deployment's one default Space always belongs to the
         // default pool, so an upgraded single-cluster deployment is unchanged.
-        let compute_pool = if single_default {
-            neha_host_api::store::default_compute_pool()
+        let space = if single_default {
+            self.cp
+                .store
+                .reserve_space_in_pool(
+                    id,
+                    &address,
+                    name,
+                    owner.id,
+                    owner.space_quota,
+                    self.cp.policy.max_spaces,
+                    &neha_host_api::store::default_compute_pool(),
+                )
+                .await?
         } else {
-            self.select_compute_pool().await?
+            self.ensure_compute_pool_allocation_is_safe().await?;
+            self.cp
+                .store
+                .reserve_space_in_least_loaded_pool(
+                    id,
+                    &address,
+                    name,
+                    owner.id,
+                    owner.space_quota,
+                    self.cp.policy.max_spaces,
+                    &self.compute_pools,
+                )
+                .await?
         };
-        let space = self
-            .cp
-            .store
-            .reserve_space_in_pool(
-                id,
-                &address,
-                name,
-                owner.id,
-                owner.space_quota,
-                self.cp.policy.max_spaces,
-                &compute_pool,
-            )
-            .await?;
         #[cfg(any(test, feature = "test-support"))]
         if single_default {
             self.pause_default_reservation().await;
@@ -334,11 +336,19 @@ impl DeploymentRuntime {
         space: &HostSpace,
         owner: &HostAccount,
     ) -> Result<(), HostingError> {
+        if !crate::valid_compute_pool(&space.compute_pool) {
+            return Err(HostingError::Message(format!(
+                "the Space compute pool {:?} is not valid",
+                space.compute_pool
+            )));
+        }
         let _provisioning = self.cp.store.lock_space_directory(space.id).await?;
         let subject = self.cp.subject(space.id, owner.id);
+        // The pool comes from the durable Host row, never from this process's
+        // environment: a MultiSpace Host cold-provisions Spaces for every pool.
         self.cp
             .space_backend
-            .provision_cold(space.id, &subject, &owner.display_name)
+            .provision_cold(space.id, &subject, &owner.display_name, &space.compute_pool)
             .await?;
         #[cfg(any(test, feature = "test-support"))]
         pause_cold_provision(space.id).await;

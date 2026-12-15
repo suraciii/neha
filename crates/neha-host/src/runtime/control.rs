@@ -344,18 +344,14 @@ impl Hosting {
                 }
             },
             Owner::Remote { pod_id, address } => {
-                let pool = match self.space_compute_pool(request.space_id()).await {
-                    Ok(pool) => pool.unwrap_or_else(|| self.compute_pool.clone()),
+                // Without the durable Host row the Space's pool is unknown. A
+                // captured owner address must then not be dialled directly: a
+                // remote pool's Pod IPs may overlap this cluster's own.
+                let pool = match self.required_space_compute_pool(request.space_id()).await {
+                    Ok(pool) => pool,
                     Err(error) => {
                         if enqueue {
-                            self.enqueue_control(
-                                request,
-                                Some(Owner::Remote {
-                                    pod_id,
-                                    address: address.clone(),
-                                }),
-                            )
-                            .await;
+                            self.enqueue_control(request, None).await;
                         }
                         return Err(error);
                     }

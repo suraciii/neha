@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use ipnet::IpNet;
+use neha::compute_pool::DEFAULT_COMPUTE_POOL;
 use thiserror::Error;
 
 /// A Gateway configuration value is invalid.
@@ -20,9 +21,6 @@ pub const DEFAULT_RUNTIME_ROLE: &str = "neha_runtime";
 
 /// Default maximum pooled PostgreSQL connections for the Gateway directory.
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 4;
-
-/// Default compute pool for single-cluster deployments and legacy rows.
-pub const DEFAULT_COMPUTE_POOL: &str = "default";
 
 const MAX_PG_CONNECTIONS: u32 = 32;
 
@@ -357,16 +355,7 @@ fn validate_topology(
 }
 
 fn validate_compute_pool_name(value: &str) -> Result<(), ConfigError> {
-    let valid = !value.is_empty()
-        && value.len() <= 32
-        && value.bytes().enumerate().all(|(index, byte)| {
-            if index == 0 {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit()
-            } else {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-            }
-        });
-    if !valid {
+    if !neha::compute_pool::valid_compute_pool(value) {
         return Err(ConfigError(format!(
             "compute pool name {value:?} must match [a-z0-9][a-z0-9-]{{0,31}}"
         )));
@@ -609,11 +598,12 @@ pub fn forwarded_address(value: &str) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_COMPUTE_POOL, DEFAULT_GATEWAY_ROLE, DEFAULT_MAX_CONNECTIONS, DEFAULT_RUNTIME_ROLE,
-        GatewayDatabaseConfig, PoolGatewayUrl, parse_compute_pool_gateways,
-        parse_local_compute_pools, parse_pool_only, parse_response_header_timeout,
-        validate_topology, validate_upstream,
+        DEFAULT_GATEWAY_ROLE, DEFAULT_MAX_CONNECTIONS, DEFAULT_RUNTIME_ROLE, GatewayDatabaseConfig,
+        PoolGatewayUrl, parse_compute_pool_gateways, parse_local_compute_pools, parse_pool_only,
+        parse_response_header_timeout, validate_compute_pool_name, validate_topology,
+        validate_upstream,
     };
+    use neha::compute_pool::{COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, valid_compute_pool};
 
     #[test]
     fn response_header_timeout_validates_defaults_and_bounds() {
@@ -673,7 +663,23 @@ mod tests {
                 "{invalid}"
             );
         }
-        assert!(parse_local_compute_pools(Some(&"a".repeat(33))).is_err());
+        assert!(
+            parse_local_compute_pools(Some(&"a".repeat(COMPUTE_POOL_MAX_LEN))).is_ok(),
+            "the canonical maximum length is accepted"
+        );
+        assert!(
+            parse_local_compute_pools(Some(&"a".repeat(COMPUTE_POOL_MAX_LEN + 1))).is_err(),
+            "one byte over the canonical maximum length is rejected"
+        );
+        for value in [
+            "a", "0", "pool-1", "a-", "a--b", "A", "_", "a_b", "-a", "a/b", "",
+        ] {
+            assert_eq!(
+                validate_compute_pool_name(value).is_ok(),
+                valid_compute_pool(value),
+                "{value:?} must follow the canonical compute-pool contract"
+            );
+        }
 
         assert!(!parse_pool_only(None).unwrap());
         for disabled in ["0", "false", "FALSE"] {

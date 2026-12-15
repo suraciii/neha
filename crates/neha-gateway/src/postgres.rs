@@ -7,12 +7,13 @@ use std::sync::{Arc, RwLock};
 
 use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
+use neha::compute_pool::DEFAULT_COMPUTE_POOL;
 use neha::id::Id;
 use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
 use uuid::Uuid;
 
-use crate::config::{DEFAULT_COMPUTE_POOL, GatewayDatabaseConfig};
+use crate::config::GatewayDatabaseConfig;
 use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
 
 /// Public traffic may only reach active, non-deleted Spaces. The `address`

@@ -24,6 +24,13 @@ The Cluster overlays default to the single `default` compute pool; the
 settings keep that default explicit, and
 [Run more than one compute pool](../../docs/cluster.md#run-more-than-one-compute-pool)
 covers local pools and the optional cross-cluster components.
+For a cross-cluster pool, roll in this order: expand → Pool Gateway → Edge
+Gateway → remote pool Space Pods → contract → Host. The Edge Gateway must gain
+its compute-pool filter before any remote-pool Space Pod registers in
+`cluster_nodes`; the Host accepts a non-default pool only after the Space 46 /
+Host 15 contract completes. Each Gateway trusts its own cluster's Pod CIDR; the
+Pool Gateway must also trust the Edge source network, while its ingress policy
+admits only the Edge source network on TCP 7337.
 
 ## Layout
 

@@ -10,10 +10,18 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::header::HOST;
 use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
 use axum::response::Response;
+#[cfg(feature = "postgres")]
+use futures_util::future::BoxFuture;
 use neha::cluster::GatewaySignature;
 use neha::id::Id;
+#[cfg(feature = "postgres")]
+use neha::role::Role as SpaceRole;
 use neha_space::config::Storage;
 use neha_space::proxy::ProxyConfig;
+#[cfg(feature = "postgres")]
+use neha_space::space_backend::{
+    DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError,
+};
 use neha_space::workers::WorkerConfig;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -689,15 +697,30 @@ impl PgFixture {
     }
 
     async fn seed_node(&self, pod: uuid::Uuid, addr: &str, compute_pool: &str) {
+        let label = neha_space::schema::schema_build_label();
+        self.seed_node_with_app_version(pod, addr, compute_pool, Some(&label))
+            .await;
+    }
+
+    async fn seed_node_with_app_version(
+        &self,
+        pod: uuid::Uuid,
+        addr: &str,
+        compute_pool: &str,
+        app_version: Option<&str>,
+    ) {
         sqlx::query(
-            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, compute_pool) \
-             VALUES ($1, $2, now(), false, $3) \
+            "INSERT INTO cluster_nodes \
+             (pod_id, pod_addr, last_heartbeat, draining, compute_pool, app_version) \
+             VALUES ($1, $2, now(), false, $3, $4) \
              ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
-             last_heartbeat = now(), draining = false, compute_pool = excluded.compute_pool",
+             last_heartbeat = now(), draining = false, compute_pool = excluded.compute_pool, \
+             app_version = excluded.app_version",
         )
         .bind(pod)
         .bind(addr)
         .bind(compute_pool)
+        .bind(app_version)
         .execute(&self.admin)
         .await
         .unwrap();
@@ -890,7 +913,7 @@ async fn a_remote_pool_control_goes_through_the_gateway_signed_with_target_pod()
     fixture
         .hosting
         .gateway_url
-        .set(format!("{}/edge", gateway.base))
+        .set(gateway.base.clone())
         .unwrap();
     let request = control::ControlRequest::SessionRevoke {
         space_id: space,
@@ -906,8 +929,8 @@ async fn a_remote_pool_control_goes_through_the_gateway_signed_with_target_pod()
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].path,
-        format!("/edge/internal/spaces/{space}/session-revoke"),
-        "the Gateway base path prefix is preserved"
+        format!("/internal/spaces/{space}/session-revoke"),
+        "internal control routes start at /internal on the Gateway origin"
     );
     assert_eq!(
         calls[0].query.as_deref(),
@@ -1603,4 +1626,791 @@ async fn a_wrong_pool_space_never_claims_a_lease_or_reaches_the_supervisor() {
         "the wrong-pool guard refuses before a lease can be claimed"
     );
     assert!(supervisor.calls().is_empty());
+}
+
+// -------------------------------------------------------------------------
+// Self-pool locality and per-role configuration semantics
+// -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_process_compute_pool_is_always_local() {
+    let (_directory, mut hosting) = local_hosting(true).await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.compute_pool = "pool-b".to_owned();
+        runtime.local_compute_pools = vec!["pool-a".to_owned()];
+    });
+    assert!(
+        hosting.compute_pool_is_local("pool-b"),
+        "the process pool is local even outside NEHA_LOCAL_COMPUTE_POOLS"
+    );
+    assert!(hosting.compute_pool_is_local("pool-a"));
+    assert!(!hosting.compute_pool_is_local("pool-c"));
+}
+
+#[tokio::test]
+async fn a_space_pod_with_only_its_own_pool_wakes_and_takes_channel_inbound_locally() {
+    let (_directory, mut hosting) = local_hosting(true).await;
+    let owner = create_owner(&hosting, "space-only-pool-owner@example.com").await;
+    let space = Id::new();
+    hosting
+        .cp
+        .store
+        .insert_space_in_pool(
+            space,
+            "space-only-pool",
+            "Space Only Pool",
+            owner.id,
+            "pool-b",
+        )
+        .await
+        .unwrap();
+    hosting.cp.store.activate_space(space).await.unwrap();
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.compute_pool = "pool-b".to_owned();
+        runtime.compute_pools = vec!["pool-b".to_owned()];
+        // A Space Pod only needs NEHA_COMPUTE_POOL; the local list stays at
+        // its default and must not make pool-b look remote.
+        runtime.local_compute_pools = vec!["default".to_owned()];
+    });
+    #[cfg(feature = "postgres")]
+    {
+        hosting
+            .wake_space(space)
+            .await
+            .expect("wake goes local without a configured Gateway URL");
+        assert!(hosting.spaces.lock().await.contains_key(&space));
+    }
+    let inbound: neha_space::channel::ChannelInbound = serde_json::from_value(serde_json::json!({
+        "connection": Id::new(),
+        "sender_id": "wx-user",
+        "message_id": "message-1",
+        "text": "hello",
+        "files": [],
+        "quoted_text": null,
+        "context_token": "context-1",
+        "received_at_ms": 1_700_000_000_000_i64,
+    }))
+    .unwrap();
+    hosting
+        .route_channel_inbound(space, inbound)
+        .await
+        .expect("channel inbound is delivered locally for the process's own pool");
+    assert!(hosting.spaces.lock().await.contains_key(&space));
+}
+
+#[tokio::test]
+async fn a_wrong_pool_single_origin_space_answers_421_in_every_state() {
+    for state in ["active", "creating", "disabled", "deleted"] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        let mut hosting = Hosting::for_test(local_config(directory.path(), false), store);
+        let owner = create_owner(&hosting, "single-state-owner@example.com").await;
+        let space = Id::new();
+        hosting
+            .cp
+            .store
+            .insert_space_in_pool(space, "default", "Default", owner.id, "pool-b")
+            .await
+            .unwrap();
+        match state {
+            "active" => hosting.cp.store.activate_space(space).await.unwrap(),
+            "creating" => {}
+            "disabled" => {
+                hosting.cp.store.activate_space(space).await.unwrap();
+                hosting
+                    .cp
+                    .store
+                    .set_space_status(space, "disabled")
+                    .await
+                    .unwrap();
+            }
+            "deleted" => {
+                hosting.cp.store.activate_space(space).await.unwrap();
+                hosting
+                    .cp
+                    .store
+                    .delete_space(
+                        space,
+                        owner.id,
+                        "Default",
+                        neha::time::Timestamp::now().as_microseconds(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            other => panic!("unknown test state {other}"),
+        }
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.compute_pool = "pool-a".to_owned();
+            runtime.compute_pools = vec!["pool-a".to_owned()];
+        });
+        let response = send(&hosting, "neha.example.com", Method::GET, "/", false, "").await;
+        assert_eq!(
+            response.status(),
+            StatusCode::MISDIRECTED_REQUEST,
+            "a {state} Space in another pool answers a bare 421"
+        );
+        assert!(
+            response
+                .headers()
+                .get(neha::cluster::OWNER_ADDR_HEADER)
+                .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_plan_gateway_url_with_a_path_prefix_is_refused_at_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let domain = "localhost".to_owned();
+    let origin = format!("http://{domain}:{port}");
+    let policy = neha_space::config::DeploymentPolicy::resolve(
+        neha_space::config::DeploymentMode::Standalone,
+        false,
+        Some(&domain),
+        false,
+        true,
+        None,
+    )
+    .unwrap();
+    let plan = neha_space::DeploymentPlan {
+        deployment: neha_space::config::DeploymentMode::Standalone,
+        policy,
+        proxy: ProxyConfig::standalone_for_test(),
+        storage: Storage::Local,
+        database: neha_space::DatabasePlan::Sqlite,
+        kek: None,
+        workers: neha_space::config::WorkerPlan::Disabled,
+        containerized: true,
+        passivation_idle: Duration::from_secs(45),
+        gateway_url: Some("https://edge.example.com/edge".to_owned()),
+    };
+    let error = Hosting::start_with_plan(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain,
+            origin,
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        plan,
+        listener,
+        Role::All,
+        neha_space::config::PrivateRoots::default(),
+    )
+    .await
+    .expect_err("a Gateway path prefix is refused at startup");
+    assert!(
+        error.to_string().contains("gateway origin"),
+        "the refusal names the origin contract: {error}"
+    );
+}
+
+#[tokio::test]
+async fn failed_least_loaded_reservation_leaves_no_space_row() {
+    let (_directory, hosting) = local_hosting(true).await;
+    let owner = create_owner(&hosting, "rollback-owner@example.com").await;
+    let zero_owner = hosting
+        .cp
+        .store
+        .create_account("zero-owner@example.com", "Zero", "unused", false, 0)
+        .await
+        .unwrap();
+    let pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
+    let before = hosting.cp.store.all_space_rows().await.unwrap().len();
+    let error = hosting
+        .cp
+        .store
+        .reserve_space_in_least_loaded_pool(
+            Id::new(),
+            "quota-full",
+            "Quota",
+            zero_owner.id,
+            0,
+            None,
+            &pools,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HostError::Quota), "{error}");
+    assert_eq!(
+        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        before,
+        "a refused allocation writes no Space row"
+    );
+    let first = hosting
+        .cp
+        .store
+        .reserve_space_in_least_loaded_pool(
+            Id::new(),
+            "dup-address",
+            "Dup",
+            owner.id,
+            10,
+            None,
+            &pools,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.compute_pool, "pool-a");
+    let error = hosting
+        .cp
+        .store
+        .reserve_space_in_least_loaded_pool(
+            Id::new(),
+            "dup-address",
+            "Dup Two",
+            owner.id,
+            10,
+            None,
+            &pools,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, HostError::AddressTaken), "{error}");
+    assert_eq!(
+        hosting.cp.store.all_space_rows().await.unwrap().len(),
+        before + 1,
+        "the failed second reservation is rolled back completely"
+    );
+    let invalid = hosting
+        .cp
+        .store
+        .reserve_space_in_least_loaded_pool(
+            Id::new(),
+            "bad-pool",
+            "Bad Pool",
+            owner.id,
+            10,
+            None,
+            &["Pool-A".to_owned()],
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(invalid, HostError::Invalid(_)), "{invalid}");
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_least_loaded_creates_stay_balanced() {
+    let Some(fixture) = PgFixture::open().await else {
+        return;
+    };
+    let owner = fixture.account().await;
+    let hosting = Arc::clone(&fixture.hosting);
+    let mut tasks = tokio::task::JoinSet::new();
+    for index in 0..6 {
+        let hosting = Arc::clone(&hosting);
+        let owner = owner.clone();
+        tasks.spawn(async move {
+            hosting
+                .create_space(
+                    &owner,
+                    &format!("Concurrent {index}"),
+                    Some(&format!("balanced-{index}")),
+                )
+                .await
+                .unwrap()
+                .compute_pool
+        });
+    }
+    let mut assigned = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        assigned.push(result.unwrap());
+    }
+    let pool_a = assigned.iter().filter(|pool| *pool == "pool-a").count();
+    let pool_b = assigned.iter().filter(|pool| *pool == "pool-b").count();
+    assert_eq!(pool_a + pool_b, 6, "{assigned:?}");
+    assert_eq!(
+        (pool_a, pool_b),
+        (3, 3),
+        "concurrent creates must not all observe the same load and pile into one pool: {assigned:?}"
+    );
+    let spaces = hosting.cp.store.all_spaces().await.unwrap();
+    assert_eq!(spaces.len(), 6);
+    for space in spaces {
+        assert!(matches!(space.compute_pool.as_str(), "pool-a" | "pool-b"));
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn non_default_pool_allocation_waits_for_previous_space_pods() {
+    let Some(mut fixture) = PgFixture::open().await else {
+        return;
+    };
+    let owner = fixture.account().await;
+    let current_pod = uuid::Uuid::new_v4();
+    let old_pod = uuid::Uuid::new_v4();
+    fixture
+        .seed_node(current_pod, "10.0.0.1:7337", "pool-a")
+        .await;
+    fixture
+        .seed_node_with_app_version(old_pod, "10.0.0.2:7337", "pool-a", None)
+        .await;
+    let before = fixture
+        .hosting
+        .cp
+        .store
+        .all_space_rows()
+        .await
+        .unwrap()
+        .len();
+    let error = fixture
+        .hosting
+        .create_space(&owner, "Blocked", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, HostingError::Unavailable(message) if message.contains("previous Space Pods")),
+        "an N-1 Space Pod blocks non-default pools: {error}"
+    );
+    assert_eq!(
+        fixture
+            .hosting
+            .cp
+            .store
+            .all_space_rows()
+            .await
+            .unwrap()
+            .len(),
+        before,
+        "a refused non-default allocation writes no Space row"
+    );
+    // Default-only allocation stays available while old Pods drain (N-1).
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.compute_pools = vec!["default".to_owned()];
+    });
+    let default_space = fixture
+        .hosting
+        .create_space(&owner, "Default Compatible", None)
+        .await
+        .unwrap();
+    assert_eq!(default_space.compute_pool, "default");
+
+    // Once the old Pod is gone, non-default pools may take new Spaces.
+    sqlx::query("DELETE FROM cluster_nodes WHERE pod_id = $1")
+        .bind(old_pod)
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.compute_pools = vec!["default".to_owned(), "pool-b".to_owned()];
+    });
+    let next = fixture
+        .hosting
+        .create_space(&owner, "Pool B", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        next.compute_pool, "pool-b",
+        "lowest load wins once the N-1 Pod is gone (default 1, pool-b 0)"
+    );
+    let another = fixture
+        .hosting
+        .create_space(&owner, "Tie Break", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        another.compute_pool, "default",
+        "a tie goes to the earlier configured pool"
+    );
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_captured_remote_owner_without_a_known_pool_is_never_dialled() {
+    let Some(fixture) = PgFixture::open().await else {
+        return;
+    };
+    let mock = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    let gateway = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    fixture
+        .hosting
+        .gateway_url
+        .set(gateway.base.clone())
+        .unwrap();
+    let pod = uuid::Uuid::new_v4();
+    let missing = Id::new();
+    let result = fixture
+        .hosting
+        .deliver_control_to(
+            control::ControlRequest::SessionRevoke {
+                space_id: missing,
+                account_id: fixture.account,
+                session_id: Id::new(),
+                stop_work: false,
+            },
+            control::Owner::Remote {
+                pod_id: pod,
+                address: mock.authority(),
+            },
+            true,
+        )
+        .await;
+    assert!(result.is_err(), "a missing Host row fails closed");
+    assert!(
+        mock.calls().is_empty(),
+        "a missing Host row must not fall back to a local direct dial"
+    );
+    assert!(gateway.calls().is_empty());
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+
+    // Interleaving: the Owner was captured before the Host row vanished.
+    let space = Id::new();
+    fixture
+        .seed_space(space, "vanished-owner", "pool-b", "active")
+        .await;
+    fixture.seed_node(pod, &mock.authority(), "pool-b").await;
+    fixture.set_owner(space, pod, 1).await;
+    let captured = fixture.hosting.owner(space).await.unwrap();
+    assert!(matches!(captured, control::Owner::Remote { .. }));
+    sqlx::query("DELETE FROM host_spaces WHERE id = $1")
+        .bind(space.to_string())
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    let result = fixture
+        .hosting
+        .deliver_control_to(
+            control::ControlRequest::Freeze {
+                space_id: space,
+                epoch: 2,
+            },
+            captured,
+            true,
+        )
+        .await;
+    assert!(result.is_err(), "a vanished Host row fails closed");
+    assert!(
+        mock.calls().is_empty(),
+        "the captured remote address must not be dialled after the row vanished"
+    );
+    assert!(
+        gateway.calls().is_empty(),
+        "an unknown pool must not be assumed remote either"
+    );
+
+    // A malformed stored pool is refused the same way.
+    let broken = Id::new();
+    fixture
+        .seed_space(broken, "broken-pool", "pool-b", "active")
+        .await;
+    sqlx::query("UPDATE host_spaces SET compute_pool = '' WHERE id = $1")
+        .bind(broken.to_string())
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    let result = fixture
+        .hosting
+        .deliver_control_to(
+            control::ControlRequest::SessionRevoke {
+                space_id: broken,
+                account_id: fixture.account,
+                session_id: Id::new(),
+                stop_work: false,
+            },
+            control::Owner::Remote {
+                pod_id: pod,
+                address: mock.authority(),
+            },
+            false,
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(mock.calls().is_empty());
+    assert!(gateway.calls().is_empty());
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_gateway_url_path_prefix_fails_closed_instead_of_signing_a_prefixed_route() {
+    let Some(fixture) = PgFixture::open().await else {
+        return;
+    };
+    let space = Id::new();
+    fixture
+        .seed_space(space, "prefix-control", "pool-b", "active")
+        .await;
+    let pod = uuid::Uuid::new_v4();
+    fixture.seed_node(pod, "10.9.9.9:9999", "pool-b").await;
+    fixture.set_owner(space, pod, 1).await;
+    let gateway = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    fixture
+        .hosting
+        .gateway_url
+        .set(format!("{}/edge", gateway.base))
+        .unwrap();
+    let request = control::ControlRequest::SessionRevoke {
+        space_id: space,
+        account_id: fixture.account,
+        session_id: Id::new(),
+        stop_work: false,
+    };
+    assert!(fixture.hosting.deliver_control(request).await.is_err());
+    assert!(
+        gateway.calls().is_empty(),
+        "a Gateway path prefix is refused before any request is signed or sent"
+    );
+    assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn channel_routing_refuses_an_unknown_pool_and_forwards_a_same_pool_owner() {
+    let Some(mut fixture) = PgFixture::open().await else {
+        return;
+    };
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
+    });
+    let space = Id::new();
+    let pod = uuid::Uuid::new_v4();
+    let mock = MockInternal::start(|_, _| StatusCode::NO_CONTENT).await;
+    fixture.seed_node(pod, &mock.authority(), "pool-a").await;
+    fixture.set_owner(space, pod, 1).await;
+    let inbound: neha_space::channel::ChannelInbound = serde_json::from_value(serde_json::json!({
+        "connection": Id::new(),
+        "sender_id": "wx-user",
+        "message_id": "message-1",
+        "text": "hello",
+        "files": [],
+        "quoted_text": null,
+        "context_token": "context-1",
+        "received_at_ms": 1_700_000_000_000_i64,
+    }))
+    .unwrap();
+    // No Host row: the pool is unknown, so the local owner address is not dialled.
+    assert!(
+        fixture
+            .hosting
+            .route_channel_inbound(space, inbound.clone())
+            .await
+            .is_err()
+    );
+    assert!(mock.calls().is_empty());
+    // A same-pool Host row forwards the signed message to its Owner Pod.
+    fixture
+        .seed_space(space, "channel-pool", "pool-a", "active")
+        .await;
+    fixture
+        .hosting
+        .route_channel_inbound(space, inbound)
+        .await
+        .unwrap();
+    let calls = mock.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].path,
+        format!("/internal/spaces/{space}/channel-inbound")
+    );
+    assert!(calls[0].signature_valid);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_host_store_read_failure_answers_503_on_subdomain_and_internal_entry() {
+    let Some(mut fixture) = PgFixture::open().await else {
+        return;
+    };
+    let space = Id::new();
+    fixture
+        .seed_space(space, "db-outage", "pool-a", "active")
+        .await;
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
+    });
+    sqlx::query("ALTER TABLE host_spaces RENAME TO host_spaces_unavailable")
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+    let response = send(
+        &fixture.hosting,
+        "db-outage.neha.test",
+        Method::GET,
+        "/",
+        false,
+        "",
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a Host DB read failure on subdomain entry is retryable 503"
+    );
+    let path = format!("/internal/spaces/{space}/wake");
+    let response = send(&fixture.hosting, "neha.test", Method::POST, &path, true, "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    sqlx::query("ALTER TABLE host_spaces_unavailable RENAME TO host_spaces")
+        .execute(&fixture.admin)
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+type ProvisionCall = (Id, String, String, String);
+
+#[cfg(feature = "postgres")]
+type ProvisionCalls = Arc<Mutex<Vec<ProvisionCall>>>;
+
+#[cfg(feature = "postgres")]
+struct RecordingBackend {
+    calls: ProvisionCalls,
+    subject: String,
+    local_owner: Id,
+}
+
+#[cfg(feature = "postgres")]
+impl SpaceBackend for RecordingBackend {
+    fn directory_available(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'static, Result<bool, SpaceBackendError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn read_directory(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>> {
+        let subject = self.subject.clone();
+        let local_owner = self.local_owner;
+        Box::pin(async move {
+            Ok(OfflineDirectory {
+                roles: vec![(local_owner, SpaceRole::Owner)],
+                accounts: std::collections::HashMap::from([(subject, local_owner)]),
+                roster_seq: None,
+            })
+        })
+    }
+
+    fn departure_impact(
+        &self,
+        _space_id: Id,
+        _subject: &str,
+    ) -> BoxFuture<'static, Result<DepartureImpact, SpaceBackendError>> {
+        Box::pin(async { Ok(DepartureImpact::default()) })
+    }
+
+    fn prepare_restore(&self, _space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
+        Box::pin(async { Ok(0) })
+    }
+
+    fn provision_cold(
+        &self,
+        space_id: Id,
+        subject: &str,
+        display_name: &str,
+        compute_pool: &str,
+    ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
+        let calls = Arc::clone(&self.calls);
+        let recorded = (
+            space_id,
+            subject.to_owned(),
+            display_name.to_owned(),
+            compute_pool.to_owned(),
+        );
+        Box::pin(async move {
+            calls.lock().unwrap().push(recorded);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn cold_bootstrap_passes_the_spaces_durable_pool_to_the_backend() {
+    let Some(mut fixture) = PgFixture::open().await else {
+        return;
+    };
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        // The Host process runs in the default pool while cold-provisioning a
+        // pool-b Space for the other cluster.
+        runtime.compute_pool = "default".to_owned();
+        runtime.local_compute_pools = vec!["default".to_owned()];
+    });
+    let owner = fixture.account().await;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let space_id = Id::new();
+    let subject = fixture.hosting.cp.subject(space_id, owner.id);
+    let backend = Arc::new(RecordingBackend {
+        calls: Arc::clone(&calls),
+        subject: subject.clone(),
+        local_owner: Id::new(),
+    });
+    crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
+        cp.space_backend = backend;
+    });
+    let space = fixture
+        .hosting
+        .cp
+        .store
+        .insert_space_in_pool(space_id, "cold-pool-b", "Cold B", owner.id, "pool-b")
+        .await
+        .unwrap();
+    fixture
+        .hosting
+        .finish_cold_space(&space, &owner)
+        .await
+        .unwrap();
+    let recorded = calls.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, space_id);
+    assert_eq!(recorded[0].1, subject);
+    assert_eq!(recorded[0].2, owner.display_name);
+    assert_eq!(
+        recorded[0].3, "pool-b",
+        "the Space's durable pool is passed, never the Host process pool"
+    );
+    assert_eq!(
+        fixture
+            .hosting
+            .cp
+            .store
+            .space(space_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "active"
+    );
+
+    // A malformed stored pool fails closed before the backend is called.
+    let invalid_id = Id::new();
+    sqlx::query(
+        "INSERT INTO host_spaces \
+         (id, address, name, owner_account_id, status, created_at, deleted_at, compute_pool) \
+         VALUES ($1, 'cold-invalid', 'Cold Invalid', $2, 'creating', 1, NULL, '')",
+    )
+    .bind(invalid_id.to_string())
+    .bind(owner.id.to_string())
+    .execute(&fixture.admin)
+    .await
+    .unwrap();
+    let invalid = fixture
+        .hosting
+        .cp
+        .store
+        .space(invalid_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        fixture
+            .hosting
+            .finish_cold_space(&invalid, &owner)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "an invalid pool is refused before provisioning"
+    );
 }

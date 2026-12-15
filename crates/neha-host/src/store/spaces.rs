@@ -621,40 +621,8 @@ impl HostStore {
         let mut tx = self.begin_write().await?;
         let result = async {
             let mut exec = tx.exec();
-            let mut lock_owner = exec.sql();
-            lock_owner
-                .push("SELECT id FROM host_accounts WHERE id = ")
-                .bind(owner)
-                .for_update();
-            exec.fetch_optional(lock_owner).await?;
-
-            if deployment_max.is_some() {
-                exec.lock(LockKey::HostCapacity).await?;
-            }
-
-            let mut owned_query = exec.sql();
-            owned_query
-                .push(
-                    "SELECT COUNT(*) FROM host_spaces \
-                     WHERE owner_account_id = ",
-                )
-                .bind(owner)
-                .push(" AND deleted_at IS NULL AND status IN ('active', 'creating', 'disabled')");
-            let owned = exec.fetch_i64(owned_query).await?;
-            if owned >= i64::from(quota) {
-                return Err(HostError::Quota);
-            }
-            if let Some(max) = deployment_max {
-                let mut total_query = exec.sql();
-                total_query.push(
-                    "SELECT COUNT(*) FROM host_spaces WHERE deleted_at IS NULL \
-                     AND status IN ('active', 'creating', 'disabled')",
-                );
-                let total = exec.fetch_i64(total_query).await?;
-                if total >= i64::from(max) {
-                    return Err(HostError::Capacity);
-                }
-            }
+            self.check_space_quota(&mut exec, owner, quota, deployment_max)
+                .await?;
             self.insert_space_row(
                 &mut exec,
                 id,
@@ -677,6 +645,144 @@ impl HostStore {
                 Err(error)
             }
         }
+    }
+
+    /// Reserves a Space in the least-loaded of `compute_pools`, atomically.
+    ///
+    /// The counts and the insert share one write transaction serialized on the
+    /// deployment capacity advisory lock, so concurrent Hosts cannot both pick
+    /// a pool from a stale count. Equal loads go to the earlier configured
+    /// pool, which makes repeated creates rotate deterministically.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reserve_space_in_least_loaded_pool(
+        &self,
+        id: Id,
+        address: &str,
+        name: &str,
+        owner: Id,
+        quota: u32,
+        deployment_max: Option<u32>,
+        compute_pools: &[String],
+    ) -> Result<HostSpace, HostError> {
+        if compute_pools.is_empty() {
+            return Err(HostError::Invalid(
+                "at least one compute pool is required".to_owned(),
+            ));
+        }
+        if let Some(invalid) = compute_pools.iter().find(|pool| !valid_compute_pool(pool)) {
+            return Err(HostError::Invalid(format!(
+                "invalid compute pool name {invalid:?}"
+            )));
+        }
+        let created_at = Timestamp::now().as_microseconds();
+        let mut tx = self.begin_write().await?;
+        let result = async {
+            let mut exec = tx.exec();
+            // Serialize least-loaded selection with every other Host's create.
+            exec.lock(LockKey::HostCapacity).await?;
+            self.check_space_quota(&mut exec, owner, quota, deployment_max)
+                .await?;
+            let mut selected = compute_pools[0].clone();
+            let mut selected_load = i64::MAX;
+            for pool in compute_pools {
+                let mut count = exec.sql();
+                count.push(
+                    "SELECT COUNT(*) FROM host_spaces WHERE deleted_at IS NULL \
+                     AND status IN ('active', 'creating', 'disabled') AND compute_pool = ",
+                );
+                count.bind(pool);
+                let load = exec.fetch_i64(count).await?;
+                if load < selected_load {
+                    selected = pool.clone();
+                    selected_load = load;
+                }
+            }
+            self.insert_space_row(&mut exec, id, address, name, owner, created_at, &selected)
+                .await
+        }
+        .await;
+        match result {
+            Ok(space) => {
+                tx.commit().await?;
+                Ok(space)
+            }
+            Err(error) => {
+                let _ = tx.rollback().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Checks the Account quota and the deployment cap inside one write transaction.
+    async fn check_space_quota(
+        &self,
+        exec: &mut DbExec<'_>,
+        owner: Id,
+        quota: u32,
+        deployment_max: Option<u32>,
+    ) -> Result<(), HostError> {
+        let mut lock_owner = exec.sql();
+        lock_owner
+            .push("SELECT id FROM host_accounts WHERE id = ")
+            .bind(owner)
+            .for_update();
+        exec.fetch_optional(lock_owner).await?;
+
+        if deployment_max.is_some() {
+            exec.lock(LockKey::HostCapacity).await?;
+        }
+
+        let mut owned_query = exec.sql();
+        owned_query
+            .push(
+                "SELECT COUNT(*) FROM host_spaces \
+                 WHERE owner_account_id = ",
+            )
+            .bind(owner)
+            .push(" AND deleted_at IS NULL AND status IN ('active', 'creating', 'disabled')");
+        let owned = exec.fetch_i64(owned_query).await?;
+        if owned >= i64::from(quota) {
+            return Err(HostError::Quota);
+        }
+        if let Some(max) = deployment_max {
+            let mut total_query = exec.sql();
+            total_query.push(
+                "SELECT COUNT(*) FROM host_spaces WHERE deleted_at IS NULL \
+                 AND status IN ('active', 'creating', 'disabled')",
+            );
+            let total = exec.fetch_i64(total_query).await?;
+            if total >= i64::from(max) {
+                return Err(HostError::Capacity);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns whether a live Cluster Pod runs a different build than this one.
+    ///
+    /// This is the migration contract gate's predicate: an N-1 Space Pod has a
+    /// NULL or different `app_version`, so it cannot understand compute pools.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn has_old_active_cluster_nodes(&self) -> Result<bool, HostError> {
+        let StorePool::Postgres { pool, .. } = &self.pool else {
+            return Ok(false);
+        };
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM cluster_nodes \
+             WHERE last_heartbeat >= now() - interval '{} seconds' \
+               AND (app_version IS NULL OR app_version <> $1)",
+            neha::cluster::CLUSTER_LEASE_TTL_SECS,
+        )))
+        .bind(neha_space::schema::schema_build_label())
+        .fetch_one(pool)
+        .await?;
+        Ok(count > 0)
+    }
+
+    /// A Local or Standalone backend has no Cluster Pods to gate on.
+    #[cfg(not(feature = "postgres"))]
+    pub(crate) async fn has_old_active_cluster_nodes(&self) -> Result<bool, HostError> {
+        Ok(false)
     }
 
     /// Marks a reserved Space active.

@@ -65,6 +65,13 @@ pool; a remote pool uses the optional
 [`saas-compute-pools/`](saas-compute-pools/README.md) Edge Gateway and Pool
 Gateway components. See
 [Run more than one compute pool](../../../../docs/cluster.md#run-more-than-one-compute-pool).
+For a cross-cluster pool, roll expand → Pool Gateway → Edge Gateway → remote
+pool Space Pods → contract → Host. The Edge Gateway must be upgraded before a
+remote-pool Space Pod registers in `cluster_nodes`, because an N-1 Gateway has
+no compute-pool filter. The Pool Gateway's
+`NEHA_GATEWAY_TRUSTED_PROXIES` includes both its own Pod CIDR and the Edge
+source network; its ingress policy still admits only the Edge source network
+on TCP 7337.
 
 Workspace archiving stays off until a deployment sets
 `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` to `7` or `14` on the `neha-space`

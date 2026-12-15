@@ -1189,6 +1189,190 @@ async fn an_invalid_host_compute_pool_refuses_migration_before_writing() {
     target.cleanup().await;
 }
 
+async fn seed_host_deployment_with_space(root: &Path, email: &str, address: &str) -> Id {
+    let host = HostStore::open(root).await.unwrap();
+    let owner = host
+        .create_account(
+            email,
+            "Owner",
+            &neha_host::test_support::password_hash(PASSWORD),
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    host.insert_space(space_id, address, "Space", owner.id)
+        .await
+        .unwrap();
+    host.activate_space(space_id).await.unwrap();
+    host.ensure_space_member(space_id, owner.id, "owner")
+        .await
+        .unwrap();
+    seed_space(&root.join("spaces").join(space_id.to_string()), space_id).await;
+    drop(host);
+    space_id
+}
+
+/// An expanded Host 14/14 target with every Host 15 and Space 46 object
+/// present accepts a Host 14 + Space 45 source and keeps both physical
+/// versions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expanded_host_fourteen_target_accepts_host_fourteen_and_space_forty_five_sources() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let space_id = seed_host_deployment_with_space(&root, "h14@example.com", "h14").await;
+    {
+        let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+        sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            HOST_SCHEMA_VERSION - 1
+        )))
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+    }
+    {
+        let mut source = open_sqlite(
+            &root
+                .join("spaces")
+                .join(space_id.to_string())
+                .join("db")
+                .join(neha_space::SPACE_DATABASE_FILE),
+        )
+        .await;
+        for statement in [
+            "PRAGMA user_version = 45",
+            "UPDATE meta SET value = '45' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(statement).execute(&mut source).await.unwrap();
+        }
+        source.close().await.unwrap();
+    }
+    initialize_target(&target, &directory.path().join("credential.json"));
+    sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+        .bind(HOST_SCHEMA_VERSION - 1)
+        .execute(&target.admin)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+        .bind(neha_space::SCHEMA_VERSION - 1)
+        .execute(&target.admin)
+        .await
+        .unwrap();
+
+    assert_success(&migrate(&target, &root, true, false, &[]));
+    assert_success(&migrate(&target, &root, false, false, &[]));
+    let host: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert_eq!(host, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
+    let space: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        space,
+        (
+            neha_space::SCHEMA_VERSION - 1,
+            neha_space::SCHEMA_VERSION - 1
+        )
+    );
+    let compute_pool: String =
+        sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+            .bind(space_id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(compute_pool, "default");
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+        .bind(*space_id.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert!(events > 0, "the expanded target received the Space record");
+    target.cleanup().await;
+}
+
+/// An expanded Host 13/13 target with every Host 14/15 and Space 46 object
+/// present accepts a Host 13 + Space 46 source and keeps both physical
+/// versions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expanded_host_thirteen_target_accepts_host_thirteen_and_space_forty_six_sources() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let space_id = seed_host_deployment_with_space(&root, "h13@example.com", "h13").await;
+    {
+        let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+        for statement in [
+            "DROP INDEX IF EXISTS space_invitations_recipient",
+            "ALTER TABLE space_invitations DROP COLUMN recipient_identifier",
+            "ALTER TABLE space_invitations DROP COLUMN declined_at",
+            "ALTER TABLE host_spaces DROP COLUMN compute_pool",
+        ] {
+            sqlx::query(statement).execute(&mut source).await.unwrap();
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            HOST_SCHEMA_VERSION - 2
+        )))
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+    }
+    initialize_target(&target, &directory.path().join("credential.json"));
+    sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+        .bind(HOST_SCHEMA_VERSION - 2)
+        .execute(&target.admin)
+        .await
+        .unwrap();
+
+    assert_success(&migrate(&target, &root, true, false, &[]));
+    assert_success(&migrate(&target, &root, false, false, &[]));
+    let host: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert_eq!(host, (HOST_SCHEMA_VERSION - 2, HOST_SCHEMA_VERSION - 2));
+    let space: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        space,
+        (neha_space::SCHEMA_VERSION, neha_space::SCHEMA_VERSION)
+    );
+    let compute_pool: String =
+        sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+            .bind(space_id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(compute_pool, "default");
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+        .bind(*space_id.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert!(events > 0, "the expanded target received the Space record");
+    target.cleanup().await;
+}
+
 /// A stopped pre-#731 v12 SQLite Host DB has no Hosted Compute ledger and no
 /// billing columns on its older tables. `neha migrate-db` must read it and let
 /// the fresh target fill the added `NOT NULL DEFAULT 0` columns.

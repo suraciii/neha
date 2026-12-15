@@ -686,10 +686,11 @@ pub(crate) struct InternalTarget {
 impl DeploymentRuntime {
     /// Builds one internal request target beneath `base` for `path` and `query`.
     ///
-    /// `base` may be an `http://` or `https://` URL with an optional path
-    /// prefix (the existing `NEHA_GATEWAY_URL` shape). The path is appended
-    /// after the prefix, and the returned `Host` header and signed target
-    /// describe exactly the request that will be sent.
+    /// `base` must be an `http://` or `https://` origin (an empty path or `/`)
+    /// naming a Pod or the Gateway. Internal control routes start at
+    /// `/internal`, so a path prefix is refused rather than silently dropped:
+    /// the returned `Host` header and signed target then describe exactly the
+    /// request the Gateway verifies and routes.
     pub(super) fn internal_target(
         base: &str,
         path: &str,
@@ -702,13 +703,22 @@ impl DeploymentRuntime {
                 "the internal base URL must be an http or https URL with a host".to_owned(),
             ));
         }
-        let prefix = url.path().trim_end_matches('/');
-        let full_path = if prefix.is_empty() {
-            path.to_owned()
-        } else {
-            format!("{prefix}{path}")
-        };
-        url.set_path(&full_path);
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(HostingError::Message(
+                "the internal base URL must not carry credentials".to_owned(),
+            ));
+        }
+        if !url.path().is_empty() && url.path() != "/" {
+            return Err(HostingError::Message(
+                "use the gateway origin; internal control routes start at /internal".to_owned(),
+            ));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err(HostingError::Message(
+                "the internal base URL must be one http or https origin".to_owned(),
+            ));
+        }
+        url.set_path(path);
         url.set_query(query);
         let host = match (url.host_str(), url.port()) {
             (Some(host), Some(port)) => format!("{host}:{port}"),
@@ -1124,8 +1134,11 @@ impl std::fmt::Debug for RunningHosting {
 
 impl DeploymentRuntime {
     /// Returns whether this cluster's Pod IPs can reach `pool` directly.
+    ///
+    /// The process's own pool is always local: a Space Pod only needs
+    /// `NEHA_COMPUTE_POOL`, and a Host's own pool is reachable by definition.
     pub(super) fn compute_pool_is_local(&self, pool: &str) -> bool {
-        self.local_compute_pools.iter().any(|local| local == pool)
+        pool == self.compute_pool || self.local_compute_pools.iter().any(|local| local == pool)
     }
 
     /// Returns one Space's compute pool, or `None` when its Host row is gone.
@@ -1139,6 +1152,27 @@ impl DeploymentRuntime {
             .space(space_id)
             .await?
             .map(|space| space.compute_pool))
+    }
+
+    /// Returns one Space's compute pool, failing closed when it cannot be known.
+    ///
+    /// A missing Host row or a malformed stored value must never be treated as
+    /// this process's pool: guessing could dial a remote pool's Pod address.
+    pub(super) async fn required_space_compute_pool(
+        &self,
+        space_id: Id,
+    ) -> Result<String, HostingError> {
+        let pool = self.space_compute_pool(space_id).await?.ok_or_else(|| {
+            HostingError::Unavailable(
+                "the Space compute pool is unavailable; the Space row is gone".to_owned(),
+            )
+        })?;
+        if !crate::valid_compute_pool(&pool) {
+            return Err(HostingError::Unavailable(
+                "the Space compute pool is invalid".to_owned(),
+            ));
+        }
+        Ok(pool)
     }
 
     /// Builds hosting state without a listener for backend-boundary tests.
@@ -1500,8 +1534,12 @@ impl DeploymentRuntime {
             .map_err(|error| HostingError::Message(error.to_string()))?
             .unwrap_or(if config.multi_space { 1 } else { 0 });
         let pool_config = ComputePoolConfig::from_env()?;
+        let single_origin = matches!(
+            plan.policy.address_mode,
+            neha_space::config::AddressMode::SingleOrigin { .. }
+        );
         pool_config
-            .validate_for_role(role)
+            .validate_for_role(role, single_origin)
             .map_err(HostingError::Message)?;
         let neha_space::DeploymentPlan {
             deployment,
@@ -1515,6 +1553,12 @@ impl DeploymentRuntime {
             passivation_idle,
             gateway_url: plan_gateway_url,
         } = plan;
+        // Internal control routes start at `/internal`, so a prefix would
+        // disagree with the Gateway's route and HMAC raw target. Refuse it
+        // instead of stripping it silently.
+        let plan_gateway_url = plan_gateway_url
+            .map(|url| crate::types::gateway_origin(&url).map_err(HostingError::Message))
+            .transpose()?;
         // A Local deployment never offers external sign-in, and a Hosted one
         // reads its providers once at start, so a malformed entry fails here
         // rather than on the first sign-in attempt.

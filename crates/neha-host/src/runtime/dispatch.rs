@@ -378,6 +378,12 @@ impl DeploymentRuntime {
             }
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
+        // The pool ownership guard precedes every state check: a Space Pod
+        // must answer another pool's default Space with a bare 421, leaking
+        // neither its status nor falling back to the Host plane.
+        if default.compute_pool != self.compute_pool {
+            return StatusCode::MISDIRECTED_REQUEST.into_response();
+        }
         let active = default.deleted_at.is_none() && default.status == "active";
         if !active {
             if is_metrics {

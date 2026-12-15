@@ -147,8 +147,10 @@ const HOST_V14_SCHEMA: [&str; 3] = [
 ];
 
 /// Additive Host schema 15 compute pool assignment applied to an expanded v14 baseline.
-const HOST_V15_SCHEMA: [&str; 1] = [
+const HOST_V15_SCHEMA: [&str; 3] = [
     "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS compute_pool TEXT NOT NULL DEFAULT 'default'",
+    "ALTER TABLE host_spaces ALTER COLUMN compute_pool SET DEFAULT 'default'",
+    "ALTER TABLE host_spaces ALTER COLUMN compute_pool SET NOT NULL",
 ];
 
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
@@ -328,20 +330,20 @@ pub(crate) async fn host_v14_schema_present(
     .await?)
 }
 
-/// Returns whether a Host baseline already has the schema 15 compute pool column.
+/// Returns whether a Host baseline already has the schema 15 compute pool
+/// column with its `NOT NULL DEFAULT 'default'` contract.
 pub(crate) async fn host_v15_schema_present(
     connection: &mut PgConnection,
 ) -> Result<bool, SchemaError> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
-                       FROM pg_catalog.pg_attribute a \
-                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
-                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-                       WHERE n.nspname = current_schema() \
-                         AND c.relname = 'host_spaces' \
-                         AND c.relkind IN ('r', 'p', 'v', 'f') \
-                         AND a.attname = 'compute_pool' AND a.attnum > 0 \
-                         AND NOT a.attisdropped AND a.attnotnull)",
+                       FROM information_schema.columns \
+                       WHERE table_schema = current_schema() \
+                         AND table_name = 'host_spaces' \
+                         AND column_name = 'compute_pool' \
+                         AND data_type = 'text' \
+                         AND is_nullable = 'NO' \
+                         AND column_default = '''default''::text')",
     )
     .fetch_one(&mut *connection)
     .await?)
@@ -593,7 +595,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v15_probe_requires_the_compute_pool_column() {
+    async fn postgres_v15_probe_requires_the_compute_pool_contract() {
         let Some(url) = test_database_url() else {
             return;
         };
@@ -615,6 +617,32 @@ mod tests {
         assert!(
             host_v15_schema_present(&mut connection).await.unwrap(),
             "the in-place upgrade restores the compute pool column the probe requires"
+        );
+        sqlx::query("ALTER TABLE host_spaces ALTER COLUMN compute_pool DROP DEFAULT")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !host_v15_schema_present(&mut connection).await.unwrap(),
+            "a compute pool column without DEFAULT 'default' must fail the v15 probe"
+        );
+        ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            host_v15_schema_present(&mut connection).await.unwrap(),
+            "the in-place upgrade restores the compute pool default"
+        );
+        sqlx::query("ALTER TABLE host_spaces ALTER COLUMN compute_pool DROP NOT NULL")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !host_v15_schema_present(&mut connection).await.unwrap(),
+            "a nullable compute pool column must fail the v15 probe"
+        );
+        ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            host_v15_schema_present(&mut connection).await.unwrap(),
+            "the in-place upgrade restores the compute pool NOT NULL contract"
         );
         drop(connection);
         admin.close().await;

@@ -182,12 +182,16 @@ impl ComputePoolConfig {
         })
     }
 
-    /// Refuses a configuration a single-pool deployment cannot serve.
+    /// Refuses a configuration the deployment shape cannot serve.
     ///
     /// A `Role::All` process (which is every in-process deployment) opens every
     /// Space it creates, so its new-Space pool list must be exactly its own
     /// pool. Split Host and Space roles may list other pools for new Spaces.
-    pub fn validate_for_role(&self, role: Role) -> Result<(), String> {
+    ///
+    /// A SingleOrigin deployment's one default Space always belongs to the
+    /// default pool, so a process configured for another pool could never
+    /// open it: such a configuration is refused at startup.
+    pub fn validate_for_role(&self, role: Role, single_origin: bool) -> Result<(), String> {
         if role == Role::All
             && (self.compute_pools.len() != 1 || self.compute_pools[0] != self.compute_pool)
         {
@@ -197,8 +201,44 @@ impl ComputePoolConfig {
                     .to_owned(),
             );
         }
+        if single_origin && self.compute_pool != neha_host_api::store::default_compute_pool() {
+            return Err(
+                "a SingleOrigin deployment's default Space belongs to compute pool \"default\"; \
+                 use a MultiSpace Host deployment for other compute pools"
+                    .to_owned(),
+            );
+        }
         Ok(())
     }
+}
+
+/// Validates one internal Gateway base URL and returns its origin.
+///
+/// Internal control routes start at `/internal`, so the base URL may name a
+/// gateway origin but not a path prefix. A trailing `/` is the origin's usual
+/// spelling and is accepted; any other path, query, fragment, or credential is
+/// a configuration error rather than something silently stripped.
+pub(crate) fn gateway_origin(value: &str) -> Result<String, String> {
+    let url =
+        reqwest::Url::parse(value.trim()).map_err(|error| format!("the Gateway URL: {error}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("the Gateway URL must be an http or https origin".to_owned());
+    }
+    if url.host_str().is_none() {
+        return Err("the Gateway URL has no host".to_owned());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("the Gateway URL must not carry credentials".to_owned());
+    }
+    if !url.path().is_empty() && url.path() != "/" {
+        return Err(
+            "use the gateway origin; internal control routes start at /internal".to_owned(),
+        );
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("the Gateway URL must be one http or https origin".to_owned());
+    }
+    Ok(url.origin().ascii_serialization())
 }
 
 /// Parses one comma-separated compute-pool list, refusing empty or malformed entries.
@@ -781,7 +821,8 @@ mod compute_pool_tests {
         assert_eq!(config.compute_pool, "default");
         assert_eq!(config.compute_pools, ["default"]);
         assert_eq!(config.local_compute_pools, ["default"]);
-        assert!(config.validate_for_role(Role::All).is_ok());
+        assert!(config.validate_for_role(Role::All, false).is_ok());
+        assert!(config.validate_for_role(Role::All, true).is_ok());
     }
 
     #[test]
@@ -795,8 +836,8 @@ mod compute_pool_tests {
         assert_eq!(config.compute_pool, "pool-a");
         assert_eq!(config.compute_pools, ["pool-b", "pool-a"]);
         assert_eq!(config.local_compute_pools, ["pool-a", "pool-b"]);
-        assert!(config.validate_for_role(Role::Host).is_ok());
-        assert!(config.validate_for_role(Role::Space).is_ok());
+        assert!(config.validate_for_role(Role::Host, false).is_ok());
+        assert!(config.validate_for_role(Role::Space, false).is_ok());
     }
 
     #[test]
@@ -836,9 +877,9 @@ mod compute_pool_tests {
             ("NEHA_COMPUTE_POOLS", "pool-a,pool-b"),
         ])
         .unwrap();
-        assert!(config.validate_for_role(Role::All).is_err());
-        assert!(config.validate_for_role(Role::Host).is_ok());
-        assert!(config.validate_for_role(Role::Space).is_ok());
+        assert!(config.validate_for_role(Role::All, false).is_err());
+        assert!(config.validate_for_role(Role::Host, false).is_ok());
+        assert!(config.validate_for_role(Role::Space, false).is_ok());
 
         let single = parse(&[
             ("NEHA_COMPUTE_POOL", "pool-a"),
@@ -846,7 +887,7 @@ mod compute_pool_tests {
         ])
         .unwrap();
         assert!(
-            single.validate_for_role(Role::All).is_ok(),
+            single.validate_for_role(Role::All, false).is_ok(),
             "deduplication leaves exactly the process pool"
         );
 
@@ -855,6 +896,37 @@ mod compute_pool_tests {
             ("NEHA_COMPUTE_POOLS", "pool-b"),
         ])
         .unwrap();
-        assert!(other.validate_for_role(Role::All).is_err());
+        assert!(other.validate_for_role(Role::All, false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod gateway_url_tests {
+    use super::gateway_origin;
+
+    #[test]
+    fn the_gateway_url_must_be_one_origin_without_a_path_prefix() {
+        assert_eq!(
+            gateway_origin("https://edge.example.com").unwrap(),
+            "https://edge.example.com"
+        );
+        assert_eq!(
+            gateway_origin("http://127.0.0.1:7337/").unwrap(),
+            "http://127.0.0.1:7337"
+        );
+        for value in [
+            "https://edge.example.com/edge",
+            "https://edge.example.com/edge/",
+            "https://edge.example.com?pool=1",
+            "https://edge.example.com#fragment",
+            "https://user:pass@edge.example.com",
+            "ftp://edge.example.com",
+            "not a url",
+        ] {
+            assert!(
+                gateway_origin(value).is_err(),
+                "{value:?} is not an internal Gateway origin"
+            );
+        }
     }
 }

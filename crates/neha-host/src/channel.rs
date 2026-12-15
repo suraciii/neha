@@ -1264,11 +1264,11 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             return Err(HostingError::OwnerMoved);
         }
-        // Never route a message for another compute pool's Space: that pool's
-        // Pod IPs are not reachable from this cluster.
-        if let Some(pool) = self.space_compute_pool(space).await?
-            && !self.compute_pool_is_local(&pool)
-        {
+        // Never route a message without a known local Space pool: another
+        // pool's Pod IPs are not reachable from this cluster, and a missing
+        // Host row must not fall back to this Pod's own address map.
+        let pool = self.required_space_compute_pool(space).await?;
+        if !self.compute_pool_is_local(&pool) {
             return Err(HostingError::OwnerMoved);
         }
         #[cfg(feature = "postgres")]
@@ -1410,10 +1410,8 @@ impl DeploymentRuntime {
                     #[cfg(feature = "postgres")]
                     {
                         if self.cp.cluster_pool.is_some()
-                            && self
-                                .space_compute_pool(space)
-                                .await?
-                                .is_none_or(|pool| self.compute_pool_is_local(&pool))
+                            && let Ok(pool) = self.required_space_compute_pool(space).await
+                            && self.compute_pool_is_local(&pool)
                             && let Owner::Remote { address, .. } = self.owner(space).await?
                         {
                             return Box::pin(

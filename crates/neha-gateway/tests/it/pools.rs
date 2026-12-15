@@ -138,6 +138,51 @@ async fn post_internal(gateway: SocketAddr, target: &str) -> (StatusCode, String
     (status, response.text().await.unwrap())
 }
 
+/// Replicates `Hosting::signed_internal_post`: the Host signs the exact
+/// path+query target and Host header it sends, with no base-path prefix.
+async fn post_host_control(
+    gateway: SocketAddr,
+    target: &str,
+    host: &str,
+    secret: &[u8],
+) -> StatusCode {
+    let signature = GatewaySignature::new(secret).sign("POST", target, host);
+    reqwest::Client::new()
+        .post(format!("http://{gateway}{target}"))
+        .header("host", host)
+        .header("x-neha-gateway-signature", signature)
+        .header("content-type", "application/json")
+        .body("{\"epoch\":7}")
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+fn edge_forwarding_to(pool: SocketAddr) -> neha_gateway::Config {
+    let mut config = base_config(Vec::new());
+    config.local_compute_pools = vec!["pool-a".to_owned()];
+    config.compute_pool_gateways = HashMap::from([(
+        "pool-b".to_owned(),
+        vec![PoolGatewayUrl::parse(&format!("http://{pool}")).unwrap()],
+    )]);
+    config.trusted_proxies = vec!["127.0.0.1/32".parse().unwrap()];
+    config
+}
+
+fn pool_gateway_config(secret: &[u8], trusted_edge: bool) -> neha_gateway::Config {
+    let mut config = base_config(Vec::new());
+    config.local_compute_pools = vec!["pool-b".to_owned()];
+    config.pool_only = true;
+    config.secret = secret.to_vec();
+    config.trusted_proxies = if trusted_edge {
+        vec!["127.0.0.1/32".parse().unwrap()]
+    } else {
+        Vec::new()
+    };
+    config
+}
+
 async fn ws_echo(websocket: WebSocketUpgrade) -> Response {
     websocket.on_upgrade(|mut socket| async move {
         while let Some(Ok(message)) = socket.recv().await {
@@ -819,4 +864,214 @@ async fn unreachable_and_unmapped_remote_pools_fail_closed() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(local.hits(), 0);
     gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_signed_internal_control_crosses_real_gateways_to_the_exact_pod() {
+    let owner = backend().await;
+    let target = backend().await;
+    let space: Id = SPACE.parse().unwrap();
+    let target_node = ClusterNode {
+        pod_id: Uuid::new_v4(),
+        addr: target.addr(),
+        draining: false,
+        compute_pool: "pool-b".to_owned(),
+    };
+    let owner_node = ClusterNode {
+        pod_id: Uuid::new_v4(),
+        addr: owner.addr(),
+        draining: false,
+        compute_pool: "pool-b".to_owned(),
+    };
+    let placement = placement_in_pool("pool-b", space, Some(owner.addr()));
+    let pool_snapshot = ClusterSnapshot {
+        active: HashMap::from([("space".to_owned(), placement.clone())]),
+        by_id: HashMap::from([(space, placement)]),
+        nodes: vec![owner_node, target_node.clone()],
+    };
+    let (pool_b, _pool_b_directory) =
+        gateway_with_config(pool_gateway_config(SECRET, true), pool_snapshot.clone()).await;
+    let (edge_ok, _edge_directory) =
+        gateway_with_config(edge_forwarding_to(pool_b.addr), pool_snapshot.clone()).await;
+    // Exactly the Host's `signed_internal_post` shape: root internal path,
+    // raw target including `?target_pod`, Host header, signature header, JSON.
+    let target_path = format!(
+        "/internal/spaces/{space}/freeze?target_pod={}",
+        target_node.pod_id
+    );
+    assert_eq!(
+        post_host_control(edge_ok.addr, &target_path, INTERNAL_HOST, SECRET).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        owner.hits(),
+        0,
+        "target_pod must beat the stale lease owner across both real Gateways"
+    );
+    assert_eq!(target.hits(), 1);
+    {
+        let requests = target.recorded();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(requests[0].target, target_path);
+        assert_eq!(requests[0].headers.get("host").unwrap(), INTERNAL_HOST);
+        assert_eq!(requests[0].body, b"{\"epoch\":7}");
+        assert!(requests[0].headers.get("x-neha-pool-forwarded").is_none());
+    }
+
+    // Pool Gateway verifies the forwarded signature with its own secret.
+    let (wrong_secret, _wrong_directory) = gateway_with_config(
+        pool_gateway_config(b"a-different-gateway-secret", true),
+        pool_snapshot.clone(),
+    )
+    .await;
+    let (edge_wrong_secret, _edge_directory) =
+        gateway_with_config(edge_forwarding_to(wrong_secret.addr), pool_snapshot.clone()).await;
+    assert_eq!(
+        post_host_control(edge_wrong_secret.addr, &target_path, INTERNAL_HOST, SECRET).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(target.hits(), 1);
+    edge_wrong_secret.shutdown().await;
+    wrong_secret.shutdown().await;
+
+    // A Pool Gateway only admits internal calls from configured trusted peers.
+    let (untrusted_pool, _untrusted_directory) =
+        gateway_with_config(pool_gateway_config(SECRET, false), pool_snapshot.clone()).await;
+    let (edge_untrusted_pool, _edge_directory) = gateway_with_config(
+        edge_forwarding_to(untrusted_pool.addr),
+        pool_snapshot.clone(),
+    )
+    .await;
+    assert_eq!(
+        post_host_control(
+            edge_untrusted_pool.addr,
+            &target_path,
+            INTERNAL_HOST,
+            SECRET
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(target.hits(), 1);
+    edge_untrusted_pool.shutdown().await;
+    untrusted_pool.shutdown().await;
+
+    // The Edge likewise refuses a Host-signed internal call from an untrusted peer.
+    let mut untrusted_edge_config = edge_forwarding_to(pool_b.addr);
+    untrusted_edge_config.trusted_proxies = Vec::new();
+    let (untrusted_edge, _untrusted_edge_directory) =
+        gateway_with_config(untrusted_edge_config, pool_snapshot).await;
+    assert_eq!(
+        post_host_control(untrusted_edge.addr, &target_path, INTERNAL_HOST, SECRET).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(target.hits(), 1);
+    assert_eq!(owner.hits(), 0);
+    untrusted_edge.shutdown().await;
+
+    edge_ok.shutdown().await;
+    pool_b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn single_origin_remote_default_shell_never_falls_back_to_the_host_root() {
+    let host = backend_with(|_| (StatusCode::OK, "host shell".to_owned())).await;
+    let remote = backend_with(|_| (StatusCode::OK, "remote shell".to_owned())).await;
+    let space: Id = SPACE.parse().unwrap();
+    let placement = placement_in_pool("pool-b", space, None);
+    let snapshot = ClusterSnapshot {
+        active: HashMap::from([("default".to_owned(), placement.clone())]),
+        by_id: HashMap::from([(space, placement)]),
+        nodes: Vec::new(),
+    };
+    let mut edge_config = base_config(vec![host.addr().to_string()]);
+    edge_config.single_space_address = Some("default".to_owned());
+    edge_config.local_compute_pools = vec!["pool-a".to_owned()];
+    edge_config.compute_pool_gateways = HashMap::from([(
+        "pool-b".to_owned(),
+        vec![PoolGatewayUrl::parse(&format!("http://{}", remote.addr())).unwrap()],
+    )]);
+    let (edge, _directory) = gateway_with_config(edge_config, snapshot.clone()).await;
+    let client = reqwest::Client::new();
+
+    // The browser shell and static assets belong to the remote default Space,
+    // so they must cross the pool boundary instead of becoming the Host shell.
+    for path in ["/", "/assets/app.js"] {
+        let response = client
+            .get(format!("http://{}{path}", edge.addr))
+            .header("host", DOMAIN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.text().await.unwrap(), "remote shell", "{path}");
+    }
+    {
+        let requests = remote.recorded();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].target, "/");
+        assert_eq!(requests[1].target, "/assets/app.js");
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.headers.get("host").unwrap() == DOMAIN)
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.headers.get("x-neha-pool-forwarded").is_some())
+        );
+    }
+    assert_eq!(
+        host.hits(),
+        0,
+        "the local Host root must never serve this shell"
+    );
+    edge.shutdown().await;
+
+    // A real pool-only Pool-B Gateway decides the routed SingleOrigin root
+    // request itself; the Edge must pass that answer through instead of
+    // turning it into the local Host shell.
+    let mut pool_b_config = base_config(Vec::new());
+    pool_b_config.local_compute_pools = vec!["pool-b".to_owned()];
+    pool_b_config.pool_only = true;
+    let (pool_b, _pool_b_directory) = gateway_with_config(pool_b_config, snapshot.clone()).await;
+    let mut edge_config = base_config(vec![host.addr().to_string()]);
+    edge_config.single_space_address = Some("default".to_owned());
+    edge_config.local_compute_pools = vec!["pool-a".to_owned()];
+    edge_config.compute_pool_gateways = HashMap::from([(
+        "pool-b".to_owned(),
+        vec![PoolGatewayUrl::parse(&format!("http://{}", pool_b.addr)).unwrap()],
+    )]);
+    let (edge, _directory) = gateway_with_config(edge_config, snapshot.clone()).await;
+    let response = client
+        .get(format!("http://{}/", edge.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::NOT_FOUND,
+        "the pool-only remote Gateway owns root-host classification"
+    );
+    assert_eq!(host.hits(), 0);
+    edge.shutdown().await;
+    pool_b.shutdown().await;
+
+    // Without a remote pool mapping the shell fails closed instead of falling
+    // back to the local Host root.
+    let mut edge_config = base_config(vec![host.addr().to_string()]);
+    edge_config.single_space_address = Some("default".to_owned());
+    edge_config.local_compute_pools = vec!["pool-a".to_owned()];
+    let (edge, _directory) = gateway_with_config(edge_config, snapshot).await;
+    let response = client
+        .get(format!("http://{}/", edge.addr))
+        .header("host", DOMAIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(host.hits(), 0);
+    edge.shutdown().await;
 }

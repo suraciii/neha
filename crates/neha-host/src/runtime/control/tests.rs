@@ -132,7 +132,9 @@ impl Fixture {
         sqlx::query(
             "INSERT INTO host_spaces \
              (id, address, name, owner_account_id, status, created_at, deleted_at) \
-             VALUES ($1, $2, $2, $3, 'active', 1, NULL)",
+             VALUES ($1, $2, $2, $3, 'active', 1, NULL) \
+             ON CONFLICT(id) DO UPDATE SET address = excluded.address, \
+             owner_account_id = excluded.owner_account_id, status = 'active', deleted_at = NULL",
         )
         .bind(space.to_string())
         .bind(address)
@@ -142,7 +144,8 @@ impl Fixture {
         .unwrap();
         sqlx::query(
             "INSERT INTO space_members (space_id, account_id, role, created_at, left_at) \
-             VALUES ($1, $2, 'owner', 1, NULL)",
+             VALUES ($1, $2, 'owner', 1, NULL) \
+             ON CONFLICT(space_id, account_id) DO NOTHING",
         )
         .bind(space.to_string())
         .bind(account.to_string())
@@ -258,6 +261,9 @@ async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
+    fixture
+        .seed_space(fixture.space, "control-space", fixture.account)
+        .await;
     let owner = MockOwner::start(false).await;
     let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -289,6 +295,9 @@ async fn cold_account_freeze_waits_for_activation() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
+    fixture
+        .seed_space(fixture.space, "control-space", fixture.account)
+        .await;
     let owner = MockOwner::start(false).await;
     fixture.set_cold(9).await;
     assert_eq!(
@@ -314,6 +323,9 @@ async fn retry_preserves_controls_enqueued_while_it_waits() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
+    fixture
+        .seed_space(fixture.space, "control-space", fixture.account)
+        .await;
     let owner = MockOwner::start(true).await;
     fixture
         .set_owner(Uuid::new_v4(), owner.authority(), 1)
@@ -364,6 +376,9 @@ async fn host_role_without_a_node_still_retries_controls() {
     let Some(fixture) = Fixture::open().await else {
         return;
     };
+    fixture
+        .seed_space(fixture.space, "control-space", fixture.account)
+        .await;
     let owner = MockOwner::start(false).await;
     fixture
         .set_owner(Uuid::new_v4(), owner.authority(), 1)

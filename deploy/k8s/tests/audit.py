@@ -68,6 +68,8 @@ REMOTE_COMPUTE_POOL = "pool-b"
 EDGE_POOL_GATEWAY_ENDPOINT = "203.0.113.10/32"
 EDGE_POOL_GATEWAY_URL = "https://pool-b.neha.example.com"
 EDGE_GATEWAY_SOURCE_CIDR = "198.51.100.0/24"
+EDGE_CLUSTER_POD_CIDR = "10.42.0.0/16"
+POOL_CLUSTER_POD_CIDR = "10.244.0.0/16"
 EDGE_POOL_GATEWAY_PORT = 443
 POOL_GATEWAY_PORT = 7337
 COMPUTE_POOL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -2865,8 +2867,15 @@ def audit_saas_addon_negative_controls(
     )
 
 
-def compute_pool_list(raw: str, label: str) -> list[str]:
-    """Parses a comma-separated compute-pool environment value."""
+def host_pool_list(raw: str, label: str) -> list[str]:
+    """Parses the Host/Space comma-separated pool list.
+
+    This mirrors the Host parser: entries are trimmed, repeated names keep
+    their first position, and an empty, malformed, or empty-item list is an
+    error. It is also the canonical manifest check for a Host or Space pool
+    list; the Gateway has different empty-item behavior and uses
+    `gateway_local_pool_list` instead.
+    """
     text = raw.strip()
     assert text, f"{label} must name at least one compute pool"
     names: list[str] = []
@@ -2877,8 +2886,33 @@ def compute_pool_list(raw: str, label: str) -> list[str]:
             f"{label} has invalid compute pool {name!r}; "
             "names match [a-z0-9][a-z0-9-]{0,31}"
         )
+        if name in names:
+            continue
+        names.append(name)
+    return names
+
+
+def gateway_local_pool_list(raw: str, label: str) -> list[str]:
+    """Parses the Gateway's local-pool list.
+
+    This mirrors the Gateway parser: blank entries are ignored but a
+    malformed name, a duplicate pool, or an empty resulting list is an error.
+    A blank manifest value is still rejected by the caller because manifests
+    must name their canonical default explicitly.
+    """
+    text = raw.strip()
+    names: list[str] = []
+    for item in text.split(","):
+        name = item.strip()
+        if not name:
+            continue
+        assert COMPUTE_POOL_NAME.fullmatch(name), (
+            f"{label} has invalid compute pool {name!r}; "
+            "names match [a-z0-9][a-z0-9-]{0,31}"
+        )
         assert name not in names, f"{label} repeats compute pool {name!r}"
         names.append(name)
+    assert names, f"{label} must name at least one compute pool"
     return names
 
 
@@ -2935,6 +2969,112 @@ def gateway_pool_only(settings: dict[str, Any], label: str) -> bool:
     return raw in {"1", "true"}
 
 
+def assert_specific_selector(selector: Any, label: str) -> None:
+    """Rejects a selector that would match every Pod."""
+    assert isinstance(selector, dict), f"{label}: a selector must be a mapping"
+    assert set(selector) <= {"matchLabels", "matchExpressions"}, (
+        f"{label}: unknown selector shape {sorted(selector)}"
+    )
+    labels = selector.get("matchLabels")
+    expressions = selector.get("matchExpressions")
+    assert labels is not None or expressions is not None, (
+        f"{label}: an empty selector matches every Pod"
+    )
+    if labels is not None:
+        assert isinstance(labels, dict) and labels, (
+            f"{label}: matchLabels must name at least one label"
+        )
+    if expressions is not None:
+        assert isinstance(expressions, list) and expressions, (
+            f"{label}: matchExpressions must name at least one expression"
+        )
+        for expression in expressions:
+            assert isinstance(expression, dict), f"{label}: malformed matchExpression"
+            assert expression.get("key") and expression.get("operator"), (
+                f"{label}: matchExpression without a key and operator"
+            )
+            assert set(expression) <= {"key", "operator", "values"}, (
+                f"{label}: unknown matchExpression shape {sorted(expression)}"
+            )
+
+
+def assert_specific_network_peer(peer: Any, label: str) -> str:
+    """Rejects empty, catch-all, or unknown NetworkPolicy peers.
+
+    Returns ``"ipBlock"`` or ``"selectors"``; callers that need the CIDR should
+    read it from the peer after this check.
+    """
+    assert isinstance(peer, dict), f"{label}: a peer must be a mapping"
+    assert peer, f"{label}: an empty peer matches every source and destination"
+    assert set(peer) <= {"ipBlock", "namespaceSelector", "podSelector"}, (
+        f"{label}: unknown peer shape {sorted(peer)}"
+    )
+    if "ipBlock" in peer:
+        assert set(peer) == {"ipBlock"}, (
+            f"{label}: ipBlock cannot be combined with a selector"
+        )
+        block = peer["ipBlock"]
+        assert isinstance(block, dict) and block.get("cidr"), (
+            f"{label}: ipBlock must name a CIDR"
+        )
+        assert set(block) <= {"cidr", "except"}, (
+            f"{label}: unknown ipBlock shape {sorted(block)}"
+        )
+        network = ipaddress.ip_network(block["cidr"])
+        assert network.prefixlen > 0, (
+            f"{label}: ipBlock {block['cidr']} is a catch-all range"
+        )
+        return "ipBlock"
+    assert "podSelector" in peer, (
+        f"{label}: peer must name an ipBlock, a pod selector, or both selectors"
+    )
+    assert_specific_selector(peer["podSelector"], f"{label} podSelector")
+    if "namespaceSelector" in peer:
+        assert_specific_selector(
+            peer["namespaceSelector"], f"{label} namespaceSelector"
+        )
+    return "selectors"
+
+
+def assert_specific_ports(ports: Any, label: str) -> None:
+    """Rejects a rule that admits every port or an open-ended port range."""
+    assert isinstance(ports, list) and ports, (
+        f"{label}: rule admits every port"
+    )
+    for entry in ports:
+        assert isinstance(entry, dict), f"{label}: malformed port entry"
+        assert set(entry) <= {"protocol", "port", "endPort"}, (
+            f"{label}: unknown port shape {sorted(entry)}"
+        )
+        assert entry.get("protocol", "TCP") in {"TCP", "UDP"}, (
+            f"{label}: unsupported port protocol {entry.get('protocol')!r}"
+        )
+        assert "port" in entry, f"{label}: port entry admits every port"
+        assert "endPort" not in entry, f"{label}: port ranges are not allowed"
+        port = entry["port"]
+        assert isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535, (
+            f"{label}: invalid port {port!r}"
+        )
+
+
+def parse_trusted_proxy_networks(raw: str, label: str) -> list[
+    ipaddress.IPv4Network | ipaddress.IPv6Network
+]:
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError as error:
+            raise AssertionError(
+                f"{label}: trusted proxy {item!r} is not an IP or CIDR"
+            ) from error
+    assert networks, f"{label} must name at least one trusted proxy"
+    return networks
+
+
 def validate_gateway_only_compute_pool_env(
     documents: Iterable[dict[str, Any]], label: str
 ) -> None:
@@ -2973,7 +3113,7 @@ def validate_default_compute_pool_configuration(
         f"compute pool, got {space_pool!r}"
     )
     if COMPUTE_POOLS_ENV in space_settings:
-        space_pools = compute_pool_list(
+        space_pools = host_pool_list(
             value(space_settings[COMPUTE_POOLS_ENV]), f"{label} Space"
         )
         assert space_pools == [space_pool], (
@@ -2981,7 +3121,7 @@ def validate_default_compute_pool_configuration(
             f"{space_pool!r}, got {space_pools}"
         )
     if LOCAL_COMPUTE_POOLS_ENV in space_settings:
-        local = compute_pool_list(
+        local = host_pool_list(
             value(space_settings[LOCAL_COMPUTE_POOLS_ENV]), f"{label} Space"
         )
         assert local == [space_pool], (
@@ -2993,10 +3133,10 @@ def validate_default_compute_pool_configuration(
         return
     host = one(documents, "Deployment", "neha-host", SYSTEM)
     host_settings = env(pod_template(host)["spec"]["containers"][0])
-    host_pools = compute_pool_list(
+    host_pools = host_pool_list(
         value(host_settings[COMPUTE_POOLS_ENV]), f"{label} Host {COMPUTE_POOLS_ENV}"
     )
-    host_local = compute_pool_list(
+    host_local = host_pool_list(
         value(host_settings[LOCAL_COMPUTE_POOLS_ENV]),
         f"{label} Host {LOCAL_COMPUTE_POOLS_ENV}",
     )
@@ -3013,7 +3153,7 @@ def validate_default_compute_pool_configuration(
         )
     gateway = one(documents, "Deployment", "neha-gateway", SYSTEM)
     gateway_settings = env(pod_template(gateway)["spec"]["containers"][0])
-    local = compute_pool_list(
+    local = gateway_local_pool_list(
         value(gateway_settings[LOCAL_COMPUTE_POOLS_ENV]),
         f"{label} Gateway {LOCAL_COMPUTE_POOLS_ENV}",
     )
@@ -3033,6 +3173,16 @@ def validate_default_compute_pool_configuration(
     assert value(gateway_settings["NEHA_GATEWAY_ROOT_UPSTREAMS"]).strip(), (
         f"{label}: the default Gateway keeps root upstreams"
     )
+    policies = [
+        document for document in documents if document["kind"] == "NetworkPolicy"
+    ]
+    assert_no_public_gateway_egress(
+        policies,
+        gateway,
+        label,
+        allowed_cidrs=frozenset({"192.0.2.20/32"}),
+    )
+    validate_host_egress_boundary(policies, host, label)
 
 
 def assert_compute_pool_addon_absent(
@@ -3081,37 +3231,26 @@ def assert_no_public_gateway_egress(
     for policy in policies:
         if not selects(policy, gateway):
             continue
+        name = policy["metadata"]["name"]
         for rule in policy["spec"].get("egress", []):
             assert rule.get("to"), (
-                f"{label}: {policy['metadata']['name']} has an egress rule with "
-                "no destination"
+                f"{label}: {name} has an egress rule with no destination"
             )
-            assert rule.get("ports"), (
-                f"{label}: {policy['metadata']['name']} has an egress rule with "
-                "no port"
-            )
+            assert_specific_ports(rule.get("ports"), f"{label}: {name} egress")
             for peer in rule["to"]:
-                block = peer.get("ipBlock")
-                if not block:
+                kind = assert_specific_network_peer(peer, f"{label}: {name} egress")
+                if kind == "selectors":
                     namespace_selector = peer.get("namespaceSelector")
                     if namespace_selector is not None:
                         assert namespace_selector.get("matchLabels") == {
                             "kubernetes.io/metadata.name": "kube-system"
                         }, (
-                            f"{label}: {policy['metadata']['name']} reaches "
-                            "another namespace"
-                        )
-                        assert peer.get("podSelector"), (
-                            f"{label}: {policy['metadata']['name']} reaches the "
-                            "whole kube-system namespace"
+                            f"{label}: {name} reaches another namespace"
                         )
                     continue
-                network = ipaddress.ip_network(block["cidr"])
-                assert network.prefixlen > 0, (
-                    f"{label}: Gateway egress to {block['cidr']} is a catch-all"
-                )
-                assert block["cidr"] in allowed_cidrs, (
-                    f"{label}: Gateway egress ipBlock {block['cidr']} is not one "
+                cidr = peer["ipBlock"]["cidr"]
+                assert cidr in allowed_cidrs, (
+                    f"{label}: Gateway egress ipBlock {cidr} is not one "
                     "of the configured destinations"
                 )
 
@@ -3145,6 +3284,44 @@ def ingress_ipblock_allows(
     return False
 
 
+def validate_host_egress_boundary(
+    policies: Iterable[dict[str, Any]],
+    host: dict[str, Any],
+    label: str,
+) -> None:
+    """A Host reaches local Space Pods and PostgreSQL only, with no catch-all."""
+    for policy in policies:
+        if not selects(policy, host):
+            continue
+        name = policy["metadata"]["name"]
+        for rule in policy["spec"].get("egress", []):
+            assert rule.get("to"), (
+                f"{label}: {name} has a Host egress rule with no destination"
+            )
+            assert_specific_ports(rule.get("ports"), f"{label}: {name} Host egress")
+            for peer in rule["to"]:
+                kind = assert_specific_network_peer(
+                    peer, f"{label}: {name} Host egress"
+                )
+                if kind == "ipBlock":
+                    assert peer["ipBlock"]["cidr"] == "192.0.2.20/32" and port_allows(
+                        rule.get("ports"), 5432
+                    ), (
+                        f"{label}: {name} gives the Host cross-cluster or public "
+                        "egress; remote-pool control goes through the local "
+                        "Gateway"
+                    )
+                else:
+                    namespace_selector = peer.get("namespaceSelector")
+                    if namespace_selector is not None:
+                        assert namespace_selector.get("matchLabels") == {
+                            "kubernetes.io/metadata.name": "kube-system"
+                        }, (
+                            f"{label}: {name} gives the Host egress to another "
+                            "namespace"
+                        )
+
+
 def validate_compute_pool_edge_gateway(
     documents: list[dict[str, Any]],
 ) -> None:
@@ -3153,7 +3330,7 @@ def validate_compute_pool_edge_gateway(
     validate_gateway_only_compute_pool_env(documents, label)
     gateway = one(documents, "Deployment", "neha-gateway", SYSTEM)
     gateway_settings = env(pod_template(gateway)["spec"]["containers"][0])
-    local = compute_pool_list(
+    local = gateway_local_pool_list(
         value(gateway_settings[LOCAL_COMPUTE_POOLS_ENV]),
         f"{label} Gateway {LOCAL_COMPUTE_POOLS_ENV}",
     )
@@ -3177,15 +3354,29 @@ def validate_compute_pool_edge_gateway(
     assert value(gateway_settings["NEHA_GATEWAY_ROOT_UPSTREAMS"]).strip(), (
         f"{label}: the Edge Gateway keeps its Host upstream"
     )
+    trusted = parse_trusted_proxy_networks(
+        value(gateway_settings["NEHA_GATEWAY_TRUSTED_PROXIES"]),
+        f"{label} Gateway NEHA_GATEWAY_TRUSTED_PROXIES",
+    )
+    edge_pods = ipaddress.ip_network(EDGE_CLUSTER_POD_CIDR)
+    assert any(edge_pods.subnet_of(network) for network in trusted), (
+        f"{label}: NEHA_GATEWAY_TRUSTED_PROXIES must include this Edge "
+        f"cluster's Pod CIDR {EDGE_CLUSTER_POD_CIDR} so local Host and Space "
+        "Pods can call /internal/*"
+    )
+    assert all(network.subnet_of(edge_pods) for network in trusted), (
+        f"{label}: NEHA_GATEWAY_TRUSTED_PROXIES must not trust a remote pool "
+        "or unrelated range"
+    )
     assert "NEHA_GATEWAY_SINGLE_SPACE_ADDRESS" not in gateway_settings, (
         f"{label}: the multi-Space Edge example is not SingleOrigin"
     )
     host = one(documents, "Deployment", "neha-host", SYSTEM)
     host_settings = env(pod_template(host)["spec"]["containers"][0])
-    host_pools = compute_pool_list(
+    host_pools = host_pool_list(
         value(host_settings[COMPUTE_POOLS_ENV]), f"{label} Host {COMPUTE_POOLS_ENV}"
     )
-    host_local = compute_pool_list(
+    host_local = host_pool_list(
         value(host_settings[LOCAL_COMPUTE_POOLS_ENV]),
         f"{label} Host {LOCAL_COMPUTE_POOLS_ENV}",
     )
@@ -3207,20 +3398,7 @@ def validate_compute_pool_edge_gateway(
     policies = [
         document for document in documents if document["kind"] == "NetworkPolicy"
     ]
-    for policy in policies:
-        if not selects(policy, host):
-            continue
-        for rule in policy["spec"].get("egress", []):
-            for peer in rule.get("to", []):
-                block = peer.get("ipBlock")
-                if block:
-                    assert block["cidr"] == "192.0.2.20/32" and port_allows(
-                        rule.get("ports"), 5432
-                    ), (
-                        f"{label}: {policy['metadata']['name']} gives the Host "
-                        "cross-cluster or public egress; remote-pool control "
-                        "goes through the local Gateway"
-                    )
+    validate_host_egress_boundary(policies, host, label)
     policy = one(
         policies, "NetworkPolicy", "allow-gateway-to-remote-compute-pools", SYSTEM
     )
@@ -3275,7 +3453,7 @@ def validate_compute_pool_pool_gateway(
     assert "NEHA_GATEWAY_SINGLE_SPACE_ADDRESS" not in gateway_settings, (
         f"{label}: pool-only mode and SingleOrigin are mutually exclusive"
     )
-    local = compute_pool_list(
+    local = gateway_local_pool_list(
         value(gateway_settings[LOCAL_COMPUTE_POOLS_ENV]),
         f"{label} Gateway {LOCAL_COMPUTE_POOLS_ENV}",
     )
@@ -3299,35 +3477,40 @@ def validate_compute_pool_pool_gateway(
         assert required in gateway_settings, (
             f"{label}: the Pool Gateway still needs {required}"
         )
-    trusted_raw = value(gateway_settings["NEHA_GATEWAY_TRUSTED_PROXIES"])
-    trusted: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for item in trusted_raw.split(","):
-        item = item.strip()
-        if not item:
-            continue
-        try:
-            trusted.append(ipaddress.ip_network(item, strict=False))
-        except ValueError as error:
-            raise AssertionError(
-                f"{label}: trusted proxy {item!r} is not an IP or CIDR"
-            ) from error
+    trusted = parse_trusted_proxy_networks(
+        value(gateway_settings["NEHA_GATEWAY_TRUSTED_PROXIES"]),
+        f"{label} Gateway NEHA_GATEWAY_TRUSTED_PROXIES",
+    )
     edge_source = ipaddress.ip_network(EDGE_GATEWAY_SOURCE_CIDR)
+    pool_pods = ipaddress.ip_network(POOL_CLUSTER_POD_CIDR)
     assert any(edge_source.subnet_of(network) for network in trusted), (
         f"{label}: NEHA_GATEWAY_TRUSTED_PROXIES must include the Edge Gateway "
         f"source network {EDGE_GATEWAY_SOURCE_CIDR}"
+    )
+    assert any(pool_pods.subnet_of(network) for network in trusted), (
+        f"{label}: NEHA_GATEWAY_TRUSTED_PROXIES must include this pool "
+        f"cluster's Pod CIDR {POOL_CLUSTER_POD_CIDR} so local Space Pods can "
+        "call /internal/* for wake and handoff"
+    )
+    assert all(
+        any(network.subnet_of(allowed) for allowed in (edge_source, pool_pods))
+        for network in trusted
+    ), (
+        f"{label}: NEHA_GATEWAY_TRUSTED_PROXIES must trust only the Edge "
+        "source network and this pool cluster's Pod CIDR"
     )
     space_settings = env(pod_template(space)["spec"]["containers"][0])
     assert value(space_settings[COMPUTE_POOL_ENV]).strip() == REMOTE_COMPUTE_POOL, (
         f"{label}: the Space Deployment must belong to {REMOTE_COMPUTE_POOL!r}"
     )
     if COMPUTE_POOLS_ENV in space_settings:
-        assert compute_pool_list(
+        assert host_pool_list(
             value(space_settings[COMPUTE_POOLS_ENV]), f"{label} Space"
         ) == [REMOTE_COMPUTE_POOL], (
             f"{label}: a remote Space Pod must list only {REMOTE_COMPUTE_POOL!r}"
         )
     if LOCAL_COMPUTE_POOLS_ENV in space_settings:
-        assert compute_pool_list(
+        assert host_pool_list(
             value(space_settings[LOCAL_COMPUTE_POOLS_ENV]), f"{label} Space"
         ) == [REMOTE_COMPUTE_POOL], (
             f"{label}: a remote Space Pod must reach only {REMOTE_COMPUTE_POOL!r}"
@@ -3388,23 +3571,31 @@ def validate_compute_pool_pool_gateway(
     for policy in policies:
         if not selects(policy, gateway):
             continue
+        name = policy["metadata"]["name"]
         for rule in policy["spec"].get("ingress", []):
+            assert rule.get("from"), (
+                f"{label}: {name} has an ingress rule with no source"
+            )
+            assert_specific_ports(rule.get("ports"), f"{label}: {name} ingress")
             assert port_allows(rule.get("ports"), POOL_GATEWAY_PORT), (
-                f"{label}: {policy['metadata']['name']} opens an unexpected "
+                f"{label}: {name} opens an unexpected "
                 "Gateway ingress port"
             )
             for peer in rule.get("from", []):
-                block = peer.get("ipBlock")
-                if block:
+                kind = assert_specific_network_peer(
+                    peer, f"{label}: {name} ingress"
+                )
+                if kind == "ipBlock":
+                    block = peer["ipBlock"]
                     network = ipaddress.ip_network(block["cidr"])
                     assert network.version == edge_network.version and network.subnet_of(
                         edge_network
                     ), (
-                        f"{label}: {policy['metadata']['name']} admits {block['cidr']} "
+                        f"{label}: {name} admits {block['cidr']} "
                         "which is outside the Edge Gateway source network"
                     )
                     assert not block.get("except"), (
-                        f"{label}: {policy['metadata']['name']} narrows the "
+                        f"{label}: {name} narrows the "
                         "Edge source with except"
                     )
                     continue
@@ -3413,11 +3604,10 @@ def validate_compute_pool_pool_gateway(
                     assert namespace_selector.get("matchLabels") == {
                         "kubernetes.io/metadata.name": WORKERS
                     }, (
-                        f"{label}: {policy['metadata']['name']} admits another namespace"
+                        f"{label}: {name} admits another namespace"
                     )
-                    assert peer.get("podSelector"), (
-                        f"{label}: {policy['metadata']['name']} admits the whole "
-                        f"{WORKERS} namespace"
+                    assert "podSelector" in peer, (
+                        f"{label}: {name} admits the whole {WORKERS} namespace"
                     )
     for source in (space, supervisor, worker):
         assert any(
@@ -3659,18 +3849,16 @@ def audit_compute_pool_negative_controls(
             cluster=True,
         ),
     )
+    # The Host parser de-duplicates repeated pool names instead of failing;
+    # the Gateway ignores empty comma items but rejects a duplicate local pool.
+    assert host_pool_list("default,default", "probe") == ["default"]
+    assert gateway_local_pool_list("default,,pool-a", "probe") == [
+        "default",
+        "pool-a",
+    ]
     rejects(
-        "Host compute pool list with a duplicate",
-        lambda: validate_default_compute_pool_configuration(
-            mutated(
-                cluster,
-                lambda documents: set_env(
-                    documents, "neha-host", COMPUTE_POOLS_ENV, "default,default"
-                ),
-            ),
-            "cluster",
-            cluster=True,
-        ),
+        "Gateway duplicate local compute pool",
+        lambda: gateway_local_pool_list("default,default", "probe"),
     )
     rejects(
         "Host with a blank compute pool list",
@@ -3892,6 +4080,42 @@ def audit_compute_pool_negative_controls(
         ),
     )
     rejects(
+        "Edge Gateway trusted proxies missing this cluster's Pod CIDR",
+        lambda: validate_compute_pool_edge_gateway(
+            mutated(
+                edge,
+                lambda documents: set_env(
+                    documents,
+                    "neha-gateway",
+                    "NEHA_GATEWAY_TRUSTED_PROXIES",
+                    EDGE_GATEWAY_SOURCE_CIDR,
+                ),
+            )
+        ),
+    )
+    rejects(
+        "Edge Gateway empty egress peer",
+        lambda: validate_compute_pool_edge_gateway(
+            mutated(
+                edge,
+                lambda documents: one(
+                    documents, "NetworkPolicy", "allow-dns", SYSTEM
+                )["spec"]["egress"][0].update({"to": [{}]}),
+            )
+        ),
+    )
+    rejects(
+        "Edge Host empty egress peer",
+        lambda: validate_compute_pool_edge_gateway(
+            mutated(
+                edge,
+                lambda documents: one(
+                    documents, "NetworkPolicy", "allow-host-to-space", SYSTEM
+                )["spec"]["egress"][0].update({"to": [{}]}),
+            )
+        ),
+    )
+    rejects(
         "Edge Host given direct remote-pool egress",
         lambda: validate_compute_pool_edge_gateway(
             mutated(
@@ -3971,7 +4195,36 @@ def audit_compute_pool_negative_controls(
                     documents,
                     "neha-gateway",
                     "NEHA_GATEWAY_TRUSTED_PROXIES",
-                    "10.42.0.0/16",
+                    POOL_CLUSTER_POD_CIDR,
+                ),
+            )
+        ),
+    )
+    rejects(
+        "Pool Gateway missing the local Pod CIDR in trusted proxies",
+        lambda: validate_compute_pool_pool_gateway(
+            mutated(
+                pool,
+                lambda documents: set_env(
+                    documents,
+                    "neha-gateway",
+                    "NEHA_GATEWAY_TRUSTED_PROXIES",
+                    EDGE_GATEWAY_SOURCE_CIDR,
+                ),
+            )
+        ),
+    )
+    rejects(
+        "Pool Gateway trusting a public range",
+        lambda: validate_compute_pool_pool_gateway(
+            mutated(
+                pool,
+                lambda documents: set_env(
+                    documents,
+                    "neha-gateway",
+                    "NEHA_GATEWAY_TRUSTED_PROXIES",
+                    f"{EDGE_GATEWAY_SOURCE_CIDR},"
+                    f"{POOL_CLUSTER_POD_CIDR},0.0.0.0/0",
                 ),
             )
         ),
@@ -4009,6 +4262,34 @@ def audit_compute_pool_negative_controls(
                         }
                     }
                 ),
+            )
+        ),
+    )
+    rejects(
+        "Pool Gateway admitting an empty ingress peer",
+        lambda: validate_compute_pool_pool_gateway(
+            mutated(
+                pool,
+                lambda documents: one(
+                    documents,
+                    "NetworkPolicy",
+                    "allow-gateway-from-supervisor",
+                    SYSTEM,
+                )["spec"]["ingress"][0].update({"from": [{}]}),
+            )
+        ),
+    )
+    rejects(
+        "Pool Gateway admitting an empty pod selector",
+        lambda: validate_compute_pool_pool_gateway(
+            mutated(
+                pool,
+                lambda documents: one(
+                    documents,
+                    "NetworkPolicy",
+                    "allow-gateway-from-supervisor",
+                    SYSTEM,
+                )["spec"]["ingress"][0].update({"from": [{"podSelector": {}}]}),
             )
         ),
     )

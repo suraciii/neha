@@ -18,6 +18,14 @@ spec:
             # deliberately absent. Keep this equal to the Gateway's local pools.
             - name: NEHA_LOCAL_COMPUTE_POOLS
               value: default
+            # Local Host and Space Pods call `/internal/*` and send forwarded
+            # headers through this Gateway, so this cluster's Pod CIDR stays
+            # trusted. Do not replace it with the remote pool's Pod CIDR: Edge
+            # forwards remote pools by URL, and overlapping Pod CIDRs must not
+            # be trusted across clusters. Replace the example with this Edge
+            # cluster's Pod CIDR.
+            - name: NEHA_GATEWAY_TRUSTED_PROXIES
+              value: 10.42.0.0/16
             # One `<pool>=<http(s)://url>` entry per remote pool. Multiple
             # endpoints for one pool rotate per request; a pool listed twice as
             # a separate entry is rejected at startup. Replace the example host.

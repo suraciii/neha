@@ -893,22 +893,28 @@ with `503` instead of dialing a local Pod address.
 
 | Variable | Process | Default | Meaning |
 | --- | --- | --- | --- |
-| `NEHA_COMPUTE_POOL` | Space, Host, Role::All | `default` | The compute pool this process or Space Pod belongs to. |
-| `NEHA_COMPUTE_POOLS` | Host; Role::All equality check | `default` | Comma-separated pools new Spaces may be placed in. A Role::All process requires exactly `[NEHA_COMPUTE_POOL]`. Removing a pool stops new placement; existing Spaces keep serving. |
+| `NEHA_COMPUTE_POOL` | Space, Host, Role::All | `default` | The compute pool this process or Space Pod belongs to. A SingleOrigin process fixes its only Space to `default`, so its pool must be `default`; a MultiSpace Role::All process may use one non-default pool while its list stays self-consistent. |
+| `NEHA_COMPUTE_POOLS` | Host; Role::All equality check | `default` | Comma-separated pools new Spaces may be placed in. A Role::All process requires exactly `[NEHA_COMPUTE_POOL]`; a SingleOrigin process's default Space is always `default`. Removing a pool stops new placement; existing Spaces keep serving. |
 | `NEHA_LOCAL_COMPUTE_POOLS` | Host, Gateway | `default` | Comma-separated pools whose Space Pod IPs this process dials directly. |
 | `NEHA_COMPUTE_POOL_GATEWAYS` | Edge Gateway only | empty | Comma-separated `<pool>=<http(s)://url>` entries for remote pools. Repeating a pool rotates its URLs per request; a repeat of the same URL, a URL with a path, query, fragment, or userinfo, or a pool also listed as local refuses startup. |
 | `NEHA_GATEWAY_POOL_ONLY` | Pool Gateway only | off | `1` or `true` enables a remote pure compute cluster Gateway: `NEHA_GATEWAY_ROOT_UPSTREAMS` may be empty, `NEHA_GATEWAY_SINGLE_SPACE_ADDRESS` must stay unset, and HostPlane and SingleOriginMetrics requests answer `404`. |
 
 An unset variable uses the default, and the bundled manifests set the defaults
-explicitly; do not put an empty value in a Deployment manifest. The Host and
-Space roles reject an explicitly empty `NEHA_COMPUTE_POOL`, `NEHA_COMPUTE_POOLS`,
-or `NEHA_LOCAL_COMPUTE_POOLS` value, a malformed pool name, or an empty list
-item. The Gateway treats a blank value as unset and ignores empty comma items,
-but refuses a malformed pool name, a duplicate pool in
+explicitly; do not put an empty value in a Deployment manifest. The Host
+rejects an explicitly empty `NEHA_COMPUTE_POOL`, `NEHA_COMPUTE_POOLS`, or
+`NEHA_LOCAL_COMPUTE_POOLS` value, a malformed pool name, or an empty list
+item. A standalone Space treats an explicitly empty or blank
+`NEHA_COMPUTE_POOL` as `default`; an invalid name still fails. The Gateway
+treats a blank value as unset and ignores empty comma items, but refuses a
+malformed pool name, a duplicate pool in
 `NEHA_LOCAL_COMPUTE_POOLS`, a duplicate URL for one remote pool, or a pool
 listed as both local and remote. Only the Edge Gateway holds
 `NEHA_COMPUTE_POOL_GATEWAYS`: Host Pods receive no cross-cluster egress setting
 and send remote-pool control through the local `NEHA_GATEWAY_URL`.
+
+A SingleOrigin deployment fixes its only Space address to `default`, so it must
+keep `NEHA_COMPUTE_POOL=default`; a MultiSpace Role::All process may use one
+non-default pool as long as `NEHA_COMPUTE_POOLS` contains exactly that pool.
 
 ### One cluster, several pools
 
@@ -939,6 +945,14 @@ request for another pool with a bare `421`, and an owner address is returned
 only for the same pool. Removing a pool from `NEHA_COMPUTE_POOLS` stops placing
 new Spaces there; existing Spaces in that pool keep working.
 
+Roll the release that understands compute pools to the Gateway before adding a
+second local pool's Space Deployment. An N-1 Gateway reads every
+`cluster_nodes` row without a compute-pool filter, so a cold Space's wake could
+select a Pod from another pool. Since all pools are in this cluster the Pod is
+reachable, but waking the wrong pool still answers `421`. Complete the Space
+schema 46 contract before the Host starts assigning new Spaces to a
+non-default pool; the Host applies that gate even in a single cluster.
+
 ### Several Kubernetes clusters
 
 A remote compute pool runs in a second Kubernetes cluster with its own
@@ -960,8 +974,13 @@ than through a remote Pod IP.
 | Gateway `NEHA_GATEWAY_POOL_ONLY` | off | `1` |
 | Gateway `NEHA_GATEWAY_ROOT_UPSTREAMS` | Host upstream | empty |
 | Gateway `NEHA_GATEWAY_SINGLE_SPACE_ADDRESS` | as needed | unset |
-| Gateway `NEHA_GATEWAY_TRUSTED_PROXIES` | ingress and forwarding range | must include the Edge source network |
+| Gateway `NEHA_GATEWAY_TRUSTED_PROXIES` | this cluster's Pod CIDR and ingress range | must include the Edge source network and this pool cluster's Pod CIDR |
 | NetworkPolicy | egress to the remote L4 endpoint on TCP 443 | ingress from the Edge source network on TCP 7337 |
+
+The remote `https://` URL is the L4 endpoint, not a ClusterIP URL: terminate
+TLS at that endpoint on port 443 and forward decrypted HTTP to the Gateway
+Service on port 7337. The Gateway listens on plain HTTP 7337 and does not
+terminate TLS.
 
 The optional components in
 [`deploy/k8s/overlays/cluster/saas-compute-pools/`](../deploy/k8s/overlays/cluster/saas-compute-pools/README.md)
@@ -978,10 +997,14 @@ Cluster or cluster-single render.
    and `NEHA_LOCAL_COMPUTE_POOLS=pool-b`.
 3. Put the Pool Gateway behind an L4 TCP endpoint such as an NLB, PrivateLink,
    or a VPC private address that passes any `<space>.<domain>` `Host` header
-   unchanged. Do not use an L7 ingress that requires `SNI == Host` or rewrites
-   the Host header. Use `https://` with a certificate the Edge Gateway's OS
-   trust store verifies; certificate verification is never disabled. Use
-   `http://` only inside a private network you trust.
+   unchanged. Terminate TLS at the L4 endpoint (an NLB or PrivateLink TLS
+   listener, or an L4 proxy) on port 443 and forward decrypted HTTP to the Pool
+   Gateway Service on port 7337: the Gateway listens on plain HTTP 7337 and
+   does not terminate TLS. Do not point an `https://` URL directly at a
+   ClusterIP or Pod on port 7337. Do not use an L7 ingress that requires
+   `SNI == Host` or rewrites the Host header. The Edge Gateway verifies the
+   endpoint certificate against its OS trust store and never disables
+   verification. Use `http://` only inside a private network you trust.
 4. On the pool cluster, set `NEHA_GATEWAY_POOL_ONLY=1`, leave
    `NEHA_GATEWAY_ROOT_UPSTREAMS` empty, keep
    `NEHA_GATEWAY_SINGLE_SPACE_ADDRESS` unset, do not set
@@ -995,32 +1018,60 @@ Cluster or cluster-single render.
    remote pools, keep the Host and Gateway local pools to the local pool, map
    the remote pool in `NEHA_COMPUTE_POOL_GATEWAYS`, and allow Gateway egress
    only to the remote L4 endpoint on TCP 443.
-6. Set the Pool Gateway `NEHA_GATEWAY_TRUSTED_PROXIES` to include the source
-   network that reaches it from the Edge Gateway, and use the same CIDR in its
-   ingress NetworkPolicy. Without it, `X-Forwarded-For`, `X-Forwarded-Proto`,
-   and `/internal/*` are refused. When the L4 endpoint re-originates TCP,
-   list the source CIDR the Pool Gateway Pod actually sees.
-7. Roll the Pool Gateway and pool Space Pods, then the Edge Gateway, then the
-   Host that begins assigning new Spaces to the remote pool. A Space assigned
-   to a remote pool without a reachable Pool Gateway answers `503`; it does not
-   fall back to a local Pod. Follow [Roll out a release](#roll-out-a-release)
-   for the expand, rollout, and contract order. After every N-1 Space and Host
-   Pod has exited, contract to Space schema 46 and Host schema 15.
+6. Set the Pool Gateway `NEHA_GATEWAY_TRUSTED_PROXIES` to include both the
+   source network that reaches it from the Edge Gateway and this pool
+   cluster's Pod CIDR. Local Space Pods call `/internal/*` through the local
+   Pool Gateway for wake, handoff, and control, so their Pod CIDR must stay
+   trusted; the Edge source network is what makes forwarded
+   `X-Forwarded-For`/`X-Forwarded-Proto` and `/internal/*` trustworthy. Use the
+   Edge CIDR in the Pool Gateway ingress NetworkPolicy too. Add no public or
+   unrelated range. When the L4 endpoint re-originates TCP, list the source
+   CIDR the Pool Gateway Pod actually sees for the Edge path.
+7. Roll out in this order: expand, Pool Gateway, Edge Gateway, remote pool
+   Space Pods, contract, then the Host that adds the non-default pool to
+   `NEHA_COMPUTE_POOLS`. The expand gives the new Gateways and Pods the
+   compute-pool columns. The Pool Gateway must be ready before the Edge
+   Gateway forwards to it. The Edge Gateway must be upgraded before any
+   remote-pool Space Pod registers in `cluster_nodes`: an N-1 Gateway reads
+   every `cluster_nodes` row without a compute-pool filter, so a cold Space's
+   wake could select a remote Pod with an unreachable cross-cluster address,
+   or with overlapping Pod CIDRs could dial a different pool's Pod at the same
+   IP. The contract then requires every N-1 Space and Host Pod to exit and
+   advances Space to 46/46 and Host to 15/15. Only after that contract may the
+   Host accept a non-default pool in `NEHA_COMPUTE_POOLS`; an older Space
+   binary has no pool guard, so the Host refuses to create a non-default-pool
+   Space while an active N-1 Space Pod is registered rather than silently
+   placing it in `default`: it answers `503 Unavailable` with a message to wait
+   for all previous Space Pods and enable non-default pools after the
+   contract. A Space assigned to a remote pool without a reachable Pool
+   Gateway also answers `503`; it does not fall back to a local Pod.
 
-Do not place overlapping Pod CIDRs in `NEHA_GATEWAY_TRUSTED_PROXIES` or in a
-NetworkPolicy source. Use the Edge egress NAT range, the VPC peering range, or
-the L4 endpoint's source range that the Pool Gateway actually sees.
+The common [Roll out a release](#roll-out-a-release) order is for a
+single-pool release. A cross-cluster compute-pool deployment uses the order
+above instead, because the Gateway must gain pool filtering before any remote
+Pod registers and the Host must not assign a non-default pool before contract.
+
+Each Gateway trusts its own cluster's Pod CIDR so local Host and Space Pods can
+call `/internal/*` and send forwarded headers. On the remote Pool Gateway the
+trusted list holds both this pool cluster's Pod CIDR and the Edge source range;
+its ingress NetworkPolicy still admits only the Edge source range on TCP 7337,
+because local Pods are already admitted by the Cluster overlay's in-cluster
+rules. Do not add public or unrelated ranges. Do not trust a remote cluster's
+Pod CIDR on the Edge Gateway: the clusters' Pod CIDRs may overlap, and Edge
+forwards to the Pool Gateway by URL rather than by a remote Pod address.
 
 Cross-pool control keeps the client contract:
 
-- The Host sends remote-pool control to its local Gateway. Remote-freeze,
-  delete, wake, and cold cleanup requests carry the exact owner Pod through
-  `?target_pod=<pod_id>`, which is covered by the existing HMAC signature.
-  If that Pod is gone, the target returns `503`; the Host falls back to a cold
-  cleanup instead of treating the request as done.
-- A cold `stop-workers` picks a healthy Space Pod in the Space's own pool and
-  answers `503` when that pool has none. A cold `member-provision` answers
-  `503`. Other cold `freeze` and `delete` requests keep their `204` answer.
+- Fenced Owner control (`freeze` and `delete`) through `post_control` targets
+  the exact owner Pod with `?target_pod=<pod_id>`, covered by the existing HMAC
+  signature. If that Pod is gone, the target returns `503`; the Host falls
+  back to a cold cleanup instead of treating the request as done.
+- Wake, unfreeze, and cold `stop-workers` do not carry `?target_pod`: the
+  Gateway routes them to the Space's current Owner, or for a cold
+  `stop-workers` to a healthy Space Pod in the Space's own pool by rendezvous.
+  A cold `stop-workers` answers `503` when that pool has none.
+- A cold `member-provision` answers `503`. Other cold `freeze` and `delete`
+  requests keep their `204` answer.
 - The Gateway strips an external `X-Neha-Pool-Forwarded` header. It trusts the
   loop marker only from a trusted peer whose Gateway signature verifies, and
   answers `502` when a trusted forward would loop. A forged public header is
@@ -1034,8 +1085,9 @@ Cross-pool control keeps the client contract:
 | Symptom | Check |
 | --- | --- |
 | A remote-pool Space answers `503` | Is the pool in `NEHA_COMPUTE_POOL_GATEWAYS`, is the Pool Gateway reachable, does the pool have a healthy Space Pod, and do the Edge egress and Pool Gateway ingress policies admit the endpoint and Edge source? |
-| Pool Gateway answers `403` on `/internal/*` or forwarded headers look wrong | `NEHA_GATEWAY_TRUSTED_PROXIES` must include the Edge source network, matching the ingress policy. |
+| Pool Gateway answers `403` on `/internal/*` or forwarded headers look wrong | `NEHA_GATEWAY_TRUSTED_PROXIES` must include both the Edge source network and this pool cluster's Pod CIDR, or local Space wake/handoff calls are refused; the Edge CIDR also has to match the ingress policy. |
 | WebSocket, Screen, or streaming works locally but drops across clusters | The endpoint is an L7 ingress requiring `SNI == Host` or rewriting the Host header, or it does not pass upgraded connections; use an L4 TCP endpoint. |
+| A remote-pool request fails TLS or times out before reaching the Pool Gateway | The L4 endpoint must terminate TLS on 443 and forward decrypted HTTP to the Gateway Service on 7337. The Gateway itself listens on plain HTTP 7337 and does not terminate TLS; never point the `https://` URL directly at a ClusterIP or Pod on 7337. |
 | A new Space lands in an unexpected pool | Read the Host `NEHA_COMPUTE_POOLS`. Removing a pool stops new placement; existing Spaces do not move. |
 | A Space answers `421` to every caller | The Space Pod's `NEHA_COMPUTE_POOL` does not match the Space row's `compute_pool`; only a Pod in the Space's pool may serve it. |
 | Pool Gateway answers `404` at the root domain | Expected when `NEHA_GATEWAY_POOL_ONLY=1`: HostPlane and SingleOriginMetrics paths are unavailable there, while `/healthz`, `/readyz`, Space subdomains, and `/internal/*` remain. |
@@ -1158,6 +1210,15 @@ An N Pod also refuses an unexpanded Host schema 14 database and a Host schema
 14/min14 or Host 13/min13 rows stay unchanged through repeated N Pod startups
 until the contract Job advances them to 15/15.
 
+Until that contract completes, the Host refuses to create a Space in a
+non-default compute pool while an active N-1 Space Pod is registered. An older
+Space binary has no compute-pool guard and could otherwise serve a Space from
+another pool. The Host fails closed with `503 Unavailable` and a message to
+wait for all previous Space Pods and enable non-default pools after the
+contract, instead of silently placing the Space in `default`; add a
+non-default pool to `NEHA_COMPUTE_POOLS` only after every N-1 Space Pod has
+exited and the contract has advanced Space to 46/46 and Host to 15/15.
+
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
 15/15, so an older Host binary cannot bypass a seed created by the new build.
@@ -1231,6 +1292,14 @@ start the new image before the expand Job commits.
    scale it to zero before applying the overlay as described in
    [Upgrading from a Supervisor without Leader Election](#upgrading-from-a-supervisor-without-leader-election).
 
+   A cross-cluster compute-pool deployment overrides this single-pool
+   pause-and-resume order. Use the order in
+   [Several Kubernetes clusters](#several-kubernetes-clusters): expand → Pool
+   Gateway → Edge Gateway → remote pool Space Pods → contract → Host. The Edge
+   Gateway must be upgraded before any remote-pool Space Pod registers,
+   because an N-1 Gateway has no compute-pool filter and could wake a cold
+   Space onto a remote or wrong-pool Pod.
+
 5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
    the retired Space tables (the 7 Space-local identity tables and any
    lingering `space_snapshots` table) and advance the physical and minimum
@@ -1244,6 +1313,11 @@ start the new image before the expand Job commits.
    kubectl -n neha-system wait --for=condition=complete job/neha-schema-contract --timeout=300s
    kubectl -n neha-system delete job neha-schema-expand neha-schema-contract --ignore-not-found
    ```
+
+   Add a non-default pool to the Host `NEHA_COMPUTE_POOLS` only after this
+   contract completes. The Host refuses to create a non-default-pool Space
+   while an active N-1 Space Pod is registered, because an older Space binary
+   has no compute-pool guard; it does not silently fall back to `default`.
 
 Let N be the new Space schema version and H be the new Host schema version. See
 [Cluster](../specs/space/cluster.md) for expand-and-contract rollout principles
@@ -1276,7 +1350,7 @@ After the checks pass, the contract Job drops the 7 retired Space-local
 identity tables and any lingering `space_snapshots` table, advances each
 expanded dimension to its target, and raises both minimum reader versions. It
 also aligns each Space's `meta.min_reader_version` with the global Space
-minimum. Schema 45 expand drops no old column or table.
+minimum. Schema 46 expand drops no old column or table.
 
 A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
 writes after another Owner takes over. Confirm no old Pod remains scheduled

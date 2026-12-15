@@ -109,8 +109,8 @@ Edit `.env`:
 | --- | --- |
 | `NEHA_DOMAIN` | The public DNS name, such as `neha.example.com`, with no scheme or path |
 | `NEHA_DEPLOYMENT_MODE` | `standalone` by default in Compose; Standalone keeps the model catalog cache in memory |
-| `NEHA_COMPUTE_POOL` | The compute pool this Space belongs to; `default` by default, and names match `[a-z0-9][a-z0-9-]{0,31}`. A Docker Compose stack runs one pool |
-| `NEHA_COMPUTE_POOLS` | The pools new Spaces may be placed in; `default` by default. Keep it equal to `NEHA_COMPUTE_POOL` in Compose, because the standalone process refuses a mismatch |
+| `NEHA_COMPUTE_POOL` | Must be `default` in this Compose stack: it serves one SingleOrigin Space, whose address is fixed to `default`, so a non-default pool is refused at startup. Pool names match `[a-z0-9][a-z0-9-]{0,31}` |
+| `NEHA_COMPUTE_POOLS` | Keep it equal to `NEHA_COMPUTE_POOL`; this SingleOrigin stack uses `default` |
 | `NEHA_HOST_DATA_DIR` | The absolute path to this `deploy/data` directory on the Docker host, for example `$(pwd)/data` while you are in `deploy/`; required for Linux bind mounts, not used by the macOS named-volume stack. A different tree silently makes Docker create an empty directory |
 | `NEHA_SUPERVISOR_TOKEN` | A long random secret shared by the Space and Supervisor |
 | `NEHA_POSTGRES_PASSWORD` | A long URL-safe random password for the bundled PostgreSQL 17 service (e.g. `openssl rand -hex 24`) |
@@ -140,9 +140,10 @@ Edit `.env`:
 
 `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` set the deployment defaults; an Admin may override both in Settings → Space → Space Computers. `NEHA_WORKER_IMAGE` is the image the Space asks the Supervisor to run.
 
-This Compose stack runs one compute pool. The Host and Gateway pool settings
-(`NEHA_LOCAL_COMPUTE_POOLS`, `NEHA_COMPUTE_POOL_GATEWAYS`, and
-`NEHA_GATEWAY_POOL_ONLY`) belong to the Kubernetes Cluster overlays; see
+This Compose stack is a SingleOrigin deployment and its one compute pool must
+be `default`. The Host and Gateway pool settings (`NEHA_LOCAL_COMPUTE_POOLS`,
+`NEHA_COMPUTE_POOL_GATEWAYS`, and `NEHA_GATEWAY_POOL_ONLY`) belong to the
+Kubernetes Cluster overlays; see
 [Run more than one compute pool](cluster.md#run-more-than-one-compute-pool).
 
 Change `deploy/Caddyfile` if the public host is not the `NEHA_DOMAIN` value; the file uses `{$NEHA_DOMAIN:localhost}`.
