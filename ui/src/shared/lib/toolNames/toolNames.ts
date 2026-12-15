@@ -51,6 +51,8 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   app_set_value: "tool.appSetValue",
   app_scroll: "tool.appScroll",
   skill: "tool.skill",
+  load_tools: "tool.loadMcpTools",
+  // A recorded call from before the rename keeps its label.
   load_mcp_tools: "tool.loadMcpTools",
   handoff_to_bot: "tool.handoffToBot",
   remember: "tool.remember",

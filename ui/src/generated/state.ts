@@ -296,6 +296,15 @@ ssh_settings?: string,
  */
 transfer_from_settings?: string,
 /**
+ * The host key fingerprint the Primary Bot probed for an SSH Computer it
+ * is about to create, pinned when the card was written.
+ *
+ * Dispatch passes it to the create command and refuses to create the
+ * Computer if the server no longer presents it. Every other card, and a
+ * record written before the field existed, carries none.
+ */
+ssh_host_key_fingerprint?: string,
+/**
  * The cautions the User reads before allowing the action.
  */
 cautions: Array<Caution>,

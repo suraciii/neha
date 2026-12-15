@@ -360,6 +360,15 @@ pub struct ApprovalRequested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub transfer_from_settings: Option<String>,
+    /// The host key fingerprint the Primary Bot probed for an SSH Computer it is
+    /// about to create, pinned when the card was written.
+    ///
+    /// Dispatch passes it to the create command and refuses to create the Computer
+    /// if the server no longer presents it. Every other card, and a record written
+    /// before the field existed, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh_host_key_fingerprint: Option<String>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<Id>,
@@ -484,6 +493,10 @@ pub(crate) struct ApprovalRequestedWire {
     /// written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_from_settings: Option<String>,
+    /// The host key fingerprint the Primary Bot probed for an SSH Computer it is
+    /// about to create, pinned when the card was written.
+    #[serde(default)]
+    pub ssh_host_key_fingerprint: Option<String>,
     /// The MCP server the action calls, when its tool belongs to one.
     #[serde(default)]
     pub server: Option<Id>,
@@ -578,6 +591,7 @@ impl TryFrom<ApprovalRequestedWire> for ApprovalRequested {
             path_style: wire.path_style,
             ssh_settings: wire.ssh_settings,
             transfer_from_settings: wire.transfer_from_settings,
+            ssh_host_key_fingerprint: wire.ssh_host_key_fingerprint,
             server: wire.server,
             skill: wire.skill,
             script: wire.script,
@@ -657,6 +671,7 @@ mod tests {
             "path_style": "windows",
             "ssh_settings": "5f2e9d0b4c1a",
             "transfer_from_settings": "0a1b2c3d4e5f",
+            "ssh_host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "cautions": ["not_undoable"],
         });
 
@@ -681,6 +696,14 @@ mod tests {
         assert_eq!(
             requested.transfer_from_settings.as_deref(),
             Some("0a1b2c3d4e5f")
+        );
+        assert_eq!(
+            requested.ssh_host_key_fingerprint.as_deref(),
+            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        );
+        assert_eq!(
+            serde_json::to_value(&requested).unwrap()["ssh_host_key_fingerprint"],
+            "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         );
         assert_eq!(requested.call, "call-1-0");
         assert_eq!(requested.tool, "shell");
@@ -725,6 +748,26 @@ mod tests {
             panic!("an approval request decodes to its data");
         };
         assert_eq!(requested.transfer_from_settings, None);
+
+        // A card that creates no SSH Computer, and every card a record wrote
+        // before an SSH create pinned a fingerprint, carries none.
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("ssh_host_key_fingerprint");
+        let EventData::ApprovalRequested(requested) =
+            EventKind::ApprovalRequested.decode(&value).unwrap()
+        else {
+            panic!("an approval request decodes to its data");
+        };
+        assert_eq!(requested.ssh_host_key_fingerprint, None);
+        assert!(
+            serde_json::to_value(&requested)
+                .unwrap()
+                .get("ssh_host_key_fingerprint")
+                .is_none(),
+            "a card without a pin writes no fingerprint key"
+        );
     }
 
     #[test]

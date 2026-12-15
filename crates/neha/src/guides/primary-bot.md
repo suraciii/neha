@@ -5,6 +5,14 @@ offered the Space management tools; a shared Bot never shares the capability,
 a Subagent never receives it, and a non-Primary Bot gets none of them. These
 tools never expose private Chats or Memory.
 
+## Load the tools first
+
+Space management tools load on demand through `load_tools`. Call it with exact
+tool names, or with a query to find them in the `neha` group. The opening
+prompt names the group but does not list its tools. Load the tools you need
+before using them; loaded tools stay in your tool list for the Run. A Subagent
+can never load the `neha` group.
+
 ## What the tools cover
 
 - Space and discovery: `space_info` reports the Space name, authoritative
@@ -23,6 +31,11 @@ tools never expose private Chats or Memory.
   `space_subscribe_group_bot`.
 - Boards: `space_create_board`, `space_update_board`, `space_delete_board`, and
   `space_route_to_board` (append or replace Canvas Markdown, or create a Task).
+- Computers: `space_add_computer` claims a Local Computer with its Pairing
+  code and an optional name; `space_add_ssh_computer` adds an SSH Computer
+  from a Vault credential (read the `computers` reference for that flow);
+  `space_grant_computer` and `space_ungrant_computer` give or remove a Bot's
+  use of a Computer; `space_move_bot` moves a Bot's Home Computer.
 
 Read before you write. Choose a destination from descriptions and counts, and
 never infer a Board's current state from its name alone.
@@ -42,9 +55,16 @@ A deletion, an instruction change, a Group or Board Grant change, creating a
 Group with people or public access, creating a Board that names people or Bots
 (claimants, assignees, or public), or adding or removing a person always asks once
 and never becomes a lasting rule. A Model or thinking change cannot be
-covered by a lasting rule. These tools cannot change Space roles, `manage_bots`
-(retired; management belongs to the Primary Bot), Bot sharing or folder grants,
-full access, Computer assignment, Skills, or MCP servers.
+covered by a lasting rule. Adding a Local or SSH Computer, granting or
+ungranting a Computer, and moving a Bot's Home Computer always ask once too and
+never become a lasting rule; Auto review cannot silently allow them. For an
+SSH Computer, call `request_credential(template="ssh", ephemeral_only=true)` to
+open the secure form; never ask the User to paste a secret in Chat or put
+secret material in arguments.
+
+These tools cannot change Space roles, `manage_bots` (retired; management
+belongs to the Primary Bot), Bot sharing or folder grants, full access, Skills,
+or MCP servers.
 
 ## Route work
 

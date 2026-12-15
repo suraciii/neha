@@ -1627,6 +1627,7 @@ async fn a_tainted_attended_run_reviews_a_routine_management_write() {
         running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
         tool("shell", json!({"command": "printf untrusted"})),
         tool(
             neha_loop::tools::SPACE_CREATE_BOT,
@@ -1684,6 +1685,7 @@ async fn a_tainted_attended_run_keeps_a_review_card_under_a_lasting_allow() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, _recorded) = gated_provider(vec![
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
         tool("shell", json!({"command": "printf untrusted"})),
         tool(
             neha_loop::tools::SPACE_CREATE_BOT,
@@ -1827,6 +1829,7 @@ async fn a_tainted_minimal_run_keeps_the_reviewed_management_card() {
         running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
     let (mut socket, _token) = admin(&running, &invite).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
         tool("shell", json!({"command": "printf untrusted"})),
         tool(
             neha_loop::tools::SPACE_CREATE_BOT,
@@ -1897,6 +1900,11 @@ async fn delivery_waiting_on_management(tainted_child: bool) -> WaitingDelivery 
         script.push(tool("shell", json!({"command": "printf untrusted"})));
     }
     script.push(text("the child found 42"));
+    // The delivery Run is a fresh Run: it loads the tool it needs on demand.
+    script.push(tools(&[(
+        "load_tools",
+        json!({"tools": ["space_create_bot"]}),
+    )]));
     script.push(tool(
         neha_loop::tools::SPACE_CREATE_BOT,
         json!({"name": "Direct"}),

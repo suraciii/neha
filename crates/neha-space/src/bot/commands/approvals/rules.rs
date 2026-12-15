@@ -145,13 +145,7 @@ pub(crate) async fn rule_add(
     // always ask once, so no Allow rule may name one.
     if effect == RuleEffect::Allow
         && resolved.server.is_none()
-        && matches!(
-            rule.tool.as_str(),
-            neha_loop::tools::SPACE_DELETE_BOT
-                | neha_loop::tools::SPACE_DELETE_BOARD
-                | neha_loop::tools::SPACE_SET_GROUP_GRANT
-                | neha_loop::tools::SPACE_REVOKE_GROUP_GRANT
-        )
+        && neha_loop::tools::space_management_tool_always_asks(&rule.tool)
     {
         return Err(ApiError::invalid_argument(
             "an Allow rule never covers this Space management action",

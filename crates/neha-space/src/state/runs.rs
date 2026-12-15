@@ -1000,7 +1000,7 @@ impl State {
     /// Reads, record writes, and requests the User already saw have no effect
     /// the Bot could be reporting. Everything else may have changed state a
     /// User can observe.
-    fn action_has_no_visible_effect(tool: &str) -> bool {
+    pub(crate) fn action_has_no_visible_effect(tool: &str) -> bool {
         matches!(
             tool,
             neha_loop::tools::READ_FILE
@@ -1022,8 +1022,10 @@ impl State {
                 | neha_loop::tools::LIST_CREDENTIALS
                 | neha_loop::tools::ASK_USER
                 | neha_loop::tools::REQUEST_TAKEOVER
-                // A meta tool that only loads tool schemas from the Space.
-                | neha_loop::tools::LOAD_MCP_TOOLS
+                // A meta tool that only loads tool schemas from the Space,
+                // under its current name or the legacy one a record keeps.
+                | neha_loop::tools::LOAD_TOOLS
+                | neha_loop::tools::LEGACY_LOAD_MCP_TOOLS
                 // Reading a process adds no observable change; a ProcessEvent
                 // Run's watch renewal must be able to stay silent.
                 | neha_loop::tools::PROCESS_READ

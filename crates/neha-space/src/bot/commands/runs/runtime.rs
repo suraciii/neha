@@ -3568,8 +3568,8 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                 // The loop answers a load from the recorder before it asks
                 // the runtime to serve anything: the catalog is Space state,
                 // not a Computer action.
-                SpaceCall::LoadMcpTools(_) => Ok(ActionResult::failed(
-                    "load_mcp_tools is answered by the Space's record, not by a Computer action",
+                SpaceCall::LoadTools(_) => Ok(ActionResult::failed(
+                    "load_tools is answered by the Space's record, not by a Computer action",
                 )),
                 SpaceCall::HandoffToBot { to, text } => {
                     let Some(log) = self.log.as_ref() else {

@@ -3022,7 +3022,7 @@ async fn desktops_can_be_renamed() {
     assert_eq!(error, ErrorCode::NotFound);
     member.close(None).await.unwrap();
 
-    // Only a Hosted Computer is renamed.
+    // A Local Computer is renamed through the same command.
     let owner = running
         .test_fields()
         .identity
@@ -3070,16 +3070,15 @@ async fn desktops_can_be_renamed() {
         .unwrap()
         .computers
         .insert(local.id, local.clone());
-    let error = try_command(
+    let renamed = command(
         &mut socket,
         CommandCall::ComputerRename {
             computer: local.id,
             name: "Laptop 2".to_owned(),
         },
     )
-    .await
-    .expect_err("a Local Computer is not renamed");
-    assert_eq!(error, ErrorCode::InvalidArgument);
+    .await;
+    assert_eq!(renamed["name"], "Laptop 2");
 
     // A Space Computer has no name of its own to change.
     let bot = command(

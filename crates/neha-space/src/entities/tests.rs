@@ -228,6 +228,7 @@ fn approval(id: Id, run: Id) -> ApprovalView {
         path_style: None,
         ssh_settings: None,
         transfer_from_settings: None,
+        ssh_host_key_fingerprint: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: None,
@@ -377,6 +378,31 @@ fn entity_dto_preserves_all_24_wire_skips_and_rejects_bad_identity() {
     assert!(payload.encode(&Id::new().to_string()).is_err());
     let encoded = payload.encode(&id.to_string()).unwrap();
     assert!(EntityPayload::decode(EntityKindName::User, &id.to_string(), 2, &encoded).is_err());
+}
+
+#[test]
+fn an_approval_card_keeps_its_pinned_host_key_fingerprint() {
+    let mut view = approval(Id::new(), Id::new());
+    view.ssh_host_key_fingerprint =
+        Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned());
+    let card = ApprovalCardDto::from(&view);
+    let encoded = serde_json::to_value(&card).unwrap();
+    assert_eq!(
+        encoded["ssh_host_key_fingerprint"],
+        "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    );
+    let decoded: ApprovalCardDto = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(ApprovalView::from(decoded), view);
+
+    // A card row written before the pin existed decodes with none.
+    let mut legacy = encoded;
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("ssh_host_key_fingerprint");
+    let old: ApprovalCardDto = serde_json::from_value(legacy).unwrap();
+    assert_eq!(old.ssh_host_key_fingerprint, None);
+    assert_eq!(ApprovalView::from(old).ssh_host_key_fingerprint, None);
 }
 
 #[test]

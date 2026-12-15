@@ -23,10 +23,10 @@ use neha_computer::{ActionStatus, Picture, ToolOutput};
 use neha_loop::Recorder;
 use neha_loop::model::{Message as LoopMessage, ReasoningCapture, Role as LoopRole};
 use neha_loop::tools::{
-    ListedCredential, LoadMcpToolsCall, MemoryCall, PlanCall, SubagentCall, granted_output,
+    ListedCredential, LoadToolsCall, MemoryCall, PlanCall, SubagentCall, granted_output,
 };
 use neha_loop::{
-    BudgetExceeded, Decision, LoadedMcpTools, LoopError, QuestionAnswer, RecordedCall as LoopCall,
+    BudgetExceeded, Decision, LoadedTools, LoopError, QuestionAnswer, RecordedCall as LoopCall,
     VaultAnswer,
 };
 use serde_json::{Value, json};
@@ -79,7 +79,7 @@ pub(crate) use compaction::snapshot_bot_replied_since;
 pub(crate) use compaction::{
     Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, summary_message, summary_up_to_at,
 };
-pub(crate) use mcp::{ExposedMcpTool, McpCatalog, mcp_call_identity_matches};
+pub(crate) use mcp::{ExposedMcpTool, McpCatalog, ToolCatalog, mcp_call_identity_matches};
 
 /// The longest name a Model's tool may take.
 pub(crate) const MAX_TOOL_NAME_BYTES: usize = 64;
@@ -1182,8 +1182,8 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) reasoning_redactor: Option<&'a dyn ReasoningRedactor>,
     /// The calls of each step the loop asked about.
     pub(crate) call_index: CallIndex,
-    /// The MCP tools this run offers, by the name the Model sees.
-    pub(crate) mcp: McpCatalog,
+    /// The tools this run offers on demand: MCP groups and the built-in group.
+    pub(crate) mcp: ToolCatalog,
     /// What each started action records, by its identifier.
     pub(crate) identities: HashMap<Id, ActionIdentity>,
     /// The sentence a started takeover request will record.
@@ -1962,7 +1962,7 @@ impl Recorder for RunRecorder<'_> {
         };
         let calls: Vec<Value> = calls
             .iter()
-            .map(|call| match self.mcp.get(&call.tool) {
+            .map(|call| match self.mcp.mcp_tool(&call.tool) {
                 // A call that never runs keeps the name the Model used: its
                 // started and finished actions carry no server identity either.
                 Some(tool) if call.refused.is_none() => json!({
@@ -2074,7 +2074,7 @@ impl Recorder for RunRecorder<'_> {
         // its own rules, whatever Computer runs the Bot. A call a reply was
         // made for one server may not run on a replacement under the same
         // name: the identity the reply kept must still be the one offering it.
-        if let Some(tool) = self.mcp.get(&call.tool).cloned() {
+        if let Some(tool) = self.mcp.mcp_tool(&call.tool).cloned() {
             if !mcp_call_identity_matches(call, &tool) {
                 return Ok(neha_loop::Authorization::Refuse(format!(
                     "the MCP server the call was made for no longer offers {:?}",
@@ -2422,7 +2422,7 @@ impl Recorder for RunRecorder<'_> {
                     "the answer names a server's tool the call no longer names".to_owned(),
                 ));
             }
-            let Some(tool) = self.mcp.get(&call.tool) else {
+            let Some(tool) = self.mcp.mcp_tool(&call.tool) else {
                 return Ok(neha_loop::Authorization::Refuse(
                     "the MCP server's tool is no longer offered to this run".to_owned(),
                 ));
@@ -2565,7 +2565,7 @@ impl Recorder for RunRecorder<'_> {
         // one tool and a call whose server went away still name one action.
         let (tool, server, reads_page) = match self.identities.get(&action) {
             Some(identity) => (identity.tool.clone(), identity.server, identity.reads_page),
-            None => match self.mcp.get(&tool) {
+            None => match self.mcp.mcp_tool(&tool) {
                 Some(found) => (found.tool.clone(), Some(found.server), false),
                 None => (tool, None, false),
             },
@@ -3060,18 +3060,20 @@ impl Recorder for RunRecorder<'_> {
         Ok(QuestionAnswer::Wait)
     }
 
-    async fn load_mcp_tools(
+    async fn load_tools(
         &mut self,
         step: u32,
         call: &LoopCall,
-        request: &LoadMcpToolsCall,
-    ) -> Result<LoadedMcpTools, LoopError> {
+        request: &LoadToolsCall,
+    ) -> Result<LoadedTools, LoopError> {
         // A call the record already answered answers from that answer and
         // never writes a second event. The Space rebuilds the schemas from the
         // catalog, so a resumed Run reads the tools it had before the wait.
+        // The catalog resolves both MCP model names and built-in canonical
+        // names, so an old `load_mcp_tools` answer restores the same way.
         if let Some(answer) = self.recorded_answer(step, call)? {
             let tools = self.recorded_loaded_tools(&answer);
-            return Ok(LoadedMcpTools {
+            return Ok(LoadedTools {
                 text: answer,
                 tools,
             });
@@ -3081,7 +3083,7 @@ impl Recorder for RunRecorder<'_> {
         self.log.append(vec![draft]).await?;
         // Loading a schema asks no approval, starts no action, and leaves the
         // Run's taint unchanged: the Model only learns tool definitions.
-        Ok(LoadedMcpTools {
+        Ok(LoadedTools {
             text: loaded.text,
             tools: loaded.specs,
         })
@@ -3516,6 +3518,114 @@ impl RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
+        let (management, ssh_target) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
+                .clone();
+            if state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments) {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "You already tried this action and the user denied it. Do not retry it."
+                        .to_owned(),
+                ));
+            }
+            if !state.manages_space(run.bot, run.acting) {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "this Run cannot manage the acting User's Space".to_owned(),
+                ));
+            }
+            if run.subagent.is_some() {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "a Subagent does not manage the Space".to_owned(),
+                ));
+            }
+            // Approval, rules, and the summary read the same typed call the
+            // command dispatcher runs. A shape the parser refuses never reaches
+            // a classification that could disagree with what would execute.
+            let management =
+                match neha_loop::tools::space_management_call(&call.tool, &call.arguments) {
+                    Ok(management) => management,
+                    Err(error) => {
+                        return Ok(neha_loop::Authorization::Refuse(format!(
+                            "these Space management arguments are not valid: {error}"
+                        )));
+                    }
+                };
+            if let neha_loop::tools::SpaceManagementCall::DeleteBot { bot } = management
+                && bot == run.bot
+            {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "a Bot cannot delete the Bot running this call".to_owned(),
+                ));
+            }
+            // The card must not promise a name the rename step would refuse
+            // after the pairing claim already committed.
+            if let neha_loop::tools::SpaceManagementCall::AddComputer(arguments) = &management
+                && let Some(name) = arguments.name.as_deref()
+            {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Ok(neha_loop::Authorization::Refuse(
+                        "a Computer needs a name".to_owned(),
+                    ));
+                }
+                if name.chars().count() > 64 {
+                    return Ok(neha_loop::Authorization::Refuse(
+                        "a Computer name is at most 64 characters".to_owned(),
+                    ));
+                }
+            }
+            if management.is_read() {
+                return Ok(neha_loop::Authorization::Allow(
+                    neha_loop::Dispatched::default(),
+                ));
+            }
+            // An SSH Computer create resolves its Vault entry's public metadata
+            // and endpoint before any network probe; the probe itself runs
+            // without the state lock held.
+            let ssh_target = match &management {
+                neha_loop::tools::SpaceManagementCall::AddSshComputer(arguments) => {
+                    match crate::bot::management::ssh_create_target(
+                        self.log.state(),
+                        run.acting,
+                        run.bot,
+                        self.log.run,
+                        arguments,
+                    ) {
+                        Ok(target) => Some(target),
+                        Err(error) => {
+                            return Ok(neha_loop::Authorization::Refuse(error.to_string()));
+                        }
+                    }
+                }
+                _ => None,
+            };
+            (management, ssh_target)
+        };
+        // The preflight probe dials the host without a credential and pins the
+        // host key it presents. It runs between two state reads, never while
+        // the state lock is held.
+        let ssh_plan = match &ssh_target {
+            Some(target) => match crate::bot::management::preflight_ssh_create(
+                &self.log.plane.ssh,
+                &self.log.plane.config.policy.security,
+                target,
+            )
+            .await
+            {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    return Ok(neha_loop::Authorization::Refuse(error.to_string()));
+                }
+            },
+            None => None,
+        };
         let plan = {
             let state = self
                 .log
@@ -3543,28 +3653,9 @@ impl RunRecorder<'_> {
                     "this Run cannot manage the acting User's Space".to_owned(),
                 ));
             }
-            // Approval, rules, and the summary read the same typed call the
-            // command dispatcher runs. A shape the parser refuses never reaches
-            // a classification that could disagree with what would execute.
-            let management =
-                match neha_loop::tools::space_management_call(&call.tool, &call.arguments) {
-                    Ok(management) => management,
-                    Err(error) => {
-                        return Ok(neha_loop::Authorization::Refuse(format!(
-                            "these Space management arguments are not valid: {error}"
-                        )));
-                    }
-                };
-            if let neha_loop::tools::SpaceManagementCall::DeleteBot { bot } = management
-                && bot == run.bot
-            {
+            if run.subagent.is_some() {
                 return Ok(neha_loop::Authorization::Refuse(
-                    "a Bot cannot delete the Bot running this call".to_owned(),
-                ));
-            }
-            if management.is_read() {
-                return Ok(neha_loop::Authorization::Allow(
-                    neha_loop::Dispatched::default(),
+                    "a Subagent does not manage the Space".to_owned(),
                 ));
             }
             let attended = state.attended_for_management(&run);
@@ -3675,7 +3766,7 @@ impl RunRecorder<'_> {
                 bot,
                 lasting_scope,
                 ask_rule,
-                space_management_summary(&state, self.log.acting, &management),
+                space_management_summary(&state, self.log.acting, &management, ssh_plan.as_ref()),
                 reviewable,
                 approval_mode,
             )
@@ -3783,6 +3874,13 @@ impl RunRecorder<'_> {
         if let Some(reason) = review_reason {
             data["review_reason"] = json!(reason);
         }
+        // An SSH Computer card pins the host key the preflight probe observed
+        // and the exact credential entry and settings it planned for. Execution
+        // compares both before it dials or records anything.
+        if let Some(plan) = &ssh_plan {
+            data["ssh_host_key_fingerprint"] = json!(plan.host_key_fingerprint);
+            data["ssh_settings"] = json!(plan.settings_digest);
+        }
         add_approval_skips(&mut data, skipped, handoff);
         let drafts = vec![self.log.bot_draft(EventKind::ApprovalRequested, data)];
         self.log.append(drafts).await?;
@@ -3809,8 +3907,9 @@ impl RunRecorder<'_> {
             .map(str::to_owned))
     }
 
-    /// Returns the schemas one recorded `load_mcp_tools` answer names.
+    /// Returns the schemas one recorded `load_tools` answer names.
     ///
+    /// The answer names MCP model-facing names or built-in canonical names.
     /// A tool the catalog no longer offers is skipped: the answer stays the
     /// text the Model read, and the run does not fail over a stale entry.
     fn recorded_loaded_tools(&self, answer: &str) -> Vec<neha_loop::ToolSpec> {

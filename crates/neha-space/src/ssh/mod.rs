@@ -248,6 +248,63 @@ pub(crate) fn settings_digest(config: &SshComputerConfig, workspace: &str) -> St
         .collect()
 }
 
+/// The settings of one planned SSH Computer create that an approval pins.
+///
+/// The entry identifier binds the card to the exact Vault entry it planned
+/// from, so a one-off entry that vanished and let a same-named persistent entry
+/// shadow it cannot satisfy the approval.
+pub(crate) struct PlannedSshSettings<'a> {
+    /// The Vault entry the credential will be read from.
+    pub(crate) entry: Id,
+    /// The sealed generation of the Vault value the plan names.
+    pub(crate) sealed: Option<Id>,
+    /// The resolved host.
+    pub(crate) host: &'a str,
+    /// The resolved TCP port.
+    pub(crate) port: u16,
+    /// The resolved sign-in account.
+    pub(crate) username: &'a str,
+    /// The host key fingerprint the preflight probe observed.
+    pub(crate) host_key_fingerprint: &'a str,
+    /// The normalized default remote directory.
+    pub(crate) workspace: &'a str,
+    /// Who may use the Computer.
+    pub(crate) sharing: neha::record::ComputerSharing,
+    /// Whether the Space refuses every action that runs or writes there.
+    pub(crate) read_only: bool,
+}
+
+/// Returns the stable digest of one planned SSH Computer create.
+///
+/// A card for `space_add_ssh_computer` records this digest; execution
+/// recomputes it from the live Vault entry and endpoint before dialing, so a
+/// credential, endpoint, workspace, sharing, or read-only change while the card
+/// waited refuses the create instead of reaching another machine.
+pub(crate) fn planned_settings_digest(settings: &PlannedSshSettings<'_>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"neha/ssh/planned-create-settings/v1\0");
+    hash_setting(&mut hasher, &settings.entry.to_string());
+    match settings.sealed {
+        Some(sealed) => {
+            hasher.update([1]);
+            hash_setting(&mut hasher, &sealed.to_string());
+        }
+        None => hasher.update([0]),
+    }
+    hash_setting(&mut hasher, settings.host);
+    hasher.update(settings.port.to_be_bytes());
+    hash_setting(&mut hasher, settings.username);
+    hash_setting(&mut hasher, settings.host_key_fingerprint);
+    hash_setting(&mut hasher, settings.workspace);
+    hash_setting(&mut hasher, settings.sharing.as_str());
+    hasher.update([u8::from(settings.read_only)]);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Hashes one setting behind its length, so two adjacent values never run
 /// together into the same bytes.
 fn hash_setting(hasher: &mut Sha256, value: &str) {

@@ -51,7 +51,7 @@ pub const DOC: Guide = Guide {
         },
         GuideReference {
             name: "primary-bot",
-            description: "Use the Space management tools as the acting User's Primary Bot, with their approval boundary.",
+            description: "Load and use the Space management tools as the acting User's Primary Bot, with their approval boundary.",
             body: include_str!("guides/primary-bot.md"),
         },
     ],

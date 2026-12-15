@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::super::*;
 use super::test_support::*;
 use crate::store::Projection as _;
-use neha::surface::{VaultSet, VaultUpdate};
+use neha::surface::{SshAuthInput, VaultSet, VaultUpdate};
 use sqlx::Connection as _;
 
 /// Records one Space with an owner, a Bot on a Hosted Computer, its Chat,
@@ -6793,5 +6793,768 @@ async fn a_legacy_entry_whose_delivery_names_collide_is_skipped() {
     assert!(
         environment.iter().all(|delivery| delivery.entry != broken),
         "the colliding entry delivers no variables and no files"
+    );
+}
+
+#[tokio::test]
+async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() {
+    let (space, owner, bot, _chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let password_entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-ssh".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "prod-bastion".to_owned(),
+                label: "Prod bastion".to_owned(),
+                hint: "Reach the build host.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Ssh),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.5")),
+                    ("port".to_owned(), json!(2222)),
+                    ("username".to_owned(), json!("ubuntu")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "password".to_owned(),
+                    "ssh-password".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let credential =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "prod-bastion")
+            .expect("an SSH credential");
+    assert_eq!(credential.entry, password_entry);
+    assert_eq!(credential.owner, owner.id);
+    assert_eq!(credential.sealed, vault_sealed(&space, password_entry));
+    assert_eq!(credential.ephemeral_run, None);
+    assert_eq!(credential.host.as_deref(), Some("10.0.1.5"));
+    assert_eq!(credential.port, Some(2222));
+    assert_eq!(credential.username.as_deref(), Some("ubuntu"));
+    assert_eq!(credential.template, Some(neha::vault::VaultTemplate::Ssh));
+    assert_eq!(credential.schema, neha::vault::VaultSchema::ssh());
+    let auth = crate::vault::ssh_auth_from_credential(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner.id,
+        bot,
+        run,
+        password_entry,
+    )
+    .await
+    .expect("SSH auth");
+    assert_eq!(
+        auth,
+        SshAuthInput::Password {
+            password: "ssh-password".to_owned(),
+        }
+    );
+
+    // An entry without a stored port leaves the choice to the caller.
+    let no_port = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-ssh-no-port".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "no-port".to_owned(),
+                label: "No port".to_owned(),
+                hint: "Reach the build host.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Ssh),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("build.example.com")),
+                    ("username".to_owned(), json!("deploy")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "password".to_owned(),
+                    "no-port-password".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let credential =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "no-port")
+            .expect("an SSH credential without a port");
+    assert_eq!(credential.entry, no_port);
+    assert_eq!(credential.port, None);
+
+    // A port that does not fit the SSH setting is refused, not truncated.
+    let _bad_port = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-ssh-bad-port".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "bad-port".to_owned(),
+                label: "Bad port".to_owned(),
+                hint: "Reach the build host.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Ssh),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.6")),
+                    ("port".to_owned(), json!(70_000)),
+                    ("username".to_owned(), json!("ubuntu")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "password".to_owned(),
+                    "bad-port-password".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let error =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "bad-port")
+            .unwrap_err();
+    assert!(error.contains("\"port\""), "{error}");
+
+    // A private key is used when both it and a password are stored.
+    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+        .expect("a test key");
+    let pem = key
+        .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+        .expect("an OpenSSH private key")
+        .to_string();
+    let key_entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-ssh-key".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "key-bastion".to_owned(),
+                label: "Key bastion".to_owned(),
+                hint: "Reach the build host.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Ssh),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.7")),
+                    ("username".to_owned(), json!("key-user")),
+                ])),
+                secrets: Some(BTreeMap::from([
+                    ("private_key".to_owned(), pem.clone().into()),
+                    ("password".to_owned(), "ignored-password".to_owned().into()),
+                ])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let auth = crate::vault::ssh_auth_from_credential(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner.id,
+        bot,
+        run,
+        key_entry,
+    )
+    .await
+    .expect("private key auth");
+    assert_eq!(
+        auth,
+        SshAuthInput::PrivateKey {
+            private_key: pem,
+            passphrase: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_one_off_ssh_entry_shadows_the_persistent_entry_of_the_same_name() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let persistent = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-ssh".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "prod-bastion".to_owned(),
+                label: "Prod bastion".to_owned(),
+                hint: "Reach the build host.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Ssh),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.5")),
+                    ("username".to_owned(), json!("ubuntu")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "password".to_owned(),
+                    "persistent-password".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let request = structured_vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "prod-bastion",
+        neha::vault::VaultTemplate::Ssh,
+        Some(BTreeMap::from([
+            ("host".to_owned(), json!("10.9.0.2")),
+            ("port".to_owned(), json!(2200)),
+            ("username".to_owned(), json!("deploy")),
+        ])),
+        None,
+    )
+    .await;
+    let submitted = super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "one-off-ssh".to_owned(),
+        request,
+        None,
+        Some(BTreeMap::from([(
+            "password".to_owned(),
+            "one-off-password".to_owned().into(),
+        )])),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let ephemeral = answered_entry(&submitted);
+    assert_ne!(ephemeral, persistent);
+
+    let credential =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "prod-bastion")
+            .expect("the one-off credential shadows the persistent entry");
+    assert_eq!(credential.entry, ephemeral);
+    assert_eq!(credential.ephemeral_run, Some(run));
+    assert_eq!(credential.host.as_deref(), Some("10.9.0.2"));
+    assert_eq!(credential.port, Some(2200));
+    assert_eq!(credential.username.as_deref(), Some("deploy"));
+    let auth = crate::vault::ssh_auth_from_credential(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner.id,
+        bot,
+        run,
+        ephemeral,
+    )
+    .await
+    .expect("the one-off credential's auth");
+    assert_eq!(
+        auth,
+        SshAuthInput::Password {
+            password: "one-off-password".to_owned(),
+        }
+    );
+
+    // The persistent entry is still usable on its own.
+    let auth = crate::vault::ssh_auth_from_credential(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner.id,
+        bot,
+        run,
+        persistent,
+    )
+    .await
+    .expect("the persistent credential's auth");
+    assert_eq!(
+        auth,
+        SshAuthInput::Password {
+            password: "persistent-password".to_owned(),
+        }
+    );
+}
+
+#[tokio::test]
+async fn only_ssh_shaped_vault_entries_can_back_an_ssh_computer() {
+    let (space, owner, bot, _chat, run, _command) = vault_space().await;
+    let context = space.context();
+
+    // A legacy single-value secret has no SSH schema.
+    let _plain = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-plain".to_owned(),
+            secret_set("not-an-ssh-key"),
+        )
+        .await
+        .unwrap(),
+    );
+    let error =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "site-api-key")
+            .unwrap_err();
+    assert!(
+        error.contains("not an SSH credential"),
+        "the legacy entry is refused: {error}"
+    );
+
+    // The built-in database template has host, username, and password fields,
+    // but it is not an SSH credential.
+    let _database = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-db".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "app-database".to_owned(),
+                label: "App database".to_owned(),
+                hint: "Connect to the app database.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Database),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("engine".to_owned(), json!("postgres")),
+                    ("host".to_owned(), json!("db.example.com")),
+                    ("port".to_owned(), json!(5432)),
+                    ("database".to_owned(), json!("app")),
+                    ("username".to_owned(), json!("app")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "password".to_owned(),
+                    "db-password".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let error =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "app-database")
+            .unwrap_err();
+    assert!(error.contains("not an SSH credential"), "{error}");
+
+    // A custom schema with only a passphrase secret signs in to nothing.
+    let passphrase_schema = neha::vault::VaultSchema::new(
+        vec![
+            neha::vault::VaultFieldSpec::text("host", "Host"),
+            neha::vault::VaultFieldSpec::text("username", "Username"),
+            neha::vault::VaultFieldSpec::secret_text("passphrase", "Key passphrase"),
+        ],
+        vec!["host".to_owned(), "username".to_owned()],
+    );
+    let _passphrase_only = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-passphrase".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "passphrase-only".to_owned(),
+                label: "Passphrase only".to_owned(),
+                hint: "Reach the host.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Custom),
+                schema: Some(Box::new(passphrase_schema)),
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.8")),
+                    ("username".to_owned(), json!("ada")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "passphrase".to_owned(),
+                    "only-a-passphrase".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let error = crate::vault::usable_ssh_credential(
+        &space.plane.state,
+        owner.id,
+        bot,
+        run,
+        "passphrase-only",
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("private_key or password"),
+        "a passphrase alone is not SSH auth: {error}"
+    );
+    assert!(!error.contains("only-a-passphrase"));
+
+    // A custom schema declaring host, username, and a password secret is
+    // accepted and exposes only its public fields.
+    let custom_schema = neha::vault::VaultSchema::new(
+        vec![
+            neha::vault::VaultFieldSpec::text("host", "Host"),
+            neha::vault::VaultFieldSpec::text("username", "Username"),
+            neha::vault::VaultFieldSpec::secret_text("password", "Password"),
+        ],
+        vec!["host".to_owned(), "username".to_owned()],
+    );
+    let custom = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-custom".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "custom-ssh".to_owned(),
+                label: "Custom SSH".to_owned(),
+                hint: "Reach the server.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Custom),
+                schema: Some(Box::new(custom_schema.clone())),
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.9")),
+                    ("username".to_owned(), json!("grace")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "password".to_owned(),
+                    "custom-password".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let credential =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "custom-ssh")
+            .expect("a custom SSH schema");
+    assert_eq!(credential.entry, custom);
+    assert_eq!(
+        credential.template,
+        Some(neha::vault::VaultTemplate::Custom)
+    );
+    assert_eq!(credential.schema, custom_schema);
+    assert_eq!(credential.host.as_deref(), Some("10.0.1.9"));
+    assert_eq!(credential.port, None);
+    assert_eq!(credential.username.as_deref(), Some("grace"));
+
+    // A schema declaring auth fields but storing only a passphrase fails when
+    // its auth material is opened.
+    let passphrase_auth_schema = neha::vault::VaultSchema::new(
+        vec![
+            neha::vault::VaultFieldSpec::text("host", "Host"),
+            neha::vault::VaultFieldSpec::text("username", "Username"),
+            neha::vault::VaultFieldSpec::secret_text("private_key", "Private key"),
+            neha::vault::VaultFieldSpec::secret_text("password", "Password"),
+            neha::vault::VaultFieldSpec::secret_text("passphrase", "Key passphrase"),
+        ],
+        vec!["host".to_owned(), "username".to_owned()],
+    );
+    let no_auth = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-no-auth".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "no-auth".to_owned(),
+                label: "No auth".to_owned(),
+                hint: "Reach the server.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Custom),
+                schema: Some(Box::new(passphrase_auth_schema)),
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.10")),
+                    ("username".to_owned(), json!("linus")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "passphrase".to_owned(),
+                    "only-a-passphrase".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let error = crate::vault::ssh_auth_from_credential(
+        &space.plane.store,
+        &space.plane.state,
+        &space.plane.secrets,
+        owner.id,
+        bot,
+        run,
+        no_auth,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error,
+        "the Vault entry \"no-auth\" has no SSH private key or password"
+    );
+
+    let error =
+        crate::vault::usable_ssh_credential(&space.plane.state, owner.id, bot, run, "missing")
+            .unwrap_err();
+    assert_eq!(
+        error,
+        "no Vault entry named \"missing\" is available to you"
+    );
+}
+
+#[tokio::test]
+async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
+    let (space, owner, bot, _chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set-ssh-target".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "prod-bastion".to_owned(),
+                label: "Prod bastion".to_owned(),
+                hint: "Reach the build host.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Ssh),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.5")),
+                    ("port".to_owned(), json!(2222)),
+                    ("username".to_owned(), json!("ubuntu")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "password".to_owned(),
+                    "ssh-password".to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let arguments =
+        |host: Option<&str>, port: Option<u16>, username: Option<&str>, workspace: Option<&str>| {
+            neha_loop::tools::AddSshComputerArguments {
+                name: " Build Box ".to_owned(),
+                credential: "prod-bastion".to_owned(),
+                host: host.map(str::to_owned),
+                port,
+                username: username.map(str::to_owned),
+                workspace: workspace.map(str::to_owned),
+                sharing: neha::record::ComputerSharing::Shared,
+                read_only: false,
+            }
+        };
+    let target = crate::bot::management::ssh_create_target(
+        &space.plane.state,
+        owner.id,
+        bot,
+        run,
+        &arguments(None, None, None, None),
+    )
+    .expect("the omitted endpoint comes from the Vault entry");
+    assert_eq!(target.entry, entry);
+    assert_eq!(target.ephemeral_run, None);
+    assert_eq!(target.name, "Build Box");
+    assert_eq!(target.host, "10.0.1.5");
+    assert_eq!(target.port, 2222);
+    assert_eq!(target.username, "ubuntu");
+    assert_eq!(target.workspace, "");
+
+    let explicit = crate::bot::management::ssh_create_target(
+        &space.plane.state,
+        owner.id,
+        bot,
+        run,
+        &arguments(
+            Some(" 10.0.1.5 "),
+            Some(2222),
+            Some(" ubuntu "),
+            Some(" /srv/work/ "),
+        ),
+    )
+    .expect("an agreeing explicit endpoint is accepted");
+    assert_eq!(explicit.host, "10.0.1.5");
+    assert_eq!(explicit.port, 2222);
+    assert_eq!(explicit.username, "ubuntu");
+    assert_eq!(explicit.workspace, "/srv/work");
+
+    for (host, port, username, workspace, expected) in [
+        (
+            Some("10.0.1.6"),
+            None,
+            None,
+            None,
+            "is for host \"10.0.1.5\"",
+        ),
+        (None, Some(2223), None, None, "is for port 2222"),
+        (None, None, Some("root"), None, "is for username \"ubuntu\""),
+        (
+            None,
+            None,
+            None,
+            Some("relative/work"),
+            "default remote directory",
+        ),
+    ] {
+        let error = crate::bot::management::ssh_create_target(
+            &space.plane.state,
+            owner.id,
+            bot,
+            run,
+            &arguments(host, port, username, workspace),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains(expected),
+            "unexpected refusal: {error}"
+        );
+    }
+    let mut empty = arguments(None, None, None, None);
+    empty.name = "   ".to_owned();
+    let error =
+        crate::bot::management::ssh_create_target(&space.plane.state, owner.id, bot, run, &empty)
+            .unwrap_err();
+    assert!(error.to_string().contains("needs a name"), "{error}");
+    let mut long = arguments(None, None, None, None);
+    long.name = "x".repeat(65);
+    let error =
+        crate::bot::management::ssh_create_target(&space.plane.state, owner.id, bot, run, &long)
+            .unwrap_err();
+    assert!(
+        error.to_string().contains("at most 64 characters"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
+    let (mut space, owner, bot, _chat, run, _command) = vault_space().await;
+    let entry = {
+        let context = space.context();
+        answered_entry(
+            &super::super::vault_set(
+                &context,
+                &owner,
+                Id::new(),
+                "set-ssh-policy".to_owned(),
+                VaultSet {
+                    kind: VaultKind::Secret,
+                    name: "prod-bastion".to_owned(),
+                    label: "Prod bastion".to_owned(),
+                    hint: "Reach the build host.".to_owned(),
+                    value: None,
+                    template: Some(neha::vault::VaultTemplate::Ssh),
+                    schema: None,
+                    values: Some(BTreeMap::from([
+                        ("host".to_owned(), json!("127.0.0.1")),
+                        ("port".to_owned(), json!(2222)),
+                        ("username".to_owned(), json!("tester")),
+                    ])),
+                    secrets: Some(BTreeMap::from([(
+                        "password".to_owned(),
+                        "ssh-password".to_owned().into(),
+                    )])),
+                    bots: None,
+                },
+            )
+            .await
+            .unwrap(),
+        )
+    };
+    let target = crate::bot::management::ssh_create_target(
+        &space.plane.state,
+        owner.id,
+        bot,
+        run,
+        &neha_loop::tools::AddSshComputerArguments {
+            name: "Build Box".to_owned(),
+            credential: "prod-bastion".to_owned(),
+            host: None,
+            port: None,
+            username: None,
+            workspace: None,
+            sharing: neha::record::ComputerSharing::Shared,
+            read_only: false,
+        },
+    )
+    .expect("a target resolved from the Vault entry");
+    assert_eq!(target.entry, entry);
+
+    space.update_config(|config| config.policy.security.allow_private_endpoints = false);
+    let private_refused = {
+        let context = space.context();
+        let ssh = crate::ssh::SshPool::new(
+            std::sync::Arc::clone(&space.plane.secrets),
+            crate::ssh::SshEgress::of(&context.config.policy.security),
+        );
+        crate::bot::management::preflight_ssh_create(&ssh, &context.config.policy.security, &target)
+            .await
+            .unwrap_err()
+    };
+    assert!(
+        private_refused
+            .to_string()
+            .contains("this Space reaches public hosts only"),
+        "{private_refused}"
+    );
+    let proxy_refused = {
+        let context = space.context();
+        let ssh = crate::ssh::SshPool::new(
+            std::sync::Arc::clone(&space.plane.secrets),
+            crate::ssh::SshEgress {
+                allow_private: false,
+                allowlist: std::sync::Arc::from([]),
+                proxy_delegated: true,
+            },
+        );
+        crate::bot::management::preflight_ssh_create(&ssh, &context.config.policy.security, &target)
+            .await
+            .unwrap_err()
+    };
+    assert!(
+        proxy_refused.to_string().contains("HTTP proxy"),
+        "{proxy_refused}"
+    );
+    let state = space.plane.state.read().unwrap();
+    assert!(
+        state
+            .computers
+            .values()
+            .all(|computer| computer.kind != "ssh"),
+        "a refused preflight records no SSH Computer"
+    );
+    assert!(
+        state.approvals.is_empty(),
+        "a refused preflight raises no approval card"
     );
 }

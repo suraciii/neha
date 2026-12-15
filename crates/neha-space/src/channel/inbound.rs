@@ -1547,6 +1547,7 @@ mod tests {
             ssh_settings: None,
             transfer_from: None,
             transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
             cautions: Vec::new(),
             decided: decided.then_some(true),
             expires_at: None,
