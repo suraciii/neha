@@ -912,8 +912,12 @@ mod tests {
             .unwrap()
             .expect("different pools scan independently");
         legacy.commit().await.unwrap();
-        drop(pool_a);
-        drop(pool_b);
+        // Roll the scanner transactions back explicitly. Dropping a sqlx
+        // transaction only queues its rollback on the returned pooled
+        // connection, which runs asynchronously in the background; the
+        // advisory lock can still be held when the next statement asks for it.
+        pool_a.rollback().await.unwrap();
+        pool_b.rollback().await.unwrap();
 
         // Holding the exact non-default key blocks only that pool.
         let mut manual = pool.begin().await.unwrap();
