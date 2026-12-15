@@ -299,6 +299,7 @@ test-pg:
     export RUST_MIN_STACK=8388608
     cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
+    cargo test --locked -p neha-sql --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-host --all-features --test it -- --test-threads=8 postgres
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
