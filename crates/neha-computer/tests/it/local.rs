@@ -906,6 +906,22 @@ async fn a_machine_file_tool_refuses_a_hidden_root() {
         read.output.text
     );
     assert!(!read.output.text.contains("channel-secret-must-not-leak"));
+
+    // A missing final component must not turn the hidden refusal into a
+    // NotFound before the path through the symlink is resolved.
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: "leak/missing.db".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(
+        read.output
+            .text
+            .contains("the path is hidden from this Computer"),
+        "{}",
+        read.output.text
+    );
 }
 
 #[tokio::test]
