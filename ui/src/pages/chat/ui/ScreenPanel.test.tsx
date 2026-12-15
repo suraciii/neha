@@ -5,8 +5,16 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Commands, Computer, VaultEntry } from "@/shared/api";
+import type {
+  Commands,
+  Computer,
+  FileSummary,
+  RunActivity,
+  ScreenIntent,
+  VaultEntry,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
 import type { ControlEvent, InputOptions } from "../model/input";
 import type { ScreenCallbacks, ScreenCapabilities, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
@@ -22,6 +30,7 @@ const opened = vi.hoisted(() => ({
   callbacks: [] as ScreenCallbacks[],
   options: [] as ScreenOptions[],
   inputOptions: [] as InputOptions[],
+  display: { width: 1280, height: 800 },
 }));
 
 vi.mock("../model/screen", async (importOriginal) => {
@@ -37,8 +46,8 @@ vi.mock("../model/screen", async (importOriginal) => {
       // The real frame buffer appends its canvas while it handshakes. The
       // panel reads that canvas's pixel size to fit the picture.
       const canvas = document.createElement("canvas");
-      canvas.width = 1280;
-      canvas.height = 800;
+      canvas.width = opened.display.width;
+      canvas.height = opened.display.height;
       target.appendChild(canvas);
       const screen = {
         claim: vi.fn(),
@@ -110,6 +119,77 @@ function vaultEntry(overrides: Partial<VaultEntry> = {}): VaultEntry {
   };
 }
 
+function chatFile(id: string, name: string, size = 1024): FileSummary {
+  return {
+    id,
+    chat: "h1",
+    name,
+    media_type: "text/plain",
+    size,
+    sha256: "ab".repeat(32),
+    author: { kind: "user", id: "u1" },
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "1",
+  };
+}
+
+function screenActivity(
+  intent: ScreenIntent,
+  options: {
+    computer?: string | null;
+    status?: "running" | "succeeded" | "failed" | "unknown";
+    action?: string;
+    run?: string;
+  } = {},
+): RunActivity {
+  return {
+    run: options.run ?? "r1",
+    step: 1,
+    actions: [
+      {
+        action: options.action ?? "a1",
+        step: 1,
+        tool: "screen_act",
+        server: null,
+        computer: options.computer === undefined ? "p1" : options.computer,
+        status: options.status ?? "running",
+        error: null,
+        image: null,
+        screen: intent,
+      },
+    ],
+    plan: [],
+    files: [],
+    error: null,
+    usage: null,
+  };
+}
+
+function processSession(overrides: Record<string, unknown> = {}) {
+  return {
+    session_id: "s1",
+    computer: "p1",
+    bot: "b1",
+    status: "running",
+    started_at: "2026-01-01T00:00:00.000Z",
+    can_inspect: true,
+    can_stop: true,
+    label: "Dev server",
+    command: "bun dev",
+    cwd: "/work",
+    pty: true,
+    ...overrides,
+  };
+}
+
+function processCommands(sessions: ReturnType<typeof processSession>[] = []) {
+  const command = vi.fn(async (name: string) => {
+    if (name === "process_session_list") return { sessions };
+    throw new Error(`unexpected command ${name}`);
+  });
+  return { commands: { command } as unknown as Commands, command };
+}
+
 function live() {
   const { callbacks } = current();
   flush(() => callbacks.onState("live", null));
@@ -125,6 +205,32 @@ function button(view: ReturnType<typeof render>, className: string): HTMLButtonE
   const found = view.container.querySelector<HTMLButtonElement>(`.${className}`);
   if (!found) throw new Error(`no ${className} in the panel`);
   return found;
+}
+
+function workbenchTab(view: ReturnType<typeof render>, label: string): HTMLButtonElement {
+  const tabs = [
+    ...view.container.querySelectorAll<HTMLButtonElement>(
+      ".screen__workbench-tabs .segmented__item",
+    ),
+  ];
+  const found = tabs.find((tab) => tab.textContent?.trim() === label);
+  if (!found) throw new Error(`no ${label} workbench tab in the panel`);
+  return found;
+}
+
+function workbenchLabels(view: ReturnType<typeof render>): string[] {
+  return [
+    ...view.container.querySelectorAll<HTMLButtonElement>(
+      ".screen__workbench-tabs .segmented__item",
+    ),
+  ].map((tab) => tab.textContent?.trim() ?? "");
+}
+
+function ringPosition(view: ReturnType<typeof render>): number[] {
+  const spot = view.container.querySelector<HTMLElement>(".screen__intent-spot");
+  return [...(spot?.style.transform ?? "").matchAll(/(-?[\d.]+)px/g)].map((match) =>
+    Number(match[1]),
+  );
 }
 
 function control(view: ReturnType<typeof render>): HTMLButtonElement {
@@ -186,10 +292,12 @@ beforeEach(() => {
   opened.callbacks.length = 0;
   opened.options.length = 0;
   opened.inputOptions.length = 0;
+  opened.display = { width: 1280, height: 800 };
 });
 
 afterEach(() => {
   cleanup();
+  forgetShortcutLayers();
   restoreClipboard?.();
   restoreClipboard = null;
   flush(() => setLocale("en-US"));
@@ -1541,6 +1649,418 @@ describe("the screen's local motion", () => {
       view.unmount();
     } finally {
       frames.restore();
+    }
+  });
+});
+
+// Watching the Bot's screen: the action it is doing and the point it names,
+// kept apart from the reader's own touch feedback and hidden under control.
+describe("the watched screen's Bot intent", () => {
+  it("names the running action and clears it when control starts or the action ends", () => {
+    vi.useFakeTimers();
+    try {
+      const [activities, setActivities] = createSignal<RunActivity[]>([]);
+      const view = render(() => (
+        <ScreenPanel
+          bot="b1"
+          onClose={() => {}}
+          computer={{ id: "p1" } as Computer}
+          activities={activities()}
+        />
+      ));
+      live();
+      sizeViewport(view, 390, 640);
+      flush();
+      expect(view.container.querySelector(".screen__intent")).toBeNull();
+
+      flush(() =>
+        setActivities([
+          screenActivity({ kind: "click", point: { x: 100, y: 50 } }, { computer: "p1" }),
+        ]),
+      );
+      expect(view.container.querySelector(".screen__intent")?.textContent).toBe("Clicking…");
+      expect(view.container.querySelector(".screen__intent-ring")).not.toBeNull();
+      const placed = ringPosition(view);
+      expect(placed[0]).toBeCloseTo(100 * (390 / 1280), 2);
+      expect(placed[1]).toBeCloseTo((640 - 800 * (390 / 1280)) / 2 + 50 * (390 / 1280), 2);
+
+      // The ring clears on its own timer while the caption stays for the
+      // still-running action.
+      vi.advanceTimersByTime(600);
+      flush();
+      expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+      expect(view.container.querySelector(".screen__intent")?.textContent).toBe("Clicking…");
+
+      // The Space's word that the action ended removes the caption at once.
+      flush(() =>
+        setActivities([
+          screenActivity(
+            { kind: "click", point: { x: 100, y: 50 } },
+            { computer: "p1", status: "succeeded" },
+          ),
+        ]),
+      );
+      expect(view.container.querySelector(".screen__intent")).toBeNull();
+
+      // Another kind reads its own line; taking the screen hides both signs.
+      flush(() => setActivities([screenActivity({ kind: "secret" }, { computer: "p1" })]));
+      expect(view.container.querySelector(".screen__intent")?.textContent).toBe(
+        "Typing a saved secret…",
+      );
+      expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+      flush(() => current().callbacks.onControl(true));
+      expect(view.container.querySelector(".screen__intent")).toBeNull();
+      expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores another Computer, a read-only watch, and falls back to the followed activity", () => {
+    const computer = { id: "p1" } as Computer;
+    const [activities, setActivities] = createSignal<RunActivity[]>([]);
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} computer={computer} activities={activities()} />
+    ));
+    live();
+    flush(() => setActivities([screenActivity({ kind: "type" }, { computer: "p2" })]));
+    expect(view.container.querySelector(".screen__intent")).toBeNull();
+    expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+    flush(() => setActivities([screenActivity({ kind: "type" }, { computer: "p1" })]));
+    expect(view.container.querySelector(".screen__intent")?.textContent).toBe("Typing…");
+    view.unmount();
+
+    // A Chat that hands only the followed Activity still names its action.
+    const single = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={computer}
+        activity={screenActivity({ kind: "scroll" }, { computer: "p1" })}
+      />
+    ));
+    live();
+    expect(single.container.querySelector(".screen__intent")?.textContent).toBe("Scrolling…");
+    single.unmount();
+
+    // A read-only Local watch never shows a Bot's gesture as control feedback.
+    const locked = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        readOnly
+        computer={computer}
+        activity={screenActivity({ kind: "move" }, { computer: "p1" })}
+      />
+    ));
+    live();
+    expect(locked.container.querySelector(".screen__intent")).toBeNull();
+    expect(locked.container.querySelector(".screen__intent-ring")).toBeNull();
+    locked.unmount();
+  });
+
+  it("scales a picture point to a larger display and clears the ring on a view change", () => {
+    vi.useFakeTimers();
+    try {
+      opened.display = { width: 1920, height: 1080 };
+      const [activities, setActivities] = createSignal<RunActivity[]>([]);
+      const view = render(() => (
+        <ScreenPanel
+          bot="b1"
+          onClose={() => {}}
+          computer={{ id: "p1" } as Computer}
+          activities={activities()}
+        />
+      ));
+      live();
+      sizeViewport(view, 390, 640);
+      flush();
+      flush(() =>
+        setActivities([
+          screenActivity({ kind: "click", point: { x: 640, y: 360 } }, { computer: "p1" }),
+        ]),
+      );
+      // The Bot's 1920x1080 display gave it a 1280x720 picture, so picture
+      // point (640, 360) is the display's centre (960, 540).
+      const placed = ringPosition(view);
+      expect(placed[0]).toBeCloseTo(960 * (390 / 1920), 2);
+      expect(placed[1]).toBeCloseTo((640 - 1080 * (390 / 1920)) / 2 + 540 * (390 / 1920), 2);
+      expect(view.container.querySelector(".screen__ripple")).toBeNull();
+
+      // Zooming the picture changes its view, so the transient ring clears
+      // while the caption for the running action stays.
+      fireEvent.click(ariaButton(view, "Zoom in"));
+      flush();
+      expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+      expect(view.container.querySelector(".screen__intent")?.textContent).toBe("Clicking…");
+      view.unmount();
+      vi.advanceTimersByTime(600);
+      flush();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clamps a point outside the display to its last pixel", () => {
+    const [activity, setActivity] = createSignal<RunActivity | null>(null);
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        activity={activity()}
+      />
+    ));
+    live();
+    sizeViewport(view, 390, 640);
+    flush();
+    flush(() =>
+      setActivity(
+        screenActivity({ kind: "move", point: { x: 5000, y: 5000 } }, { computer: "p1" }),
+      ),
+    );
+    const placed = ringPosition(view);
+    expect(placed[0]).toBeCloseTo(1279 * (390 / 1280), 2);
+    expect(placed[1]).toBeCloseTo((640 - 800 * (390 / 1280)) / 2 + 799 * (390 / 1280), 2);
+  });
+
+  it("words a saved-secret fill without echoing any saved value", () => {
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        vaultEntries={[vaultEntry()]}
+        activity={screenActivity({ kind: "secret" }, { computer: "p1" })}
+      />
+    ));
+    live();
+    expect(view.container.querySelector(".screen__intent")?.textContent).toBe(
+      "Typing a saved secret…",
+    );
+    expect(view.container.textContent).not.toContain("hunter2-secret");
+    expect(view.container.textContent).not.toContain("corp-login");
+    expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.querySelector(".screen__intent")?.textContent).toBe(
+      "正在输入已保存的密钥…",
+    );
+  });
+
+  it("hides the intent once its Run failed or was stopped", () => {
+    const [activities, setActivities] = createSignal<RunActivity[]>([]);
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        activities={activities()}
+      />
+    ));
+    live();
+    const running = screenActivity({ kind: "click", point: { x: 100, y: 50 } }, { computer: "p1" });
+    flush(() => setActivities([running]));
+    expect(view.container.querySelector(".screen__intent")?.textContent).toBe("Clicking…");
+
+    // A failed Run can end without settling its last Action; its row still
+    // says running, but the Activity is over and the ring must go.
+    flush(() => setActivities([{ ...running, error: "the Provider failed" }]));
+    expect(view.container.querySelector(".screen__intent")).toBeNull();
+    expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+    flush(() => setActivities([{ ...running, error: null, stopped: true }]));
+    expect(view.container.querySelector(".screen__intent")).toBeNull();
+    expect(view.container.querySelector(".screen__intent-ring")).toBeNull();
+  });
+});
+
+// The Screen's Computer workbench: processes and the Chat's files over a live
+// watched picture, returning to the picture on control, Escape, or a lost tab.
+describe("the screen's Computer workbench", () => {
+  it("hides a dead entry when there is nothing to show and shows it while watching", () => {
+    const empty = render(() => <ScreenPanel bot="b1" onClose={() => {}} files={{}} />);
+    live();
+    expect(empty.container.querySelector(".screen__workbench-toggle")).toBeNull();
+    empty.unmount();
+
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} files={{ f1: chatFile("f1", "notes.txt") }} />
+    ));
+    expect(view.container.querySelector(".screen__workbench-toggle")).toBeNull();
+    live();
+    const toggle = button(view, "screen__workbench-toggle");
+    expect(toggle.getAttribute("aria-label")).toBe("Processes and files");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toBe("");
+
+    flush(() => current().callbacks.onControl(true));
+    expect(view.container.querySelector(".screen__workbench-toggle")).toBeNull();
+    flush(() => current().callbacks.onControl(false));
+    expect(view.container.querySelector(".screen__workbench-toggle")).not.toBeNull();
+  });
+
+  it("opens Files over the picture, hides the chrome and blurs the bridge, and returns with Screen", () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} files={{ f1: chatFile("f1", "notes.txt", 512) }} />
+    ));
+    live();
+    const blur = vi.spyOn(HTMLElement.prototype, "blur");
+    fireEvent.click(button(view, "screen__workbench-toggle"));
+    flush();
+    const workbench = view.container.querySelector(".screen__workbench");
+    expect(workbench).not.toBeNull();
+    expect(workbench?.parentElement?.classList.contains("screen__viewport")).toBe(true);
+    expect(view.container.querySelector("canvas")).not.toBeNull();
+    expect(view.container.querySelector(".screen__chrome")).toBeNull();
+    expect(view.container.querySelector(".screen__foot")).toBeNull();
+    expect(blur).toHaveBeenCalled();
+    expect(workbenchLabels(view)).toEqual(["Screen", "Files"]);
+    expect(view.container.querySelector(".computer-files .file-card__name")?.textContent).toBe(
+      "notes.txt",
+    );
+    expect(button(view, "screen__workbench-toggle").getAttribute("aria-label")).toBe(
+      "Back to screen",
+    );
+    expect(button(view, "screen__workbench-toggle").getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(workbenchTab(view, "Screen"));
+    flush();
+    expect(view.container.querySelector(".screen__workbench")).toBeNull();
+    expect(view.container.querySelector(".screen__chrome")).not.toBeNull();
+    expect(view.container.querySelector(".screen__foot")).not.toBeNull();
+  });
+
+  it("switches between Processes and Files while the picture stays connected", async () => {
+    const { commands, command } = processCommands([processSession()]);
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        commands={commands}
+        files={{ f1: chatFile("f1", "notes.txt") }}
+      />
+    ));
+    live();
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("process_session_list", { computer: "p1" }),
+    );
+    fireEvent.click(button(view, "screen__workbench-toggle"));
+    flush();
+    await waitFor(() => expect(workbenchLabels(view)).toEqual(["Screen", "Processes", "Files"]));
+    expect(view.container.querySelector(".screen__workbench")).not.toBeNull();
+
+    fireEvent.click(workbenchTab(view, "Processes"));
+    flush();
+    expect(view.container.querySelector(".computer__processes")?.textContent).toContain(
+      "Dev server",
+    );
+    expect(view.container.querySelector(".computer__processes")?.textContent).toContain(
+      "Background processes",
+    );
+    fireEvent.click(workbenchTab(view, "Files"));
+    flush();
+    expect(view.container.querySelector(".computer-files .file-card__name")?.textContent).toBe(
+      "notes.txt",
+    );
+    expect(opened.screens).toHaveLength(1);
+    expect(current().screen.close).not.toHaveBeenCalled();
+    expect(view.container.querySelector("canvas")).not.toBeNull();
+  });
+
+  it("offers Processes only when a Computer reports them and no dead Files tab", async () => {
+    const { commands } = processCommands([processSession()]);
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={() => {}}
+        computer={{ id: "p1" } as Computer}
+        commands={commands}
+      />
+    ));
+    live();
+    await waitFor(() =>
+      expect(view.container.querySelector(".screen__workbench-toggle")).not.toBeNull(),
+    );
+    fireEvent.click(button(view, "screen__workbench-toggle"));
+    flush();
+    expect(workbenchLabels(view)).toEqual(["Screen", "Processes"]);
+    expect(view.container.querySelector(".computer__processes")?.textContent).toContain(
+      "Dev server",
+    );
+    expect(view.container.querySelector(".computer-files")).toBeNull();
+  });
+
+  it("returns to Screen on Escape before the room closes", () => {
+    const onClose = vi.fn();
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        onClose={onClose}
+        immersive
+        files={{ f1: chatFile("f1", "notes.txt") }}
+      />
+    ));
+    live();
+    fireEvent.click(button(view, "screen__workbench-toggle"));
+    flush();
+    expect(view.container.querySelector(".screen__workbench")).not.toBeNull();
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(view.container.querySelector(".screen__workbench")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(closeShortcutLayer()).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("returns to the picture and hides the entry when the User takes the screen", () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} files={{ f1: chatFile("f1", "notes.txt") }} />
+    ));
+    live();
+    fireEvent.click(button(view, "screen__workbench-toggle"));
+    flush();
+    expect(view.container.querySelector(".screen__workbench")).not.toBeNull();
+
+    flush(() => current().callbacks.onControl(true));
+    expect(view.container.querySelector(".screen__workbench")).toBeNull();
+    expect(view.container.querySelector(".screen__workbench-toggle")).toBeNull();
+    expect(view.container.querySelector(".screen__foot")).not.toBeNull();
+    expect(view.container.querySelector(".screen__action")?.textContent).toBe("I'm done");
+  });
+
+  it("keeps the workbench entry compact across phone and desktop widths", () => {
+    const previous = window.innerWidth;
+    try {
+      for (const width of [320, 390, 1440]) {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+        const view = render(() => (
+          <ScreenPanel
+            bot="b1"
+            onClose={() => {}}
+            immersive
+            files={{ f1: chatFile("f1", "notes.txt") }}
+          />
+        ));
+        live();
+        const toggle = button(view, "screen__workbench-toggle");
+        expect(toggle.textContent).toBe("");
+        expect(
+          view.container.querySelector(".screen__head .screen__workbench-toggle"),
+        ).not.toBeNull();
+        fireEvent.click(toggle);
+        flush();
+        expect(
+          view.container.querySelector(".screen__viewport > .screen__workbench"),
+        ).not.toBeNull();
+        expect(workbenchLabels(view)).toEqual(["Screen", "Files"]);
+        expect(view.container.querySelector(".screen__workbench-body")).not.toBeNull();
+        view.unmount();
+      }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: previous });
     }
   });
 });

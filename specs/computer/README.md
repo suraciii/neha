@@ -31,8 +31,8 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 
 ## Gaps
 
-- Workspace save/restore, multiple displays, and Workspace cleanup on Bot deletion are not yet implemented.
-- Full physical-machine verification for Local application control and Windows/macOS Screen viewing and input remains incomplete.
+- Workspace save/restore and Workspace cleanup on Bot deletion are not yet implemented.
+- Full physical-machine verification for Local application control, Wayland desktop viewing/control, and Windows/macOS Screen viewing and input remains incomplete.
 
 ## User stories
 

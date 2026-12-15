@@ -1,6 +1,13 @@
 import type { Accessor } from "solid-js";
 import { createSignal } from "solid-js";
-import type { PlanEntry, PlanRead, RunActivity, ToolAction, Usage } from "@/shared/api";
+import type {
+  PlanEntry,
+  PlanRead,
+  RunActivity,
+  ScreenIntent,
+  ToolAction,
+  Usage,
+} from "@/shared/api";
 
 interface RunActivityDeps {
   activeId: Accessor<string | null>;
@@ -8,6 +15,40 @@ interface RunActivityDeps {
   botOf: (run: string) => string | undefined;
   usageOf: (run: string) => Usage | null;
 }
+
+// A replayed `ActionStarted` can arrive after a reopened Chat restored the
+// running action from `run_show`, where an older or compact answer may omit
+// the action's arguments. Merge the intent derived from the replay into that
+// known action without adding a second row. An intent already present is kept
+// when a replay names no screen action.
+function withScreenIntent(
+  actions: ToolAction[],
+  action: string,
+  screen: ScreenIntent | null | undefined,
+  started = false,
+): ToolAction[] {
+  if (!screen) return actions;
+  let changed = false;
+  const next = actions.map((entry) => {
+    if (entry.action !== action) return entry;
+    const current = entry.screen;
+    const promote = started && entry.status === "unknown";
+    if (
+      current &&
+      current.kind === screen.kind &&
+      current.point?.x === screen.point?.x &&
+      current.point?.y === screen.point?.y &&
+      !promote
+    ) {
+      return entry;
+    }
+    changed = true;
+    return { ...entry, screen, ...(promote ? { status: "running" as const } : {}) };
+  });
+  return changed ? next : actions;
+}
+
+const MAX_ACTION_INTENTS = 256;
 
 export function createRunActivity(deps: RunActivityDeps) {
   // The followed Run's tool activity, while it has any.
@@ -40,6 +81,39 @@ export function createRunActivity(deps: RunActivityDeps) {
   // Run and a Chat's row shows how much of its plan is done, so the page keeps
   // it for every Run it hears about, not only the one it follows.
   const [plans, setPlans] = createSignal<Record<string, PlanEntry[]>>({});
+  // Intents from an ActionStarted the page saw before it followed the Run.
+  // A reopened Chat can replay that event before its Run is selected, so the
+  // start fact would otherwise be dropped; keeping only the safe intent lets
+  // the restored action prove it is running without trusting run_show alone.
+  const actionIntents = new Map<string, ScreenIntent>();
+  const actionIntentKey = (run: string, action: string) => `${run}\u0000${action}`;
+
+  function rememberActionIntent(run: string, action: string, screen: ScreenIntent | null) {
+    if (!screen) return;
+    const key = actionIntentKey(run, action);
+    actionIntents.delete(key);
+    actionIntents.set(key, screen);
+    while (actionIntents.size > MAX_ACTION_INTENTS) {
+      const oldest = actionIntents.keys().next().value;
+      if (oldest === undefined) break;
+      actionIntents.delete(oldest);
+    }
+  }
+
+  function cachedActionIntent(run: string, action: string): ScreenIntent | null {
+    return actionIntents.get(actionIntentKey(run, action)) ?? null;
+  }
+
+  function forgetActionIntent(run: string, action: string) {
+    actionIntents.delete(actionIntentKey(run, action));
+  }
+
+  function forgetRunIntents(run: string) {
+    const prefix = `${run}\u0000`;
+    for (const key of actionIntents.keys()) {
+      if (key.startsWith(prefix)) actionIntents.delete(key);
+    }
+  }
 
   // The Run moved to a new step, so the card counts the newest one.
   function noteStep(run: string, step: number) {
@@ -114,23 +188,48 @@ export function createRunActivity(deps: RunActivityDeps) {
     tool: string,
     server: string | null,
     computer: string | null = null,
+    screen?: ScreenIntent | null,
   ) {
     setActivity((current) => {
       if (!current || current.run !== run) return current;
       const known = current.actions.find((entry) => entry.action === action);
-      if (known) return { ...current, step: Math.max(current.step, step) };
+      if (known) {
+        return {
+          ...current,
+          step: Math.max(current.step, step),
+          actions: withScreenIntent(current.actions, action, screen, true),
+        };
+      }
       return {
         ...current,
         step: Math.max(current.step, step),
         actions: [
           ...current.actions,
-          { action, step, tool, server, computer, status: "running", error: null, image: null },
+          {
+            action,
+            step,
+            tool,
+            server,
+            computer,
+            status: "running",
+            error: null,
+            image: null,
+            ...(screen ? { screen } : {}),
+          },
         ],
       };
     });
     updateGroupActivity(run, (current) => {
       const known = current?.actions.find((entry) => entry.action === action);
-      if (known) return current ? { ...current, step: Math.max(current.step, step) } : null;
+      if (known) {
+        return current
+          ? {
+              ...current,
+              step: Math.max(current.step, step),
+              actions: withScreenIntent(current.actions, action, screen, true),
+            }
+          : null;
+      }
       const base = current ?? {
         run,
         bot: deps.botOf(run) ?? null,
@@ -146,7 +245,17 @@ export function createRunActivity(deps: RunActivityDeps) {
         step: Math.max(base.step, step),
         actions: [
           ...base.actions,
-          { action, step, tool, server, computer, status: "running", error: null, image: null },
+          {
+            action,
+            step,
+            tool,
+            server,
+            computer,
+            status: "running",
+            error: null,
+            image: null,
+            ...(screen ? { screen } : {}),
+          },
         ],
       };
     });
@@ -270,6 +379,7 @@ export function createRunActivity(deps: RunActivityDeps) {
   }
 
   function reset() {
+    actionIntents.clear();
     setActivity(null);
     setStoppedActivity(null);
     setGroupActivities({});
@@ -290,6 +400,10 @@ export function createRunActivity(deps: RunActivityDeps) {
     beginPlanRead,
     applyPlanRead,
     forgetPlan,
+    rememberActionIntent,
+    cachedActionIntent,
+    forgetActionIntent,
+    forgetRunIntents,
     startAction,
     finishAction,
     finishStoppedAction,

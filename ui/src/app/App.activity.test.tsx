@@ -631,6 +631,33 @@ describe("App run activity", () => {
     await waitFor(() => expect(stepRows(view)).toEqual(["Step 1Shell commandSucceeded"]));
   });
 
+  it("keeps a terminal Run's unknown action non-running", async () => {
+    workingChat();
+    space.runs["r1"] = {
+      status: "failed",
+      steps: [{ index: 1, tool_calls: 1 }],
+      actions: [
+        {
+          id: "act1",
+          step: 1,
+          tool: "screen_act",
+          arguments: { actions: [{ kind: "left_click", x: 1, y: 2 }] },
+          status: "unknown",
+        },
+      ],
+      error: "the Provider failed",
+    };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    const view = await openChat();
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+    await openCard(view);
+    // run_show cannot prove this old action is running. A terminal Run must
+    // not promote Unknown to Running and leave a stale screen gesture behind.
+    expect(stepRows(view).some((row) => row.includes("Unknown"))).toBe(true);
+    expect(stepRows(view).some((row) => row.includes("Running"))).toBe(false);
+  });
+
   it("shows the picture a recorded action made", async () => {
     workingChat();
     const digest = "ab".repeat(32);

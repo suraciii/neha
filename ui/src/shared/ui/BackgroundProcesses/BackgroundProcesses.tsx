@@ -343,12 +343,15 @@ export function BackgroundProcessSection(props: {
   commands: Commands;
   onChanged: () => void;
 }) {
+  // The Activity panel and the Screen workbench can show this section at the
+  // same time, so the heading id belongs to this instance, not the page.
+  const titleId = createUniqueId();
   const rows = () => listedProcesses(props.items);
   const now = createProcessClock(() => rows().some((item) => item.status === "running"));
   return (
     <Show when={rows().length > 0}>
-      <section class="computer__processes" aria-labelledby="computer-processes-title">
-        <h3 class="computer__section" id="computer-processes-title">
+      <section class="computer__processes" aria-labelledby={titleId}>
+        <h3 class="computer__section" id={titleId}>
           {t("chat.processes.title")}
         </h3>
         <div class="process-list">
