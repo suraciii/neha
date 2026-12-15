@@ -1,21 +1,16 @@
 name: Cross-platform
 
-# Platform verification for macOS, Windows, and MSRV. Pull requests that touch
-# platform-sensitive crates run it too, so a macOS-only compile failure or a
-# Windows-only file test cannot merge behind a green Linux gate. Keeping it in
-# its own workflow and concurrency group means those runners never stall main's
-# Linux checks, Tests, or Cargo cache updates in ci.yml.
+# Platform verification for macOS, Windows, and MSRV. Every pull request runs
+# the classifier, and platform-sensitive changes run the affected jobs as an
+# early signal; main runs it after merge. The required Checks/Tests gate does
+# not include these jobs, so the PR signal is advisory until the ruleset adds
+# an aggregate check. Keeping it in its own workflow and concurrency group
+# means those runners never stall main's Linux checks, Tests, or Cargo cache
+# updates in ci.yml.
 on:
   push:
     branches: [main]
   pull_request:
-    paths:
-      - 'crates/neha-computer/**'
-      - 'crates/neha-host/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain*'
-      - '.github/workflows/cross-platform.yml'
   workflow_dispatch:
 
 permissions:
@@ -55,6 +50,11 @@ jobs:
         run: |
           set -euo pipefail
           case "$EVENT_NAME" in
+            pull_request)
+              python3 scripts/ci_changes.py \
+                --base HEAD^1 --head HEAD --require-merge-head \
+                --github-output "$GITHUB_OUTPUT"
+              ;;
             push)
               # Diff against the last successful cross-platform main run rather
               # than github.event.before: when concurrency drops an intermediate
@@ -211,7 +211,7 @@ jobs:
 
   # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
   # promise with the oldest toolchain the manifest names, on main and on
-  # platform-sensitive pull requests.
+  # pull requests whose changed paths select the platform domain.
   msrv:
     name: Minimum supported Rust
     needs: preflight

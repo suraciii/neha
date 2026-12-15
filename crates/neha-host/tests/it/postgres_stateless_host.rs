@@ -1932,13 +1932,17 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     // deadline so a real regression still fails the test.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let retried = loop {
-        let attempt = host
-            .root_post(
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let attempt = tokio::time::timeout(
+            remaining,
+            host.root_post(
                 "/api/host/space-invitations/accept",
                 Some(&member_cookie),
                 json!({"token": invitation_token, "display_name": "Chosen"}),
-            )
-            .await;
+            ),
+        )
+        .await
+        .expect("the accept retry answers within the retry bound");
         if attempt.status() == HttpStatus::OK {
             break attempt;
         }
