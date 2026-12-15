@@ -59,15 +59,24 @@ def test_generated_wire_types_runs_ui_and_rust() -> None:
 
 def test_non_cluster_rust_skips_chaos_and_ui() -> None:
     for path in (
-        "crates/neha-computer/src/local.rs",
         "crates/neha-space/src/commands/bots.rs",
         "crates/neha-space/src/store/postgres.rs",
         "crates/neha-space/src/entities/dto.rs",
         "crates/neha-space/src/projection/mutate.rs",
-        "Cargo.lock",
-        "deny.toml",
-        ".config/nextest.toml",
     ):
+        assert active(classify_paths([path])) == {
+            "docs",
+            "rust",
+            "platform",
+        }, path
+    for path in ("crates/neha-computer/src/local.rs", "Cargo.lock"):
+        assert active(classify_paths([path])) == {
+            "docs",
+            "rust",
+            "platform",
+            "platform_runtime",
+        }, path
+    for path in ("deny.toml", ".config/nextest.toml"):
         assert active(classify_paths([path])) == {
             "docs",
             "rust",
@@ -85,10 +94,54 @@ def test_cluster_rust_enables_chaos() -> None:
         "crates/neha-gateway/src/lib.rs",
         "crates/neha-sql/src/lib.rs",
         "crates/neha-sql/src/postgres.rs",
+    ):
+        assert active(classify_paths([path])) == {"docs", "rust", "chaos", "platform"}, path
+    for path in (
         "crates/neha-app/tests/chaos/mod.rs",
         "rust-toolchain.toml",
     ):
-        assert active(classify_paths([path])) == {"docs", "rust", "chaos", "platform"}, path
+        assert active(classify_paths([path])) == {
+            "docs",
+            "rust",
+            "chaos",
+            "platform",
+            "platform_runtime",
+        }, path
+
+
+def test_platform_runtime_covers_the_neha_binary_and_probe() -> None:
+    for path in (
+        "crates/neha/src/computer.rs",
+        "crates/neha-computer/src/local.rs",
+        "crates/neha-sandbox/src/lib.rs",
+        "crates/neha-mcp/src/lib.rs",
+        "crates/neha-app/src/main.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        "eng/test_headless_watch.py",
+        "eng/agent-desktop/checksums-v1.4.0.txt",
+    ):
+        domains = classify_paths([path])
+        assert domains["platform"], path
+        assert domains["platform_runtime"], path
+
+
+def test_service_crate_changes_skip_the_platform_runtime_probe() -> None:
+    for path in (
+        "crates/neha-space/src/commands/bots.rs",
+        "crates/neha-host/src/runtime/lifecycle.rs",
+        "crates/neha-gateway/src/lib.rs",
+        "crates/neha-sql/src/lib.rs",
+        "crates/neha-wire/src/lib.rs",
+        "crates/neha-loop/src/lib.rs",
+        "deny.toml",
+        ".config/nextest.toml",
+    ):
+        domains = classify_paths([path])
+        assert domains["platform"], path
+        assert not domains["platform_runtime"], path
 
 
 def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
@@ -107,7 +160,11 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
         "workflows",
         "e2e",
     }
-    assert active(classify_paths(["eng/test_headless_watch.py"])) == {"docs", "platform"}
+    assert active(classify_paths(["eng/test_headless_watch.py"])) == {
+        "docs",
+        "platform",
+        "platform_runtime",
+    }
 
 
 def test_root_cargo_manifest_triggers_version_consumers() -> None:
@@ -115,6 +172,7 @@ def test_root_cargo_manifest_triggers_version_consumers() -> None:
         "docs",
         "rust",
         "platform",
+        "platform_runtime",
         "desktop",
         "android",
         "deploy",
@@ -141,12 +199,48 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
             ]
         )
     ) == {"docs"}
-    assert active(classify_paths(["crates/neha/README.md"])) == {"docs", "rust", "platform"}
+    assert active(classify_paths(["crates/neha/README.md"])) == {
+        "docs",
+        "rust",
+        "platform",
+        "platform_runtime",
+    }
     assert classify_paths([".agents/README.md"]) == all_domains()
     assert classify_paths([".agents/skills/verify-neha/other.mjs"]) == all_domains()
     assert classify_paths(["unexpected-new-root-file.txt"]) == all_domains()
     assert classify_paths([]) == all_domains()
     assert classify_paths(["", "   "]) == all_domains()
+
+
+def test_platform_runtime_fails_closed_and_can_be_forced() -> None:
+    for path in (
+        "unexpected-new-root-file.txt",
+        ".github/workflows/ci.yml",
+        ".github/workflows/cross-platform.yml",
+        "Justfile",
+    ):
+        assert classify_paths([path])["platform_runtime"], path
+    assert all_domains()["platform_runtime"]
+
+    # A main push forces the probe on rather than trusting an older green commit
+    # whose diff only touches a service crate.
+    forced = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--paths",
+            "crates/neha-space/src/lib.rs",
+            "--force-platform-runtime",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    domains = json.loads(forced.stdout)
+    assert domains["rust"] is True
+    assert domains["platform"] is True
+    assert domains["platform_runtime"] is True
 
 
 def test_git_diff_and_github_output() -> None:
@@ -191,6 +285,8 @@ def test_git_diff_and_github_output() -> None:
         assert lines["docs"] == "true"
         assert lines["rust"] == "false"
         assert lines["ui"] == "false"
+        assert lines["platform"] == "false"
+        assert lines["platform_runtime"] == "false"
 
         # Missing base fails closed.
         fallback = subprocess.run(
@@ -306,9 +402,12 @@ def main() -> int:
         test_generated_wire_types_runs_ui_and_rust,
         test_non_cluster_rust_skips_chaos_and_ui,
         test_cluster_rust_enables_chaos,
+        test_platform_runtime_covers_the_neha_binary_and_probe,
+        test_service_crate_changes_skip_the_platform_runtime_probe,
         test_shells_deploy_and_auxiliary_workflows_stay_scoped,
         test_root_cargo_manifest_triggers_version_consumers,
         test_ci_infrastructure_and_unknown_paths_fail_closed,
+        test_platform_runtime_fails_closed_and_can_be_forced,
         test_git_diff_and_github_output,
     ]
     for test in tests:

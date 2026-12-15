@@ -9,8 +9,49 @@ const path = require("node:path");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const vm = require("node:vm");
+const childProcess = require("node:child_process");
 
 const source = path.resolve(__dirname, "../../src");
+
+// A fake child has no process behind its pid. Sending a real taskkill or
+// process.kill to a synthetic pid can hit an unrelated process that owns the
+// number on the runner — on Windows, a concurrently running test-file worker —
+// and kill it without a stack. Tests register the pids they invent here, and
+// the harness turns termination for those pids into a no-op. Real children
+// keep the real kill path. Each test file runs in its own node:test worker.
+const fakePids = new Set();
+
+/** Marks a synthetic pid so OS termination for it stays inside the test. */
+function fakePid(pid) {
+  if (Number.isInteger(pid) && pid > 0) fakePids.add(pid);
+  return pid;
+}
+
+const realSpawnSync = childProcess.spawnSync;
+childProcess.spawnSync = function spawnSync(command, args, options) {
+  if (Array.isArray(args) && /^(?:.*[\\/])?taskkill(?:\.exe)?$/i.test(String(command))) {
+    const flag = args.indexOf("/PID");
+    const pid = flag >= 0 ? Number(args[flag + 1]) : NaN;
+    if (fakePids.has(pid)) {
+      return {
+        pid: 0,
+        output: [null, "", ""],
+        stdout: "",
+        stderr: "",
+        status: 0,
+        signal: null,
+        error: undefined,
+      };
+    }
+  }
+  return realSpawnSync.call(this, command, args, options);
+};
+
+const realKill = process.kill;
+process.kill = function kill(pid, signal) {
+  if (fakePids.has(Math.abs(Number(pid)))) return true;
+  return realKill.call(process, pid, signal);
+};
 
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -240,6 +281,7 @@ function loadMain(t, options = {}) {
 
 /** A spawned Local Computer with streams but no real process behind it. */
 function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
+  fakePid(pid);
   const child = new EventEmitter();
   child.pid = pid;
   child.exitCode = exitCode;
@@ -255,4 +297,4 @@ function fakeComputerChild({ pid, exitCode = null, spawn = true } = {}) {
   return child;
 }
 
-module.exports = { exposeMain, fakeComputerChild, flush, loadMain };
+module.exports = { exposeMain, fakeComputerChild, fakePid, flush, loadMain };

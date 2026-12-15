@@ -14,7 +14,11 @@ const {
   withLocal,
   withRemoteAccess,
 } = require("../src/selection");
-const { loadMain: loadMainHarness, flush } = require("./support/main-harness");
+const { fakePid, loadMain: loadMainHarness, flush } = require("./support/main-harness");
+
+// Synthetic Space pids used by the fake children below. The harness keeps a
+// kill aimed at these numbers from reaching a real process on the runner.
+for (const pid of [1, 2, 9]) fakePid(pid);
 
 // These tests own the Local Space child, not its Computer watcher. Opening the
 // Space now always resumes this computer; stub the watcher so its login poll
@@ -127,7 +131,7 @@ test("only a real port collision is recognized, never another bind failure", () 
 /** A spawned Space with streams but no real process behind it. */
 function fakeStartChild() {
   const child = new EventEmitter();
-  child.pid = 4242;
+  child.pid = fakePid(4242);
   child.exitCode = null;
   child.signalCode = null;
   child.killed = false;
