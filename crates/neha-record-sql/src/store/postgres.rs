@@ -2733,7 +2733,7 @@ impl RecordBackend for PostgresStore {
         &self,
         run: Id,
         step: u32,
-    ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Option<neha::Continuation>, StoreError>> {
         Box::pin(async move {
             (async move {
                 let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;

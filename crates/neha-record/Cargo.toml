@@ -16,8 +16,9 @@ test-support = []
 
 [dependencies]
 neha = { path = "../neha" }
-neha-loop = { path = "../neha-loop" }
 futures-util.workspace = true
+# The record's schedule rules resolve saved IANA zones through neha::time.
+jiff = { workspace = true, features = ["tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -27,7 +28,6 @@ ts-rs.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-jiff = { workspace = true, features = ["tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 proptest.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

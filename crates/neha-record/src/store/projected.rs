@@ -1701,7 +1701,7 @@ impl RecordBackend for ProjectedStore {
         &self,
         run: Id,
         step: u32,
-    ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Option<neha::Continuation>, StoreError>> {
         self.inner.record.continuation(run, step)
     }
     fn reasoning(

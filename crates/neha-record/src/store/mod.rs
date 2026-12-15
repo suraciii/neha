@@ -173,7 +173,7 @@ pub struct ContinuationWrite {
     /// The step.
     pub step: u32,
     /// The state; `None` removes a failed step's stale state.
-    pub continuation: Option<neha_loop::Continuation>,
+    pub continuation: Option<neha::Continuation>,
 }
 
 /// The most reasoning text stored for one Model reply.
@@ -1316,7 +1316,7 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         run: Id,
         step: u32,
-    ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>>;
+    ) -> BoxFuture<'_, Result<Option<neha::Continuation>, StoreError>>;
     fn reasoning(
         &self,
         run: Id,
@@ -2479,7 +2479,7 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         &self,
         run: Id,
         step: u32,
-    ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Option<neha::Continuation>, StoreError>> {
         (**self).continuation(run, step)
     }
     fn reasoning(

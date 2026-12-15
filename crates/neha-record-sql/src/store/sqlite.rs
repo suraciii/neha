@@ -1999,7 +1999,7 @@ impl RecordBackend for SqliteStore {
         &self,
         run: Id,
         step: u32,
-    ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
+    ) -> BoxFuture<'_, Result<Option<neha::Continuation>, StoreError>> {
         Box::pin(async move {
             (async move {
                 let mut read = DbRead::acquire_sqlite(&self.reader).await?;

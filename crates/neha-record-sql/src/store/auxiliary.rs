@@ -668,7 +668,7 @@ pub async fn continuation(
     exec: &mut DbExec<'_>,
     run: Id,
     step: u32,
-) -> Result<Option<neha_loop::Continuation>, StoreError> {
+) -> Result<Option<neha::Continuation>, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT protocol, provider, model, state FROM run_continuations WHERE ")
         .where_space()
@@ -685,7 +685,7 @@ pub async fn continuation(
     let stored = row.get_str("state")?;
     let state =
         serde_json::from_str(&stored).map_err(|_| corrupt("continuation state is not JSON"))?;
-    Ok(Some(neha_loop::Continuation {
+    Ok(Some(neha::Continuation {
         protocol,
         provider,
         model,

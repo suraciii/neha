@@ -318,9 +318,9 @@ fn a_finished_run_releases_replay_only_state_but_keeps_history() {
             "content": "Working.",
             "consumed_steers": [steer],
             "calls": [
-                {"call": "plan-call", "tool": neha_loop::tools::PLAN, "arguments": {"entries": plan}},
-                {"call": "memory-call", "tool": neha_loop::tools::REMEMBER, "arguments": {"text": "note"}},
-                {"call": "vault-call", "tool": neha_loop::tools::LIST_CREDENTIALS, "arguments": {}},
+                {"call": "plan-call", "tool": neha::tool::PLAN, "arguments": {"entries": plan}},
+                {"call": "memory-call", "tool": neha::tool::REMEMBER, "arguments": {"text": "note"}},
+                {"call": "vault-call", "tool": neha::tool::LIST_CREDENTIALS, "arguments": {}},
                 {"call": "shell-call", "tool": "shell", "arguments": {"command": "true"}},
             ],
             "usage": usage,
@@ -3473,7 +3473,7 @@ fn a_subagent_detail_refusal_is_not_external_text() {
                 "content": null,
                 "calls": [{
                     "call": "detail-1",
-                    "tool": neha_loop::tools::SUBAGENT_LIST,
+                    "tool": neha::tool::SUBAGENT_LIST,
                     "arguments": {"subagent": Id::new()},
                 }],
             }),
@@ -3567,7 +3567,7 @@ fn a_subagent_detail_answer_replays_its_children_taint() {
                     "content": null,
                     "calls": [{
                         "call": "detail-1",
-                        "tool": neha_loop::tools::SUBAGENT_LIST,
+                        "tool": neha::tool::SUBAGENT_LIST,
                         "arguments": {"subagent": Id::new()},
                     }],
                 }),
@@ -3680,10 +3680,7 @@ fn a_resumed_run_does_not_rebuild_canvas_taint() {
 
 #[test]
 fn both_loader_names_have_no_visible_effect() {
-    for name in [
-        neha_loop::tools::LOAD_TOOLS,
-        neha_loop::tools::LEGACY_LOAD_MCP_TOOLS,
-    ] {
+    for name in [neha::tool::LOAD_TOOLS, neha::tool::LEGACY_LOAD_MCP_TOOLS] {
         assert!(
             State::action_has_no_visible_effect(name),
             "{name} only loads tool schemas"
@@ -3727,7 +3724,7 @@ fn an_mcp_catalog_load_does_not_taint_the_resumed_run() {
                 "content": null,
                 "calls": [{
                     "call": "load-1",
-                    "tool": neha_loop::tools::LOAD_TOOLS,
+                    "tool": neha::tool::LOAD_TOOLS,
                     "arguments": {"query": "issues"},
                 }],
             }),
@@ -3822,7 +3819,7 @@ fn a_deleted_credential_keeps_a_silent_run_audible() {
                 "content": null,
                 "calls": [{
                     "call": "delete-1",
-                    "tool": neha_loop::tools::DELETE_CREDENTIAL,
+                    "tool": neha::tool::DELETE_CREDENTIAL,
                     "arguments": {"name": "site-api-key"},
                 }],
             }),

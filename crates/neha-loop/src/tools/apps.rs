@@ -4,15 +4,7 @@ use neha::tool::APP_TYPE_SECRET as TYPE_SECRET;
 use serde_json::{Value, json};
 
 /// These names are a distinct consent family from Hosted pointer input.
-pub const NAMES: [&str; 7] = [
-    "app_windows",
-    "app_snapshot",
-    "app_click",
-    "app_type",
-    TYPE_SECRET,
-    "app_set_value",
-    "app_scroll",
-];
+pub use neha::tool::APP_NAMES as NAMES;
 
 pub(super) fn specs() -> Vec<ToolSpec> {
     let string = || json!({"type":"string","minLength":1,"maxLength":512});

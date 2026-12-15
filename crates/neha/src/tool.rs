@@ -18,6 +18,8 @@ pub const PROCESS_START: &str = "process_start";
 pub const PROCESS_READ: &str = "process_read";
 /// The tool that writes input, or one signal, into a managed session.
 pub const PROCESS_WRITE: &str = "process_write";
+/// The tool that stops a managed session.
+pub const PROCESS_STOP: &str = "process_stop";
 /// The tool that lists a Run's managed sessions.
 pub const PROCESS_LIST: &str = "process_list";
 /// The read file tool.
@@ -78,6 +80,22 @@ pub const SCREEN_ACT: &str = "screen_act";
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
 /// The built-in tool that blindly types a Vault secret into a Local app control.
 pub const APP_TYPE_SECRET: &str = "app_type_secret";
+/// The Local Computer's window and accessibility-ref tools, in offer order.
+pub const APP_NAMES: [&str; 7] = [
+    "app_windows",
+    "app_snapshot",
+    "app_click",
+    "app_type",
+    APP_TYPE_SECRET,
+    "app_set_value",
+    "app_scroll",
+];
+/// The screen tools, in the order they are offered.
+pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
+/// The Space management tool that reads one Board context.
+pub const SPACE_READ_CONTEXT: &str = "space_read_context";
+/// The Space management tool that adds a member to a Group.
+pub const SPACE_ADD_GROUP_MEMBER: &str = "space_add_group_member";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 
@@ -102,6 +120,12 @@ pub fn clears_observation(name: &str) -> bool {
 #[must_use]
 pub fn observes_screen(name: &str, has_picture: bool) -> bool {
     (matches!(name, SCREENSHOT | SCREEN_ACT) && has_picture) || name == "app_snapshot"
+}
+
+/// Returns whether a tool works a Computer's screen.
+#[must_use]
+pub fn is_screen(name: &str) -> bool {
+    SCREEN_NAMES.contains(&name) || APP_NAMES.contains(&name)
 }
 
 /// Parses the arguments of a `plan` call into the whole list it writes.

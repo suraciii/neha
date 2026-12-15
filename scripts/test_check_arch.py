@@ -600,6 +600,7 @@ def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
             '[package.metadata.arch]\nlayer = "domain"\n'
             '[dependencies]\n'
             'sqlx = "1"\n'
+            'neha-loop = { path = "../neha-loop" }\n'
             'neha-space = { path = "../neha-space" }\n',
         )
         write(
@@ -608,6 +609,7 @@ def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
             '[package]\nname = "neha-record-sql"\n'
             '[package.metadata.arch]\nlayer = "infra"\n'
             '[dependencies]\n'
+            'neha-loop = { path = "../neha-loop" }\n'
             'neha-space = { path = "../neha-space" }\n',
         )
         write(
@@ -638,7 +640,14 @@ def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
             "crates/neha-record/Cargo.toml: forbidden dependency `neha-space`" in joined
         ), joined
         assert (
+            "crates/neha-record/Cargo.toml: forbidden dependency `neha-loop`" in joined
+        ), joined
+        assert (
             "crates/neha-record-sql/Cargo.toml: forbidden dependency `neha-space`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-record-sql/Cargo.toml: forbidden dependency `neha-loop`"
             in joined
         ), joined
         assert (

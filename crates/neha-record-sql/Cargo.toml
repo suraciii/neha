@@ -18,7 +18,6 @@ test-support = ["neha/test-support", "neha-record/test-support", "neha-sql/test-
 [dependencies]
 futures-util.workspace = true
 neha = { path = "../neha" }
-neha-loop = { path = "../neha-loop" }
 neha-record = { path = "../neha-record" }
 neha-sql = { path = "../neha-sql" }
 neha-telemetry = { path = "../neha-telemetry" }

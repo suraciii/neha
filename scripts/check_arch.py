@@ -127,6 +127,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         {
             "neha-space",
             "neha-space-api",
+            "neha-loop",
             "neha-sql",
             "neha-record-sql",
             "neha-host",
@@ -155,6 +156,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-host-api",
             "neha-space",
             "neha-space-api",
+            "neha-loop",
             "neha-supervisor-docker",
             "neha-supervisor-k8s",
             "neha-wire",

@@ -50,10 +50,11 @@ pub use space_management::{
 pub use neha::tool::{
     APP_TYPE_SECRET, ASK_USER, CANVAS_READ, DELETE_CREDENTIAL, FORGET, GROUP_READ, GROUP_SEARCH,
     LEGACY_LOAD_MCP_TOOLS, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN,
-    PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER,
-    REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT, SCREENSHOT, SEARCH_HISTORY,
-    SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP,
-    TASK_LIST, WRITE_FILE, clears_observation, is_subagent, observes_screen,
+    PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
+    READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT,
+    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
+    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WRITE_FILE, clears_observation,
+    is_screen, is_subagent, observes_screen,
 };
 
 /// The largest path a file tool accepts.
@@ -83,8 +84,6 @@ pub const MAX_SUBAGENT_PROMPT_BYTES: usize = 32 * 1024;
 /// The longest a `key` tool call's chord may be, in bytes.
 const MAX_KEY_CHARS: usize = 64;
 
-/// The tool that stops a managed session.
-pub const PROCESS_STOP: &str = "process_stop";
 /// Every managed process tool, in the order they are offered.
 pub const PROCESS_NAMES: &[&str] = &[
     PROCESS_START,
@@ -158,9 +157,6 @@ pub use apps::NAMES as APP_NAMES;
 pub fn app_specs() -> Vec<ToolSpec> {
     apps::specs()
 }
-
-/// The screen tools, in the order they are offered.
-pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 
 /// Every built-in tool, by its wire name.
 ///
@@ -367,12 +363,6 @@ pub fn is_process_lifecycle(name: &str) -> bool {
 #[must_use]
 pub fn approval_tool(name: &str) -> &str {
     if name == PROCESS_START { SHELL } else { name }
-}
-
-/// Returns whether a tool works a Computer's screen.
-#[must_use]
-pub fn is_screen(name: &str) -> bool {
-    SCREEN_NAMES.contains(&name) || APP_NAMES.contains(&name)
 }
 
 /// Returns the tools every Bot has.

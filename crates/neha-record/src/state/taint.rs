@@ -48,13 +48,13 @@ pub fn action_taints(tool: &str, server: Option<Id>) -> bool {
     if server.is_some() {
         return true;
     }
-    tool == neha_loop::tools::SHELL
-        || tool == neha_loop::tools::PROCESS_START
-        || tool == neha_loop::tools::PROCESS_READ
-        || tool == neha_loop::tools::PROCESS_STOP
-        || tool == neha_loop::tools::READ_FILE
-        || tool == neha_loop::tools::RUN_SKILL_SCRIPT
-        || neha_loop::tools::is_screen(tool)
+    tool == neha::tool::SHELL
+        || tool == neha::tool::PROCESS_START
+        || tool == neha::tool::PROCESS_READ
+        || tool == neha::tool::PROCESS_STOP
+        || tool == neha::tool::READ_FILE
+        || tool == neha::tool::RUN_SKILL_SCRIPT
+        || neha::tool::is_screen(tool)
 }
 
 /// Returns whether one `space_read_context` call names a Library Page.
@@ -65,7 +65,7 @@ pub fn action_taints(tool: &str, server: Option<Id>) -> bool {
 /// have succeeded, because a refused or missing Page answers an error and
 /// carries no body.
 pub fn reads_library_page(tool: &str, arguments: &Value) -> bool {
-    tool == neha_loop::tools::SPACE_READ_CONTEXT
+    tool == neha::tool::SPACE_READ_CONTEXT
         && arguments
             .get("page")
             .and_then(Value::as_str)
@@ -261,7 +261,7 @@ fn scan_hot_taint_inner(
         // detail answer whose durable flag is missing fails closed.
         for call in &reply.calls {
             if call.server.is_none()
-                && call.tool == neha_loop::tools::SUBAGENT_LIST
+                && call.tool == neha::tool::SUBAGENT_LIST
                 && call
                     .arguments
                     .get("subagent")

@@ -69,16 +69,16 @@ fn an_older_space_management_lasting_answer_still_replays() {
     // replay must keep the answer the record holds instead of refusing it.
     let mut requested = approval_requested(chat, bot, computer, owner, run, approval);
     requested["reason"] = serde_json::json!("space_management");
-    requested["tool"] = serde_json::json!(neha_loop::tools::SPACE_ADD_GROUP_MEMBER);
+    requested["tool"] = serde_json::json!(neha::tool::SPACE_ADD_GROUP_MEMBER);
     requested["arguments"] = serde_json::json!({
         "group": Id::new(),
         "member": {"kind": "user", "id": Id::new()},
     });
     requested["summary"] = serde_json::json!("space_add_group_member");
     requested["lasting_scope"] =
-        serde_json::json!({"tool": {"tool": neha_loop::tools::SPACE_ADD_GROUP_MEMBER}});
+        serde_json::json!({"tool": {"tool": neha::tool::SPACE_ADD_GROUP_MEMBER}});
     requested["lasting_scope_display"] =
-        serde_json::json!({"tool": {"tool": neha_loop::tools::SPACE_ADD_GROUP_MEMBER}});
+        serde_json::json!({"tool": {"tool": neha::tool::SPACE_ADD_GROUP_MEMBER}});
     apply_recorded(
         &mut state,
         &mut record,
@@ -116,7 +116,7 @@ fn an_older_space_management_lasting_answer_still_replays() {
                 "bot": bot,
                 "user": owner,
                 "effect": "allow",
-                "tool": neha_loop::tools::SPACE_ADD_GROUP_MEMBER,
+                "tool": neha::tool::SPACE_ADD_GROUP_MEMBER,
             }),
             14,
         ),
