@@ -1,11 +1,21 @@
 name: Cross-platform
 
-# Post-merge verification for macOS, Windows, and MSRV. Kept in its own
-# workflow and concurrency group so slow macOS/Windows runners never stall
-# main's Linux checks, Tests, or Cargo cache updates in ci.yml.
+# Platform verification for macOS, Windows, and MSRV. Pull requests that touch
+# platform-sensitive crates run it too, so a macOS-only compile failure or a
+# Windows-only file test cannot merge behind a green Linux gate. Keeping it in
+# its own workflow and concurrency group means those runners never stall main's
+# Linux checks, Tests, or Cargo cache updates in ci.yml.
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - 'crates/neha-computer/**'
+      - 'crates/neha-host/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain*'
+      - '.github/workflows/cross-platform.yml'
   workflow_dispatch:
 
 permissions:
