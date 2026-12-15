@@ -309,17 +309,30 @@ fn cancel_reaches(version: u32) -> bool {
     version >= CANCEL_VERSION
 }
 
+/// What stamping current grants decided for one outgoing frame.
+enum FrameStamp {
+    /// The frame may be sent as stamped.
+    Send,
+    /// The owner paused the machine: answer this request failed in place and
+    /// keep the channel open.
+    Paused { id: u64, reason: String },
+    /// The Space state cannot answer: the channel cannot continue.
+    Close,
+}
+
 /// Stamps the final access state on a frame that opens work on a Local
-/// Computer, and refuses the frame when the machine is paused.
+/// Computer, and reports when the machine is paused.
 ///
 /// A Run pins its access when it starts, so a folder the owner revoked while
 /// the Run works would still travel in `write_roots` and `read_roots`. Every
 /// frame that opens work on a Local Computer carries the Bot's complete
 /// current lists too, and the daemon separates a standing grant from a one-off
 /// answer with them: only a folder in the current list becomes a lasting
-/// capability. `false` means the frame must not be sent: the Space state
-/// cannot answer, or the owner paused the machine after the action was
-/// authorized. The caller closes the channel instead of sending it.
+/// capability. `Paused` fails the one request without closing the channel: a
+/// pause stops execution, not the paired connection, and `ProcessStop` must
+/// still reach the machine so background work can be cleaned up. `Close` is
+/// reserved for a state that cannot answer at all. `version` is the current
+/// writer connection's own channel version, not the published link's.
 /// Returns the access a frame carries, when it carries one.
 fn access_for_frame(frame: &mut HostFrame) -> Option<&mut neha_computer::channel::AccessFrame> {
     match frame {
@@ -331,7 +344,12 @@ fn access_for_frame(frame: &mut HostFrame) -> Option<&mut neha_computer::channel
     }
 }
 
-fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFrame) -> bool {
+fn stamp_current_grants(
+    server: &SpaceServer,
+    computer: Id,
+    version: u32,
+    frame: &mut HostFrame,
+) -> FrameStamp {
     // A frame that opens work on the machine; `executes` says whether an old
     // Local daemon should run it natively, and `stamps` whether the standing
     // folder lists travel on it. A file read or delivery carries its own pinned
@@ -354,40 +372,46 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
         | HostFrame::ProcessPeek { .. }
         | HostFrame::ProcessStop { .. }
         | HostFrame::ProcessList { .. } => (false, false),
-        _ => return true,
+        _ => return FrameStamp::Send,
     };
-    let bot = match frame {
-        HostFrame::Action { bot, .. }
-        | HostFrame::ProcessStart { bot, .. }
-        | HostFrame::Read { bot, .. }
-        | HostFrame::Write { bot, .. }
-        | HostFrame::ProcessWrite { bot, .. }
-        | HostFrame::ProcessRead { bot, .. }
-        | HostFrame::ProcessPeek { bot, .. }
-        | HostFrame::ProcessStop { bot, .. }
-        | HostFrame::ProcessList { bot, .. } => bot.clone(),
-        _ => return true,
+    let (id, bot) = match frame {
+        HostFrame::Action { id, bot, .. }
+        | HostFrame::ProcessStart { id, bot, .. }
+        | HostFrame::Read { id, bot, .. }
+        | HostFrame::Write { id, bot, .. }
+        | HostFrame::ProcessWrite { id, bot, .. }
+        | HostFrame::ProcessRead { id, bot, .. }
+        | HostFrame::ProcessPeek { id, bot, .. }
+        | HostFrame::ProcessStop { id, bot, .. }
+        | HostFrame::ProcessList { id, bot, .. } => (*id, bot.clone()),
+        _ => return FrameStamp::Send,
     };
     let Ok(state) = server.state.read() else {
-        return false;
+        return FrameStamp::Close;
     };
     let Some(view) = state.computers.get(&computer) else {
-        return true;
+        return FrameStamp::Send;
     };
     if view.kind != "local" {
-        return true;
+        return FrameStamp::Send;
     }
     // The owner's pause is the last word: an action authorized before it can
     // still sit in the outbound queue, and it must not reach the machine in
     // any form, including a file read, a delivery write, or terminal input.
+    // Stopping a session is the exception: it ends work the machine already
+    // started instead of starting more.
     if state.effective_local_execution_policy(view) == neha::record::LocalExecutionPolicy::Disabled
+        && !matches!(frame, HostFrame::ProcessStop { .. })
     {
-        return false;
+        return FrameStamp::Paused {
+            id,
+            reason: format!(
+                "execution on {} is paused, so nothing runs there now",
+                view.name
+            ),
+        };
     }
-    let legacy = server
-        .links
-        .channel_version(computer)
-        .is_some_and(|version| version < LOCAL_NATIVE_VERSION);
+    let legacy = version < LOCAL_NATIVE_VERSION;
     // A pre-19 Local daemon's full-access path skipped Neha's own
     // configuration guard. Its file tools keep their fence, so no
     // non-execution frame ever carries full access to it, even when the Run
@@ -399,7 +423,7 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
         access.full_access = false;
     }
     let Ok(bot) = bot.parse::<Id>() else {
-        return false;
+        return FrameStamp::Close;
     };
     let Some(access) = (match frame {
         HostFrame::Action { access, .. }
@@ -408,10 +432,10 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
         | HostFrame::Write { access, .. } => Some(access),
         _ => None,
     }) else {
-        return true;
+        return FrameStamp::Send;
     };
     if !stamps {
-        return true;
+        return FrameStamp::Send;
     }
     // A Local daemon older than this protocol still fences folders with its
     // host micro-sandbox, and its commands fail on `.rustup`, a deep tree, or
@@ -426,7 +450,7 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
         access.read_roots.clear();
         access.current_grants = Some(Vec::new());
         access.current_read_grants = Some(Vec::new());
-        return true;
+        return FrameStamp::Send;
     }
     // A run may have pinned grants before a revoke or a Bot move. Only this
     // Bot's current binding can grant folders here.
@@ -437,7 +461,7 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
             .map(|bot| bot.read_grants.clone())
             .unwrap_or_default(),
     );
-    true
+    FrameStamp::Send
 }
 
 /// Whether one background-era frame may reach a Computer of `version`.
@@ -567,7 +591,11 @@ fn guard_process_frame_for_version(frame: &mut HostFrame, version: u32) -> Optio
 /// resolve in the Bot's folder instead of the Run's working folder. Refuse that
 /// request with the request id; an absolute path resolves the same way without
 /// the fields, so strip them and let the older daemon serve the delivery.
-fn guard_write_frame_for_version(frame: &mut HostFrame, version: u32) -> Option<(u64, String)> {
+fn guard_write_frame_for_version(
+    frame: &mut HostFrame,
+    version: u32,
+    path_style: neha::folder::PathStyle,
+) -> Option<(u64, String)> {
     if version >= WRITE_WORKING_DIR_VERSION {
         return None;
     }
@@ -584,7 +612,7 @@ fn guard_write_frame_for_version(frame: &mut HostFrame, version: u32) -> Option<
     if working_dir.is_none() && !*working_dir_fallback {
         return None;
     }
-    if working_dir.is_some() && !crate::remote::is_absolute_delivery_path(path) {
+    if working_dir.is_some() && !crate::remote::is_absolute_delivery_path(path, path_style) {
         return crate::remote::write_working_dir_version_refusal(version)
             .map(|reason| (*id, reason));
     }
@@ -1182,7 +1210,7 @@ async fn handle_computer_socket(
                         // the fields from an absolute path that does not need
                         // them.
                         if let Some((id, reason)) =
-                            guard_write_frame_for_version(&mut frame, version)
+                            guard_write_frame_for_version(&mut frame, version, link.path_style())
                         {
                             link.deliver(id, crate::computer_link::Answer::Failed(reason));
                             continue;
@@ -1201,8 +1229,17 @@ async fn handle_computer_socket(
                         // carries the Bot's complete standing grant lists, so
                         // a revocation that landed after the Run pinned its
                         // access is still honoured.
-                        if !stamp_current_grants(&writer_server, computer, &mut frame) {
-                            break;
+                        match stamp_current_grants(&writer_server, computer, version, &mut frame)
+                        {
+                            FrameStamp::Send => {}
+                            FrameStamp::Paused { id, reason } => {
+                                link.deliver(id, crate::computer_link::Answer::Failed(reason));
+                                continue;
+                            }
+                            FrameStamp::Close => {
+                                link.close();
+                                break;
+                            }
                         }
                         let Ok(text) = serde_json::to_string(&frame) else { break; };
                         let deadline =
@@ -1891,7 +1928,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_legacy_local_frame_keeps_its_file_fence_and_a_pause_refuses_every_frame() {
-        use super::stamp_current_grants;
+        use super::{FrameStamp, stamp_current_grants};
         use crate::computer_link::ScreenDeclaration;
         use neha::record::{ComputerSharing, LocalExecutionPolicy};
         use neha_computer::channel::{AccessFrame, HostFrame, WireAction};
@@ -1959,18 +1996,43 @@ mod tests {
             },
             false,
         );
-        assert!(stamp_current_grants(&server, computer, &mut shell));
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 18, &mut shell),
+            FrameStamp::Send
+        ));
         let HostFrame::Action { access, .. } = &shell else {
             panic!("a shell action");
         };
         assert!(access.full_access, "a legacy shell asks for full access");
+        // The connection's own version decides legacy conduct, not the
+        // version of whichever link happens to be published now.
+        let mut native_shell = action(
+            WireAction::Shell {
+                command: "pwd".to_owned(),
+            },
+            false,
+        );
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 19, &mut native_shell),
+            FrameStamp::Send
+        ));
+        let HostFrame::Action { access, .. } = &native_shell else {
+            panic!("a native shell action");
+        };
+        assert!(
+            !access.full_access,
+            "a version 19 connection is not treated as a legacy frame"
+        );
         let mut read = action(
             WireAction::ReadFile {
                 path: "notes.txt".to_owned(),
             },
             true,
         );
-        assert!(stamp_current_grants(&server, computer, &mut read));
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 18, &mut read),
+            FrameStamp::Send
+        ));
         let HostFrame::Action { access, .. } = &read else {
             panic!("a read action");
         };
@@ -1989,7 +2051,10 @@ mod tests {
                 .expect("the Computer")
                 .execution_policy = Some(LocalExecutionPolicy::Disabled);
         }
-        assert!(!stamp_current_grants(&server, computer, &mut read));
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 18, &mut read),
+            FrameStamp::Paused { ref reason, .. } if reason.contains("paused")
+        ));
         let mut write = HostFrame::ProcessWrite {
             id: 2,
             bot: bot.to_string(),
@@ -2000,7 +2065,10 @@ mod tests {
             owner_key: None,
             watch_idle_secs: None,
         };
-        assert!(!stamp_current_grants(&server, computer, &mut write));
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 18, &mut write),
+            FrameStamp::Paused { .. }
+        ));
         let mut delivery = HostFrame::Write {
             id: 3,
             bot: bot.to_string(),
@@ -2010,7 +2078,10 @@ mod tests {
             working_dir_fallback: false,
             access: AccessFrame::default(),
         };
-        assert!(!stamp_current_grants(&server, computer, &mut delivery));
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 18, &mut delivery),
+            FrameStamp::Paused { .. }
+        ));
         let mut read_session = HostFrame::ProcessRead {
             id: 4,
             bot: bot.to_string(),
@@ -2024,7 +2095,10 @@ mod tests {
             view: neha_computer::ProcessReadView::Stream,
             watch_idle_secs: None,
         };
-        assert!(!stamp_current_grants(&server, computer, &mut read_session));
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 18, &mut read_session),
+            FrameStamp::Paused { .. }
+        ));
         let mut stop = HostFrame::ProcessStop {
             id: 5,
             bot: bot.to_string(),
@@ -2034,7 +2108,13 @@ mod tests {
             stderr_cursor: 0,
             owner_key: None,
         };
-        assert!(!stamp_current_grants(&server, computer, &mut stop));
+        assert!(
+            matches!(
+                stamp_current_grants(&server, computer, 18, &mut stop),
+                FrameStamp::Send
+            ),
+            "stopping a session stays reachable while paused"
+        );
         let mut list = HostFrame::ProcessList {
             id: 6,
             bot: bot.to_string(),
@@ -2042,7 +2122,10 @@ mod tests {
             owner_key: None,
             include_all_background: false,
         };
-        assert!(!stamp_current_grants(&server, computer, &mut list));
+        assert!(matches!(
+            stamp_current_grants(&server, computer, 18, &mut list),
+            FrameStamp::Paused { .. }
+        ));
         running.shutdown().await;
     }
 
@@ -2405,12 +2488,14 @@ mod version_tests {
     #[test]
     fn a_write_working_directory_is_refused_or_stripped_for_older_computers() {
         let old = WRITE_WORKING_DIR_VERSION - 1;
+        let posix = neha::folder::PathStyle::Posix;
+        let windows = neha::folder::PathStyle::Windows;
 
         // A relative File write needs the Run's working directory; an older
         // daemon would silently resolve it in the Bot's folder, so the writer
         // refuses the request before serialization.
         let mut relative = write("out/report.bin", Some("/data/work"), true);
-        let refusal = guard_write_frame_for_version(&mut relative, old)
+        let refusal = guard_write_frame_for_version(&mut relative, old, posix)
             .expect("a relative write with a working directory is refused");
         assert_eq!(refusal.0, 9);
         assert!(refusal.1.contains("channel version"), "{}", refusal.1);
@@ -2428,7 +2513,9 @@ mod version_tests {
         // A v21 Computer receives the working directory and its fallback
         // marker unchanged.
         let mut current = write("out/report.bin", Some("/data/work"), true);
-        assert!(guard_write_frame_for_version(&mut current, WRITE_WORKING_DIR_VERSION).is_none());
+        assert!(
+            guard_write_frame_for_version(&mut current, WRITE_WORKING_DIR_VERSION, posix).is_none()
+        );
         assert!(matches!(
             current,
             HostFrame::Write {
@@ -2441,7 +2528,7 @@ mod version_tests {
         // An existing Write to the Bot's folder carries no new fields and
         // reaches an older Computer unchanged.
         let mut bot_folder = write("out/report.bin", None, false);
-        assert!(guard_write_frame_for_version(&mut bot_folder, old).is_none());
+        assert!(guard_write_frame_for_version(&mut bot_folder, old, posix).is_none());
         assert!(matches!(
             bot_folder,
             HostFrame::Write {
@@ -2455,7 +2542,7 @@ mod version_tests {
         // directory, so the older frame is safe once the new fields are
         // stripped.
         let mut absolute = write("/tmp/report.bin", Some("/data/work"), true);
-        assert!(guard_write_frame_for_version(&mut absolute, old).is_none());
+        assert!(guard_write_frame_for_version(&mut absolute, old, posix).is_none());
         assert!(matches!(
             absolute,
             HostFrame::Write {
@@ -2464,5 +2551,19 @@ mod version_tests {
                 ..
             }
         ));
+
+        // The target's own path style decides what counts as absolute: a
+        // drive-letter delivery is relative on a POSIX Computer and absolute
+        // on a Windows one.
+        let mut drive_on_posix = write("C:/out.txt", Some("/data/work"), true);
+        assert!(
+            guard_write_frame_for_version(&mut drive_on_posix, old, posix).is_some(),
+            "a POSIX daemon must not resolve a drive-letter name in the Bot's folder"
+        );
+        let mut drive_on_windows = write("C:/out.txt", Some("C:/work"), true);
+        assert!(
+            guard_write_frame_for_version(&mut drive_on_windows, old, windows).is_none(),
+            "a drive-letter delivery is absolute on a Windows Computer"
+        );
     }
 }

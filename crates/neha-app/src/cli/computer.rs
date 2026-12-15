@@ -643,6 +643,9 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let now = Timestamp::now().as_microseconds();
             for computer in &result {
                 println!("{}", computer_row(computer, rate, now, worker_backed)?);
+                for line in local_computer_lines(computer) {
+                    println!("{line}");
+                }
                 if !computer.home_bots.is_empty() {
                     let ids: Vec<String> =
                         computer.home_bots.iter().map(ToString::to_string).collect();
@@ -664,6 +667,29 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Returns the extra lines a Local Computer's list row shows: its execution
+/// policy and default working folder.
+///
+/// A Hosted or SSH Computer has neither, and an older Space that records no
+/// policy is shown as the Ask once default a new Local Computer starts with.
+fn local_computer_lines(view: &ComputerView) -> Vec<String> {
+    if view.kind != "local" {
+        return Vec::new();
+    }
+    let policy = view
+        .execution_policy
+        .unwrap_or(LocalExecutionPolicy::AskFirst);
+    let mut lines = vec![format!("  Execution policy: {}", policy.as_str())];
+    match view.default_working_dir.as_deref() {
+        Some(directory) => lines.push(format!(
+            "  Default working folder: {}",
+            visible_text(directory)
+        )),
+        None => lines.push("  Default working folder: none".to_owned()),
+    }
+    lines
 }
 
 /// Formats one line per background process.
@@ -993,7 +1019,7 @@ mod tests {
 
     use super::{
         ComputerCommand, LocalExecutionPolicy, ProcessCommand, computer_phase, computer_row,
-        hosted_compute_footer, process_list_text, process_row,
+        hosted_compute_footer, local_computer_lines, process_list_text, process_row,
     };
     use crate::cli::{Cli, Top};
 
@@ -1165,6 +1191,43 @@ mod tests {
         offline.online = false;
         let row = computer_row(&offline, None, NOW, true).expect("a Computer row");
         assert!(row.contains("  offline  "), "{row}");
+    }
+
+    #[test]
+    fn a_local_row_lists_its_execution_policy_and_default_working_folder() {
+        let mut view = computer("local", "Laptop");
+        view.space = false;
+        view.execution_policy = Some(LocalExecutionPolicy::AskEvery);
+        view.default_working_dir = Some(r"D:\work\ticketing".to_owned());
+        assert_eq!(
+            local_computer_lines(&view),
+            vec![
+                "  Execution policy: ask_every".to_owned(),
+                r"  Default working folder: D:\work\ticketing".to_owned(),
+            ]
+        );
+
+        let mut defaulted = computer("local", "Laptop");
+        defaulted.default_working_dir = None;
+        assert_eq!(
+            local_computer_lines(&defaulted),
+            vec![
+                "  Execution policy: ask_first".to_owned(),
+                "  Default working folder: none".to_owned(),
+            ],
+            "an older Space with no recorded policy shows the Ask once default"
+        );
+
+        assert!(local_computer_lines(&hosted(false, false, None)).is_empty());
+        assert!(
+            local_computer_lines(&ssh_computer(
+                "build.example.com",
+                2222,
+                Some(SshStatus::Ready),
+                false,
+            ))
+            .is_empty()
+        );
     }
 
     #[test]

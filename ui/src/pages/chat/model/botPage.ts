@@ -17,6 +17,7 @@ import type {
   Skill,
   User,
 } from "@/shared/api";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import { emptyMemories } from "./panels";
 import type { ChatState } from "./store";
 
@@ -181,24 +182,25 @@ export function createBotPage(deps: BotPageDeps) {
   }
 
   // Sends one Bot change and reads the Bot again, so the page shows what the
-  // Space holds. It answers whether the Space accepted the change.
-  async function updateBot(
+  // Space holds. It answers whether the Space accepted the change and, when
+  // it did not, keeps the refusal for a caller whose field names the reason.
+  async function updateBotOutcome(
     patch: Record<string, unknown>,
     options?: { surfaceError?: boolean },
-  ): Promise<boolean> {
+  ): Promise<WriteOutcome> {
     const id = pageBot()?.id;
-    if (!id) return false;
+    if (!id) return { ok: false, error: null };
     const gen = pageGen;
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.write("bot_update", { bot: id, ...patch });
     } catch (reason) {
-      if (gen !== pageGen) return false;
+      if (gen !== pageGen) return { ok: false, error: reason };
       updateSettings({
         ...(options?.surfaceError === false ? {} : { manageError: reason }),
         managing: false,
       });
-      return false;
+      return { ok: false, error: reason };
     }
     // The acknowledged command is the save result. A later event read may
     // already have refreshed this page, and a read may belong to a page the
@@ -207,7 +209,16 @@ export function createBotPage(deps: BotPageDeps) {
       await reloadPageBot(id);
       if (gen === pageGen) await refreshBots();
     }
-    return true;
+    return { ok: true };
+  }
+
+  // Sends one Bot change and reads the Bot again, so the page shows what the
+  // Space holds. It answers whether the Space accepted the change.
+  async function updateBot(
+    patch: Record<string, unknown>,
+    options?: { surfaceError?: boolean },
+  ): Promise<boolean> {
+    return (await updateBotOutcome(patch, options)).ok;
   }
 
   // The Primary Bot is a User setting, but the details panel is where the owner
@@ -496,6 +507,7 @@ export function createBotPage(deps: BotPageDeps) {
     closeBotPage,
     invalidateBotReads,
     updateBot,
+    updateBotOutcome,
     setPrimaryBot,
     updateBotAccess,
     moveBotTo,

@@ -254,6 +254,10 @@ export default function App() {
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
   let session!: ReturnType<typeof createSession>;
+  // The Local Space's first run states what running Bots on this computer
+  // allows, and asks once. A browser, a remote Space, and an older shell never
+  // see it; the desktop shell answers whether this profile still needs it.
+  const [localOnboarding, setLocalOnboarding] = createSignal(false);
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -373,6 +377,7 @@ export default function App() {
     peopleEvents,
     providerEvents,
     computerEvents,
+    ruleEvents,
     selectView,
     openPluginsTab,
     selectPluginsTab,
@@ -510,6 +515,11 @@ export default function App() {
     setTaskEvents: route.setTaskEvents,
     setBoardEvents: route.setBoardEvents,
     setBoardContentEvents: route.setBoardContentEvents,
+    setRuleEvents: route.setRuleEvents,
+    refreshApprovalPreferences: () => {
+      void readApprovalMode().catch(() => {});
+    },
+    localOnboardingOpen: () => localOnboarding(),
     // Only a Board this page knows, or the Board it has open, owns the Board
     // content stream. A conversation the page has not read yet could be an
     // ordinary Chat or Group arriving before the workspace lists; those events
@@ -1023,10 +1033,6 @@ export default function App() {
     },
   );
 
-  // The Local Space's first run states what running Bots on this computer
-  // allows, and asks once. A browser, a remote Space, and an older shell never
-  // see it; the desktop shell answers whether this profile still needs it.
-  const [localOnboarding, setLocalOnboarding] = createSignal(false);
   let localOnboardingChecked: string | null = null;
   createEffect(
     () => [ready(), offline(), shellState.workspace, shellState.account?.id ?? null] as const,
@@ -1998,6 +2004,7 @@ export default function App() {
                             peopleEvents={peopleEvents}
                             providerEvents={providerEvents}
                             computerEvents={computerEvents}
+                            ruleEvents={ruleEvents}
                             open={settingsOpen}
                             section={settingsSection}
                             mobile={isMobile}

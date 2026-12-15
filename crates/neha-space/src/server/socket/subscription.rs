@@ -1151,6 +1151,33 @@ mod tests {
                 .iter()
                 .map(|approval| (approval.approval, approval.run))
                 .collect(),
+            local_computer_owners: state
+                .computers
+                .values()
+                .filter(|computer| computer.kind == "local")
+                .map(|computer| (computer.id, computer.owner))
+                .collect(),
+            bot_local_owners: state
+                .bots
+                .values()
+                .map(|bot| {
+                    let owner = state
+                        .computers
+                        .get(&bot.computer)
+                        .and_then(|computer| (computer.kind == "local").then_some(computer.owner));
+                    (bot.id, owner)
+                })
+                .collect(),
+            run_local_owners: state
+                .runs
+                .values()
+                .filter_map(|run| {
+                    let bot = state.bots.get(&run.bot)?;
+                    let home = run.computer.unwrap_or(bot.computer);
+                    let computer = state.computers.get(&home)?;
+                    Some((run.id, (computer.kind == "local").then_some(computer.owner)))
+                })
+                .collect(),
             readable_pages: state
                 .page_acls
                 .keys()

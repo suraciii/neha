@@ -123,6 +123,7 @@ function harness(
       peopleEvents: () => 0,
       providerEvents: () => 0,
       computerEvents: () => 0,
+      ruleEvents: () => 0,
       loadMutes: vi.fn(async () => {}),
       readInFlightMode: vi.fn(async () => {}),
       writeInFlightMode: vi.fn(async () => {}),
@@ -644,8 +645,10 @@ describe("Local Computer default working folder", () => {
 
     expect(
       await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, " /projects/tickets "),
-    ).toBe(true);
-    expect(await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, null)).toBe(true);
+    ).toEqual({ ok: true });
+    expect(await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, null)).toEqual({
+      ok: true,
+    });
 
     // A Local Computer update names only the folder change, never its sharing.
     expect(seen).toEqual([
@@ -673,7 +676,7 @@ describe("Local Computer default working folder", () => {
 
     expect(
       await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, "/projects/tickets"),
-    ).toBe(false);
+    ).toEqual({ ok: false, error: expect.any(Error) });
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeInstanceOf(Error);
   });

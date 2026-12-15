@@ -1008,7 +1008,7 @@ pub(crate) async fn bot_move(
         let access = context
             .links
             .access_capabilities(computer)
-            .unwrap_or(AccessCapabilities::UNSUPPORTED);
+            .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&to_view.workspace));
         if bot_view
             .grants
             .iter()
@@ -2019,7 +2019,14 @@ fn access_narrowing_target(context: &CommandContext<'_>, update: &BotUpdate) -> 
         .links
         .access_capabilities(target)
         .map(|access| access.path_style)
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            state
+                .computers
+                .get(&target)
+                .map_or_else(Default::default, |computer| {
+                    crate::computer_link::workspace_path_style(&computer.workspace)
+                })
+        });
     let normalized = |grants: &[String]| {
         grants
             .iter()
@@ -2353,7 +2360,7 @@ fn plan_update(
     let access = context
         .links
         .access_capabilities(computer.id)
-        .unwrap_or(AccessCapabilities::UNSUPPORTED);
+        .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.workspace));
     let path_style = access.path_style;
     let working_dir = if checked.shape.working_dir {
         if target != home {

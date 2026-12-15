@@ -582,7 +582,6 @@ const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "grep",
     "head",
     "heading",
-    "help",
     "hidden",
     "human-readable",
     "ignore-case",
@@ -656,6 +655,12 @@ fn long_option_is_read_only(argument: &str) -> bool {
 /// must be an allowlisted read-only command.
 #[must_use]
 pub(crate) fn is_read_only_shell_command(command: &str) -> bool {
+    // These characters change how a shell reads the same text, or escape out
+    // of the whitelist's view of it. Check the untrimmed text so a non-ASCII
+    // space at an edge is refused rather than trimmed away.
+    if has_ambiguous_shell_character(command) {
+        return false;
+    }
     let command = command.trim();
     if command.is_empty()
         || command.contains(['\n', '\r', '`', '>', '<', '(', ')'])
@@ -681,6 +686,36 @@ pub(crate) fn is_read_only_shell_command(command: &str) -> bool {
         }
     }
     saw_segment
+}
+
+/// Returns whether a character lets a shell read words the classifier cannot.
+///
+/// PowerShell treats the Unicode quotation marks as quotes, and POSIX shells
+/// treat the Unicode dashes as option prefixes, so `rg “--pre=x” y` would
+/// look like one literal word to an ASCII-only splitter. Non-ASCII whitespace
+/// and control characters split or hide words the same way. `cmd.exe` also
+/// expands `%VAR%` and strips `^` as an escape, so the whitelist refuses both
+/// on every platform; a read-only command rarely needs them.
+fn has_ambiguous_shell_character(command: &str) -> bool {
+    command.chars().any(|character| {
+        matches!(
+            character,
+            '^' | '%'
+                | '\u{00AB}'
+                | '\u{00BB}'
+                | '\u{2010}'..='\u{2015}'
+                | '\u{2018}'..='\u{201F}'
+                | '\u{2032}'..='\u{2037}'
+                | '\u{2039}'..='\u{203A}'
+                | '\u{2212}'
+                | '\u{300C}'..='\u{300F}'
+                | '\u{FE58}'
+                | '\u{FE63}'
+                | '\u{FF02}'
+                | '\u{FF07}'
+                | '\u{FF0D}'
+        ) || (!character.is_ascii() && (character.is_control() || character.is_whitespace()))
+    })
 }
 
 /// Returns whether one command segment starts with a read-only command and
@@ -738,10 +773,20 @@ fn read_only_shell_segment(segment: &str) -> bool {
         }
         // `file -C` compiles the magic database, which writes a cache file.
         "file" => !args.iter().any(|arg| short_cluster_has(arg, 'C')),
-        // `date -s` (and its attached form) and `date --set` set the clock.
-        "date" => !args
-            .iter()
-            .any(|arg| arg.starts_with("--set") || short_cluster_has(arg, 's')),
+        // `date -s` (and its attached form) and `date --set` set the clock;
+        // macOS and BSD `date` take the new time as a positional argument
+        // (`date 010100002026`), so any non-option word is refused.
+        "date" => {
+            !args
+                .iter()
+                .any(|arg| arg.starts_with("--set") || short_cluster_has(arg, 's'))
+                && !args.iter().any(|arg| !arg.starts_with('-'))
+        }
+        // `printf -v VAR ...` (bash and other POSIX shells) assigns a shell
+        // variable and can rewrite `PATH` or `HOME` for the rest of the
+        // command. Printing a format string needs no option, so any
+        // dash-prefixed argument is refused.
+        "printf" => !args.iter().any(|arg| arg.starts_with('-')),
         // `hostname NAME` renames the machine.
         "hostname" => args.is_empty(),
         // `tree -o FILE` writes a report; a cluster may carry the value.
@@ -838,7 +883,18 @@ fn read_only_git(args: &[&str]) -> bool {
     };
     let read_only = match *subcommand {
         "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" => true,
-        "branch" => rest.first() == Some(&"--list"),
+        // `git branch --list` only lists branches, but a later short option
+        // (`-d`, `-D`, `-m`, `-M`, `-c`, `-C`, `-f`, `-u`) still deletes,
+        // renames, copies, forces, or sets the upstream of a branch. A cluster
+        // carries the same letters and is refused the same way.
+        "branch" => {
+            rest.first() == Some(&"--list")
+                && !rest.iter().any(|arg| {
+                    ['d', 'D', 'm', 'M', 'c', 'C', 'f', 'u']
+                        .iter()
+                        .any(|flag| short_cluster_has(arg, *flag))
+                })
+        }
         _ => false,
     };
     read_only
@@ -2937,11 +2993,15 @@ mod read_tests {
     fn a_read_only_shell_command_is_classified_conservatively() {
         for command in [
             "pwd",
+            "pwd; ls -a",
             "ls -la",
+            "ls -a",
+            "rg foo src",
             "cat notes.txt | head -n 5",
             "git status",
             "git log --oneline -5",
             "git branch --list",
+            "git branch --list -a",
             "grep -R todo src && wc -l src/lib.rs",
             "find . -name '*.rs'",
             "grep -R 'todo' src",
@@ -2949,6 +3009,9 @@ mod read_tests {
             "env FOO=bar",
             "printenv PATH",
             "date",
+            "date -u",
+            "printf hello",
+            "printf 'hello\\n'",
         ] {
             assert!(
                 super::is_read_only_shell_command(command),
@@ -3004,12 +3067,78 @@ mod read_tests {
             "grep -R $PATTERN src",
             "grep -R \"$PATTERN\" src",
             "ls | sh",
+            // Unicode quotes and dashes tokenize differently in PowerShell
+            // and POSIX shells than ASCII knows.
+            "rg “--pre=probe.cmd” x",
+            "fd “-x” whoami",
+            "git diff “--output=C:/tmp/a”",
+            "echo 'a’ $env:USERNAME ‘b'",
+            "ls –la",
+            // `cmd.exe` and its fallback path.
+            "find . -^d^e^l^e^t^e",
+            "echo %PATH%",
+            // `printf -v` rewrites shell variables in bash and other shells.
+            "printf -v PATH /tmp/evil; ls",
+            "printf -v HOME /tmp/evil; git status",
+            // Option checks on commands that can still write or run a program.
+            "git status --help",
+            "git branch --list -D main",
+            "git branch --list -d old",
+            "git branch --list -m old new",
+            "git branch --list -M old new",
+            "git branch --list -c old new",
+            "git branch --list -C old new",
+            "git branch --list -f main",
+            "git branch --list -u origin/main",
+            "git branch --list -aD main",
+            "date 010100002026",
             "",
         ] {
             assert!(
                 !super::is_read_only_shell_command(command),
                 "{command:?} must not classify as read-only"
             );
+        }
+    }
+
+    #[test]
+    fn a_read_only_shell_command_refuses_unicode_quotes_dashes_and_controls() {
+        // PowerShell treats the Unicode quotation marks as quotes and POSIX
+        // shells treat the Unicode dashes as option prefixes, so every
+        // character that changes the words the classifier and the shell parse
+        // fails closed.
+        for quote in [
+            '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}', '\u{201C}', '\u{201D}', '\u{201E}',
+            '\u{201F}', '\u{2032}', '\u{2033}', '\u{2034}', '\u{2035}', '\u{2036}', '\u{2037}',
+            '\u{2039}', '\u{203A}', '\u{00AB}', '\u{00BB}', '\u{FF02}', '\u{FF07}', '\u{300C}',
+            '\u{300D}', '\u{300E}', '\u{300F}',
+        ] {
+            let command = format!("echo {quote}hi{quote}");
+            assert!(
+                !super::is_read_only_shell_command(&command),
+                "{quote:?} must not classify as read-only"
+            );
+        }
+        for dash in [
+            '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}',
+            '\u{FE58}', '\u{FE63}', '\u{FF0D}',
+        ] {
+            let command = format!("ls {dash}la");
+            assert!(
+                !super::is_read_only_shell_command(&command),
+                "{dash:?} must not classify as read-only"
+            );
+        }
+        for space in [
+            '\u{0081}', '\u{0085}', '\u{00A0}', '\u{1680}', '\u{2003}', '\u{2028}', '\u{2029}',
+            '\u{202F}', '\u{205F}', '\u{3000}',
+        ] {
+            for command in [format!("ls{space}la"), format!("ls {space}la")] {
+                assert!(
+                    !super::is_read_only_shell_command(&command),
+                    "{space:?} in {command:?} must not classify as read-only"
+                );
+            }
         }
     }
 

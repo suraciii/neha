@@ -606,23 +606,31 @@ pub(crate) fn secret_screen_version_refusal(version: u32) -> Option<String> {
     ))
 }
 
-/// Returns whether a File delivery path names an unambiguously absolute path.
+/// Returns whether a File delivery path names an unambiguously absolute path
+/// in the target Computer's path style.
 ///
 /// A pre-21 daemon cannot receive the Run's working directory on a File
 /// delivery, so only a path that resolves the same way without it may be sent
-/// to one. Rooted but drive-less Windows paths and drive-relative paths stay
-/// in the relative class: refusing them on an old daemon is safer than letting
-/// them land in the Bot's folder.
+/// to one. A Windows Computer treats a drive-letter path as absolute while a
+/// POSIX Computer treats `C:/out.txt` as a relative name, so the classification
+/// follows the Computer's declared style. Rooted but drive-less Windows paths
+/// and drive-relative paths stay in the relative class: refusing them on an old
+/// daemon is safer than letting them land in the Bot's folder.
 #[must_use]
-pub(crate) fn is_absolute_delivery_path(path: &str) -> bool {
-    if path.starts_with('/') || path.starts_with(r"\\") {
-        return true;
+pub(crate) fn is_absolute_delivery_path(path: &str, style: neha::folder::PathStyle) -> bool {
+    match style {
+        neha::folder::PathStyle::Posix => path.starts_with('/'),
+        neha::folder::PathStyle::Windows => {
+            if path.starts_with(r"\\") {
+                return true;
+            }
+            let bytes = path.as_bytes();
+            bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/')
+        }
     }
-    let bytes = path.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
 }
 
 /// Returns why a Computer of one channel version cannot resolve a relative
@@ -1504,7 +1512,7 @@ impl ComputerRuntime for RemoteRuntime {
                 Err(reason) => return Err(ByteError::Failed(reason)),
             };
             let id = self.next_id();
-            let absolute = is_absolute_delivery_path(&path);
+            let absolute = is_absolute_delivery_path(&path, link.path_style());
             let working_dir = if absolute {
                 None
             } else {

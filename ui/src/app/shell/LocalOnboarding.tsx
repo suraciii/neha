@@ -2,6 +2,8 @@ import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import type { Commands, Computer } from "@/shared/api";
 import { localComputerId as readLocalComputerId, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { invalidArgumentReason } from "@/shared/lib/errors";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import FolderField from "@/shared/ui/FolderField";
 
@@ -20,6 +22,14 @@ export default function LocalOnboarding(props: {
   const [folder, setFolder] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // Whether the User has answered this step. Once they have, no external
+  // Computers update may unmount the dialog: only `finish()` closes it after
+  // the folder, policy, and completion writes all succeeded.
+  const [acted, setActed] = createSignal(false);
+  // The shell's terminal pairing state: a failed attempt says why and offers
+  // a retry instead of leaving the waiting text on screen forever.
+  const [pairingFailed, setPairingFailed] = createSignal<{ message: string | null } | null>(null);
+  const [retrying, setRetrying] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
   const folderId = createUniqueId();
 
@@ -66,6 +76,65 @@ export default function LocalOnboarding(props: {
     props.onCompleted();
   }
 
+  // The shell starts this machine's Local Computer from this page's own
+  // session and reports its terminal state. A failure names what happened and
+  // stays retryable; a connection asks for the fresh Computer list.
+  createEffect(
+    () => spacePageBridge()?.onLocalComputerState,
+    (subscribe) => {
+      if (!subscribe) return;
+      return subscribe((state) => {
+        if (state.phase === "connected") {
+          setPairingFailed(null);
+          void props.onRefresh().catch(() => {
+            // The choice is recorded; a failed refresh keeps what the page shows.
+          });
+        } else if (state.phase === "failed") {
+          setPairingFailed({
+            message:
+              typeof state.message === "string" && state.message.trim() !== ""
+                ? state.message.trim()
+                : null,
+          });
+        } else {
+          setPairingFailed(null);
+        }
+      });
+    },
+  );
+
+  async function retryPairing(): Promise<void> {
+    if (retrying() || saving()) return;
+    const bridge = spacePageBridge();
+    setPairingFailed(null);
+    setError(null);
+    if (!bridge?.retryLocalComputer) {
+      try {
+        await props.onRefresh();
+      } catch {
+        // A failed read leaves the waiting state in place.
+      }
+      return;
+    }
+    setRetrying(true);
+    try {
+      const answer = await bridge.retryLocalComputer();
+      if (answer?.cancelled) return;
+      if (answer?.ok !== true) {
+        setPairingFailed({
+          message:
+            typeof answer?.message === "string" && answer.message.trim() !== ""
+              ? answer.message.trim()
+              : null,
+        });
+      }
+    } catch (reason) {
+      setPairingFailed({ message: invalidArgumentReason(reason) });
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   // Records completion only when the shell says it wrote the profile record.
   async function complete(): Promise<void> {
     const record = spacePageBridge()?.localOnboardingComplete;
@@ -80,11 +149,10 @@ export default function LocalOnboarding(props: {
   // failed record keeps the step hidden for this session and retries next launch.
   const [suppressed, setSuppressed] = createSignal(false);
   let suppressedFor: string | null = null;
-  let userActed = false;
   createEffect(
-    () => pairedComputer(),
-    (computer) => {
-      if (userActed) return;
+    () => ({ answered: acted(), computer: pairedComputer() }),
+    ({ answered, computer }) => {
+      if (answered) return;
       if (computer === null) return;
       const policy = computer.execution_policy;
       if (policy === undefined || policy === "ask_first") return;
@@ -107,27 +175,30 @@ export default function LocalOnboarding(props: {
   };
   // Identity is unknown until the shell answers; hiding the dialog meanwhile
   // keeps an existing policy from flashing the first-run copy.
-  const showDialog = () => machineId() !== undefined && !suppressed() && !policyAlreadyChosen();
+  const showDialog = () =>
+    machineId() !== undefined && !suppressed() && (acted() || saving() || !policyAlreadyChosen());
 
   async function allow() {
     if (saving() || readyComputer() === null) return;
-    userActed = true;
+    setActed(true);
     setSaving(true);
     setError(null);
     try {
       const computerId = resolveComputerId();
       if (computerId === null) throw new Error("no Local Computer is ready");
-      await props.commands.command("computer_execution_policy_set", {
-        computer: computerId,
-        policy: "allow",
-      });
       const chosen = folder().trim();
       if (chosen !== "") {
+        // The folder is validated by the Space before the policy changes: an
+        // invalid path fails without granting execution.
         await props.commands.command("computer_update", {
           computer: computerId,
           default_working_dir: chosen,
         });
       }
+      await props.commands.command("computer_execution_policy_set", {
+        computer: computerId,
+        policy: "allow",
+      });
       await complete();
       try {
         await props.onRefresh();
@@ -135,8 +206,8 @@ export default function LocalOnboarding(props: {
         // The choice is recorded; a failed refresh keeps what the page shows.
       }
       finish();
-    } catch {
-      setError(t("localOnboarding.error"));
+    } catch (reason) {
+      setError(invalidArgumentReason(reason) ?? t("localOnboarding.error"));
     } finally {
       setSaving(false);
     }
@@ -144,14 +215,14 @@ export default function LocalOnboarding(props: {
 
   async function notNow() {
     if (saving()) return;
-    userActed = true;
+    setActed(true);
     setSaving(true);
     setError(null);
     try {
       await complete();
       finish();
-    } catch {
-      setError(t("localOnboarding.error"));
+    } catch (reason) {
+      setError(invalidArgumentReason(reason) ?? t("localOnboarding.error"));
     } finally {
       setSaving(false);
     }
@@ -186,7 +257,27 @@ export default function LocalOnboarding(props: {
         }}
       >
         <p class="dialog__text">{t("localOnboarding.body")}</p>
-        <Show when={readyComputer() === null}>
+        <Show when={pairingFailed()}>
+          {(failed) => (
+            <div class="field" data-local-onboarding-failed>
+              <p class="field__error" role="alert">
+                {t("localOnboarding.pairingFailed")}
+              </p>
+              <Show when={failed().message}>
+                {(message) => <p class="field__hint">{message()}</p>}
+              </Show>
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={saving() || retrying()}
+                onClick={() => void retryPairing()}
+              >
+                {retrying() ? t("settings.computers.connect.working") : t("common.retry")}
+              </Button>
+            </div>
+          )}
+        </Show>
+        <Show when={readyComputer() === null && pairingFailed() === null}>
           <p class="field__hint" role="status" data-local-onboarding-waiting>
             {t("localOnboarding.waiting")}
           </p>

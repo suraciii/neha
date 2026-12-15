@@ -117,10 +117,14 @@ pub(super) async fn update_access(credential: &Credential, update: BotUpdate) ->
 }
 
 /// Prints one Bot's file access from a `bot show` answer or an access change.
-pub(super) fn print_access(credential: &Credential, bot: &BotView) -> Result<()> {
+pub(super) fn print_access(
+    credential: &Credential,
+    bot: &BotView,
+    native_local: bool,
+) -> Result<()> {
     println!("Bot {} ({})", bot.id, bot.name);
     if owns_bot(credential, bot) {
-        write_access(&mut std::io::stdout().lock(), bot)
+        write_access(&mut std::io::stdout().lock(), bot, native_local)
     } else {
         // The Space hides the owner's file access from another User, so the
         // CLI says whose business it is rather than printing the mask as fact.
@@ -129,13 +133,26 @@ pub(super) fn print_access(credential: &Credential, bot: &BotView) -> Result<()>
     }
 }
 
+/// Returns whether a Computer is a current native Local Computer.
+///
+/// A native Local Computer runs Bots as the machine user and has no Workspace
+/// fence for folder grants or full access. Only a pre-v19 daemon that reports
+/// `sandboxed = true` keeps the older fenced model.
+pub(super) fn is_native_local(kind: &str, sandboxed: Option<bool>) -> bool {
+    kind == "local" && sandboxed != Some(true)
+}
+
 /// Writes one Bot's file access: its full-access state, then its grants.
-pub(super) fn write_access(out: &mut impl Write, bot: &BotView) -> Result<()> {
+pub(super) fn write_access(out: &mut impl Write, bot: &BotView, native_local: bool) -> Result<()> {
     // A Bot that may use a granted Computer prints one block per Computer:
     // the same folder may be writable on one machine and invisible on another.
     if !bot.granted_computers.is_empty() {
-        writeln!(out, "  home computer: {}", bot.computer)?;
-        write_one_computer(out, bot.full_access, &bot.grants, &bot.read_grants)?;
+        if native_local {
+            writeln!(out, "  home computer: {} (native)", bot.computer)?;
+        } else {
+            writeln!(out, "  home computer: {}", bot.computer)?;
+            write_one_computer(out, bot.full_access, &bot.grants, &bot.read_grants)?;
+        }
         for computer in &bot.granted_computers {
             let access = bot.computer_access.get(computer);
             writeln!(out, "  granted computer: {computer}")?;
@@ -146,6 +163,13 @@ pub(super) fn write_access(out: &mut impl Write, bot: &BotView) -> Result<()> {
                 access.map_or(&[] as &[String], |access| access.read_grants.as_slice()),
             )?;
         }
+        return Ok(());
+    }
+    if native_local {
+        writeln!(
+            out,
+            "  file access: native to the Local Computer's machine user"
+        )?;
         return Ok(());
     }
     let full_access = if bot.full_access { "on" } else { "off" };
@@ -197,7 +221,7 @@ mod tests {
 
     use super::super::super::{Cli, Top};
     use super::super::BotCommand;
-    use super::{checked_grant_spelling, revocable_grant, write_access};
+    use super::{checked_grant_spelling, is_native_local, revocable_grant, write_access};
 
     fn parse(args: &[&str]) -> Top {
         Cli::try_parse_from(std::iter::once("neha").chain(args.iter().copied()))
@@ -472,6 +496,7 @@ mod tests {
         write_access(
             &mut shown,
             &bot(true, vec!["/data/shared", "/var/tmp/notes"]),
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -481,10 +506,34 @@ mod tests {
 
         // A Bot without grants says so instead of printing nothing.
         let mut shown = Vec::new();
-        write_access(&mut shown, &bot(false, Vec::new())).unwrap();
+        write_access(&mut shown, &bot(false, Vec::new()), false).unwrap();
         assert_eq!(
             String::from_utf8(shown).unwrap(),
             "  full access: off\n  grants: none\n"
         );
+    }
+
+    #[test]
+    fn a_native_local_bot_does_not_print_a_folder_fence() {
+        let mut shown = Vec::new();
+        write_access(&mut shown, &bot(false, Vec::new()), true).unwrap();
+        assert_eq!(
+            String::from_utf8(shown).unwrap(),
+            "  file access: native to the Local Computer's machine user\n"
+        );
+
+        let mut shown = Vec::new();
+        write_access(&mut shown, &bot(false, vec!["/data/shared"]), true).unwrap();
+        let text = String::from_utf8(shown).unwrap();
+        assert!(!text.contains("full access:"), "{text}");
+        assert!(!text.contains("grants:"), "{text}");
+
+        // A pre-v19 daemon that still fences its Local Computer keeps the
+        // legacy folder-grant lines.
+        assert!(is_native_local("local", None));
+        assert!(is_native_local("local", Some(false)));
+        assert!(!is_native_local("local", Some(true)));
+        assert!(!is_native_local("hosted", None));
+        assert!(!is_native_local("ssh", None));
     }
 }

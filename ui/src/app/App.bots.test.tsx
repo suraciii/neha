@@ -630,9 +630,13 @@ describe("App bots", () => {
   });
 
   it("names a refused value without the generic sentence", async () => {
-    // The Space refused a value, not the command shape. The form says what to
-    // fix; the shared invalid-argument sentence never reaches the User.
-    space.refuse.bot_create = new ProtocolError("invalid_argument", "invalid");
+    // The Space refused a value, not the command shape. The form says what the
+    // Space said to fix; the shared invalid-argument sentence never reaches the
+    // User, and the name-and-picture hint would point at the wrong field.
+    space.refuse.bot_create = new ProtocolError(
+      "invalid_argument",
+      "a working directory must be an absolute path",
+    );
     const view = await openBotsList();
 
     await openNewBot(view);
@@ -640,10 +644,36 @@ describe("App bots", () => {
 
     await waitFor(() =>
       expect(element(doc(), ".roster__form-error").textContent).toBe(
-        "The Bot was not created. Check the name and picture, then try again.",
+        "a working directory must be an absolute path",
       ),
     );
     expect(element(doc(), '[name="bot_name"]')).toHaveProperty("value", "Nova");
+  });
+
+  it("says why a refused working folder was not accepted and keeps the path", async () => {
+    space.hostedComputer.kind = "local";
+    space.refuse.bot_create = new ProtocolError(
+      "invalid_argument",
+      "a working directory must be an absolute path",
+    );
+    const view = await openBotsList();
+    await openNewBot(view, "");
+    await computers();
+    await waitFor(() => expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeTruthy());
+    type(view, "bot_working_dir", "relative/folder");
+    type(view, "bot_name", "Nova");
+    await readyToCreate(view);
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+
+    await waitFor(() =>
+      expect(element(doc(), ".roster__form-error").textContent).toBe(
+        "a working directory must be an absolute path",
+      ),
+    );
+    expect(element(doc(), ".roster__form-error").textContent).not.toContain("name and picture");
+    expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(
+      "relative/folder",
+    );
   });
 
   it("clears the form's own error when it is opened again", async () => {

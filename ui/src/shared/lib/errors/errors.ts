@@ -36,6 +36,30 @@ function failureCode(reason: unknown): string | null {
 }
 
 /**
+ * The outcome of a write whose refusal belongs beside the field that asked for
+ * it. The refusal keeps the original error so the caller can read the Space's
+ * sentence instead of flattening it.
+ */
+export type WriteOutcome = { ok: true } | { ok: false; error: unknown };
+
+/** Whether a refusal is the Space rejecting a value the caller sent. */
+export function isInvalidArgument(reason: unknown): boolean {
+  return failureCode(reason) === "invalid_argument";
+}
+
+/**
+ * The Space's own sentence for a refused value, when it gave one. `messageFor`
+ * deliberately flattens every `invalid_argument` into one generic line; a
+ * form whose value can be wrong in different ways (a working folder, a name)
+ * needs the reason instead.
+ */
+export function invalidArgumentReason(reason: unknown): string | null {
+  if (failureCode(reason) !== "invalid_argument") return null;
+  const message = (reason as { message?: unknown }).message;
+  return typeof message === "string" && message.trim() !== "" ? message.trim() : null;
+}
+
+/**
  * Names a refusal the Control Plane or a Space reports with its own code.
  * Console errors arrive wrapped in a page-local Error class, so the mapping
  * reads the code structurally and covers every transport that carries one.

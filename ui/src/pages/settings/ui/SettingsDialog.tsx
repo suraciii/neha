@@ -42,6 +42,7 @@ import type {
 } from "@/shared/api";
 import { computerComputeSupported, isLocalDeployment, isLocalLoopbackOnly } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -282,7 +283,7 @@ export interface SettingsDialogActions {
   /** From createSettings().setComputerExecutionPolicy. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
   /** From createSettings().setComputerDefaultWorkingDir. */
-  onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<boolean>;
+  onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<WriteOutcome>;
   /** From createSettings().setComputerScreenGeometry. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** How many background processes one Computer is running, for the stop and reset confirmations. */

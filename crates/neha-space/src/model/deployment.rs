@@ -9,7 +9,61 @@ use neha::id::Id;
 
 use crate::error::ApiError;
 use crate::seam::DeploymentModelCatalog;
-use crate::state::State;
+use crate::state::{ModelView, State};
+
+/// Returns whether a Deployment Model can serve as an Auto review default.
+///
+/// A paused Model, a Model that cannot call tools, and a Model whose provider
+/// is paused are skipped so review resolution falls through to the next layer.
+fn review_model_available(catalog: &DeploymentModelCatalog, model: &ModelView) -> bool {
+    model.tools
+        && model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            != Some(false)
+        && catalog
+            .providers
+            .iter()
+            .all(|provider| provider.id != model.provider || provider.enabled != Some(false))
+}
+
+/// Lists the default Model layers Auto review may resolve, in priority order.
+///
+/// A layer's Model is included even when only its last check can reject it;
+/// the caller tries each candidate in turn and falls through to the next
+/// usable layer instead of stopping at the first unusable default.
+pub(crate) fn review_default_candidates(
+    state: &State,
+    policy: &crate::billing::StoredQuotaPolicy,
+    deployment: Option<&DeploymentModelCatalog>,
+) -> Vec<Id> {
+    let mut candidates = Vec::new();
+    if let Some(dep_default) = policy.default_deployment_model
+        && deployment.is_some_and(|catalog| {
+            catalog
+                .models
+                .iter()
+                .any(|model| model.id == dep_default && review_model_available(catalog, model))
+        })
+    {
+        candidates.push(dep_default);
+    }
+    if let Some(space_default) = state.default_model() {
+        candidates.push(space_default.id);
+    }
+    if let Some(catalog) = deployment
+        && catalog.funded
+        && let Some(id) = catalog.default_model_id
+        && catalog
+            .models
+            .iter()
+            .any(|model| model.id == id && review_model_available(catalog, model))
+    {
+        candidates.push(id);
+    }
+    candidates
+}
 
 /// Reads the Deployment's catalog for a write that must not guess.
 ///

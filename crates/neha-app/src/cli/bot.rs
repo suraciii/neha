@@ -23,7 +23,7 @@ mod memory;
 mod sharing;
 
 pub(super) use access::{checked_grant, revocable_grant};
-use access::{parse_full_access, print_access, update_access, write_access};
+use access::{is_native_local, parse_full_access, print_access, update_access, write_access};
 use memory::{MemoryCommand, memory_rows};
 use neha::memory::MemoryScope;
 use sharing::{
@@ -54,7 +54,8 @@ pub(super) enum BotCommand {
         /// A one-line description of what the Bot does.
         #[arg(long, value_name = "TEXT")]
         description: Option<String>,
-        /// The folder the Bot works in on its Local Computer.
+        /// The folder the Bot works in on its Local Computer; defaults to the
+        /// Computer's default working folder.
         #[arg(long, value_name = "PATH")]
         working_dir: Option<String>,
     },
@@ -89,10 +90,12 @@ pub(super) enum BotCommand {
         /// Remove the Bot's description.
         #[arg(long)]
         clear_description: bool,
-        /// The folder the Bot works in on its Local Computer.
+        /// The folder the Bot works in on its Local Computer; defaults to the
+        /// Computer's default working folder.
         #[arg(long, value_name = "PATH", conflicts_with = "clear_working_dir")]
         working_dir: Option<String>,
-        /// Use the Bot's own folder on its Local Computer again.
+        /// Use the Computer's default working folder, or the Bot's own folder,
+        /// on its Local Computer again.
         #[arg(long)]
         clear_working_dir: bool,
     },
@@ -121,7 +124,11 @@ pub(super) enum BotCommand {
         /// The Bot identifier.
         bot: Id,
     },
-    /// Grant your Bot write access to another folder.
+    /// Grant your Bot write access to another folder on a fenced Local Computer.
+    ///
+    /// Current native Local Computers run as your machine user and have no
+    /// folder fence, so they ignore grants; use the Bot's working folder and
+    /// the Computer's execution policy instead.
     Grant {
         /// The Bot identifier.
         bot: Id,
@@ -134,7 +141,9 @@ pub(super) enum BotCommand {
         #[arg(long)]
         computer: Option<Id>,
     },
-    /// Take one granted folder away from your Bot.
+    /// Take one granted folder away from your Bot on a fenced Local Computer.
+    ///
+    /// Current native Local Computers have no folder grants to take away.
     Revoke {
         /// The Bot identifier.
         bot: Id,
@@ -147,11 +156,16 @@ pub(super) enum BotCommand {
         #[arg(long)]
         computer: Option<Id>,
     },
-    /// Turn your Bot's full access on or off.
+    /// Turn your Bot's full access on or off on a fenced Local Computer.
+    ///
+    /// Current native Local Computers run as your machine user and have no
+    /// folder fence, so full access changes nothing for them; use the
+    /// Computer's execution policy instead.
     FullAccess {
         /// The Bot identifier.
         bot: Id,
-        /// On removes the sandbox; off restores the granted folders fence.
+        /// On removes the folder fence; off restores it. A native Local
+        /// Computer has no folder fence and ignores this.
         #[arg(action = clap::ArgAction::Set, value_parser = parse_full_access)]
         full_access: bool,
         /// The Computer whose access to change; absent changes the Home Computer.
@@ -689,7 +703,11 @@ async fn rename(credential: &Credential, bot: Id, name: String) -> Result<()> {
 async fn access(credential: &Credential, bot: Id) -> Result<()> {
     let shown: BotShowResult =
         client::command_typed(credential, CommandCall::BotShow { bot }).await?;
-    print_access(credential, &shown.bot.bot)?;
+    print_access(
+        credential,
+        &shown.bot.bot,
+        is_native_local(&shown.computer.kind, shown.computer.sandboxed),
+    )?;
 
     Ok(())
 }
@@ -706,7 +724,7 @@ async fn grant(
     // The Space adds the folder to its current list, so a grant that
     // arrives with another change cannot overwrite it.
     let result = update_access(credential, grant_change(bot, granted, read_only, computer)).await?;
-    print_access(credential, &result)?;
+    print_access(credential, &result, false)?;
 
     Ok(())
 }
@@ -736,7 +754,7 @@ async fn revoke(
     let revoked = revocable_grant(&path, recorded)?;
     let result =
         update_access(credential, revoke_change(bot, revoked, read_only, computer)).await?;
-    print_access(credential, &result)?;
+    print_access(credential, &result, false)?;
 
     Ok(())
 }
@@ -801,7 +819,7 @@ async fn set_full_access(
         },
     )
     .await?;
-    print_access(credential, &result)?;
+    print_access(credential, &result, false)?;
 
     Ok(())
 }
@@ -884,7 +902,11 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
     // `bot access` prints the same lines. The Space hides another
     // User's file access, so the panel says whose it is instead.
     if owns_bot(credential, view) {
-        write_access(&mut std::io::stdout().lock(), view)?;
+        write_access(
+            &mut std::io::stdout().lock(),
+            view,
+            is_native_local(&result.computer.kind, result.computer.sandboxed),
+        )?;
     } else {
         println!("  file access: the owner's");
     }

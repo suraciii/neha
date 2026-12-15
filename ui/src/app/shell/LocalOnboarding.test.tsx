@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Commands, Computer } from "@/shared/api";
+import { type Commands, type Computer, ProtocolError } from "@/shared/api";
+import type { LocalComputerPairResult, LocalComputerState } from "@/shared/desktop";
 import { setLocale } from "@/shared/i18n";
 import LocalOnboarding from "./LocalOnboarding";
 
@@ -30,30 +31,50 @@ function installBridge(
   order: string[],
   options: {
     folder?: string | null;
-    complete?: boolean;
+    complete?: boolean | (() => Promise<{ ok: boolean }>);
     picker?: boolean;
     computerId?: string | null;
+    retry?: () => Promise<LocalComputerPairResult>;
   } = {},
 ) {
   const complete = vi.fn(async () => {
     order.push("complete");
-    return { ok: options.complete ?? true };
+    return typeof options.complete === "function"
+      ? options.complete()
+      : { ok: options.complete ?? true };
   });
   const pickLocalFolder = vi.fn(async () => options.folder ?? null);
   const localComputerId = vi.fn(async () =>
     options.computerId === undefined ? "p1" : options.computerId,
   );
+  let localStateListener: ((state: LocalComputerState) => void) | null = null;
+  const onLocalComputerState = vi.fn((callback: (state: LocalComputerState) => void) => {
+    localStateListener = callback;
+    return () => {
+      if (localStateListener === callback) localStateListener = null;
+    };
+  });
+  const retryLocalComputer = vi.fn(options.retry ?? (async () => ({ ok: true })));
   const bridge = {
     openSpaces: () => {},
     localComputerId,
     ...(options.picker === false ? {} : { pickLocalFolder }),
     localOnboardingComplete: complete,
+    onLocalComputerState,
+    retryLocalComputer,
   };
   Object.defineProperty(window, "nehaDesktop", {
     configurable: true,
     value: bridge,
   });
-  return { complete, pickLocalFolder, localComputerId };
+  return {
+    complete,
+    pickLocalFolder,
+    localComputerId,
+    onLocalComputerState,
+    retryLocalComputer,
+    emitLocalState: (state: LocalComputerState) => localStateListener?.(state),
+  };
 }
 
 function commandsFor(order: string[], failAt?: string) {
@@ -146,8 +167,8 @@ describe("LocalOnboarding", () => {
 
     await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
     expect(order).toEqual([
-      "computer_execution_policy_set",
       "computer_update",
+      "computer_execution_policy_set",
       "complete",
       "refresh",
     ]);
@@ -218,6 +239,112 @@ describe("LocalOnboarding", () => {
     await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
     expect(order).toEqual(["computer_execution_policy_set", "complete"]);
     expect(command).not.toHaveBeenCalledWith("computer_update", expect.anything());
+  });
+
+  it("keeps the step open through an external policy push and shows the folder refusal", async () => {
+    const order: string[] = [];
+    const bridge = installBridge(order, { picker: true, folder: "/missing/folder" });
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer()]);
+    let rejectFolder!: (reason: unknown) => void;
+    const folderGate = new Promise<never>((_, reject) => {
+      rejectFolder = reject;
+    });
+    const command = vi.fn(async (name: string, _args: unknown) => {
+      order.push(name);
+      if (name === "computer_update") return folderGate;
+      return {};
+    });
+    renderOnboarding({ computers, commands: { command } as unknown as Commands });
+
+    await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
+    const choose = await waitFor(() => dialogButton("Choose folder…"));
+    flush(() => fireEvent.click(choose));
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="local_onboarding_folder"]')?.value,
+      ).toBe("/missing/folder"),
+    );
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
+    flush(() => fireEvent.click(footerButton("Allow and start")));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("computer_update", {
+        computer: "p1",
+        default_working_dir: "/missing/folder",
+      }),
+    );
+
+    // Another client's policy change reaches the page while the folder write
+    // is still in flight; the dialog must stay until the write settles.
+    flush(() => setComputers([localComputer({ execution_policy: "allow" })]));
+    expect(document.querySelector(".local-onboarding")).not.toBeNull();
+    expect(bridge.complete).not.toHaveBeenCalled();
+
+    flush(() =>
+      rejectFolder(
+        new ProtocolError("invalid_argument", "a working directory must be an absolute path"),
+      ),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".local-onboarding [role='alert']")?.textContent).toBe(
+        "a working directory must be an absolute path",
+      ),
+    );
+    expect(document.querySelector(".local-onboarding")).not.toBeNull();
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).not.toHaveBeenCalledWith("computer_execution_policy_set", expect.anything());
+    expect(bridge.complete).not.toHaveBeenCalled();
+    expect(
+      document.querySelector<HTMLInputElement>('input[name="local_onboarding_folder"]')?.value,
+    ).toBe("/missing/folder");
+    expect(footerButton("Allow and start").disabled).toBe(false);
+  });
+
+  it("does not close on an external policy push before the folder, policy, and completion succeed", async () => {
+    const order: string[] = [];
+    let releaseComplete!: () => void;
+    const completeGate = new Promise<{ ok: boolean }>((resolve) => {
+      releaseComplete = () => resolve({ ok: true });
+    });
+    const bridge = installBridge(order, {
+      picker: true,
+      folder: "/projects/tickets",
+      complete: () => completeGate,
+    });
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer()]);
+    const command = vi.fn(async (name: string, _args: unknown) => {
+      order.push(name);
+      if (name === "computer_update") {
+        // Another client's policy change lands while the folder is saving.
+        setComputers([localComputer({ execution_policy: "allow" })]);
+      }
+      return {};
+    });
+    const onCompleted = vi.fn();
+    renderOnboarding({
+      computers,
+      commands: { command } as unknown as Commands,
+      onCompleted,
+    });
+
+    await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
+    const choose = await waitFor(() => dialogButton("Choose folder…"));
+    flush(() => fireEvent.click(choose));
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="local_onboarding_folder"]')?.value,
+      ).toBe("/projects/tickets"),
+    );
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
+    flush(() => fireEvent.click(footerButton("Allow and start")));
+
+    await waitFor(() => expect(bridge.complete).toHaveBeenCalledTimes(1));
+    expect(order).toEqual(["computer_update", "computer_execution_policy_set", "complete"]);
+    // The policy push is already on screen, but completion has not answered:
+    // the dialog stays open until finish().
+    expect(document.querySelector(".local-onboarding")).not.toBeNull();
+    expect(onCompleted).not.toHaveBeenCalled();
+    releaseComplete();
+    await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
   });
 
   it("completes on Not now without writing the policy", async () => {
@@ -308,6 +435,79 @@ describe("LocalOnboarding", () => {
       expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull(),
     );
     expect(footerButton("Allow and start").disabled).toBe(false);
+  });
+
+  it("refreshes the Computers when the shell reports this machine connected", async () => {
+    const order: string[] = [];
+    const bridge = installBridge(order);
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer({ online: false })]);
+    const onRefresh = vi.fn(async () => {
+      setComputers([localComputer({ online: true })]);
+    });
+    renderOnboarding({
+      computers,
+      commands: commandsFor(order).commands,
+      onRefresh,
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).not.toBeNull(),
+    );
+    expect(footerButton("Allow and start").disabled).toBe(true);
+    flush(() => bridge.emitLocalState({ phase: "connected" }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull(),
+    );
+    expect(footerButton("Allow and start").disabled).toBe(false);
+  });
+
+  it("shows a pairing failure with a retry that asks the shell to connect again", async () => {
+    const order: string[] = [];
+    const bridge = installBridge(order, {
+      retry: async () => ({ ok: false, message: "the Space refused the ticket" }),
+    });
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer({ online: false })]);
+    const onRefresh = vi.fn(async () => {
+      setComputers([localComputer({ online: true })]);
+    });
+    renderOnboarding({
+      computers,
+      commands: commandsFor(order).commands,
+      onRefresh,
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).not.toBeNull(),
+    );
+    flush(() =>
+      bridge.emitLocalState({ phase: "failed", message: "this computer is already connecting" }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")).not.toBeNull(),
+    );
+    const failed = document.querySelector("[data-local-onboarding-failed]");
+    expect(failed?.querySelector("[role='alert']")?.textContent).toBe(
+      "This computer could not finish pairing. Check that the Local Computer is running, then try again.",
+    );
+    expect(failed?.textContent).toContain("this computer is already connecting");
+    expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull();
+
+    // The retry asks the shell to connect again; a refused retry keeps the
+    // failure on screen with what the shell said.
+    flush(() => fireEvent.click(dialogButton("Try again")));
+    await waitFor(() => expect(bridge.retryLocalComputer).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")?.textContent).toContain(
+        "the Space refused the ticket",
+      ),
+    );
+    // The shell's connected state clears the failure and refreshes the list.
+    flush(() => bridge.emitLocalState({ phase: "connected" }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")).toBeNull(),
+    );
   });
 
   it("keeps the folder field without a picker on an older shell", async () => {

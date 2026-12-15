@@ -606,6 +606,8 @@ const app: Record<AppKey, string> = {
   "chat.approval.reason.readGrant": "这个动作要读取你尚未授权的文件夹。",
   "chat.approval.reason.review": "自动审批认为需要确认：{reason}",
   "chat.approval.reason.reviewHeading": "自动审批认为这个调用需要你确认。",
+  "chat.approval.reason.reviewBoundary":
+    "本次运行读取了外部内容或跨越了共享边界，需要你确认后再执行。",
   "chat.approval.reason.rule": "你设置的规则要求先确认这个动作。",
   "chat.approval.reason.spaceManagement": "这个动作会管理你的 Bot 与群组。",
   "chat.approval.reason.sshAction": "这个动作会在 SSH 计算机上执行或写入，那里没有隔离围栏。",
@@ -982,9 +984,10 @@ const app: Record<AppKey, string> = {
   "localOnboarding.body":
     "允许你的 Bot 在私人对话和个人群组中，以你的系统账户身份运行命令、读写文件。你随时可以在「设置 → 审批」中改为「首次确认」「每次询问」或「暂停」。",
   "localOnboarding.error": "这一步未完成，请重试。",
-  "localOnboarding.folder": "默认工作目录（可选）",
+  "localOnboarding.folder": "默认工作文件夹（可选）",
   "localOnboarding.folderHint": "如果 Bot 没有自己的工作文件夹，新运行会从这里开始。",
   "localOnboarding.notNow": "暂不",
+  "localOnboarding.pairingFailed": "这台计算机未能完成配对。请确认本地计算机正在运行，然后重试。",
   "localOnboarding.title": "在这台计算机上运行 Bot",
   "localOnboarding.waiting": "正在等待这台计算机完成配对…",
   "folder.choose": "选择文件夹…",
@@ -1487,8 +1490,9 @@ const app: Record<AppKey, string> = {
   "settings.appearance.system.hint": "随设备的浅色或深色外观切换。",
   "settings.approvals.auto": "自动审批",
   "settings.approvals.auto.hint":
-    "由审批模型判断常规外部写入：先使用 Space 指定的模型，其次是部署配置，然后是 Space 或部署的默认模型；以上都没有时，用你自己的个人模型。",
-  "settings.approvals.auto.summary": "由审批模型判断常规外部写入。",
+    "审批模型用来判断常规外部写入、读取过外部内容后的本机变更，以及设置为「每次询问」的计算机上的操作：先使用 Space 指定的模型，其次是部署配置，然后是 Space 或部署的默认模型；以上都没有时，用你自己的个人模型。",
+  "settings.approvals.auto.summary":
+    "审批模型用来判断常规外部写入、读取过外部内容后的本机变更，以及设置为「每次询问」的计算机上的操作。",
   "settings.approvals.unavailable": "当前没有可用的审批模型，暂时按标准模式运行。",
   "settings.approvals.computers.empty": "你还没有本地计算机。",
   "settings.approvals.computers.error": "执行方式未保存。",
@@ -1509,15 +1513,15 @@ const app: Record<AppKey, string> = {
   "settings.approvals.model.title": "审批模型",
   "settings.approvals.neverAsk": "最少打扰",
   "settings.approvals.neverAsk.hint":
-    "在私聊中跳过常规确认；应用控制、本机的首次使用，以及读取过外部内容后的持久写入仍会询问。",
+    "在私聊和只有你一人的私密群组或看板中跳过常规确认；应用控制、SSH 操作、文件传输，以及这台计算机的首次使用仍会询问。",
   "settings.approvals.neverAsk.summary":
-    "私聊中的常规确认会跳过；应用控制和无人看管运行的首次使用仍会询问。",
+    "私聊和只有你一人的私密群组或看板中的常规确认会跳过；应用控制和这台计算机的首次使用仍会询问。",
   "settings.approvals.standard": "标准",
   "settings.approvals.standard.hint": "沙盒与只读操作自动放行；外部写入和本机操作会先询问。",
   "settings.approvals.standard.summary": "外部写入和本机操作会先询问。",
   "settings.approvals.rules.author": "由 {name} 创建",
   "settings.approvals.rules.empty": "还没有已保存的规则。",
-  "settings.approvals.rules.group.computer": "本机规则",
+  "settings.approvals.rules.group.computer": "计算机规则",
   "settings.approvals.rules.group.mcp": "MCP 服务器规则",
   "settings.approvals.rules.group.skill": "技能脚本规则",
   "settings.approvals.rules.removeError": "规则未移除。",

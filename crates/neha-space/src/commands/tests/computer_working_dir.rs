@@ -17,6 +17,10 @@ struct Fixture {
 }
 
 async fn setup() -> Fixture {
+    setup_with_workspace("/tmp/laptop").await
+}
+
+async fn setup_with_workspace(workspace: &str) -> Fixture {
     let space = TestSpace::open().await;
     let owner = account(true);
     let (laptop, hosted, local_bot, hosted_bot) = (Id::new(), Id::new(), Id::new(), Id::new());
@@ -37,7 +41,7 @@ async fn setup() -> Fixture {
                         "computer": laptop,
                         "owner": owner.id,
                         "kind": "local",
-                        "workspace": "/tmp/laptop",
+                        "workspace": workspace,
                         "name": "Laptop",
                         "sharing": "shared",
                     }),
@@ -454,6 +458,83 @@ async fn a_windows_local_computer_checks_folders_in_its_path_style() {
         .await,
     );
     assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn an_offline_windows_local_computer_checks_folders_in_its_path_style() {
+    // No daemon has greeted this Space process yet: the Workspace spelling
+    // alone tells the Space that folder validation must use Windows rules.
+    let fixture = setup_with_workspace(r"D:\work\ticketing").await;
+    let context = fixture.space.context();
+    let session = session();
+
+    let updated = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::ComputerUpdate(ComputerUpdate {
+            computer: fixture.laptop,
+            sharing: None,
+            default_working_dir: Some("D:/work/ticketing".to_owned()),
+            clear_default_working_dir: false,
+            screen_geometry: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.result["default_working_dir"], r"D:\work\ticketing");
+
+    let created = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            working_dir: Some("D:/work/project".to_owned()),
+            description: None,
+            name: "Scout".to_owned(),
+            computer: Some(BotComputer::Id(fixture.laptop)),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.result["bot"]["working_dir"], r"D:\work\project");
+
+    let updated = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotUpdate(BotUpdate {
+            working_dir: Some(r"D:\work\ticketing".to_owned()),
+            ..empty_update(fixture.local_bot)
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.result["working_dir"], r"D:\work\ticketing");
+
+    for call in [
+        CommandCall::ComputerUpdate(ComputerUpdate {
+            computer: fixture.laptop,
+            sharing: None,
+            default_working_dir: Some("/home/ada/project".to_owned()),
+            clear_default_working_dir: false,
+            screen_geometry: None,
+        }),
+        CommandCall::BotUpdate(BotUpdate {
+            working_dir: Some("/home/ada/project".to_owned()),
+            ..empty_update(fixture.local_bot)
+        }),
+    ] {
+        let error = refused(execute(&context, &fixture.owner, &session, Id::new(), call).await);
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    }
 }
 
 #[tokio::test]

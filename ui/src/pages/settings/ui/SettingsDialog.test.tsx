@@ -211,7 +211,7 @@ function defaults(): Props {
       onShare: async () => true,
       onReset: async () => true,
       onSetExecutionPolicy: async () => true,
-      onSetDefaultWorkingDir: async () => true,
+      onSetDefaultWorkingDir: async () => ({ ok: true }),
       onSetScreenGeometry: async () => true,
       onRunningProcesses: async () => 0,
       onWatchProcessChanges: () => () => {},

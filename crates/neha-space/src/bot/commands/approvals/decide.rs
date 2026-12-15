@@ -230,6 +230,23 @@ pub(crate) async fn approval_decide(
             computer: view.computer
         });
     }
+    if allow
+        && lasting
+        && view.reason == ApprovalReason::FirstUseLocal
+        && computer_owner == Some(account.id)
+    {
+        // "Always allow all my Bots" is the machine's execution policy, not
+        // only a consent set on the projection: write the policy in the same
+        // transaction so a Settings reader and a replayed Space agree.
+        drafts.push(EventDraft::new(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(account.id),
+            json!({
+                "computer": view.computer,
+                "policy": neha::record::LocalExecutionPolicy::Allow,
+            }),
+        ));
+    }
     drafts.extend(lasting_consequences(
         context,
         &view,
@@ -392,6 +409,9 @@ fn answerable_group(state: &State, view: &ApprovalView, account: Id) -> Result<b
         )),
         Some(ApprovalRefusal::NotActing) => Err(ApiError::forbidden(
             "only the User the Bot acts for answers an approval",
+        )),
+        Some(ApprovalRefusal::NotComputerOwner) => Err(ApiError::forbidden(
+            "only the Local Computer's owner answers its approvals",
         )),
         Some(ApprovalRefusal::NotWriter) => Err(ApiError::forbidden(
             "only a Group writer answers an approval",

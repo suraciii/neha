@@ -78,9 +78,13 @@ export interface RecordHost {
   setLibraryEvents: Setter<number>;
   setPeopleEvents: Setter<number>;
   setComputerEvents: Setter<number>;
+  setRuleEvents: Setter<number>;
   setFileEvents: Setter<number>;
   setBoardContentEvents: Setter<number>;
   setProviderEvents: Setter<number>;
   setVaultEvents: Setter<number>;
   setTaskEvents: Setter<number>;
+  // Re-reads the approval preferences after another client changed the
+  // Space's review Model.
+  refreshApprovalPreferences(): void;
 }

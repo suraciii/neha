@@ -74,6 +74,24 @@ afterEach(() => {
 });
 
 describe("NewBotForm working folder", () => {
+  it("lists the Space's default Local Computer only as the default choice", () => {
+    const defaultLocal = computerOf({
+      id: "p9",
+      name: "This Mac",
+      kind: "local",
+      space: true,
+    });
+    renderForm([defaultLocal, localOne]);
+    const select = computerSelect();
+    const values = [...select.options].map((option) => option.value);
+    expect(values).toEqual(["", "p1"]);
+    expect(values.filter((value) => value === "p9")).toEqual([]);
+
+    // Picking the other Local Computer still works and shows its folder field.
+    flush(() => fireEvent.change(select, { target: { value: "p1" } }));
+    expect(folderInput()).not.toBeNull();
+  });
+
   it("shows the picker only for this machine's paired Local Computer", async () => {
     const localComputerId = vi.fn(async (candidate?: string) => (candidate === "p1" ? "p1" : null));
     Object.defineProperty(window, "nehaDesktop", {

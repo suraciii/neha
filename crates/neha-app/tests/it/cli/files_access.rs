@@ -383,14 +383,16 @@ async fn a_bot_owner_grants_access_and_a_run_can_name_its_directory() {
         );
     }
 
-    // A fresh Bot writes only its own folder: no full access, no grants.
+    // A native Local Computer runs Bots as the machine user: the listing says
+    // so instead of printing a retired folder fence.
     let access = run(
         &computer.home,
         &computer.credential,
         &["bot", "access", &computer.bot],
     );
-    assert!(access.contains("full access: off"), "{access}");
-    assert!(access.contains("grants: none"), "{access}");
+    assert!(access.contains("file access: native"), "{access}");
+    assert!(!access.contains("full access:"), "{access}");
+    assert!(!access.contains("grants:"), "{access}");
 
     // A native Local Computer runs with the machine user's own rights, so it
     // has no fence a folder grant could widen: the grant is refused.
@@ -406,14 +408,14 @@ async fn a_bot_owner_grants_access_and_a_run_can_name_its_directory() {
         stderr.contains("does not support granted folders"),
         "stderr: {stderr}"
     );
+    let access = run(
+        &computer.home,
+        &computer.credential,
+        &["bot", "access", &computer.bot],
+    );
     assert!(
-        run(
-            &computer.home,
-            &computer.credential,
-            &["bot", "access", &computer.bot],
-        )
-        .contains("grants: none"),
-        "a refused grant leaves the access as it was"
+        access.contains("file access: native") && !access.contains("grants:"),
+        "a refused grant leaves the access as it was: {access}"
     );
     assert!(granted.is_dir(), "the host folder is untouched");
 
@@ -486,7 +488,8 @@ fn a_tty_confirms_full_access_before_it_turns_on() {
     );
     assert!(output.contains("answer yes"), "{output}");
     let access = run(&home, &credential, &["bot", "access", &bot]);
-    assert!(access.contains("full access: off"), "{access}");
+    assert!(access.contains("file access: native"), "{access}");
+    assert!(!access.contains("full access:"), "{access}");
 
     // Answering yes turns it on.
     let mut tty = TtyCli::spawn(&home, &credential, &["bot", "full-access", &bot, "on"]);
@@ -497,7 +500,11 @@ fn a_tty_confirms_full_access_before_it_turns_on() {
     assert!(output.contains("Type yes to confirm"), "{output}");
     assert!(output.contains("full access: on"), "{output}");
     let access = run(&home, &credential, &["bot", "access", &bot]);
-    assert!(access.contains("full access: on"), "{access}");
+    assert!(access.contains("file access: native"), "{access}");
+    assert!(
+        !access.contains("full access:"),
+        "a native Local Computer ignores the legacy full-access setting: {access}"
+    );
 
     drop(computer);
 }

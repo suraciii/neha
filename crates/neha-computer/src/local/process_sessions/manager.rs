@@ -702,11 +702,6 @@ impl ProcessManager {
         if let Some(input) = spawned.stdin {
             *session.input.lock().await = Some(SessionInput::Pipe(input));
         }
-        #[cfg(windows)]
-        if let Some(input) = spawned.stdin_pipe {
-            *session.input.lock().await =
-                Some(SessionInput::WindowsPipe(tokio::fs::File::from_std(input)));
-        }
         *session
             ._pumps
             .lock()

@@ -16,18 +16,30 @@ function bot(description: string): Bot {
 function host(known: Bot) {
   const updateChat = vi.fn((patch: Partial<ChatState>) => patch);
   const refreshBots = vi.fn(() => Promise.resolve());
+  const refreshRules = vi.fn();
+  const setRuleEvents = vi.fn();
+  const refreshApprovalPreferences = vi.fn();
   const stub = {
     notifications: { applyEvent: () => false },
     desktop: { notify: vi.fn() },
     bots: { refreshBots },
-    botPage: { reloadPageBot: vi.fn() },
+    botPage: { reloadPageBot: vi.fn(), refreshRules },
     computers: { refreshComputers: vi.fn() },
     scheduler: { queueAttentionRefresh: vi.fn() },
     chat: { bots: [known], activeBot: known, pageBot: known },
     pageBotId: () => null,
     updateChat,
+    setRuleEvents,
+    refreshApprovalPreferences,
   } as unknown as RecordHost;
-  return { host: stub, updateChat, refreshBots };
+  return {
+    host: stub,
+    updateChat,
+    refreshBots,
+    refreshRules,
+    setRuleEvents,
+    refreshApprovalPreferences,
+  };
 }
 
 function updatedEvent(data: Record<string, unknown>): RecordEvent {
@@ -222,5 +234,44 @@ describe("Action started events", () => {
       "c1",
       null,
     );
+  });
+});
+
+describe("Settings events", () => {
+  it("reads the approval preferences again when another client changes the review Model", () => {
+    const world = host(bot("Old"));
+    handleRecordEvent(world.host, {
+      seq: "7",
+      kind: "neha.space.review_model",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u2" },
+      data: { model: "m2" },
+    } as unknown as RecordEvent);
+    expect(world.refreshApprovalPreferences).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the open Bot page and Settings to read rules again after a rule change", () => {
+    const world = host(bot("Old"));
+    handleRecordEvent(world.host, {
+      seq: "8",
+      kind: "neha.rule.added",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "user", id: "u2" },
+      data: {
+        rule: "r1",
+        bot: "b1",
+        user: "u2",
+        effect: "ask",
+        tool: "shell",
+        command_prefix: null,
+        path_prefix: null,
+      },
+    } as unknown as RecordEvent);
+    expect(world.refreshRules).toHaveBeenCalledTimes(1);
+    expect(world.setRuleEvents).toHaveBeenCalledTimes(1);
+    const update = world.setRuleEvents.mock.calls[0]?.[0] as (count: number) => number;
+    expect(update(4)).toBe(5);
   });
 });

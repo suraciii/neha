@@ -184,6 +184,15 @@ export interface ChatRuntimeDeps {
   setTaskEvents: Setter<number>;
   setBoardEvents: Setter<number>;
   setBoardContentEvents: Setter<number>;
+  // The Settings dialog reads the saved rules again after another client's
+  // rule change; a runtime built without Settings keeps the count local.
+  setRuleEvents?: Setter<number>;
+  // Re-reads the approval preferences after another client changed the
+  // Space's review Model, so Approvals updates without a reload.
+  refreshApprovalPreferences?: () => void;
+  // Whether the Local Space's first-run onboarding dialog is on screen. A
+  // Computer notice that arrives while it waits is never dropped.
+  localOnboardingOpen?: () => boolean;
   // Whether a conversation belongs to a standalone Board, so its Messages and
   // Files refresh the Board surfaces instead of a private Chat projection.
   isBoardConversation: (conversation: string) => boolean;
@@ -259,6 +268,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateShell,
     view,
   } = deps;
+  const setRuleEvents: Setter<number> = deps.setRuleEvents ?? (() => 0);
+  const refreshApprovalPreferences = deps.refreshApprovalPreferences ?? (() => {});
 
   const epochs = createRuntimeEpochs();
 
@@ -458,6 +469,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     invalidateBotReads: () => botPage.invalidateBotReads(),
     reloadPageBot: (bot) => botPage.reloadPageBot(bot),
     computerChangeGeneration: () => computerChangeGeneration,
+    localOnboardingOpen: deps.localOnboardingOpen,
   });
   const { refreshComputers, refreshOpenComputers, refreshAfterResume, refreshComputer } = computers;
 
@@ -680,6 +692,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     searchOpen,
     pageBotId,
     updateBot: (patch, options) => botPage.updateBot(patch, options),
+    updateBotOutcome: (patch, options) => botPage.updateBotOutcome(patch, options),
     closeBotPage: () => closeBotPage(),
     reloadPageBot: (bot) => botPage.reloadPageBot(bot),
     refreshGroups: () => refreshGroups(),
@@ -1549,6 +1562,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setProviderEvents,
     setVaultEvents,
     setTaskEvents,
+    setRuleEvents,
+    refreshApprovalPreferences,
   };
   function handleRecordEvent(event: RecordEvent) {
     foldRecordEvent(recordHost, event);

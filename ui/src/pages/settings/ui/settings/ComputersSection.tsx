@@ -21,6 +21,7 @@ import {
   setLocalComputerAlias,
 } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
+import { invalidArgumentReason, type WriteOutcome } from "@/shared/lib/errors";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { sshStatusText } from "@/shared/lib/sshStatus";
 import {
@@ -195,7 +196,7 @@ export default function ComputersSection(
     /** Writes a Local Computer's execution policy for every Bot of its owner. */
     onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
     /** Writes a Local Computer's default working folder for its Bots. */
-    onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<boolean>;
+    onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<WriteOutcome>;
     /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
     onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
     /** How many background processes one Computer is running right now. */
@@ -1867,15 +1868,17 @@ export default function ComputersSection(
     setWorkingSaving(true);
     setWorkingError(null);
     props.onNote(null);
-    let saved = false;
+    let outcome: WriteOutcome;
     try {
-      saved = await props.onSetDefaultWorkingDir(computer, folder === "" ? null : folder);
-    } catch {
-      saved = false;
+      outcome = await props.onSetDefaultWorkingDir(computer, folder === "" ? null : folder);
+    } catch (reason) {
+      outcome = { ok: false, error: reason };
     }
     setWorkingSaving(false);
-    if (!saved) {
-      setWorkingError(t("settings.computers.workingDir.error"));
+    if (!outcome.ok) {
+      setWorkingError(
+        invalidArgumentReason(outcome.error) ?? t("settings.computers.workingDir.error"),
+      );
       return;
     }
     setWorkingDraft(null);
@@ -1896,15 +1899,17 @@ export default function ComputersSection(
     setWorkingSaving(true);
     setWorkingError(null);
     props.onNote(null);
-    let saved = false;
+    let outcome: WriteOutcome;
     try {
-      saved = await props.onSetDefaultWorkingDir(computer, null);
-    } catch {
-      saved = false;
+      outcome = await props.onSetDefaultWorkingDir(computer, null);
+    } catch (reason) {
+      outcome = { ok: false, error: reason };
     }
     setWorkingSaving(false);
-    if (!saved) {
-      setWorkingError(t("settings.computers.workingDir.error"));
+    if (!outcome.ok) {
+      setWorkingError(
+        invalidArgumentReason(outcome.error) ?? t("settings.computers.workingDir.error"),
+      );
       return;
     }
     setWorkingDraft(null);

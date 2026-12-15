@@ -81,6 +81,93 @@ async fn a_local_run_asks_before_its_first_action() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_lasting_first_use_sets_the_machine_policy_and_ask_first_asks_again() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("first done"),
+            tool("shell", json!({"command": "pwd"})),
+            text("second done"),
+        ],
+    )
+    .await;
+
+    let first = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let approval = approval_for_run(&mut local.socket, first).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    let decided =
+        decide_approval(&mut local.socket, id_of(&approval["approval"]), true, true).await;
+    assert_eq!(decided["status"], "allowed");
+    let action = answer_next_action(&mut local.device, "/home/ada/.neha/workspace/scout").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "first done"
+    );
+
+    // "Always allow all my Bots" is the machine's execution policy, so the
+    // settings view already reads Allow.
+    let listed = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
+    let computer = listed
+        .as_array()
+        .expect("a Computer list")
+        .iter()
+        .find(|view| view["id"] == json!(local.computer))
+        .expect("the Local Computer");
+    assert_eq!(computer["execution_policy"], "allow");
+
+    // Switching back to "Ask once" asks the next Run right away: the retired
+    // first use is gone with the policy that granted it.
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::AskFirst,
+        },
+    )
+    .await;
+    let second = run_of(&submit(&mut local.socket, local.chat, "run pwd again", None).await);
+    let approval = approval_for_run(&mut local.socket, second).await;
+    assert_eq!(
+        approval["reason"], "first_use_local",
+        "Ask once must ask the next Run again"
+    );
+    decide_approval(
+        &mut local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "second done"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn never_ask_keeps_the_first_local_use_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
@@ -2440,7 +2527,7 @@ async fn a_machine_owners_first_use_covers_their_other_bots() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_non_owner_first_use_offers_no_always_allow() {
+async fn a_non_owner_in_a_private_chat_is_refused_with_local_owner_guidance() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(
         &running,
@@ -2469,31 +2556,32 @@ async fn a_non_owner_first_use_offers_no_always_allow() {
     let chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
 
     let run = run_of(&submit(&mut eve_socket, chat, "run pwd", None).await);
-    let approval = approval_for_run(&mut eve_socket, run).await;
-    assert_eq!(approval["reason"], "first_use_local");
-    assert_eq!(approval["acting"], json!(eve));
-    assert!(
-        approval["lasting_scope"].is_null(),
-        "another User's first use offers no Always allow: {approval}"
-    );
-    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
-    let refused = try_command(
-        &mut eve_socket,
-        Id::new(),
-        CommandCall::ApprovalDecide {
-            approval: approval_id,
-            allow: true,
-            lasting: true,
-        },
-    )
-    .await;
-    assert!(
-        matches!(refused, Err((ErrorCode::InvalidArgument, _))),
-        "only the machine owner allows every Bot"
-    );
-    decide_approval(&mut eve_socket, approval_id, true, false).await;
-    answer_next_action(&mut local.device, "o").await;
+    // The machine's owner cannot read or answer another User's private Chat,
+    // so the Local action is refused outright rather than hanging a dead card.
     assert_eq!(wait_run(&mut eve_socket, run).await["status"], "succeeded");
+    assert!(
+        approvals_in(&mut eve_socket, Some(chat)).await.is_empty(),
+        "a private Chat never hangs an unanswerable Local card"
+    );
+    let events = live_record(&running).await;
+    let refused = events
+        .iter()
+        .find(|event| {
+            event.kind == neha::record::EventKind::ActionFinished && event.data["run"] == json!(run)
+        })
+        .expect("the refused action is recorded");
+    assert!(
+        refused.data["error"].as_str().is_some_and(|error| {
+            error.contains("only the machine's owner can approve Local actions here")
+        }),
+        "the Model reads why the action cannot run: {}",
+        refused.data["error"]
+    );
+    assert_eq!(
+        last_message(&mut eve_socket, chat).await["text"],
+        "done",
+        "the Run continues after the refusal"
+    );
 
     eve_socket.close(None).await.unwrap();
     local.device.close(None).await.unwrap();

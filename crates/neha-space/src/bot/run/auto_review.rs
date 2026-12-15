@@ -201,9 +201,13 @@ impl<'a> ReviewSource<'a> {
             return (None, None);
         };
         let configured = state.review_model;
+        // Try each default layer in priority order. A paused or no-tools
+        // default is skipped so the next usable layer still reviews, instead
+        // of jumping straight to the Personal fallback or no reviewer at all.
         let selection =
-            crate::model::deployment::effective_space_default_model_id(&state, policy, catalog)
-                .and_then(|id| match state.models.get(&id) {
+            crate::model::deployment::review_default_candidates(&state, policy, catalog)
+                .into_iter()
+                .find_map(|id| match state.models.get(&id) {
                     Some(model) => state_selection(&state, model, ReviewModelSource::Default, None),
                     None => catalog.and_then(|catalog| {
                         deployment_selection(catalog, id, ReviewModelSource::Default)
@@ -2566,5 +2570,72 @@ mod resolution_tests {
         let chosen = resolve(&space, &approvals, owner, Some((space_id, &unfunded))).await;
         assert!(chosen.effective.is_none());
         assert!(chosen.target.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_no_tools_space_default_falls_through_to_the_deployment_default() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        seed_users(&space, &[(owner, true)]).await;
+        let local_provider = Id::new();
+        let local_model = Id::new();
+        install(
+            &space,
+            provider(local_provider, None),
+            vec![model(
+                local_model,
+                local_provider,
+                "local",
+                ProviderScope::Space,
+                true,
+            )],
+        );
+        key(&space, local_provider, "sk-local").await;
+        // A default Model that cannot call tools is no reviewer, so the
+        // resolution continues to the Deployment layer rather than stopping.
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .models
+            .get_mut(&local_model)
+            .unwrap()
+            .tools = false;
+
+        let dep_provider = Id::new();
+        let dep_model = Id::new();
+        let mut provider_view = provider(dep_provider, None);
+        provider_view.scope = ProviderScope::Deployment;
+        let mut model_view = model(
+            dep_model,
+            dep_provider,
+            "deployment-review",
+            ProviderScope::Deployment,
+            false,
+        );
+        model_view.is_default = false;
+        let delegated: Arc<dyn DelegatedModels> = Arc::new(DeploymentStub {
+            catalog: DeploymentModelCatalog {
+                providers: vec![provider_view],
+                models: vec![model_view],
+                default_model_id: Some(dep_model),
+                funded: true,
+                ever_funded: true,
+            },
+            runtime: None,
+        });
+        let space_id: Id = space.plane.space_id.parse().unwrap();
+        let chosen = resolve(
+            &space,
+            &ApprovalsConfig::default(),
+            owner,
+            Some((space_id, &delegated)),
+        )
+        .await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((dep_model, ReviewModelSource::Default))
+        );
     }
 }

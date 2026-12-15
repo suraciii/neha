@@ -979,6 +979,47 @@ fn a_workspace_root_opens_without_following_a_symlink() {
     );
 }
 
+/// Creates a Windows directory junction without requiring administrator
+/// rights; a host without the `mklink` built-in reports a skip.
+#[cfg(windows)]
+fn create_junction(link: &std::path::Path, target: &std::path::Path) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// OneDrive and Dev Drive users can put a Workspace below a junction or other
+/// reparse-point ancestor. The final Workspace directory itself must still be
+/// an ordinary directory.
+#[cfg(windows)]
+#[test]
+fn a_workspace_below_a_junction_ancestor_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    let real = directory.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let junction = directory.path().join("junction");
+    if !create_junction(&junction, &real) {
+        eprintln!("skipping the junction test: mklink could not create a junction");
+        return;
+    }
+
+    let workspace = junction.join("workspace");
+    let root = LocalRuntime::open_workspace(&workspace)
+        .expect("a Workspace below a junction ancestor opens");
+    assert!(workspace.is_dir());
+    drop(root);
+
+    let final_junction = directory.path().join("workspace-link");
+    assert!(create_junction(&final_junction, &workspace));
+    assert!(
+        LocalRuntime::open_workspace(&final_junction).is_err(),
+        "a Workspace root that is itself a junction is not followed"
+    );
+}
+
 #[test]
 fn a_hidden_root_inside_the_bot_folder_is_refused() {
     let directory = tempfile::tempdir().unwrap();
@@ -1441,6 +1482,45 @@ async fn a_workspace_under_neha_home_denies_everything_outside_its_bot_folder() 
         .await;
     assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
     assert!(!read.output.text.contains("session-secret-must-not-leak"));
+}
+
+/// A Workspace that is itself a denied root gains no exemption: the Bot
+/// folder carve-out only applies when the folder sits strictly below the denied
+/// root, never when the folder is the denied root.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_workspace_that_is_the_denied_root_stays_denied() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("neha-home");
+    std::fs::create_dir(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(root.join("credential.json"), "session-secret").unwrap();
+    let runtime = file_runtime_without_hidden(&root).with_denied(vec![root.clone()]);
+
+    let write = runtime
+        .execute(Action::WriteFile {
+            path: "notes.txt".to_owned(),
+            content: "no".to_owned(),
+        })
+        .await;
+    assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
+    assert!(
+        write
+            .output
+            .text
+            .contains("the path is hidden from this Computer"),
+        "{}",
+        write.output.text
+    );
+    assert!(!root.join("notes.txt").exists());
+
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: "credential.json".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(!read.output.text.contains("session-secret"));
 }
 
 /// A file created inside the Computer's configuration after the runtime is

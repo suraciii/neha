@@ -2706,3 +2706,174 @@ fn working_folders_follow_the_readers_capability() {
     assert_eq!(projected.data["configured"], json!(true));
     assert_eq!(projected.version, 2);
 }
+
+#[test]
+fn a_local_approval_is_owner_only_and_hides_its_directory() {
+    let mut fixture = fixture();
+    let local = Id::new();
+    fixture.state.computers.insert(
+        local,
+        crate::entities::recorded_computer(
+            local,
+            fixture.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("a Local Computer view"),
+    );
+    // The machine's owner must be able to post in the Group to answer.
+    for member in &mut fixture
+        .state
+        .groups
+        .get_mut(&fixture.group)
+        .expect("the Group")
+        .members
+    {
+        if matches!(
+            member.member,
+            neha::record::GroupMemberRef::User { id } if id == fixture.owner
+        ) {
+            member.role = neha::record::GroupRole::Post;
+        }
+    }
+    let mut requested = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": local,
+            "chat": fixture.group,
+            "acting": fixture.member,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "shell",
+            "arguments": {"command": "cat /home/ada/private"},
+            "summary": "shell: cat /home/ada/private",
+            "reason": "rule",
+            "cautions": [],
+            "cwd": "/home/ada/private",
+        }),
+    );
+    requested.acting = Some(fixture.member);
+    let capabilities = HashSet::new();
+
+    // The Acting User reads the complete card, but the machine's directory is
+    // not part of what another User receives.
+    let actor = full_projection(
+        &fixture.state,
+        fixture.member,
+        requested.clone(),
+        &capabilities,
+    )
+    .expect("the Acting User reads the card");
+    assert_eq!(actor.data["cwd"], Value::Null);
+    assert!(
+        actor.data.get("can_answer").is_none(),
+        "the actor reads the complete card without the hint"
+    );
+
+    // A Group reader who is not the machine owner cannot answer it.
+    let other = full_projection(
+        &fixture.state,
+        fixture.admin,
+        requested.clone(),
+        &capabilities,
+    )
+    .expect("a Group writer still reads the bounded card");
+    assert_eq!(other.data["can_answer"], json!(false));
+    assert_eq!(other.data["cwd"], Value::Null);
+
+    // The Local Computer's owner may answer and sees the directory.
+    let owner = full_projection(
+        &fixture.state,
+        fixture.owner,
+        requested.clone(),
+        &capabilities,
+    )
+    .expect("the machine owner reads the card");
+    assert_eq!(owner.data["can_answer"], json!(true));
+    assert_eq!(owner.data["cwd"], json!("/home/ada/private"));
+}
+
+#[test]
+fn a_local_run_context_hides_its_directory_from_another_user() {
+    let mut fixture = fixture();
+    let local = Id::new();
+    fixture.state.computers.insert(
+        local,
+        crate::entities::recorded_computer(
+            local,
+            fixture.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("a Local Computer view"),
+    );
+    fixture
+        .state
+        .runs
+        .get_mut(&fixture.group_run)
+        .expect("the Group Run")
+        .computer = Some(local);
+    let own_run = Id::new();
+    let mut own_view = fixture
+        .state
+        .runs
+        .get(&fixture.group_run)
+        .expect("the Group Run")
+        .clone();
+    own_view.id = own_run;
+    own_view.chat = fixture.chat;
+    own_view.acting = fixture.owner;
+    fixture.state.runs.insert(own_run, own_view);
+    let capabilities = HashSet::new();
+
+    // The non-owner acting through the shared Bot reads the event without the
+    // host directory.
+    let mut shared = event(
+        EventKind::RunContext,
+        Author::Bot(fixture.bot),
+        json!({
+            "run": fixture.group_run,
+            "working_dir": "/home/ada/private",
+            "writable": false,
+        }),
+    );
+    shared.acting = Some(fixture.member);
+    let shown = full_projection(&fixture.state, fixture.member, shared, &capabilities)
+        .expect("the acting User reads its RunContext");
+    assert!(shown.data.get("working_dir").is_none());
+
+    // The machine owner's own Run keeps its recorded directory.
+    let mut own = event(
+        EventKind::RunContext,
+        Author::Bot(fixture.bot),
+        json!({
+            "run": own_run,
+            "working_dir": "/home/ada/private",
+            "writable": true,
+        }),
+    );
+    own.acting = Some(fixture.owner);
+    let shown = full_projection(&fixture.state, fixture.owner, own, &capabilities)
+        .expect("the owner reads its own RunContext");
+    assert_eq!(shown.data["working_dir"], json!("/home/ada/private"));
+}

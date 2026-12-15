@@ -3623,14 +3623,45 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
     )
     .await;
     let mut member = open_socket(&running, session["token"].as_str().unwrap()).await;
-    let opened = command(
-        &mut member,
-        Id::new(),
-        CommandCall::ChatOpen { bot: local.bot },
+    // A shared Group keeps the machine's owner able to answer the Member's
+    // Local actions, while each User's background processes keep their own
+    // ownership key.
+    let group: Id = serde_json::from_value(
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Work".to_owned(),
+                description: None,
+                users: vec![eve],
+                bots: vec![local.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
     )
-    .await;
-    let chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
-    let member_run = run_of(&submit(&mut member, chat, "read that terminal", None).await);
+    .unwrap();
+    let chat = group;
+    let member_run = run_of(
+        &command(
+            &mut member,
+            Id::new(),
+            CommandCall::MessageSend(neha::surface::MessageSend {
+                chat,
+                text: "read that terminal".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![local.bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
 
     // While the Member's Run works, every listing the Space sends names the
     // Member's own ownership key; the owner's calibration listing still sees
@@ -3678,7 +3709,11 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
         let shown = command(
             &mut member,
             Id::new(),
-            CommandCall::ChatRead { chat, from: None },
+            CommandCall::ConversationRead {
+                conversation: chat,
+                from: None,
+                thread: None,
+            },
         )
         .await;
         if shown.as_array().is_some_and(|messages| {
@@ -3722,5 +3757,86 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
     member.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Pausing the machine after an Action was authorized but before it reaches
+/// the daemon fails that one request and keeps the channel paired.
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_a_local_computer_fails_an_in_flight_action_and_keeps_the_channel() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("after the pause"),
+        ],
+    )
+    .await;
+    let (reached, release) =
+        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the writer dequeues the Action and pauses");
+
+    // The owner pauses the machine while the Action sits in the writer.
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::Disabled,
+        },
+    )
+    .await;
+    release.notify_one();
+
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "after the pause"
+    );
+    // The request was answered failed where it stood; it never reached the
+    // daemon.
+    loop {
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            next_host_frame(&mut local.device),
+        )
+        .await
+        {
+            Ok(HostFrame::Action { .. }) => {
+                panic!("a paused machine received the authorized Action")
+            }
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+    let events = live_record(&running).await;
+    let action = events
+        .iter()
+        .find(|event| event.kind == EventKind::ActionFinished && event.data["run"] == json!(run))
+        .expect("the paused action is recorded");
+    assert_eq!(action.data["status"], "failed");
+    assert!(
+        action.data["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("paused")),
+        "the failed action names the pause: {}",
+        action.data["error"]
+    );
+    // The channel stayed paired and online through the pause.
+    let listed = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(online_of(&listed, local.computer));
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }

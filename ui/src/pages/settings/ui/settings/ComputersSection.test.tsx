@@ -9,6 +9,7 @@ import type {
   ScreenGeometry,
   SshProbeResult,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -120,7 +121,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onShare: async () => true,
     onReset: async () => true,
     onSetExecutionPolicy: async () => true,
-    onSetDefaultWorkingDir: async () => true,
+    onSetDefaultWorkingDir: async () => ({ ok: true }),
     onSetScreenGeometry: async () => true,
     onRunningProcesses: async () => 0,
     onWatchProcessChanges: () => () => {},
@@ -2374,7 +2375,7 @@ describe("ComputersSection default working folder", () => {
           known.id === computer.id ? { ...known, default_working_dir: folder ?? null } : known,
         ),
       );
-      return true;
+      return { ok: true as const };
     });
     const onNote = vi.fn();
     const props = defaults({ onSetDefaultWorkingDir, onNote });
@@ -2469,7 +2470,10 @@ describe("ComputersSection default working folder", () => {
   });
 
   it("keeps the typed path and says so when the write is refused", async () => {
-    const onSetDefaultWorkingDir = vi.fn(async () => false);
+    const onSetDefaultWorkingDir = vi.fn(async () => ({
+      ok: false as const,
+      error: new Error("refused"),
+    }));
     const onNote = vi.fn();
     const view = renderSection({
       computers: [localComputer()],
@@ -2490,6 +2494,33 @@ describe("ComputersSection default working folder", () => {
       ),
     );
     expect(input.value).toBe("/missing/folder");
+    expect(onNote).not.toHaveBeenCalledWith("settings.computers.workingDir.saved");
+  });
+
+  it("shows the Space's reason when the default folder is invalid", async () => {
+    const onSetDefaultWorkingDir = vi.fn(async () => ({
+      ok: false as const,
+      error: new ProtocolError("invalid_argument", "a working directory cannot contain `..`"),
+    }));
+    const onNote = vi.fn();
+    const view = renderSection({
+      computers: [localComputer()],
+      onSetDefaultWorkingDir,
+      onNote,
+    });
+    const detail = openDetail(view, "Work");
+    const input = detail.querySelector<HTMLInputElement>(
+      'input[name="computer_default_working_dir"]',
+    );
+    if (!input) throw new Error("no default working folder field");
+    flush(() => fireEvent.input(input, { target: { value: "/work/../etc" } }));
+    flush(() => fireEvent.click(within(detail).getByRole("button", { name: "Save folder" })));
+    await waitFor(() =>
+      expect(within(detail).getByRole("alert").textContent).toBe(
+        "a working directory cannot contain `..`",
+      ),
+    );
+    expect(input.value).toBe("/work/../etc");
     expect(onNote).not.toHaveBeenCalledWith("settings.computers.workingDir.saved");
   });
 
