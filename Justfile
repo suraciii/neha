@@ -301,6 +301,7 @@ test-pg:
     cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
     cargo test --locked -p neha-sql --all-features --lib -- --test-threads=8
+    cargo test --locked -p neha-record-sql --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-host --all-features --test it -- --test-threads=8 postgres
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
@@ -316,7 +317,7 @@ test-pg:
 # memory. Not part of the gate: the largest record needs about 5 GB of disk.
 [group('test')]
 bench-replay:
-    cargo bench --locked -p neha-space --bench replay
+    cargo bench --locked -p neha-record-sql --bench replay
 
 # Run the machine-side tests with the fence switched on; needs bubblewrap (docs/building.md).
 [group('test')]

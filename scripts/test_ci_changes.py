@@ -60,9 +60,9 @@ def test_generated_wire_types_runs_ui_and_rust() -> None:
 def test_non_cluster_rust_skips_chaos_and_ui() -> None:
     for path in (
         "crates/neha-space/src/commands/bots.rs",
-        "crates/neha-space/src/store/postgres.rs",
-        "crates/neha-space/src/entities/dto.rs",
-        "crates/neha-space/src/projection/mutate.rs",
+        "crates/neha-record/src/store/postgres.rs",
+        "crates/neha-record/src/entities/dto.rs",
+        "crates/neha-record/src/projection/mutate.rs",
     ):
         assert active(classify_paths([path])) == {
             "docs",
@@ -86,8 +86,9 @@ def test_non_cluster_rust_skips_chaos_and_ui() -> None:
 
 def test_cluster_rust_enables_chaos() -> None:
     for path in (
-        "crates/neha-space/src/schema.rs",
-        "crates/neha-space/src/postgres/lease.rs",
+        "crates/neha-record-sql/src/schema.rs",
+        "crates/neha-record-sql/src/postgres/lease.rs",
+        "crates/neha-record-sql/src/store/postgres.rs",
         "crates/neha-host/src/runtime/lifecycle.rs",
         "crates/neha-space/src/server/startup.rs",
         "crates/neha-space/src/workers.rs",
@@ -134,6 +135,8 @@ def test_service_crate_changes_skip_the_platform_runtime_probe() -> None:
         "crates/neha-host/src/runtime/lifecycle.rs",
         "crates/neha-gateway/src/lib.rs",
         "crates/neha-sql/src/lib.rs",
+        "crates/neha-record/src/state.rs",
+        "crates/neha-record-sql/src/schema.rs",
         "crates/neha-wire/src/lib.rs",
         "crates/neha-loop/src/lib.rs",
         "deny.toml",

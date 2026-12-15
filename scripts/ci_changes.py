@@ -108,8 +108,7 @@ CHAOS_CRATE_PREFIXES = (
     "crates/neha-gateway/",
     "crates/neha-host/",
     "crates/neha-app/tests/chaos/",
-    "crates/neha-space/src/postgres/",
-    "crates/neha-space/src/schema/",
+    "crates/neha-record-sql/",
     "crates/neha-space/src/space_backend/",
     "crates/neha-sql/",
 )
@@ -122,7 +121,6 @@ CHAOS_CRATE_FILES = {
     "crates/neha-space/src/deployment.rs",
     "crates/neha-space/src/migration.rs",
     "crates/neha-space/src/ownership.rs",
-    "crates/neha-space/src/schema.rs",
     "crates/neha-space/src/server/startup.rs",
     "crates/neha-space/src/space.rs",
     "crates/neha-space/src/space_backend.rs",
