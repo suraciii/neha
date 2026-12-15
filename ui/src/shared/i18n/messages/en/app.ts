@@ -587,6 +587,7 @@ const app = {
   "bots.new.workingDir.hint": "Leave empty to use the Computer's default folder.",
   "browse.category.communication": "Communication",
   "browse.category.design": "Design",
+  "browse.category.development": "Development",
   "browse.category.documentation": "Documentation",
   "browse.category.knowledge": "Knowledge",
   "browse.category.monitoring": "Monitoring",
@@ -1122,6 +1123,7 @@ const app = {
   "package.author": "Author",
   "package.compatible": "Compatible",
   "package.contents": "What it brings",
+  "package.description.coding": "Install, configure, and run local coding CLIs like dsh and pi",
   "package.description.context7": "Find current library docs and code examples",
   "package.description.excalidraw": "Turn conversations into diagrams",
   "package.description.fastmail": "Sort mail and draft replies for review",
@@ -1144,6 +1146,7 @@ const app = {
   "package.install.trust":
     "This package will be installed from the source you reviewed. Neha runs no package code during installation.",
   "package.installing": "Installing…",
+  "package.name.coding": "Coding",
   "package.previewAlt": "Package preview",
   "package.requires": "Requires Neha",
   "package.servers": "Servers",
@@ -1196,6 +1199,8 @@ const app = {
   "plugins.add.installing": "Installing the package…",
   "plugins.add.installingTitle": "Adding {name}",
   "plugins.add.noBots": "Create a Bot before enabling this plugin.",
+  "plugins.add.nothingToEnable":
+    "Installed with no active Skills or MCP servers. View details to check skipped items.",
   "plugins.add.undo": "Undo",
   "plugins.add.viewDetails": "View details",
   "plugins.added.empty": "No plugins added yet.",
@@ -1289,6 +1294,7 @@ const app = {
   "plugins.remove.confirm": "Remove {name}",
   "plugins.remove.hint":
     "Remove {name}? It will be removed from Bots that use it, and its saved credentials are cleared.",
+  "plugins.remove.hintNoServers": "Remove {name}? It will be removed from Bots that use it.",
   "plugins.remove.named": "Remove {name}",
   "plugins.skills.assets": "Assets",
   "plugins.skills.details": "Show details",

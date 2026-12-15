@@ -9,11 +9,13 @@ const CATEGORY_KEYS: Record<string, MessageKey> = {
   monitoring: "browse.category.monitoring",
   documentation: "browse.category.documentation",
   design: "browse.category.design",
+  development: "browse.category.development",
 };
 
 // Built-in packages carry one manifest description. These are product
 // copy, so a Chinese client reads Chinese instead of the manifest's English.
 const DESCRIPTION_KEYS: Record<string, MessageKey> = {
+  coding: "package.description.coding",
   context7: "package.description.context7",
   excalidraw: "package.description.excalidraw",
   fastmail: "package.description.fastmail",
@@ -21,6 +23,12 @@ const DESCRIPTION_KEYS: Record<string, MessageKey> = {
   linear: "package.description.linear",
   notion: "package.description.notion",
   sentry: "package.description.sentry",
+};
+
+// A package whose name is a product term carries localized copy instead of one
+// fixed spelling.
+const NAME_KEYS: Record<string, MessageKey> = {
+  coding: "package.name.coding",
 };
 
 // Built-in packages carry one official spelling. Every other source keeps the
@@ -55,14 +63,20 @@ export function categoryLabel(raw: string | null | undefined, language?: Locale)
   return known === undefined ? humanize(value) : t(known, undefined, language);
 }
 
-export function packageName(name: string): string {
+export function packageName(name: string, language?: Locale): string {
+  const known = lookup(NAME_KEYS, name);
+  if (known !== undefined) return t(known, undefined, language);
   return lookup(PACKAGE_NAMES, name) ?? name;
 }
 
 // Product branding belongs to the official index alone. A package from a
 // repository or another index keeps the name and words its manifest states.
-export function displayPackageName(name: string, source: string | null | undefined): string {
-  return source === "builtin://official" ? packageName(name) : name;
+export function displayPackageName(
+  name: string,
+  source: string | null | undefined,
+  language?: Locale,
+): string {
+  return source === "builtin://official" ? packageName(name, language) : name;
 }
 
 export function displayPackageDescription(

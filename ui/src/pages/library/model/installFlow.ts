@@ -2,9 +2,21 @@ import type { Accessor } from "solid-js";
 import { createEffect, createSignal } from "solid-js";
 import type { Bot, IndexEntryView, McpServer, PackageView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botUsesWholePackage, ownedBots, packageComponents, packageServerIds } from "./selectors";
+import {
+  botUsesWholePackage,
+  ownedBots,
+  type PackageContents,
+  packageComponents,
+  packageServerIds,
+} from "./selectors";
+import { displayPackageName } from "./text";
 
 export type InstallStep = "idle" | "installing" | "connect" | "enable" | "failed";
+
+function hasEnableableContents(contents: PackageContents): boolean {
+  const { servers: serverIds, skills } = packageComponents(contents);
+  return serverIds.length > 0 || skills.length > 0;
+}
 
 export interface InstallFlowDeps {
   isAdmin: Accessor<boolean>;
@@ -40,11 +52,13 @@ export function createInstallFlow(deps: InstallFlowDeps) {
   const [failure, setFailure] = createSignal<string | null>(null);
   const [scope, setScopeState] = createSignal<"space" | "user">("user");
   const [automaticBot, setAutomaticBot] = createSignal<string | null>(null);
+  const [entrySource, setEntrySource] = createSignal<string | null>(null);
   let generation = 0;
   let autoAttempted = false;
 
   const active = () => step() !== "idle";
   const name = () => packageView()?.name ?? entry()?.name ?? "";
+  const displayName = () => displayPackageName(name(), packageView()?.source ?? entrySource());
   const error = () => failure() ?? deps.error();
   const canChooseScope = () => deps.isAdmin() && deps.members() > 1;
   const connectionScope = (): "space" | "user" => (canChooseScope() ? scope() : "user");
@@ -52,7 +66,9 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     const ids = new Set(packageServerIds(packageView() ?? { servers: [], skills: [] }));
     return deps.servers().filter((server) => ids.has(server.server));
   };
-  const components = () => packageComponents(packageView() ?? { servers: [], skills: [] });
+  const contents = () => packageView() ?? { servers: [], skills: [] };
+  const components = () => packageComponents(contents());
+  const hasEnableable = () => hasEnableableContents(contents());
   const bots = () => ownedBots(deps.bots(), deps.accountId());
   const automaticBotName = () => {
     const id = automaticBot();
@@ -87,10 +103,11 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     else setStep("enable");
   }
 
-  async function startEntry(next: IndexEntryView): Promise<void> {
+  async function startEntry(next: IndexEntryView, source?: string): Promise<void> {
     if (!deps.isAdmin() || busy() || active()) return;
     const token = ++generation;
     setEntry(next);
+    setEntrySource(source ?? null);
     setPackageView(null);
     setAutomaticBot(null);
     autoAttempted = false;
@@ -119,6 +136,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     if (!deps.isAdmin() || busy() || active()) return;
     const token = ++generation;
     setEntry(null);
+    setEntrySource(null);
     setPackageView(view);
     setAutomaticBot(null);
     autoAttempted = false;
@@ -165,6 +183,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
       if (owned.length !== 1) return;
       const [bot] = owned;
       if (bot === undefined) return;
+      if (!hasEnableableContents(page)) return;
       autoAttempted = true;
       void enableOne(bot, page, generation);
     },
@@ -230,6 +249,7 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     generation += 1;
     setStep("idle");
     setEntry(null);
+    setEntrySource(null);
     setPackageView(null);
     setAutomaticBot(null);
     setFailure(null);
@@ -242,10 +262,12 @@ export function createInstallFlow(deps: InstallFlowDeps) {
     entry,
     packageView,
     name,
+    displayName,
     busy,
     error,
     servers,
     components,
+    hasEnableable,
     bots,
     automaticBot,
     automaticBotName,

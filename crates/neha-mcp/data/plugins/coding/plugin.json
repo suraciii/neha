@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "coding",
+  "version": "1.0.0",
+  "description": "Install, configure, and drive local coding agents like dsh and pi on your Computer.",
+  "author": { "name": "Neha" },
+  "keywords": ["coding", "dsh", "pi", "codex", "claude", "development", "programming"],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=2026.12.0" }
+    }
+  }
+}

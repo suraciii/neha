@@ -213,7 +213,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   function installDirectoryEntry(entry: IndexEntryView): Promise<void> {
     remember(`[data-browse-open="${attribute(entry.name)}"]`);
     const base = library.browseView()?.indexes[entry.index]?.url;
-    if (base === "builtin://official") return flow.actions.startEntry(entry);
+    if (base === "builtin://official") return flow.actions.startEntry(entry, base);
     return actions.openBrowsePreview(entry);
   }
 
@@ -548,8 +548,7 @@ export default function LibraryPage(props: LibraryPageProps) {
     const page = library.packageDetail();
     if (page !== null) return displayPackageName(page.name, page.source);
     if (flow.active()) {
-      const view = flow.packageView();
-      return displayPackageName(view?.name ?? flow.name(), view?.source) || t("plugins.title");
+      return flow.displayName() || t("plugins.title");
     }
     if (manualOpen()) return t("plugins.manual.title");
     return props.tab() === "added" ? t("plugins.tab.added") : t("plugins.title");

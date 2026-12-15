@@ -1846,6 +1846,268 @@ async fn the_builtin_fastmail_package_installs_its_inbox_manager_skill() {
     running.shutdown().await;
 }
 
+/// The last tool result text in one recorded Model request.
+fn last_tool_result(request: &serde_json::Value) -> &str {
+    request["messages"]
+        .as_array()
+        .and_then(|messages| {
+            messages
+                .iter()
+                .rev()
+                .find(|message| message["role"] == "tool")
+                .and_then(|message| message["content"].as_str())
+        })
+        .expect("the recorded request carries a tool result")
+}
+
+/// The built-in Coding plugin is pure Skill data: it installs no MCP server,
+/// binds no Bot until its owner enables the Skill, adds one index line to the
+/// system prompt, and serves its body and references through the `skill` tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let package = neha_space::builtin_plugins::find("coding")
+        .expect("the built-in official directory offers Coding");
+    let files = neha_space::builtin_plugins::files(package);
+    let skill_document = neha_space::skills::parse(
+        std::str::from_utf8(&files["skills/coding/SKILL.md"]).expect("the Skill is text"),
+    )
+    .expect("the package's Skill parses");
+    let reference_names = ["dsh.md", "other-agents.md", "pi.md"];
+    let reference = |name: &str| -> String {
+        let path = format!("skills/coding/references/{name}");
+        std::str::from_utf8(&files[&path])
+            .expect("a reference is text")
+            .to_owned()
+    };
+
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("skill", json!({"name": "coding"})),
+        tool("skill", json!({"name": "coding", "reference": "dsh.md"})),
+        tool("skill", json!({"name": "coding", "reference": "pi.md"})),
+        tool(
+            "skill",
+            json!({"name": "coding", "reference": "other-agents.md"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    // A Bot exists before the install: installing the package binds nothing to it.
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+
+    let browsed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginBrowse { refresh: false },
+    )
+    .await;
+    let entry = browsed["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == json!("coding"))
+        .expect("Discover lists Coding");
+    assert_eq!(entry["category"], json!("development"));
+    for keyword in ["coding", "dsh", "pi", "codex", "claude"] {
+        assert!(
+            entry["keywords"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|word| word == keyword),
+            "Browse searches {keyword}: {entry}"
+        );
+    }
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "coding".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["name"], json!("coding"));
+    assert_eq!(preview["source"], json!(official));
+    assert_eq!(preview["compatible"], json!(true));
+    assert_eq!(preview["servers"], json!([]));
+    assert_eq!(preview["skipped"], json!([]));
+    assert_eq!(preview["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["skills"][0]["name"], json!("coding"));
+    assert_eq!(
+        preview["skills"][0]["description"],
+        json!(skill_document.description)
+    );
+
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "coding".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    assert_eq!(installed["name"], json!("coding"));
+    assert_eq!(installed["servers"], json!([]));
+    assert_eq!(installed["skipped"], json!([]));
+    assert_eq!(installed["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(installed["skills"][0]["name"], json!("coding"));
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+
+    // The install adds no MCP server and binds nothing to the Bot.
+    assert_eq!(
+        command(&mut socket, Id::new(), CommandCall::McpList).await,
+        json!([])
+    );
+    let space_skills = command(&mut socket, Id::new(), CommandCall::SkillList { bot: None }).await;
+    assert_eq!(space_skills.as_array().unwrap().len(), 1, "{space_skills}");
+    assert_eq!(space_skills[0]["id"], json!(skill));
+    assert_eq!(space_skills[0]["name"], json!("coding"));
+    assert_eq!(
+        command(
+            &mut socket,
+            Id::new(),
+            CommandCall::SkillList { bot: Some(bot) },
+        )
+        .await,
+        json!([]),
+        "the install binds nothing to a Bot"
+    );
+    {
+        let state = running.test_fields().state.read().unwrap();
+        assert!(state.mcps.is_empty());
+        assert_eq!(state.plugins.len(), 1);
+        assert_eq!(state.plugins[0].servers, Vec::<Id>::new());
+        assert_eq!(state.plugins[0].skills, vec![skill]);
+        assert!(state.bots[&bot].mcps.is_empty());
+        assert!(state.bots[&bot].skills.is_empty());
+    }
+
+    let detail = command(&mut socket, Id::new(), CommandCall::PluginDetail { plugin }).await;
+    assert_eq!(detail["source"], json!(official));
+    assert_eq!(detail["servers"], json!([]));
+    assert_eq!(detail["skipped"], json!([]));
+    assert_eq!(detail["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["skills"][0]["name"], json!("coding"));
+
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["name"], json!("coding"));
+    assert_eq!(shown["plugin"], json!(plugin));
+    assert_eq!(shown["description"], json!(skill_document.description));
+    assert_eq!(shown["body"], json!(skill_document.body));
+    assert!(shown["scripts"].as_array().unwrap().is_empty());
+    let shown_references: Vec<&str> = shown["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reference| reference["name"].as_str().unwrap())
+        .collect();
+    let mut sorted_references = shown_references.clone();
+    sorted_references.sort_unstable();
+    assert_eq!(sorted_references, reference_names);
+    let reference_order = shown_references;
+
+    // Its owner enables the Skill for the Bot.
+    let enabled = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotSkillEnable { bot, skill },
+    )
+    .await;
+    assert_eq!(enabled["enabled"], json!(true));
+
+    let queued = submit(&mut socket, chat, "build the feature", None).await;
+    finish(&mut socket, chat, queued).await;
+
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            5,
+            "one request per tool call and the final answer"
+        );
+        let names = tool_names(&requests[0]);
+        assert!(names.iter().any(|name| name == "skill"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| name == "run_skill_script"),
+            "a Skill without scripts offers no script runner: {names:?}"
+        );
+
+        // The system prompt carries one compact index line for Coding and
+        // neither its body nor its references.
+        let system = system_text(&requests[0]);
+        let index_lines: Vec<&str> = system
+            .lines()
+            .filter(|line| line.starts_with("- coding:"))
+            .collect();
+        assert_eq!(
+            index_lines.len(),
+            1,
+            "the system prompt carries one index line for Coding: {system}"
+        );
+        assert_eq!(
+            index_lines[0],
+            format!("- coding: {}", skill_document.description)
+        );
+        assert!(!system.contains(skill_document.body.trim()));
+        for name in reference_names {
+            assert!(
+                !system.contains(reference(name).trim()),
+                "the system prompt keeps the {name} reference out of context"
+            );
+        }
+
+        // The skill tool returns the body with the reference index and then
+        // each reference's own text.
+        let body = last_tool_result(&requests[1]);
+        let mut expected = format!(
+            "# coding\n\n{}\n\n{}",
+            skill_document.description, skill_document.body
+        );
+        expected.push_str("\n\nReferences:");
+        for name in &reference_order {
+            expected.push_str("\n- ");
+            expected.push_str(name);
+        }
+        assert_eq!(body, expected.as_str());
+        assert!(
+            reference_names
+                .iter()
+                .all(|name| !body.contains(reference(name).trim())),
+            "loading the Skill body does not load its references"
+        );
+
+        for (request, name) in [(2, "dsh.md"), (3, "pi.md"), (4, "other-agents.md")] {
+            assert_eq!(
+                last_tool_result(&requests[request]),
+                reference(name).as_str(),
+                "the skill tool returns the {name} reference"
+            );
+        }
+    }
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn members_read_the_official_directory_but_only_the_admin_installs_it() {
     let (_dir, running, invite) = running().await;

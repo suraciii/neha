@@ -350,6 +350,43 @@ describe("PackageDetailView", () => {
     expect(onRemove).toHaveBeenCalledWith("g1");
   });
 
+  it("removes a pure Skill package without claiming saved credentials", () => {
+    const pureSkill: PackageView = {
+      ...page,
+      plugin: "g-coding",
+      name: "coding",
+      source: "builtin://official",
+      servers: [],
+      skills: [{ skill: "k1", name: "coding", description: "Build and debug software." }],
+      skipped: ["skill coding: skipped because the Space already has a Skill named coding"],
+    };
+    const { view, onRemove } = renderPage({ package: pureSkill, servers: [] });
+    const remove = button(view, "Remove");
+    expect(remove.getAttribute("aria-label")).toBe("Remove Coding");
+    flush(() => fireEvent.click(remove));
+    expect(view.container.textContent).toContain(
+      "Remove Coding? It will be removed from Bots that use it.",
+    );
+    expect(view.container.textContent).not.toContain("credentials are cleared");
+    flush(() => fireEvent.click(button(view, "Remove Coding")));
+    expect(onRemove).toHaveBeenCalledWith("g-coding");
+  });
+
+  it("keeps another source's package name and the server removal hint", () => {
+    const external: PackageView = {
+      ...page,
+      plugin: "g-external",
+      name: "coding",
+      source: "https://example.com/coding.zip",
+    };
+    const { view } = renderPage({ package: external });
+    flush(() => fireEvent.click(button(view, "Remove")));
+    expect(view.container.textContent).toContain(
+      "Remove coding? It will be removed from Bots that use it, and its saved credentials are cleared.",
+    );
+    expect(view.container.textContent).not.toContain("Remove Coding?");
+  });
+
   it("keeps connection controls but no Admin write controls for a Member", () => {
     const { view } = renderPage({ isAdmin: false, members: 3 });
     expect(button(view, "Sign in")).toBeTruthy();

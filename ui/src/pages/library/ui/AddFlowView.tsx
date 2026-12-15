@@ -48,7 +48,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
 
       <Show when={props.flow.step() === "installing"}>
         <div class="library-section__head">
-          <h2>{t("plugins.add.installingTitle", { name: props.flow.name() })}</h2>
+          <h2>{t("plugins.add.installingTitle", { name: props.flow.displayName() })}</h2>
         </div>
         <p class="muted library__loading" role="status">
           {t("plugins.add.installing")}
@@ -57,7 +57,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
 
       <Show when={props.flow.step() === "failed"}>
         <div class="library-section__head">
-          <h2>{t("plugins.add.failedTitle", { name: props.flow.name() })}</h2>
+          <h2>{t("plugins.add.failedTitle", { name: props.flow.displayName() })}</h2>
         </div>
         <p class="library__description">{t("plugins.add.failedHint")}</p>
         <div class="library__actions plugin-flow__actions">
@@ -69,7 +69,7 @@ export default function AddFlowView(props: AddFlowViewProps) {
 
       <Show when={props.flow.step() === "connect"}>
         <div class="library-section__head">
-          <h2>{t("plugins.add.connectTitle", { name: props.flow.name() })}</h2>
+          <h2>{t("plugins.add.connectTitle", { name: props.flow.displayName() })}</h2>
         </div>
         <p class="library__description plugin-flow__lede">{t("plugins.add.connectHint")}</p>
         <PluginConnection
@@ -91,50 +91,55 @@ export default function AddFlowView(props: AddFlowViewProps) {
 
       <Show when={props.flow.step() === "enable"}>
         <div class="library-section__head">
-          <h2>{t("plugins.add.enableTitle", { name: props.flow.name() })}</h2>
+          <h2>{t("plugins.add.enableTitle", { name: props.flow.displayName() })}</h2>
         </div>
         <Show
-          when={props.flow.automaticBotName()}
-          fallback={
-            <Show
-              when={props.flow.bots().length > 0}
-              fallback={<p class="muted">{t("plugins.add.noBots")}</p>}
-            >
-              <PluginBotControls
-                contents={props.flow.packageView() ?? { servers: [], skills: [] }}
-                bots={props.flow.bots()}
-                busy={props.busy}
-                onSet={props.flow.actions.setBot}
-              />
-              <Show when={props.flow.bots().length > 1}>
-                <div class="library__actions plugin-flow__actions">
-                  <button
-                    class="btn btn--quiet btn--sm"
-                    type="button"
-                    disabled={props.busy}
-                    onClick={() => void props.flow.actions.enableAll()}
-                  >
-                    <Icon name="check" size="sm" />
-                    {t("plugins.bots.enableAll")}
-                  </button>
-                </div>
-              </Show>
-            </Show>
-          }
+          when={props.flow.hasEnableable()}
+          fallback={<p class="muted">{t("plugins.add.nothingToEnable")}</p>}
         >
-          {(bot) => (
-            <div class="plugin-flow__enabled" role="status">
-              <StatePill state="connected" label={t("plugins.add.enabledFor", { bot: bot() })} />
-              <button
-                class="btn btn--quiet btn--sm"
-                type="button"
-                disabled={props.busy}
-                onClick={() => void props.flow.actions.undoAutomatic()}
+          <Show
+            when={props.flow.automaticBotName()}
+            fallback={
+              <Show
+                when={props.flow.bots().length > 0}
+                fallback={<p class="muted">{t("plugins.add.noBots")}</p>}
               >
-                {t("plugins.add.undo")}
-              </button>
-            </div>
-          )}
+                <PluginBotControls
+                  contents={props.flow.packageView() ?? { servers: [], skills: [] }}
+                  bots={props.flow.bots()}
+                  busy={props.busy}
+                  onSet={props.flow.actions.setBot}
+                />
+                <Show when={props.flow.bots().length > 1}>
+                  <div class="library__actions plugin-flow__actions">
+                    <button
+                      class="btn btn--quiet btn--sm"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => void props.flow.actions.enableAll()}
+                    >
+                      <Icon name="check" size="sm" />
+                      {t("plugins.bots.enableAll")}
+                    </button>
+                  </div>
+                </Show>
+              </Show>
+            }
+          >
+            {(bot) => (
+              <div class="plugin-flow__enabled" role="status">
+                <StatePill state="connected" label={t("plugins.add.enabledFor", { bot: bot() })} />
+                <button
+                  class="btn btn--quiet btn--sm"
+                  type="button"
+                  disabled={props.busy}
+                  onClick={() => void props.flow.actions.undoAutomatic()}
+                >
+                  {t("plugins.add.undo")}
+                </button>
+              </div>
+            )}
+          </Show>
         </Show>
       </Show>
 

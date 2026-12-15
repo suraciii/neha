@@ -7,6 +7,7 @@ import type {
 } from "@/shared/api";
 import { type BrowseFilter, matchesBrowseFilter } from "./browseFilter";
 import { updateEntry } from "./selectors";
+import { displayPackageName } from "./text";
 
 // The directory entry an installed package can narrow by. A package installed
 // from a repository, or an older record, may have no entry; it is then an item
@@ -57,7 +58,12 @@ export function addedMatches(
 ): AddedMatches {
   return {
     packages: packages.filter((pkg) =>
-      matchesAdded(browseEntryFor(pkg, browse), [pkg.name], browse, filter),
+      matchesAdded(
+        browseEntryFor(pkg, browse),
+        [pkg.name, displayPackageName(pkg.name, pkg.source)],
+        browse,
+        filter,
+      ),
     ),
     servers: servers
       .filter((server) => server.plugin == null)

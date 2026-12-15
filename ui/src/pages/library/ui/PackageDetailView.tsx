@@ -7,7 +7,7 @@ import StatePill from "@/shared/ui/StatePill";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
 import type { ServerOAuthInfo } from "../model/library";
 import { ownedBots } from "../model/selectors";
-import { displayPackageDescription } from "../model/text";
+import { displayPackageDescription, displayPackageName } from "../model/text";
 import PluginBotControls from "./PluginBotControls";
 import PluginConnection from "./PluginConnection";
 import SkillScriptView from "./SkillScriptView";
@@ -113,7 +113,11 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   // Tools stay collapsed per server: the first screen names each server and
   // what it brought, and a reader opens the list when they need it.
   const [openTools, setOpenTools] = createSignal<Record<string, boolean>>({});
-  const removeHint = () => t("plugins.remove.hint", { name: view().name });
+  const shownName = () => displayPackageName(view().name, view().source);
+  const removeHint = () =>
+    t(view().servers.length > 0 ? "plugins.remove.hint" : "plugins.remove.hintNoServers", {
+      name: shownName(),
+    });
 
   function toggleTools(server: string) {
     setOpenTools((current) => ({ ...current, [server]: current[server] !== true }));
@@ -682,8 +686,8 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           <InlineConfirm
             armed={removeArmed()}
             label={t("common.remove")}
-            ariaLabel={t("plugins.remove.named", { name: view().name })}
-            confirmLabel={t("plugins.remove.confirm", { name: view().name })}
+            ariaLabel={t("plugins.remove.named", { name: shownName() })}
+            confirmLabel={t("plugins.remove.confirm", { name: shownName() })}
             hint={removeHint()}
             disabled={props.busy}
             actionClass="btn btn--danger btn--sm"
