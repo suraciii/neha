@@ -19,8 +19,7 @@ base64.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 neha = { path = "../neha" }
-neha-computer = { path = "../neha-computer" }
-neha-space-api = { path = "../neha-space-api" }
+neha-sandbox = { path = "../neha-sandbox" }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
 semver = "1"

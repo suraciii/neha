@@ -148,7 +148,7 @@ pub fn call_id(id: &str, step: u32, index: usize) -> String {
 /// built-in `screenshot` may satisfy the look the resumed run owes.
 pub(super) fn refuses_before_observation(parsed: &Result<tools::Call, String>) -> bool {
     match parsed {
-        Ok(tools::Call::Computer(neha_computer::Action::Screen { command })) => command.is_input(),
+        Ok(tools::Call::Computer(neha::computer::Action::Screen { command })) => command.is_input(),
         Ok(tools::Call::Space(
             tools::SpaceCall::ScreenAct(_) | tools::SpaceCall::AppTypeSecret { .. },
         )) => true,
@@ -166,7 +166,7 @@ pub(super) fn refuses_before_observation(parsed: &Result<tools::Call, String>) -
 /// action after a handoff and tells the runtime that this action must wait.
 pub(super) fn screen_input(parsed: &Result<tools::Call, String>) -> bool {
     match parsed {
-        Ok(tools::Call::Computer(neha_computer::Action::Screen { command })) => command.is_input(),
+        Ok(tools::Call::Computer(neha::computer::Action::Screen { command })) => command.is_input(),
         Ok(tools::Call::Space(tools::SpaceCall::ScreenAct(batch))) => {
             batch.commands.iter().any(|command| command.is_input())
         }

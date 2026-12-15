@@ -116,6 +116,9 @@ jobs:
       - name: Exercise the macOS Local Computer fence and live permissions
         run: 'cargo nextest run --locked -p neha-computer --lib --no-tests=fail local::'
 
+      - name: Exercise the macOS sandbox process tree
+        run: 'cargo nextest run --locked -p neha-sandbox --lib --no-tests=fail'
+
       - name: Probe and request a frame without Screen Recording access
         run: |
           cargo build --locked --bin neha

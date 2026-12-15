@@ -649,7 +649,7 @@ fn cached_document(
     document.map(|document| (document, fetched_at_wall))
 }
 
-pub use neha_space_api::plugins::{IndexEntryView, PackageBrowseView, PackageIndexView};
+pub use neha::plugin::{IndexEntryView, PackageBrowseView, PackageIndexView};
 
 /// What the Space holds under one package name, for Browse's derived fields.
 #[derive(Clone, Debug, PartialEq, Eq)]

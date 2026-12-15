@@ -1082,7 +1082,10 @@ async fn a_screenshot_waits_for_its_browser_window() {
         .expect("the capture finishes once the window maps")
         .expect("the capture task did not panic")
         .expect("a painted browser frame appears");
-    assert!(!picture.is_blank(), "the screenshot is not the empty frame");
+    assert!(
+        !neha_computer::picture::is_blank(&picture),
+        "the screenshot is not the empty frame"
+    );
     assert!(root.path().join("bot-1").is_dir());
 
     desktops.stop("bot-1").await;

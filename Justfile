@@ -320,6 +320,7 @@ bench-replay:
 [group('test')]
 test-bwrap:
     RUST_MIN_STACK=8388608 cargo test --locked -p neha-computer --all-features
+    RUST_MIN_STACK=8388608 cargo test --locked -p neha-sandbox --all-features
 
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
 [group('test')]

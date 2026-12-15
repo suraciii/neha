@@ -187,27 +187,7 @@ pub const SCREEN_GEOMETRY_VERSION: u32 = 21;
 /// file frames.
 pub const LOCAL_NATIVE_VERSION: u32 = 19;
 
-/// How a [`HostFrame::ProcessRead`] renders its answer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProcessReadView {
-    /// The raw output streams, read by cursor.
-    #[default]
-    Stream,
-    /// The rendered terminal screen as logical lines.
-    ///
-    /// Only a terminal session has a screen. A read of a pipe session that
-    /// asks for one is refused with a message that names the stream view.
-    Screen,
-}
-
-impl ProcessReadView {
-    /// Whether this view answers the raw streams.
-    #[must_use]
-    pub const fn is_stream(&self) -> bool {
-        matches!(self, Self::Stream)
-    }
-}
+pub use neha::computer::ProcessReadView;
 
 /// Whether a cursor is at its default zero, so a frame omits it.
 ///
@@ -273,18 +253,7 @@ pub struct SyncedProcessSession {
 
 pub use neha::record::PlatformPermission;
 
-/// A signal one process session write delivers instead of text input.
-///
-/// A terminal session sends the control character the terminal already uses
-/// for the signal; a pipe session signals the process group directly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProcessSignal {
-    /// Interrupt whatever the session runs now.
-    Interrupt,
-    /// Deliver end-of-file to the session's input.
-    Eof,
-}
+pub use neha::computer::ProcessSignal;
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -953,52 +922,7 @@ pub struct WirePicture {
     pub display_height: u32,
 }
 
-/// What an older Local Computer let a Bot read and refused, as its greeting
-/// reported it.
-///
-/// A Local daemon runs natively and reports none. This type stays so a Space
-/// still decodes a version 18 greeting and a record that stored its answer;
-/// the Local approval decision no longer reads it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadIsolationReport {
-    /// The Computer Workspace root; the Bot's own folder sits directly under it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
-    /// The machine user's home, which is not readable without a grant.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub home: Option<String>,
-    /// Pure toolchain roots readable without a grant.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub toolchain: Vec<String>,
-    /// System runtime roots readable without a grant.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub system: Vec<String>,
-    /// Paths no grant reaches: the Computer's own configuration and the
-    /// user-sensitive stores. A read of one is refused without a card.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub denied: Vec<String>,
-    /// Whether this machine's file system folds ASCII case in path comparison.
-    ///
-    /// macOS APFS and Windows NTFS name one directory under either spelling.
-    /// The Space must compare the roots above the same way, or a read of
-    /// `~/.SSH/id_ed25519` would raise a card for a path the machine refuses
-    /// (macOS) or a grant the machine already allows (Windows).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub case_insensitive: bool,
-}
-
-impl ReadIsolationReport {
-    /// Whether this report states anything the Space can judge.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.workspace.is_none()
-            && self.home.is_none()
-            && self.toolchain.is_empty()
-            && self.system.is_empty()
-            && self.denied.is_empty()
-            && !self.case_insensitive
-    }
-}
+pub use neha::computer::ReadIsolationReport;
 
 /// The operating system a Computer runs, as its greeting names it.
 ///

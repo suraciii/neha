@@ -1,12 +1,12 @@
 //! Track children that move out of the shell's process group. Darwin can
 //! reparent an unobserved child to launchd between samples.
 
-use super::process::Identity;
+use crate::Identity;
 use std::collections::{HashMap, HashSet};
 use std::mem::{MaybeUninit, size_of_val};
 use std::time::Duration;
 
-pub(super) type Birth = (u64, u64);
+pub type Birth = (u64, u64);
 
 /// What one Darwin process is: its parent, its birth identity, and whether it
 /// has ended without being waited for.
@@ -84,7 +84,7 @@ fn children(parent: i32) -> Vec<i32> {
 /// with this answer before it signals. A start refuses on `None`: the child
 /// is unreaped at that point, so a session whose leader cannot be named must
 /// not begin.
-pub(super) fn birth(pid: u32) -> Option<Birth> {
+pub fn birth(pid: u32) -> Option<Birth> {
     match identity(pid as i32) {
         Identity::Live((_, birth)) => Some(birth),
         Identity::Gone | Identity::Unknown => None,
@@ -96,7 +96,7 @@ pub(super) fn birth(pid: u32) -> Option<Birth> {
 /// `Gone` covers a process id the kernel already handed to another process;
 /// `Unknown` says the platform could not read it, and the caller neither
 /// signals the process nor forgets it.
-pub(super) fn presence(pid: u32, birth: Birth) -> Identity<()> {
+pub fn presence(pid: u32, birth: Birth) -> Identity<()> {
     match identity(pid as i32) {
         Identity::Live((_, now)) if now == birth => Identity::Live(()),
         Identity::Live(_) => Identity::Gone,
@@ -112,7 +112,7 @@ pub(super) fn presence(pid: u32, birth: Birth) -> Identity<()> {
 /// `SZOMB`. Either answer means it ended, and its process id is still
 /// reserved: nothing the kernel starts in the meantime can have that id or
 /// start a process group named after it.
-pub(super) fn exited_unreaped(pid: u32) -> bool {
+pub fn exited_unreaped(pid: u32) -> bool {
     match facts(pid as i32) {
         Identity::Gone => true,
         Identity::Live(facts) => facts.ended,
@@ -176,7 +176,7 @@ impl Tree {
         }
     }
 
-    pub(super) async fn observe<T>(&mut self, wait: impl Future<Output = T>) -> T {
+    pub async fn observe<T>(&mut self, wait: impl Future<Output = T>) -> T {
         let mut wait = std::pin::pin!(wait);
         loop {
             match tokio::time::timeout(Duration::from_millis(200), &mut wait).await {
