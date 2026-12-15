@@ -19,15 +19,22 @@ import type {
   VaultSubmission,
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { isAudienceApproval } from "@/shared/lib/approvals";
 import { computerCanControl } from "@/shared/lib/computerControl";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
-import { canManageBoard, canManageBoardTask, canPostBoard } from "@/shared/lib/domain";
+import {
+  canManageBoard,
+  canManageBoardTask,
+  canPostBoard,
+  taskExecutor,
+} from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { isSoloOwnerBoard } from "@/shared/lib/soloContainer";
 import type { CredentialSubmission } from "@/shared/lib/vault";
+import { createNarrowViewport } from "@/shared/lib/viewport";
+import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
   ApprovalCard,
   CredentialCard,
@@ -109,11 +116,13 @@ export default function BoardThread(props: BoardThreadProps) {
   const [taskError, setTaskError] = createSignal<string | null>(null);
   const [localComputerId, setLocalComputerId] = createSignal<string | null | undefined>(undefined);
   const pageOverlay = createBoardPageOverlay(() => `${props.board.board}:${props.task.thread}`);
+  const narrow = createNarrowViewport();
   let generation = 0;
   let cardsGeneration = 0;
   let settled = false;
   let lastEvent = -1;
   let shownThread = "";
+  let moreTrigger: HTMLButtonElement | undefined;
 
   const archived = () => props.board.archived;
   // A standalone private Board with one human member (the reader) shares a
@@ -239,7 +248,7 @@ export default function BoardThread(props: BoardThreadProps) {
       if (message.author.id === props.account.id) return props.account.display_name;
       return (
         props.users.find((known) => known.id === message.author.id)?.display_name ??
-        message.author.id
+        t("group.member")
       );
     }
     return botName(message.author.id);
@@ -247,7 +256,7 @@ export default function BoardThread(props: BoardThreadProps) {
 
   function userName(id: string | null | undefined): string {
     if (id === null || id === undefined) return t("group.member");
-    return props.users.find((known) => known.id === id)?.display_name ?? id;
+    return props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
   }
 
   function botName(id: string | null | undefined): string {
@@ -256,7 +265,28 @@ export default function BoardThread(props: BoardThreadProps) {
     // The Thread reads no Computers, so same-named Bots keep an ID tail.
     if (known) return botDisplayName(known, props.bots, []);
     const deleted = props.board.deleted_bots?.find((bot) => bot.bot === id);
-    return deleted ? t("group.botDeleted", { name: deleted.name }) : id;
+    return deleted
+      ? t("group.botDeleted", { name: deleted.name })
+      : t("boards.task.botUnavailable");
+  }
+
+  // A Task's readable name comes from its Thread preview; a missing preview
+  // stays neutral instead of showing the internal Task ID.
+  function taskLabel(task: TaskView): string {
+    const preview = props.titles[task.root_message] ?? props.titles[task.thread];
+    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+  }
+
+  // The phone head's one Bot line names the acting Bot. A deleted Bot keeps
+  // the name it had, and an ID this page cannot resolve says so instead of
+  // showing the internal ID itself.
+  function executorName(id: string): string {
+    const known = props.bots.find((bot) => bot.id === id);
+    if (known) return botDisplayName(known, props.bots, []);
+    const deleted = props.board.deleted_bots?.find((bot) => bot.bot === id);
+    return deleted
+      ? t("group.botDeleted", { name: deleted.name })
+      : t("boards.task.botUnavailable");
   }
 
   async function send(event: SubmitEvent) {
@@ -514,6 +544,65 @@ export default function BoardThread(props: BoardThreadProps) {
     props.task.owner === props.account.id &&
     (props.task.state === "completed" || props.task.state === "failed");
 
+  // The dependency context reads the Board's own Task list: the direct
+  // prerequisites this Task still lists, and the Tasks that name it. It is a
+  // reading list of the open Thread, not a graph, and it never reads a Task
+  // the Board did not hand over, so an unreadable need stays unnamed.
+  const byTask = () => new Map(props.tasks.map((task) => [task.task, task]));
+  const directNeeds = () => {
+    const known = byTask();
+    return props.task.needs.flatMap((need) => {
+      const prerequisite = known.get(need);
+      return prerequisite === undefined ? [] : [prerequisite];
+    });
+  };
+  const unresolvedNeeds = () => {
+    const known = byTask();
+    return props.task.needs.some((need) => !known.has(need));
+  };
+  const dependents = () =>
+    props.tasks.filter(
+      (task) => task.task !== props.task.task && task.needs.includes(props.task.task),
+    );
+  const hasDependencies = () =>
+    directNeeds().length > 0 || unresolvedNeeds() || dependents().length > 0;
+
+  // The phone head's single menu. Each change keeps the predicate the wide
+  // head already authorizes, and each press reuses that button's handler.
+  function taskActions(): ActionMenuItem[] {
+    const items: ActionMenuItem[] = [];
+    if (manageable()) {
+      items.push({
+        label: t("task.edit"),
+        disabled: taskBusy(),
+        onSelect: () => setEditing(true),
+      });
+    }
+    if (stoppable()) {
+      items.push({
+        label: t("chat.stop"),
+        disabled: taskBusy(),
+        onSelect: () => void stopTaskRun(),
+      });
+    }
+    if (reopenable()) {
+      items.push({
+        label: props.task.state === "failed" ? t("task.retry") : t("task.reopen"),
+        disabled: taskBusy(),
+        onSelect: () => void reopenTask(),
+      });
+    }
+    if (cancellable()) {
+      items.push({
+        label: t("task.cancel"),
+        danger: true,
+        disabled: taskBusy(),
+        onSelect: () => setCancelArmed(true),
+      });
+    }
+    return items;
+  }
+
   const taskPillState = (): PillState => {
     switch (props.task.state) {
       case "blocked":
@@ -593,73 +682,136 @@ export default function BoardThread(props: BoardThreadProps) {
         backLabel={t("common.back")}
         onBack={props.onClose}
         actions={
-          <div class="board-thread__actions">
-            {/* This Thread's own processes: the Board's container plus the
-                Task Thread, so another Task's command never shows here. */}
+          <Show
+            when={narrow()}
+            fallback={
+              <div class="board-thread__actions">
+                {/* This Thread's own processes: the Board's container plus the
+                    Task Thread, so another Task's command never shows here. */}
+                <BackgroundProcessesPill
+                  commands={props.commands}
+                  chat={props.board.board}
+                  thread={props.task.thread}
+                />
+                <StatePill state={taskPillState()} label={t(`task.state.${props.task.state}`)} />
+                <Show when={!archived() && (manageable() || reopenable() || stoppable())}>
+                  <Show when={stoppable()}>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={taskBusy()}
+                      onClick={() => void stopTaskRun()}
+                    >
+                      {t("chat.stop")}
+                    </button>
+                  </Show>
+                  <Show when={manageable()}>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={taskBusy()}
+                      onClick={() => setEditing(true)}
+                    >
+                      {t("task.edit")}
+                    </button>
+                  </Show>
+                  <Show when={reopenable()}>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={taskBusy()}
+                      onClick={() => void reopenTask()}
+                    >
+                      {props.task.state === "failed" ? t("task.retry") : t("task.reopen")}
+                    </button>
+                  </Show>
+                  <Show when={cancellable()}>
+                    <InlineConfirm
+                      armed={cancelArmed()}
+                      label={t("task.cancel")}
+                      confirmLabel={t("task.cancel")}
+                      hint={t("approval.caution.notUndoable")}
+                      disabled={taskBusy()}
+                      onArm={() => setCancelArmed(true)}
+                      onCancel={() => setCancelArmed(false)}
+                      onConfirm={cancelTask}
+                    />
+                  </Show>
+                </Show>
+              </div>
+            }
+          >
+            {/* A phone keeps its first row to Back, the title, and one menu:
+                the state, the acting Bot, and the process pill move to the
+                meta row below. */}
+            <Show when={!archived() && (manageable() || reopenable() || stoppable())}>
+              <ActionMenu
+                label={t("boards.more", { name: props.title })}
+                items={taskActions()}
+                disabled={taskBusy()}
+                onTrigger={(trigger) => {
+                  moreTrigger = trigger;
+                }}
+              />
+            </Show>
+          </Show>
+        }
+      >
+        <Show
+          when={narrow()}
+          fallback={
+            <span class="board-thread__meta">
+              {t("boards.threadOwner", { name: userName(props.task.owner) })}
+              <Show when={props.task.assignee}>
+                {(bot) => (
+                  <span>
+                    {t("task.assignee")}: {botName(bot())}
+                  </span>
+                )}
+              </Show>
+            </span>
+          }
+        >
+          <span class="board-thread__meta board-thread__meta--phone">
+            <span class="board-thread__meta-text">
+              {t("boards.threadOwner", { name: userName(props.task.owner) })}
+            </span>
+            <Show when={taskExecutor(props.task)}>
+              {(bot) => (
+                <span class="board-thread__meta-text">
+                  {props.task.claimed_by === null ? t("task.assignee") : t("boards.task.working")}:{" "}
+                  {executorName(bot())}
+                </span>
+              )}
+            </Show>
+            <StatePill state={taskPillState()} label={t(`task.state.${props.task.state}`)} />
             <BackgroundProcessesPill
               commands={props.commands}
               chat={props.board.board}
               thread={props.task.thread}
             />
-            <StatePill state={taskPillState()} label={t(`task.state.${props.task.state}`)} />
-            <Show when={!archived() && (manageable() || reopenable() || stoppable())}>
-              <Show when={stoppable()}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={taskBusy()}
-                  onClick={() => void stopTaskRun()}
-                >
-                  {t("chat.stop")}
-                </button>
-              </Show>
-              <Show when={manageable()}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={taskBusy()}
-                  onClick={() => setEditing(true)}
-                >
-                  {t("task.edit")}
-                </button>
-              </Show>
-              <Show when={reopenable()}>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  disabled={taskBusy()}
-                  onClick={() => void reopenTask()}
-                >
-                  {props.task.state === "failed" ? t("task.retry") : t("task.reopen")}
-                </button>
-              </Show>
-              <Show when={cancellable()}>
-                <InlineConfirm
-                  armed={cancelArmed()}
-                  label={t("task.cancel")}
-                  confirmLabel={t("task.cancel")}
-                  hint={t("approval.caution.notUndoable")}
-                  disabled={taskBusy()}
-                  onArm={() => setCancelArmed(true)}
-                  onCancel={() => setCancelArmed(false)}
-                  onConfirm={cancelTask}
-                />
-              </Show>
-            </Show>
-          </div>
-        }
-      >
-        <span class="board-thread__meta">
-          {t("boards.threadOwner", { name: userName(props.task.owner) })}
-          <Show when={props.task.assignee}>
-            {(bot) => (
-              <span>
-                {t("task.assignee")}: {botName(bot())}
-              </span>
-            )}
-          </Show>
-        </span>
+          </span>
+        </Show>
       </PageHeader>
+
+      {/* The cancel confirmation keeps its row under the head on a phone, so
+          the menu can close before the Task's name and warning appear. */}
+      <Show when={narrow() && !archived() && cancellable()}>
+        <div class="board-thread__confirm" hidden={!cancelArmed()}>
+          <InlineConfirm
+            armed={cancelArmed()}
+            hiddenTrigger
+            label={t("task.cancel")}
+            confirmLabel={t("task.cancel")}
+            hint={t("approval.caution.notUndoable")}
+            disabled={taskBusy()}
+            fallback={() => moreTrigger}
+            onArm={() => setCancelArmed(true)}
+            onCancel={() => setCancelArmed(false)}
+            onConfirm={cancelTask}
+          />
+        </div>
+      </Show>
 
       <Show when={taskError() ?? cardError()}>
         {(said) => (
@@ -686,70 +838,6 @@ export default function BoardThread(props: BoardThreadProps) {
           </p>
         </Show>
         <Show when={!error() && !loading()}>
-          <Show
-            when={messages().length > 0}
-            fallback={<p class="board-thread__empty">{t("boards.threadEmpty")}</p>}
-          >
-            <ol class="board-thread__messages">
-              <For each={messages()}>
-                {(message) => (
-                  <li class="board-thread__message" data-message={message.id}>
-                    <header class="board-thread__message-head">
-                      <span class="board-thread__author">{authorName(message)}</span>
-                      <span class="board-thread__time">{dateTimeLabel(message.at)}</span>
-                    </header>
-                    <Show
-                      when={message.author.kind === "bot"}
-                      fallback={<p class="board-thread__text">{message.text}</p>}
-                    >
-                      <div class="board-thread__markdown">
-                        <Markdown text={message.text} />
-                      </div>
-                    </Show>
-                    <Show when={message.card}>
-                      {(card) => {
-                        if (card().kind === "task") return null;
-                        if (card().kind === "page") {
-                          return (
-                            <PageCard
-                              card={card()}
-                              commands={props.commands}
-                              pageEvents={props.pageEvents}
-                              onOpen={(page) => pageOverlay.open(page)}
-                            />
-                          );
-                        }
-                        if (card().kind === "question") {
-                          return (
-                            <Show when={inlineQuestionFor(message)}>
-                              {(question) => (
-                                <QuestionCard
-                                  question={question()}
-                                  text={message.text}
-                                  viewer={props.account.id}
-                                  canAnswer={false}
-                                  actingName={userName(question().acting)}
-                                  pending={false}
-                                  closed={question().closed === true}
-                                  readOnly
-                                  onDecide={() => {}}
-                                />
-                              )}
-                            </Show>
-                          );
-                        }
-                        return <CardPlaceholder kind={card().kind} />;
-                      }}
-                    </Show>
-                    <Show when={message.file}>
-                      {(file) => <FileCard id={file()} file={props.files[file()] ?? null} />}
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ol>
-          </Show>
-
           <Show when={!archived() && waitingCards()}>
             <section class="board-thread__requests" aria-label={t("boards.thread.requests")}>
               <h2 class="board-thread__requests-title">{t("boards.thread.requests")}</h2>
@@ -849,6 +937,103 @@ export default function BoardThread(props: BoardThreadProps) {
                 )}
               </Show>
             </section>
+          </Show>
+
+          <Show when={hasDependencies()}>
+            <section class="board-thread__deps" aria-label={t("boards.thread.dependencies")}>
+              <Show when={directNeeds().length > 0}>
+                <h2 class="board-thread__deps-title">{t("boards.thread.needs")}</h2>
+                <ul class="board-thread__dep-list">
+                  <For each={directNeeds()}>
+                    {(task) => (
+                      <li class="board-thread__dep">
+                        <span class="board-thread__dep-title">{taskLabel(task)}</span>
+                        <span class="board-thread__dep-label">
+                          {t(`task.state.${task.state}` as MessageKey)}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={unresolvedNeeds()}>
+                <p class="board-thread__dep-unknown">{t("boards.thread.needsUnknown")}</p>
+              </Show>
+              <Show when={dependents().length > 0}>
+                <h2 class="board-thread__deps-title">{t("boards.thread.dependents")}</h2>
+                <ul class="board-thread__dep-list">
+                  <For each={dependents()}>
+                    {(task) => <li class="board-thread__dep-title">{taskLabel(task)}</li>}
+                  </For>
+                </ul>
+              </Show>
+            </section>
+          </Show>
+
+          <h2 class="board-thread__log">{t("boards.thread.log")}</h2>
+
+          <Show
+            when={messages().length > 0}
+            fallback={<p class="board-thread__empty">{t("boards.threadEmpty")}</p>}
+          >
+            <ol class="board-thread__messages">
+              <For each={messages()}>
+                {(message) => (
+                  <li class="board-thread__message" data-message={message.id}>
+                    <header class="board-thread__message-head">
+                      <span class="board-thread__author">{authorName(message)}</span>
+                      <span class="board-thread__time">{dateTimeLabel(message.at)}</span>
+                    </header>
+                    <Show
+                      when={message.author.kind === "bot"}
+                      fallback={<p class="board-thread__text">{message.text}</p>}
+                    >
+                      <div class="board-thread__markdown">
+                        <Markdown text={message.text} />
+                      </div>
+                    </Show>
+                    <Show when={message.card}>
+                      {(card) => {
+                        if (card().kind === "task") return null;
+                        if (card().kind === "page") {
+                          return (
+                            <PageCard
+                              card={card()}
+                              commands={props.commands}
+                              pageEvents={props.pageEvents}
+                              onOpen={(page) => pageOverlay.open(page)}
+                            />
+                          );
+                        }
+                        if (card().kind === "question") {
+                          return (
+                            <Show when={inlineQuestionFor(message)}>
+                              {(question) => (
+                                <QuestionCard
+                                  question={question()}
+                                  text={message.text}
+                                  viewer={props.account.id}
+                                  canAnswer={false}
+                                  actingName={userName(question().acting)}
+                                  pending={false}
+                                  closed={question().closed === true}
+                                  readOnly
+                                  onDecide={() => {}}
+                                />
+                              )}
+                            </Show>
+                          );
+                        }
+                        return <CardPlaceholder kind={card().kind} />;
+                      }}
+                    </Show>
+                    <Show when={message.file}>
+                      {(file) => <FileCard id={file()} file={props.files[file()] ?? null} />}
+                    </Show>
+                  </li>
+                )}
+              </For>
+            </ol>
           </Show>
 
           <Show when={archived()}>

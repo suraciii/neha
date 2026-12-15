@@ -196,10 +196,27 @@
     margin: var(--sp-3) 20px 0;
   }
 
-  .board-view__tabs {
-    width: 100%;
-    padding: var(--sp-2) 20px;
+  /* One bar carries the Board's tabs and the current tab's own actions, so
+     the Tasks panel has no second heading or duplicate create entry. */
+  .board-view__bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 0 20px;
     border-bottom: 1px solid var(--line);
+  }
+
+  .board-view__tabs {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .board-view__bar-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+    padding-block: var(--sp-2);
   }
 
   .board-view__body {
@@ -210,27 +227,13 @@
   }
 
   .board-view__body > .task-list,
+  .board-view__body > .board-lanes,
   .board-view__body > .boards-page__empty,
   .board-view__body > .board-canvas,
   .board-view__body > .board-library,
-  .board-view__body > .board-thread,
-  .board-view__tasks-head {
+  .board-view__body > .board-thread {
     width: min(100%, var(--measure-wide));
     margin-inline: auto;
-  }
-
-  .board-view__tasks-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    margin-bottom: var(--sp-3);
-  }
-
-  .board-view__section-title {
-    margin: 0;
-    font-size: var(--text-lg);
-    font-weight: 600;
   }
 
   /* The create form is a medium dialog; its choice lists stay hairline rows. */
@@ -367,7 +370,7 @@
 
     .board-view__meta,
     .board-view__confirm,
-    .board-view__tabs {
+    .board-view__bar {
       padding-inline: var(--sp-3);
     }
 

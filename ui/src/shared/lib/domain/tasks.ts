@@ -10,6 +10,95 @@ export const TASK_STATES: TaskState[] = [
   "canceled",
 ];
 
+// A standalone Board reads its Tasks in four working lanes, with canceled work
+// folded below them instead of joining the finished work. A lane is a reading
+// group only: every Task keeps its own lifecycle state.
+export type BoardTaskLane = "todo" | "doing" | "attention" | "done" | "canceled";
+
+// The four lanes a Board lays out, in their wide-screen order.
+export const BOARD_TASK_LANES: readonly Exclude<BoardTaskLane, "canceled">[] = [
+  "todo",
+  "doing",
+  "attention",
+  "done",
+];
+
+export function boardTaskLane(state: TaskState): BoardTaskLane {
+  switch (state) {
+    case "waiting":
+    case "ready":
+      return "todo";
+    case "claimed":
+      return "doing";
+    case "blocked":
+    case "failed":
+      return "attention";
+    case "completed":
+      return "done";
+    case "canceled":
+      return "canceled";
+  }
+}
+
+// A Task narrowing is browser state only. Tags match any chosen label, and the
+// assignee narrows to one named Bot or to the unassigned Tasks; it reads
+// `assignee`, never the Bot that happens to be working the Task now.
+export interface TaskFilter {
+  tags: readonly string[];
+  // `null` accepts every assignee; `""` accepts only unassigned Tasks.
+  assignee: string | null;
+}
+
+export function noTaskFilter(): TaskFilter {
+  return { tags: [], assignee: null };
+}
+
+export function taskFilterActive(filter: TaskFilter): boolean {
+  return filter.tags.length > 0 || filter.assignee !== null;
+}
+
+export function taskMatchesFilter(task: TaskView, filter: TaskFilter): boolean {
+  return (
+    (filter.tags.length === 0 || filter.tags.some((tag) => task.tags.includes(tag))) &&
+    (filter.assignee === null ||
+      (filter.assignee === "" ? task.assignee === null : task.assignee === filter.assignee))
+  );
+}
+
+export function taskFilterTags(tasks: readonly TaskView[]): string[] {
+  return [...new Set(tasks.flatMap((task) => task.tags))].sort((a, b) => a.localeCompare(b));
+}
+
+export function taskFilterAssignees(tasks: readonly TaskView[]): string[] {
+  return [...new Set(tasks.flatMap((task) => (task.assignee ? [task.assignee] : [])))];
+}
+
+// The prerequisite a Task still waits on; only completion settles one. The
+// caller resolves the IDs from the Board's own readable Tasks, and each Task
+// keeps its own dependency text when a filter hides another lane.
+export function openNeeds(task: TaskView, byTask: ReadonlyMap<string, TaskView>): TaskView[] {
+  return task.needs.flatMap((need) => {
+    const prerequisite = byTask.get(need);
+    return prerequisite !== undefined && prerequisite.state !== "completed" ? [prerequisite] : [];
+  });
+}
+
+// Prerequisites the reader cannot resolve. A card says "waiting on
+// prerequisites" rather than inventing a name for one it cannot read.
+export function unknownNeeds(task: TaskView, byTask: ReadonlyMap<string, TaskView>): number {
+  return task.needs.filter((need) => !byTask.has(need)).length;
+}
+
+export function tasksById(tasks: readonly TaskView[]): Map<string, TaskView> {
+  return new Map(tasks.map((task) => [task.task, task]));
+}
+
+// The Bot a card names: the one working the Task now, then the assignment; a
+// Task with neither is unassigned.
+export function taskExecutor(task: Pick<TaskView, "claimed_by" | "assignee">): string | null {
+  return task.claimed_by ?? task.assignee;
+}
+
 export function taskTitle(task: TaskView, titles: Record<string, string> = {}): string {
   return titles[task.root_message] ?? titles[task.thread] ?? task.task;
 }
