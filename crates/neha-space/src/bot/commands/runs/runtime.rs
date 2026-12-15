@@ -279,6 +279,9 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) secrets: Option<&'a Secrets>,
     /// The Space's Group locks, for a Group tool that records a Handoff.
     pub(crate) groups: &'a crate::commands::GroupLocks,
+    /// The command-plane locks, for the screen-size fence around a screen
+    /// action's final generation check and dispatch.
+    pub(crate) locks: &'a crate::commands::Locks,
     /// The Space's run dependencies, for a Group tool that starts a queued Run.
     pub(crate) deps: Option<&'a crate::bot::run::RunDeps>,
     /// Where this run records the Files an MCP answer carries.
@@ -2698,6 +2701,30 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = self.app_control_denial(&action, target) {
             return neha_computer::ActionResult::failed(reason);
         }
+        // Fence every screen action against a Hosted screen-size change: a
+        // size change holds this Computer's gate from before it sends the
+        // request until the record and generations are updated, so a screen
+        // action waits here and then checks the new generation, while an
+        // action already inside the gate finishes before the resize starts.
+        // The gate is taken before the screen control guard and the Bot gate
+        // (Vault audit), both of which rank above it.
+        let screen_action = matches!(&action, neha_computer::Action::Screen { .. });
+        let _screen_geometry = if screen_action {
+            Some(self.locks.screen_geometry(target).await)
+        } else {
+            None
+        };
+        // The final check under the fence: a geometry change that committed
+        // while this action waited at the gate moved the generation, so an
+        // input decided before it is refused here before any Vault use is
+        // recorded or any frame leaves.
+        if screen_input
+            && target == self.computer
+            && self.screen_input_is_refused(screen_generation).await
+        {
+            self.require_observation();
+            return neha_computer::ActionResult::failed(neha_computer::SCREEN_CHANGED_WHILE_READY);
+        }
         // Only a shell and a skill script can read the Vault's values: another
         // action receives none and records no use. The selection still scrubs
         // its output, because a File may repeat a value the Computer holds. An
@@ -2723,6 +2750,7 @@ impl RedactingRuntime<'_> {
             *last = Some(target);
         }
         let result = runtime.execute_screen(action, screen_generation).await;
+        drop(_screen_geometry);
 
         self.finalize_result(result, &selection).await
     }
@@ -4082,6 +4110,7 @@ mod tests {
             name: kind.to_owned(),
             sharing: ComputerSharing::Exclusive,
             space: false,
+            screen_geometry: None,
             screen: true,
             supports_local_viewing: false,
             supports_local_control: false,
@@ -4389,6 +4418,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .expect("a Local Computer view"),
             );
@@ -4403,6 +4433,7 @@ mod tests {
                     ComputerSharing::Shared,
                     false,
                     Some(ssh_config(false)),
+                    None,
                     None,
                     None,
                 )
@@ -4493,6 +4524,7 @@ mod tests {
             acting: panel.owner,
             secrets: Some(&panel.space.plane.secrets),
             groups: panel.space.plane.locks.groups(),
+            locks: panel.space.plane.locks.as_ref(),
             deps: Some(panel.space.deps()),
             log: Some(log),
             mcp: super::McpCatalog::default(),
@@ -4867,6 +4899,7 @@ mod tests {
             acting: owner,
             secrets: Some(&space.plane.secrets),
             groups,
+            locks: space.plane.locks.as_ref(),
             deps: None,
             log: Some(log),
             mcp: McpCatalog::default(),

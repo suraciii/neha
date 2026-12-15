@@ -212,6 +212,7 @@ function defaults(): Props {
       onReset: async () => true,
       onSetExecutionPolicy: async () => true,
       onSetDefaultWorkingDir: async () => true,
+      onSetScreenGeometry: async () => true,
       onRunningProcesses: async () => 0,
       onWatchProcessChanges: () => () => {},
       onAdd: async () => true,

@@ -290,6 +290,7 @@ async fn a_local_computer_default_working_folder_updates_without_sharing() {
             sharing: None,
             default_working_dir: Some("/home/ada/project".to_owned()),
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
     )
     .await
@@ -313,6 +314,7 @@ async fn a_local_computer_default_working_folder_updates_without_sharing() {
             sharing: None,
             default_working_dir: None,
             clear_default_working_dir: true,
+            screen_geometry: None,
         }),
     )
     .await
@@ -330,6 +332,7 @@ async fn a_local_computer_default_working_folder_updates_without_sharing() {
             sharing: Some(ComputerSharing::Shared),
             default_working_dir: None,
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
     )
     .await
@@ -343,6 +346,7 @@ async fn a_local_computer_default_working_folder_updates_without_sharing() {
             sharing: Some(ComputerSharing::Exclusive),
             default_working_dir: None,
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
         // Only a Local Computer has a default working folder.
         CommandCall::ComputerUpdate(ComputerUpdate {
@@ -350,6 +354,7 @@ async fn a_local_computer_default_working_folder_updates_without_sharing() {
             sharing: None,
             default_working_dir: Some("/home/ada/project".to_owned()),
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
         // Relative, climbing, and blank folders are refused.
         CommandCall::ComputerUpdate(ComputerUpdate {
@@ -357,18 +362,21 @@ async fn a_local_computer_default_working_folder_updates_without_sharing() {
             sharing: None,
             default_working_dir: Some("project".to_owned()),
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer: fixture.laptop,
             sharing: None,
             default_working_dir: Some("/home/../etc".to_owned()),
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer: fixture.laptop,
             sharing: None,
             default_working_dir: None,
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
     ] {
         let error = refused(execute(&context, &fixture.owner, &session, Id::new(), call).await);
@@ -393,6 +401,7 @@ async fn a_windows_local_computer_checks_folders_in_its_path_style() {
             sharing: None,
             default_working_dir: Some("C:/work/project".to_owned()),
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
     )
     .await
@@ -410,6 +419,7 @@ async fn a_windows_local_computer_checks_folders_in_its_path_style() {
                 sharing: None,
                 default_working_dir: Some("C:\\".to_owned()),
                 clear_default_working_dir: false,
+                screen_geometry: None,
             }),
         )
         .await,
@@ -476,6 +486,7 @@ async fn shared_readers_do_not_see_the_owners_working_folders() {
             sharing: None,
             default_working_dir: Some(computer_path.to_owned()),
             clear_default_working_dir: false,
+            screen_geometry: None,
         }),
     )
     .await

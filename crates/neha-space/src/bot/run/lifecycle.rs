@@ -1241,6 +1241,7 @@ mod tests {
             None,
             None,
             Some("/home/ada/default".to_owned()),
+            None,
         )
         .unwrap();
 
@@ -1274,6 +1275,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(resolve_run_cwd(&run, &bot, Some(&other)), (None, false));
@@ -1287,6 +1289,7 @@ mod tests {
             "Laptop".to_owned(),
             neha::record::ComputerSharing::Shared,
             false,
+            None,
             None,
             None,
             None,

@@ -12,7 +12,9 @@
 //! version 20 adds unified control input: text submissions, the horizontal
 //! wheel axis, the matching greeting capabilities, and one-event screen input
 //! refusal; version 21 adds the Run's working directory to `HostFrame::Write`
-//! so relative File deliveries resolve inside it.
+//! so relative File deliveries resolve inside it, and the Hosted Computer screen
+//! size: the acknowledged `SetScreenGeometry` request and the reconnect
+//! `ScreenGeometry` restatement.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
 //! `process_read` waits to 30 seconds at the wire boundary. A relative File
@@ -33,13 +35,14 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::id::Id;
+use neha::record::ScreenGeometry;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
     CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION,
     MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
-    PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SECRET_FILES_VERSION,
-    WRITE_WORKING_DIR_VERSION,
+    PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION,
+    SECRET_FILES_VERSION, WRITE_WORKING_DIR_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -445,6 +448,31 @@ fn stamp_current_grants(server: &SpaceServer, computer: Id, frame: &mut HostFram
 /// request id lets the writer report the refusal instead.
 fn process_frame_reaches(version: u32, frame: &HostFrame) -> bool {
     !matches!(frame, HostFrame::ProcessStopScope { .. }) || version >= PROCESS_BACKGROUND_VERSION
+}
+
+/// Whether one screen-size frame may reach a Computer of `version`.
+///
+/// A version 20 daemon closes the whole channel on a frame it does not know,
+/// so a version gate can only drop these frames. The update command refuses a
+/// size change while a version 20 Worker is connected or while one with a
+/// recorded HD size reconnects, and this keeps a reconnect restatement from
+/// reaching one.
+fn screen_geometry_reaches(version: u32, frame: &HostFrame) -> bool {
+    !matches!(
+        frame,
+        HostFrame::ScreenGeometry { .. } | HostFrame::SetScreenGeometry { .. }
+    ) || version >= SCREEN_GEOMETRY_VERSION
+}
+
+/// Whether a Computer of `version` may run with the Hosted size the Space
+/// recorded.
+///
+/// A version 20 Worker cannot apply a recorded HD tier and would keep running
+/// standard desktops while the Space's UI and screen generations name HD, so
+/// its connection is refused until it is updated. An unset or standard size
+/// is the version 20 Worker's own default and connects normally.
+fn version_accepts_recorded_geometry(version: u32, geometry: Option<ScreenGeometry>) -> bool {
+    version >= SCREEN_GEOMETRY_VERSION || geometry != Some(ScreenGeometry::Hd)
 }
 
 /// Enforces the `< PROCESS_CWD_WAIT_VERSION` wire boundary on managed process
@@ -862,6 +890,40 @@ async fn handle_computer_socket(
         return;
     }
 
+    // Serialize the recorded-size read and the link publication with a size
+    // update, so a change an older link acknowledged cannot be contradicted by
+    // a restatement queued for this one. The restatement is queued before the
+    // link is published, so every Action or command this channel carries
+    // follows it. A Computer whose recorded size is HD cannot be served by a
+    // Worker that predates the size frames: it would run standard desktops
+    // while the Space names HD in its UI and screen generations. Standard and
+    // an unset size are what that Worker already uses, so it connects normally.
+    let assignments = server.locks.computer_assignments().await;
+    let recorded_geometry = if hosted {
+        server.state.read().ok().and_then(|state| {
+            state
+                .computers
+                .get(&computer)
+                .and_then(|view| view.screen_geometry)
+        })
+    } else {
+        None
+    };
+    if !version_accepts_recorded_geometry(version, recorded_geometry) {
+        let rejection = "the Computer's recorded screen size is HD, which this channel version cannot apply, so update the Computer, then reconnect it";
+        eprintln!("neha: this Computer speaks channel version {version}, but {rejection}");
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.reject",
+            computer_id = %computer,
+            version,
+            sandbox,
+            reason = "screen_geometry_requires_update",
+            "{rejection}"
+        );
+        return;
+    }
+
     let (mut sink, mut stream) = socket.split();
     let (frames, mut outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
     // The daemon waits for this acknowledgement before it calls the channel
@@ -872,6 +934,16 @@ async fn handle_computer_socket(
         .send(HostFrame::Welcome)
         .await
         .expect("the fresh channel queue accepts its first frame");
+    if version >= SCREEN_GEOMETRY_VERSION
+        && let Some(geometry) = recorded_geometry
+    {
+        // Restate the Hosted desktop size before any work can reach the new
+        // link, so an early screenshot sees the recorded tier.
+        frames
+            .send(HostFrame::ScreenGeometry { geometry })
+            .await
+            .expect("the fresh channel queue accepts its restatement");
+    }
     let refresh_permissions = !screen.permissions.is_empty();
     let link = server.links.connect_with_version(
         computer,
@@ -890,6 +962,7 @@ async fn handle_computer_socket(
     server
         .process_sessions()
         .connected(computer, generation.clone());
+    drop(assignments);
     drop(revoking);
     // When a Computer reconnects, it replaces its old link and this handler
     // must stop: the Space already failed the old link's requests, and two
@@ -1059,6 +1132,13 @@ async fn handle_computer_socket(
                             // the only safe choice: an older daemon would close
                             // the whole channel on the unknown frame. The
                             // cascade still deletes the Space-side rows.
+                            continue;
+                        }
+                        if !screen_geometry_reaches(version, &frame) {
+                            // A version N - 1 Computer closes the channel on an
+                            // unknown frame; the resolution change itself is
+                            // refused before it is recorded, so dropping a
+                            // restatement loses nothing.
                             continue;
                         }
                         // A version N - 1 Computer would silently ignore the
@@ -1575,10 +1655,12 @@ async fn refuse_reconnecting_compute(
 
 /// Tells a reconnected Computer which screens a User still holds.
 ///
-/// Each notice is sent under its screen's control guard, after the state was
-/// read under that same guard: a release that races the reconnection is
-/// ordered before or after this notice and the notice reads the state after
-/// it, so the Computer never learns a hold that already ended.
+/// Each control notice is sent under its screen's control guard, after the
+/// state was read under that same guard: a release that races the reconnection
+/// is ordered before or after this notice and the notice reads the state after
+/// it, so the Computer never learns a hold that already ended. The Hosted
+/// desktop size was already queued before the link was published, so a desktop
+/// a Worker starts for a held screen has that size before these notices arrive.
 async fn restate_controls(
     server: &Arc<SpaceServer>,
     link: &crate::computer_link::ComputerLink,
@@ -1836,6 +1918,7 @@ mod tests {
                 None,
                 Some(LocalExecutionPolicy::Allow),
                 None,
+                None,
             )
             .expect("a Local Computer view");
             state.computers.insert(computer, view);
@@ -2013,11 +2096,13 @@ mod version_tests {
     use super::{
         PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
         guard_process_frame_for_version, guard_write_frame_for_version, process_frame_reaches,
-        strip_unsupported_secret_files, supported_channel_version,
+        screen_geometry_reaches, strip_unsupported_secret_files, supported_channel_version,
+        version_accepts_recorded_geometry,
     };
+    use neha::record::ScreenGeometry;
     use neha_computer::channel::{
         CANCEL_VERSION, CHANNEL_VERSION, HostFrame, MIN_CHANNEL_VERSION, PROCESS_CWD_WAIT_VERSION,
-        PROCESS_PEEK_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
+        PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
     };
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
@@ -2051,6 +2136,51 @@ mod version_tests {
             !cancel_reaches(CANCEL_VERSION - 1),
             "a Computer older than the version that introduced Cancel never gets it"
         );
+    }
+
+    #[test]
+    fn a_version_twenty_computer_gets_no_screen_geometry() {
+        for geometry in [
+            HostFrame::ScreenGeometry {
+                geometry: ScreenGeometry::Hd,
+            },
+            HostFrame::SetScreenGeometry {
+                id: 1,
+                geometry: ScreenGeometry::Hd,
+            },
+        ] {
+            assert!(
+                screen_geometry_reaches(SCREEN_GEOMETRY_VERSION, &geometry),
+                "version 21 introduced the screen size frames"
+            );
+            assert!(
+                !screen_geometry_reaches(SCREEN_GEOMETRY_VERSION - 1, &geometry),
+                "a version 20 Computer never receives a frame it cannot decode"
+            );
+        }
+        assert!(
+            screen_geometry_reaches(SCREEN_GEOMETRY_VERSION - 1, &HostFrame::Ping),
+            "the gate drops only the resolution frame"
+        );
+        assert!(
+            version_accepts_recorded_geometry(SCREEN_GEOMETRY_VERSION - 1, None)
+                && version_accepts_recorded_geometry(
+                    SCREEN_GEOMETRY_VERSION - 1,
+                    Some(ScreenGeometry::Standard)
+                ),
+            "a version 20 Worker connects for an unset or standard size"
+        );
+        assert!(
+            !version_accepts_recorded_geometry(
+                SCREEN_GEOMETRY_VERSION - 1,
+                Some(ScreenGeometry::Hd)
+            ),
+            "a version 20 Worker is refused while the Computer is recorded HD"
+        );
+        assert!(version_accepts_recorded_geometry(
+            SCREEN_GEOMETRY_VERSION,
+            Some(ScreenGeometry::Hd)
+        ));
     }
 
     #[test]

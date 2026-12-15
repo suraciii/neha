@@ -7,12 +7,13 @@
 //! two different rule sets.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use neha::diagnostics::scrub_error;
 use neha::error::ErrorCode;
-use neha::record::{ComputerSharing, SshAuthKind, SshComputerConfig};
+use neha::record::{ComputerSharing, ScreenGeometry, SshAuthKind, SshComputerConfig};
 
-use crate::computer_link::AccessCapabilities;
+use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, SCREEN_GEOMETRY_TIMEOUT};
 use crate::error::identity_error;
 use crate::identity::PairingRequest;
 use crate::secrets::SshSecret;
@@ -33,6 +34,9 @@ static SSH_PROBE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, S
     std::sync::Mutex::new(None);
 #[cfg(test)]
 static SSH_UPDATE_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
+    std::sync::Mutex::new(None);
+#[cfg(test)]
+static GEOMETRY_PRECHECK_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, SshPause>>> =
     std::sync::Mutex::new(None);
 
 /// Pauses one saved Computer's probe after its settings are cloned and before
@@ -81,6 +85,34 @@ pub(crate) fn pause_ssh_update_before_append_for_test(command: Id) -> SshPause {
 #[cfg(test)]
 async fn pause_ssh_update_before_append(command: Id) {
     let pause = SSH_UPDATE_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses one Computer update after its read-only precheck and before it takes
+/// the geometry gate, so a test can interleave a concurrent change.
+#[cfg(test)]
+pub(crate) fn pause_geometry_precheck_for_test(command: Id) -> SshPause {
+    let pause = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    GEOMETRY_PRECHECK_PAUSES
+        .lock()
+        .expect("geometry precheck pauses")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(command, pause.clone());
+    pause
+}
+
+#[cfg(test)]
+async fn pause_geometry_precheck(command: Id) {
+    let pause = GEOMETRY_PRECHECK_PAUSES
         .lock()
         .ok()
         .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&command)));
@@ -189,6 +221,7 @@ pub(crate) async fn computer_add(
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,
+        screen_geometry: None,
         // This command finalized the machine's credential before it recorded
         // the Computer, and its answer is the same view a listing shows.
         paired: Some(true),
@@ -537,6 +570,7 @@ fn new_hosted(
         name,
         sharing,
         space,
+        screen_geometry: None,
         // A Hosted Computer has no pairing credential.
         paired: None,
         // A record does not know how this Space runs Hosted Computers; the
@@ -819,6 +853,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         name: "This computer".to_owned(),
         sharing: ComputerSharing::Shared,
         space: true,
+        screen_geometry: None,
         // The record is enough for a Chat; a local ticket pairs a daemon
         // later. No command may infer the credential state from this view.
         paired: None,
@@ -1351,6 +1386,7 @@ async fn computer_ssh_create_inner(
         Some(config),
         None,
         None,
+        None,
     )
     .map_err(ApiError::invalid_argument)?;
     let result = json!(viewed_computer(
@@ -1635,8 +1671,128 @@ pub(crate) async fn computer_ssh_update(
     })
 }
 
-/// Changes a Hosted Computer's sharing or a Local Computer's default working
-/// folder.
+/// Changes who may use one of the caller's Hosted Computers, the size of its
+/// Bot desktops, or a Local Computer's default working folder.
+/// Closes a Computer's channel unless the size change it carried was recorded.
+///
+/// A size change that ends without a committed `ComputerUpdated` may have
+/// resized the Computer while the record and generations still name the old
+/// tier, or may have left a resized desktop behind. Closing the channel makes
+/// the Computer reconnect, and the handshake restates the recorded size before
+/// the new link can carry an action. The guard is disarmed only after the
+/// event is committed and the new generations are queued.
+struct GeometryLinkGuard<'a> {
+    links: &'a crate::computer_link::ComputerLinks,
+    link: Arc<ComputerLink>,
+    armed: bool,
+}
+
+impl GeometryLinkGuard<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for GeometryLinkGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.links.disconnect(&self.link);
+        }
+    }
+}
+
+/// Validates one Computer update against the projection and returns its current
+/// view and the screen-size change it requests, if any.
+///
+/// The caller runs this read-only pass before taking any lock, so an unknown,
+/// foreign, unsupported, or no-change update cannot create or contend a
+/// per-Computer screen-geometry gate. It runs the same pass again under the
+/// locks, where concurrent changes are handled.
+fn validate_computer_update(
+    context: &CommandContext<'_>,
+    account: &Account,
+    state: &State,
+    arguments: &ComputerUpdate,
+) -> Result<(ComputerView, Option<ScreenGeometry>), ApiError> {
+    let view = state
+        .computers
+        .get(&arguments.computer)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+    if view.owner != account.id {
+        return Err(ApiError::not_found("no such Computer"));
+    }
+    let sharing = arguments.sharing.unwrap_or(view.sharing);
+    if view.kind == "local" {
+        if arguments.screen_geometry.is_some() {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer has a screen resolution",
+            ));
+        }
+        if sharing != ComputerSharing::Shared {
+            return Err(ApiError::invalid_argument(
+                "a Local Computer's sharing cannot change; its owner changes only its default working folder",
+            ));
+        }
+        if arguments.default_working_dir.is_some() && arguments.clear_default_working_dir {
+            return Err(ApiError::invalid_argument(
+                "a Computer update sets or clears its default working directory, not both",
+            ));
+        }
+        if arguments.default_working_dir.is_none() && !arguments.clear_default_working_dir {
+            return Err(ApiError::invalid_argument(
+                "a Local Computer update needs a default working directory change",
+            ));
+        }
+        return Ok((view, None));
+    }
+    if view.kind != "hosted" {
+        return Err(ApiError::invalid_argument(
+            "only a Hosted Computer changes its sharing or screen size, and only a Local Computer changes its default working folder; an SSH Computer changes its settings through its own command",
+        ));
+    }
+    if arguments.default_working_dir.is_some() || arguments.clear_default_working_dir {
+        return Err(ApiError::invalid_argument(
+            "only a Local Computer has a default working directory",
+        ));
+    }
+    if arguments.screen_geometry.is_some() && !context.links.offers_screen(view.id, &view.kind) {
+        return Err(ApiError::invalid_argument(
+            "this Computer has no screen to resize",
+        ));
+    }
+    if view.space && sharing == ComputerSharing::Exclusive {
+        return Err(ApiError::invalid_argument(
+            "the Space Computer is shared and stays shared",
+        ));
+    }
+    let geometry_changed = arguments
+        .screen_geometry
+        .is_some_and(|geometry| geometry != view.screen_geometry.unwrap_or_default());
+    if view.sharing == sharing && !geometry_changed {
+        return Err(ApiError::invalid_argument(
+            if arguments.screen_geometry.is_some() {
+                "the Computer already has that screen resolution"
+            } else {
+                "the Computer already has that sharing"
+            },
+        ));
+    }
+    if sharing == ComputerSharing::Exclusive && computer_users(state, view.id).len() > 1 {
+        return Err(ApiError::invalid_argument(
+            "a shared Computer with more than one Bot cannot become exclusive",
+        ));
+    }
+    let geometry_change = if geometry_changed {
+        arguments.screen_geometry
+    } else {
+        None
+    };
+    Ok((view, geometry_change))
+}
+
+/// Changes who may use one of the caller's Hosted Computers or the size of its
+/// Bot desktops, or a Local Computer's default working folder.
 pub(crate) async fn computer_update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1649,98 +1805,164 @@ pub(crate) async fn computer_update(
     {
         return Ok(outcome);
     }
+    // Read-only precheck before any lock. An unknown, foreign, unsupported, or
+    // no-change update is refused here, so it never creates a per-Computer
+    // gate entry or contends a real Computer's gate, and sharing-only or
+    // equal-tier updates never take the geometry gate.
+    let geometry_change = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        validate_computer_update(context, account, &state, &arguments)
+    };
+    let geometry_change = match geometry_change {
+        Ok((_, geometry_change)) => geometry_change,
+        Err(error) => {
+            // A duplicate of a command that committed while that read ran is
+            // answered with its recorded outcome instead of the stale refusal.
+            if let Some(outcome) =
+                replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+            {
+                return Ok(outcome);
+            }
+            return Err(error);
+        }
+    };
+    #[cfg(test)]
+    pause_geometry_precheck(command_id).await;
+    // Only a real geometry change on an authorized Hosted Computer with a
+    // screen takes the per-Computer gate. A screen action takes the same gate,
+    // so an in-flight action finishes before the resize starts and a waiting
+    // action observes the new generation after this update commits. The gate
+    // ranks below the Computer-assignment lock taken next.
+    let _geometry = if geometry_change.is_some() {
+        Some(context.locks.screen_geometry(arguments.computer).await)
+    } else {
+        None
+    };
     let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
     }
-    if arguments.default_working_dir.is_some() && arguments.clear_default_working_dir {
-        return Err(ApiError::invalid_argument(
-            "a Computer update sets or clears its default working directory, not both",
-        ));
-    }
-    let current = {
+    let (current, geometry_change) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let view = state
-            .computers
-            .get(&arguments.computer)
-            .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
-        if view.owner != account.id {
-            return Err(ApiError::not_found("no such Computer"));
-        }
-        if !matches!(view.kind.as_str(), "local" | "hosted") {
-            return Err(ApiError::invalid_argument(
-                "only a Hosted Computer changes its sharing, and only a Local Computer changes its default working folder; an SSH Computer changes its settings through its own command",
-            ));
-        }
-        view
+        validate_computer_update(context, account, &state, &arguments)?
     };
     let local = current.kind == "local";
     let sharing = arguments.sharing.unwrap_or(current.sharing);
-    if !local && (arguments.default_working_dir.is_some() || arguments.clear_default_working_dir) {
-        return Err(ApiError::invalid_argument(
-            "only a Local Computer has a default working directory",
-        ));
-    }
-    if local {
-        if sharing != ComputerSharing::Shared {
-            return Err(ApiError::invalid_argument(
-                "a Local Computer stays shared; its owner changes only its default working folder",
-            ));
+    let default_working_dir = if local {
+        match (
+            arguments.default_working_dir.as_deref(),
+            arguments.clear_default_working_dir,
+        ) {
+            (Some(path), false) => {
+                let style = context
+                    .links
+                    .access_capabilities(current.id)
+                    .map(|access| access.path_style)
+                    .unwrap_or(current.path_style);
+                Some(Some(crate::commands::checked_working_dir(path, style)?))
+            }
+            (None, true) => Some(None),
+            (None, false) => None,
+            (Some(_), true) => {
+                return Err(ApiError::invalid_argument(
+                    "a Computer update sets or clears its default working directory, not both",
+                ));
+            }
         }
     } else {
-        if current.space && sharing == ComputerSharing::Exclusive {
+        if arguments.default_working_dir.is_some() || arguments.clear_default_working_dir {
             return Err(ApiError::invalid_argument(
-                "the Space Computer is shared and stays shared",
+                "only a Local Computer has a default working directory",
             ));
         }
-        if current.sharing == sharing {
-            return Err(ApiError::invalid_argument(
-                "the Computer already has that sharing",
-            ));
-        }
-        let users = {
-            let state = context
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            computer_users(&state, current.id).len()
-        };
-        if sharing == ComputerSharing::Exclusive && users > 1 {
-            return Err(ApiError::invalid_argument(
-                "a shared Computer with more than one Bot cannot become exclusive",
-            ));
-        }
-    }
-    let default_working_dir = match (
-        arguments.default_working_dir.as_deref(),
-        arguments.clear_default_working_dir,
-    ) {
-        (Some(path), false) => {
-            let style = context
-                .links
-                .access_capabilities(current.id)
-                .map(|access| access.path_style)
-                .unwrap_or(current.path_style);
-            Some(Some(crate::commands::checked_working_dir(path, style)?))
-        }
-        (None, true) => Some(None),
-        (None, false) | (Some(_), true) => None,
+        None
     };
-    if local && default_working_dir.is_none() {
-        return Err(ApiError::invalid_argument(
-            "a Local Computer update needs a default working directory change",
+    // A concurrent change between the precheck and the locks can turn an
+    // equal-tier request into a real change after this call skipped the gate.
+    // Refuse it so the retry takes the gate rather than changing geometry
+    // ungated.
+    if geometry_change.is_some() && _geometry.is_none() {
+        return Err(ApiError::conflict(
+            "the Computer's screen size changed while this update was waiting; try again",
         ));
     }
+    let mut geometry_guard = None;
+    // The change is recorded only after the Computer acknowledges that it
+    // applied the size: an offline Computer, an older channel that cannot
+    // decode the request, a refused resize, or a lost answer all leave the
+    // record and every screen's generation as they were.
+    if let Some(geometry) = geometry_change {
+        let link = context.links.link(current.id).ok_or_else(|| {
+            ApiError::invalid_argument(
+                "this Computer is offline; wake the Computer, then try again to change its screen size",
+            )
+        })?;
+        if link.channel_version() < neha_computer::channel::SCREEN_GEOMETRY_VERSION {
+            return Err(ApiError::invalid_argument(
+                "this Computer speaks an older channel version and cannot change its screen resolution; update the Computer, then try again",
+            ));
+        }
+        let link_guard = GeometryLinkGuard {
+            links: context.links,
+            link: Arc::clone(&link),
+            armed: true,
+        };
+        let request = context.links.next_id();
+        let answer = match tokio::time::timeout(
+            SCREEN_GEOMETRY_TIMEOUT,
+            link.set_screen_geometry(request, geometry),
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(_) => {
+                return Err(ApiError::unavailable(
+                    "the Computer did not answer the screen size change in time; wake the Computer, then try again",
+                ));
+            }
+        };
+        match answer {
+            Answer::ScreenGeometryApplied { error: None } => {}
+            Answer::ScreenGeometryApplied {
+                error: Some(reason),
+            } => {
+                return Err(ApiError::conflict(format!(
+                    "the Computer could not change its screen size: {reason}"
+                )));
+            }
+            Answer::Gone(_) => {
+                return Err(ApiError::invalid_argument(
+                    "the Computer went offline before it changed its screen size; wake the Computer, then try again",
+                ));
+            }
+            Answer::Failed(reason) => {
+                return Err(ApiError::conflict(format!(
+                    "the Computer refused the screen size change: {reason}"
+                )));
+            }
+            _ => {
+                return Err(ApiError::internal(
+                    "the Computer answered the screen size change with an unexpected frame",
+                ));
+            }
+        }
+        geometry_guard = Some(link_guard);
+    }
     let mut updated = current.clone();
-    updated.sharing = sharing;
+    updated.sharing = if local { current.sharing } else { sharing };
     if let Some(directory) = &default_working_dir {
         updated.default_working_dir = directory.clone();
+    }
+    if geometry_change.is_some() {
+        updated.screen_geometry = arguments.screen_geometry;
     }
     let result = json!(viewed_computer(
         &updated,
@@ -1756,7 +1978,18 @@ pub(crate) async fn computer_update(
         Some(None) => data["clear_default_working_dir"] = json!(true),
         None => {}
     }
+    if let Some(geometry) = geometry_change {
+        data["screen_geometry"] = json!(geometry);
+    }
+    // A size or working-folder update carries the newer payload; a
+    // sharing-only update keeps the event at version 1 so an older reader
+    // still replays it.
     let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
+    let draft = if geometry_change.is_some() || default_working_dir.is_some() {
+        draft.at_version(2)
+    } else {
+        draft
+    };
     let appended = append(
         context.store,
         command_id,
@@ -1767,7 +2000,22 @@ pub(crate) async fn computer_update(
     )
     .await?;
     if appended.existing {
+        if let Some(guard) = geometry_guard.take() {
+            guard.disarm();
+        }
         return recorded_outcome(context.store, command_id).await;
+    }
+    if geometry_change.is_some() {
+        crate::screens::control::notify_screen_generation(
+            context.screens,
+            context.links,
+            context.state,
+            current.id,
+        )
+        .await;
+    }
+    if let Some(guard) = geometry_guard.take() {
+        guard.disarm();
     }
 
     Ok(Outcome {
@@ -4608,6 +4856,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cancelled_size_change_closes_its_link_without_recording() {
+        let (space, account) = computer_space().await;
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "computer-setup-hosted",
+                vec![EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(account.id),
+                    json!({
+                        "computer": computer,
+                        "owner": account.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                        "name": "Resizable",
+                        "sharing": "exclusive",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let links = crate::computer_link::ComputerLinks::with_hosted_workers();
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        let link = links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        let mut context = space.context();
+        context.links = &links;
+        context.hosted = crate::computer::HostedBackend::Worker;
+        let arguments = neha::surface::ComputerUpdate {
+            computer,
+            sharing: Some(ComputerSharing::Exclusive),
+            default_working_dir: None,
+            clear_default_working_dir: false,
+            screen_geometry: Some(neha::record::ScreenGeometry::Hd),
+        };
+        let mut update = Box::pin(computer_update(
+            &context,
+            &account,
+            Id::new(),
+            "computer-update:cancelled".to_owned(),
+            arguments,
+        ));
+        let frame = tokio::select! {
+            frame = outgoing.recv() => frame,
+            result = &mut update => {
+                panic!("the command completed before its ack: ok={}", result.is_ok())
+            }
+        };
+        assert!(
+            matches!(
+                frame,
+                Some(neha_computer::channel::HostFrame::SetScreenGeometry { .. })
+            ),
+            "the command sent its size request: {frame:?}"
+        );
+        // A client that goes away cancels the command while it waits for the
+        // ack. The drop guard closes the link and nothing is recorded.
+        drop(update);
+        assert!(
+            !links.online(computer),
+            "the cancelled command closes the link"
+        );
+        assert!(link.is_closed());
+        assert_eq!(
+            space.plane.state.read().unwrap().computers[&computer].screen_geometry,
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn deleting_a_hosted_computer_removes_its_worker_token_atomically() {
         let space = TestSpace::open().await;
         let owner = account(true);
@@ -6095,6 +6422,370 @@ mod tests {
         assert!(
             active_serialized.get("restoring").is_none(),
             "an older client never sees the optional field when absent"
+        );
+    }
+
+    /// Builds a hosted-Computer test context over a links table that offers
+    /// Hosted screens, plus a helper for one geometry update.
+    fn hosted_update_context<'a>(
+        space: &'a TestSpace,
+        links: &'a crate::computer_link::ComputerLinks,
+    ) -> (CommandContext<'a>, Account) {
+        let account = Account {
+            id: Id::new(),
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let mut context = space.context();
+        context.links = links;
+        context.hosted = crate::computer::HostedBackend::Worker;
+        (context, account)
+    }
+
+    #[tokio::test]
+    async fn invalid_or_unauthorized_updates_do_not_create_or_contend_a_geometry_gate() {
+        let space = TestSpace::open().await;
+        let links = crate::computer_link::ComputerLinks::with_hosted_workers();
+        let (context, owner) = hosted_update_context(&space, &links);
+        let other = Account {
+            id: Id::new(),
+            display_name: "Eve".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        let foreign = Id::new();
+        let local = Id::new();
+        let hosted_no_screen = Id::new();
+        let real = Id::new();
+        space
+            .record(
+                Id::new(),
+                "computer-setup-precheck",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(other.id),
+                        json!({
+                            "computer": foreign,
+                            "owner": other.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/foreign",
+                            "name": "Victim",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": local,
+                            "owner": owner.id,
+                            "kind": "local",
+                            "workspace": "/tmp/local",
+                            "name": "Local",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": hosted_no_screen,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/no-screen",
+                            "name": "No Screen",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": real,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/real",
+                            "name": "Real",
+                            "sharing": "shared",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let (frames, _outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        links.connect_with_version(
+            hosted_no_screen,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration {
+                available: Some(false),
+                ..Default::default()
+            },
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        // Hold the real Computer's gate: invalid updates must neither add an
+        // entry nor wait on it.
+        let held = space.plane.locks.screen_geometry(real).await;
+        assert_eq!(space.plane.locks.screen_geometry_tracked_for_test(), 1);
+        let update = |computer| neha::surface::ComputerUpdate {
+            computer,
+            sharing: Some(ComputerSharing::Shared),
+            default_working_dir: None,
+            clear_default_working_dir: false,
+            screen_geometry: Some(ScreenGeometry::Hd),
+        };
+        for (computer, expected, message) in [
+            (Id::new(), ErrorCode::NotFound, "no such Computer"),
+            (foreign, ErrorCode::NotFound, "no such Computer"),
+            (
+                local,
+                ErrorCode::InvalidArgument,
+                "only a Hosted Computer has a screen resolution",
+            ),
+            (
+                hosted_no_screen,
+                ErrorCode::InvalidArgument,
+                "this Computer has no screen to resize",
+            ),
+        ] {
+            let refused = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                computer_update(
+                    &context,
+                    &owner,
+                    Id::new(),
+                    format!("precheck:{}", Id::new()),
+                    update(computer),
+                ),
+            )
+            .await
+            .expect("an invalid update is refused without taking or waiting on a gate");
+            let Err(error) = refused else {
+                panic!("an invalid update must be refused: ok={}", refused.is_ok());
+            };
+            assert_eq!(error.code(), expected, "{error}");
+            assert_eq!(error.message(), message);
+        }
+        assert_eq!(
+            space.plane.locks.screen_geometry_tracked_for_test(),
+            1,
+            "invalid, foreign, non-Hosted, and screenless updates create no gate entry"
+        );
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn an_equal_tier_or_sharing_only_update_does_not_take_the_geometry_gate() {
+        let space = TestSpace::open().await;
+        let links = crate::computer_link::ComputerLinks::with_hosted_workers();
+        let (context, owner) = hosted_update_context(&space, &links);
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "computer-setup-equal",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/equal",
+                            "name": "Equal",
+                            "sharing": "shared",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let equal = |sharing| neha::surface::ComputerUpdate {
+            computer,
+            sharing: Some(sharing),
+            default_working_dir: None,
+            clear_default_working_dir: false,
+            screen_geometry: Some(ScreenGeometry::Standard),
+        };
+        let refused = match computer_update(
+            &context,
+            &owner,
+            Id::new(),
+            "equal-tier".to_owned(),
+            equal(ComputerSharing::Shared),
+        )
+        .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("the requested Standard tier equals the unset Standard tier"),
+        };
+        assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{refused}");
+        assert_eq!(
+            refused.message(),
+            "the Computer already has that screen resolution"
+        );
+        assert_eq!(
+            space.plane.locks.screen_geometry_tracked_for_test(),
+            0,
+            "an equal-tier request creates no gate entry"
+        );
+
+        // Hold the gate: an equal-tier refusal and a sharing-only update both
+        // proceed without waiting for it.
+        let held = space.plane.locks.screen_geometry(computer).await;
+        assert_eq!(space.plane.locks.screen_geometry_tracked_for_test(), 1);
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            computer_update(
+                &context,
+                &owner,
+                Id::new(),
+                "equal-tier-held".to_owned(),
+                equal(ComputerSharing::Shared),
+            ),
+        )
+        .await
+        .expect("the equal-tier refusal does not wait on the geometry gate");
+        assert!(
+            matches!(refused, Err(error) if error.code() == ErrorCode::InvalidArgument),
+            "the equal-tier refusal is reported"
+        );
+        let shared = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            computer_update(
+                &context,
+                &owner,
+                Id::new(),
+                "sharing-only".to_owned(),
+                neha::surface::ComputerUpdate {
+                    computer,
+                    sharing: Some(ComputerSharing::Exclusive),
+                    default_working_dir: None,
+                    clear_default_working_dir: false,
+                    screen_geometry: None,
+                },
+            ),
+        )
+        .await
+        .expect("a sharing-only update does not wait on the geometry gate")
+        .expect("the sharing-only update commits");
+        assert_eq!(shared.result["sharing"], "exclusive");
+        assert_eq!(
+            space.plane.locks.screen_geometry_tracked_for_test(),
+            1,
+            "only the test's held gate entry exists"
+        );
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_concurrent_change_cannot_turn_an_ungated_equal_tier_into_a_resize() {
+        let space = TestSpace::open().await;
+        let links = crate::computer_link::ComputerLinks::with_hosted_workers();
+        let (context, owner) = hosted_update_context(&space, &links);
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "computer-setup-race",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/race",
+                            "name": "Race",
+                            "sharing": "shared",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let command = Id::new();
+        let (reached, release) = pause_geometry_precheck_for_test(command);
+        let update = computer_update(
+            &context,
+            &owner,
+            command,
+            "race-update".to_owned(),
+            neha::surface::ComputerUpdate {
+                computer,
+                sharing: Some(ComputerSharing::Exclusive),
+                default_working_dir: None,
+                clear_default_working_dir: false,
+                screen_geometry: Some(ScreenGeometry::Standard),
+            },
+        );
+        let driver = async {
+            reached.notified().await;
+            // The tier changes while the update is paused after its precheck,
+            // when it skipped the gate because Standard matched the unset tier.
+            space
+                .record(
+                    Id::new(),
+                    "concurrent-hd",
+                    vec![
+                        EventDraft::new(
+                            EventKind::ComputerUpdated,
+                            Author::User(owner.id),
+                            json!({
+                                "computer": computer,
+                                "sharing": "shared",
+                                "screen_geometry": "hd",
+                            }),
+                        )
+                        .at_version(2),
+                    ],
+                    json!({}),
+                )
+                .await;
+            release.notify_one();
+        };
+        let (result, ()) = tokio::join!(update, driver);
+        let Err(error) = result else {
+            panic!("the ungated update must not resize");
+        };
+        assert_eq!(error.code(), ErrorCode::Conflict, "{error}");
+        assert_eq!(
+            error.message(),
+            "the Computer's screen size changed while this update was waiting; try again"
+        );
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(
+            state.computers[&computer].screen_geometry,
+            Some(ScreenGeometry::Hd),
+            "the concurrent change stays recorded"
+        );
+        assert_eq!(
+            state.computers[&computer].sharing,
+            ComputerSharing::Shared,
+            "the refused update changed nothing"
         );
     }
 }

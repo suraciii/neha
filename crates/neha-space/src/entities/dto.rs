@@ -280,6 +280,9 @@ pub(crate) struct ComputerDto {
     /// A Local Computer's default working folder; absent uses each Bot's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) default_working_dir: Option<String>,
+    /// A Hosted Computer's desktop resolution; absent reads as standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) screen_geometry: Option<neha::record::ScreenGeometry>,
 }
 
 impl From<&ComputerView> for ComputerDto {
@@ -299,6 +302,7 @@ impl From<&ComputerView> for ComputerDto {
             ssh: source.ssh.clone(),
             execution_policy: source.execution_policy,
             default_working_dir: source.default_working_dir.clone(),
+            screen_geometry: source.screen_geometry,
         }
     }
 }

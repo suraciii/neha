@@ -35,9 +35,15 @@ async fn local_daemon(
     device
 }
 
-/// Connects a version 19 Local daemon that declared none of the unified
-/// control input capabilities.
-async fn old_local_daemon(running: &Running, token: &str, computer: Id, control: bool) -> Socket {
+/// Connects a previous-version Local daemon that declared none of the unified
+/// control input capabilities, so the viewer must take the conservative
+/// fallback path.
+async fn capabilityless_local_daemon(
+    running: &Running,
+    token: &str,
+    computer: Id,
+    control: bool,
+) -> Socket {
     let mut device = raw_computer(running, token).await;
     let hello = json!({
         "type": "hello",
@@ -115,11 +121,11 @@ async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
     running.shutdown().await;
 }
 
-// A version 19 daemon declared neither text input nor the horizontal wheel
-// axis, and named no platform: the viewer is told exactly that, and a Vault
-// fill cannot ride on a text event the daemon does not take.
+// A daemon that declared neither text input nor the horizontal wheel axis, and
+// named no platform, is reported exactly that way: a Vault fill cannot ride on
+// a text event the daemon does not take.
 #[tokio::test]
-async fn a_version_19_daemon_reports_no_text_or_horizontal_wheel() {
+async fn a_daemon_without_control_capabilities_reports_no_text_or_horizontal_wheel() {
     let (_dir, running, invite) = running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
@@ -160,17 +166,18 @@ async fn a_version_19_daemon_reports_no_text_or_horizontal_wheel() {
     running.shutdown().await;
 }
 
-// A version 19 daemon cannot take a text event or the horizontal wheel axis:
-// printable text falls back to key presses behind the waiting pointer move,
-// unsupported characters are refused without ending the watch, and the wheel
-// is bounded with no horizontal field sent.
+// A daemon that declared no text or horizontal wheel support cannot take a
+// text event or the horizontal wheel axis: printable text falls back to key
+// presses behind the waiting pointer move, unsupported characters are refused
+// without ending the watch, and the wheel is bounded with no horizontal field
+// sent.
 #[tokio::test]
 async fn old_control_input_falls_back_and_is_bounded() {
     let (_dir, running, invite) = running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
-    let mut device = old_local_daemon(&running, &machine, computer, true).await;
+    let mut device = capabilityless_local_daemon(&running, &machine, computer, true).await;
     wait_online(&mut socket, computer).await;
     neha_space::test_support::server::set_pointer_interval(&running, Duration::from_millis(300));
 
@@ -286,7 +293,7 @@ async fn old_control_input_falls_back_and_is_bounded() {
     assert_eq!(raw["event"]["delta"], 10);
     assert!(
         raw["event"].get("dx").is_none(),
-        "a version 19 daemon must never receive the horizontal wheel field: {raw}"
+        "a daemon without horizontal wheel support must never receive the field: {raw}"
     );
 
     // A horizontal-only scroll has nothing the old daemon can take, so it is
@@ -320,16 +327,16 @@ async fn old_control_input_falls_back_and_is_bounded() {
     running.shutdown().await;
 }
 
-// A Vault fill needs the daemon's text event. A version 19 daemon refuses it
-// without unsealing anything or ending the watch, and the screen keeps its
-// control.
+// A Vault fill needs the daemon's text event. A daemon that declared no text
+// support refuses it without unsealing anything or ending the watch, and the
+// screen keeps its control.
 #[tokio::test]
-async fn a_version_19_daemon_refuses_a_vault_fill_as_unsupported() {
+async fn a_daemon_without_text_capability_refuses_a_vault_fill_as_unsupported() {
     let (_dir, running, invite) = running().await;
     let (mut socket, owner) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
-    let mut device = old_local_daemon(&running, &machine, computer, true).await;
+    let mut device = capabilityless_local_daemon(&running, &machine, computer, true).await;
     wait_online(&mut socket, computer).await;
 
     let password = "Old-Daemon-Pass-123!";

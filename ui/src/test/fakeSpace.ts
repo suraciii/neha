@@ -1915,6 +1915,7 @@ export const space = {
     sharing?: Computer["sharing"] | null;
     default_working_dir?: string | null;
     clear_default_working_dir?: boolean;
+    screen_geometry?: Computer["screen_geometry"];
   }[],
   // The execution policies a Local Computer was asked to adopt.
   computerPolicies: [] as { computer: string; policy: LocalExecutionPolicy }[],
@@ -3567,6 +3568,7 @@ export class FakeCommands {
           sharing?: Computer["sharing"] | null;
           default_working_dir?: string | null;
           clear_default_working_dir?: boolean;
+          screen_geometry?: Computer["screen_geometry"];
         };
         const known = space.computers.find((entry) => entry.id === asked.computer);
         if (!known) throw new Error("the fake Space has no such Computer");
@@ -3583,6 +3585,10 @@ export class FakeCommands {
         if (asked.clear_default_working_dir === true) {
           known.default_working_dir = null;
           changed.clear_default_working_dir = true;
+        }
+        if (asked.screen_geometry !== undefined && asked.screen_geometry !== null) {
+          known.screen_geometry = asked.screen_geometry;
+          changed.screen_geometry = known.screen_geometry;
         }
         emit("neha.computer.updated", {
           computer: known.id,

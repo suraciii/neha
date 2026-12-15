@@ -8,6 +8,7 @@ import {
   computerComputeSupported,
   computerOffersScreen,
   type LocalExecutionPolicy,
+  type ScreenGeometry,
   type SshProbeResult,
 } from "@/shared/api";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
@@ -195,6 +196,8 @@ export default function ComputersSection(
     onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
     /** Writes a Local Computer's default working folder for its Bots. */
     onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<boolean>;
+    /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
+    onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
     /** How many background processes one Computer is running right now. */
     onRunningProcesses: (computer: string) => Promise<number | null>;
     /** Follows the live process wakes while a stop or reset confirmation waits. */
@@ -1733,6 +1736,60 @@ export default function ComputersSection(
     );
   }
 
+  // A Hosted Computer's screen size is offered only when its runtime declares a
+  // Screen: a process-local Hosted Computer has none, while the worker-backed
+  // Default Computer does. The write is one command; while it is in flight the
+  // control shows the chosen tier, and a refusal puts back the confirmed value.
+  const [screenGeometryDraft, setScreenGeometryDraft] = createSignal<{
+    computer: string;
+    geometry: ScreenGeometry;
+  } | null>(null);
+
+  function screenGeometryOf(computer: Computer): ScreenGeometry {
+    const draft = screenGeometryDraft();
+    if (draft !== null && draft.computer === computer.id) return draft.geometry;
+    return computer.screen_geometry ?? "standard";
+  }
+
+  async function chooseScreenGeometry(computer: Computer, geometry: ScreenGeometry): Promise<void> {
+    if (props.busy || screenGeometryOf(computer) === geometry) return;
+    props.onNote(null);
+    setScreenGeometryDraft({ computer: computer.id, geometry });
+    if (await props.onSetScreenGeometry(computer, geometry)) {
+      setScreenGeometryDraft(null);
+      props.onNote("settings.computers.screen.saved");
+      return;
+    }
+    setScreenGeometryDraft(null);
+  }
+
+  function renderScreenGeometry(computer: Computer) {
+    return (
+      <Show when={computerOffersScreen(computer)}>
+        <div class="computer-policy">
+          <h3 class="computer-bots__title">{t("settings.computers.screen.title")}</h3>
+          <p class="computer-policy__hint">{t("settings.computers.screen.hint")}</p>
+          <SegmentedControl<ScreenGeometry>
+            label={t("settings.computers.screen.title")}
+            value={screenGeometryOf(computer)}
+            disabled={props.busy}
+            items={[
+              {
+                value: "standard",
+                label: t("settings.computers.screen.standard"),
+              },
+              {
+                value: "hd",
+                label: t("settings.computers.screen.hd"),
+              },
+            ]}
+            onChange={(geometry) => void chooseScreenGeometry(computer, geometry)}
+          />
+        </div>
+      </Show>
+    );
+  }
+
   // The owner's explicit choice, or the server's default while none was made.
   function executionPolicyOf(computer: Computer): LocalExecutionPolicy {
     const draft = policyDraft();
@@ -2326,6 +2383,8 @@ export default function ComputersSection(
         {renderRenameEditor(computer)}
 
         {renderBots(computer)}
+
+        {renderScreenGeometry(computer)}
 
         {renderExecutionPolicy(computer)}
 

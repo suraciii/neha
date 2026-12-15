@@ -1414,6 +1414,7 @@ mod tests {
             name: kind.to_owned(),
             sharing: neha::record::ComputerSharing::Exclusive,
             space: false,
+            screen_geometry: None,
             screen: true,
             supports_local_viewing: true,
             supports_local_control: true,

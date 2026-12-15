@@ -714,6 +714,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 home_bots: Vec::new(),
                 ssh: None,
                 ssh_status: None,
+                screen_geometry: None,
             },
         );
     // A strictly lazy Space provisions a Worker only for demand. The Wake is
@@ -2887,6 +2888,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     sandboxed: None,
                     ssh: None,
                     ssh_status: None,
+                    screen_geometry: None,
                 },
             );
         computer

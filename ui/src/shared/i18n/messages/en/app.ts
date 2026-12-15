@@ -1788,6 +1788,12 @@ const app = {
   "settings.computers.revoke.hint.other":
     "The connection ends; its Bots and grants stay on the old record. After pairing again, move the Bots manually.",
   "settings.computers.row.open": "Open {name}, {state}",
+  "settings.computers.screen.hd": "HD · 1920×1080",
+  "settings.computers.screen.hint":
+    "Every Bot on this Computer uses this size. After a change, each Bot takes a new screenshot before its next action.",
+  "settings.computers.screen.saved": "Screen size saved",
+  "settings.computers.screen.standard": "Standard · 1280×800",
+  "settings.computers.screen.title": "Screen size",
   "settings.computers.setup.title": "This computer",
   "settings.computers.share": "Share with my Bots",
   "settings.computers.share.done": "This Computer now takes any of your Bots",

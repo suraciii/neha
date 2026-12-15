@@ -1167,7 +1167,12 @@ default_working_dir?: string | null,
 /**
  * Whether the Local Computer goes back to having no default working folder.
  */
-clear_default_working_dir?: boolean, };
+clear_default_working_dir?: boolean,
+/**
+ * The Hosted Computer's desktop resolution after the change; absent
+ * leaves it unchanged.
+ */
+screen_geometry?: ScreenGeometry | null, };
 
 /**
  * The data of `neha.credential.expired`.
@@ -3275,6 +3280,14 @@ action: ScreenControlAction, };
  * How a screen's control changed.
  */
 export type ScreenControlAction = "claimed" | "released" | "expired" | "moved";
+
+/**
+ * The resolution a Hosted Computer's Bot desktops run at.
+ *
+ * Only these two tiers are allowed. A record written before the setting
+ * existed reads the standard 1280×800 tier.
+ */
+export type ScreenGeometry = "standard" | "hd";
 
 /**
  * The structured result of a shell command.

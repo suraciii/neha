@@ -6,6 +6,7 @@ import type {
   Computer,
   ComputerSshProbe,
   LocalExecutionPolicy,
+  ScreenGeometry,
   SshProbeResult,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -120,6 +121,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onReset: async () => true,
     onSetExecutionPolicy: async () => true,
     onSetDefaultWorkingDir: async () => true,
+    onSetScreenGeometry: async () => true,
     onRunningProcesses: async () => 0,
     onWatchProcessChanges: () => () => {},
     onAdd: async () => true,
@@ -2502,5 +2504,139 @@ describe("ComputersSection default working folder", () => {
     const sshDetail = openDetail(ssh, "Build");
     expect(sshDetail.querySelector('input[name="computer_default_working_dir"]')).toBeNull();
     expect(sshDetail.textContent).not.toContain("Default working folder");
+  });
+});
+
+// A Hosted Computer's screen size belongs to its detail page: Standard is
+// 1280×800 and HD is 1920×1080, and every Bot on the Computer shares it.
+describe("ComputersSection screen size", () => {
+  function screenSizeGroup(detail: HTMLElement): HTMLElement {
+    return within(detail).getByRole("group", { name: "Screen size" });
+  }
+
+  function pressedSize(detail: HTMLElement): string | undefined {
+    return [...screenSizeGroup(detail).querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.getAttribute("aria-pressed") === "true",
+    )?.textContent;
+  }
+
+  it("shows the recorded size, and Standard while none was chosen", () => {
+    const recorded = renderSection({
+      computers: [makeComputer({ screen_geometry: "hd" })],
+    });
+    expect(pressedSize(openDetail(recorded, "Work"))).toContain("1920×1080");
+    cleanup();
+
+    const unchosen = renderSection({ computers: [makeComputer()] });
+    expect(pressedSize(openDetail(unchosen, "Work"))).toContain("1280×800");
+  });
+
+  it("writes the chosen size and keeps the confirmed value", async () => {
+    const [computers, setComputers] = createSignal<Computer[]>([
+      makeComputer({ screen_geometry: "standard" }),
+    ]);
+    let finish = () => {};
+    const onSetScreenGeometry = vi.fn(
+      (computer: Computer, geometry: ScreenGeometry) =>
+        new Promise<boolean>((resolve) => {
+          finish = () => {
+            setComputers((current) =>
+              current.map((known) =>
+                known.id === computer.id ? { ...known, screen_geometry: geometry } : known,
+              ),
+            );
+            resolve(true);
+          };
+        }),
+    );
+    const onNote = vi.fn();
+    const props = defaults({ onSetScreenGeometry, onNote });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Work");
+
+    press(within(screenSizeGroup(detail)).getByRole("button", { name: "HD · 1920×1080" }));
+    expect(onSetScreenGeometry).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), "hd");
+    // While the write waits, the control shows the chosen tier.
+    await waitFor(() => expect(pressedSize(detail)).toContain("1920×1080"));
+    finish();
+    await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.screen.saved"));
+    expect(pressedSize(detail)).toContain("1920×1080");
+  });
+
+  it("puts the control back when the Space refuses the write", async () => {
+    const onSetScreenGeometry = vi.fn(async () => false);
+    const onNote = vi.fn();
+    const view = renderSection({
+      computers: [makeComputer({ screen_geometry: "standard" })],
+      onSetScreenGeometry,
+      onNote,
+    });
+    const detail = openDetail(view, "Work");
+
+    press(within(screenSizeGroup(detail)).getByRole("button", { name: "HD · 1920×1080" }));
+    await waitFor(() => expect(onSetScreenGeometry).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(pressedSize(detail)).toContain("1280×800"));
+    expect(onNote).not.toHaveBeenCalledWith("settings.computers.screen.saved");
+  });
+
+  it("shows the control only where the Computer actually offers a Screen", () => {
+    const local = renderSection({
+      computers: [makeComputer({ kind: "local", name: "Laptop", screen: false })],
+    });
+    expect(
+      within(openDetail(local, "Laptop")).queryByRole("group", { name: "Screen size" }),
+    ).toBeNull();
+    cleanup();
+
+    const ssh = renderSection({ computers: [sshComputer()] });
+    expect(
+      within(openDetail(ssh, "Build")).queryByRole("group", { name: "Screen size" }),
+    ).toBeNull();
+    cleanup();
+
+    // A process-local Hosted Computer has no Screen, so it has no size to set.
+    const processLocal = renderSection({
+      computers: [makeComputer({ name: "Local Hosted", screen: false })],
+    });
+    expect(
+      within(openDetail(processLocal, "Local Hosted")).queryByRole("group", {
+        name: "Screen size",
+      }),
+    ).toBeNull();
+    cleanup();
+
+    // The worker-backed Default Computer has a Screen and can be resized.
+    const space = renderSection({
+      computers: [
+        makeComputer({ name: "Default Computer", space: true, sharing: "shared", screen: true }),
+      ],
+    });
+    expect(
+      within(openDetail(space, "Default Computer")).getByRole("group", { name: "Screen size" }),
+    ).toBeTruthy();
+    cleanup();
+
+    const hosted = renderSection({ computers: [makeComputer({ name: "Work", screen: true })] });
+    expect(
+      within(openDetail(hosted, "Work")).getByRole("group", { name: "Screen size" }),
+    ).toBeTruthy();
+  });
+
+  it("writes the Default Computer's size while keeping it shared", async () => {
+    const onSetScreenGeometry = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [
+        makeComputer({ name: "Default Computer", space: true, sharing: "shared", screen: true }),
+      ],
+      onSetScreenGeometry,
+    });
+    const detail = openDetail(view, "Default Computer");
+    press(within(screenSizeGroup(detail)).getByRole("button", { name: "HD · 1920×1080" }));
+    await waitFor(() =>
+      expect(onSetScreenGeometry).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "Default Computer", sharing: "shared" }),
+        "hd",
+      ),
+    );
   });
 });

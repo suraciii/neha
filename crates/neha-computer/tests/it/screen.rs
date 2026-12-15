@@ -7,6 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use neha::record::ScreenGeometry;
 use neha_computer::channel::ControlEvent;
 use neha_computer::screen::{DesktopSettings, Desktops, ScreenAddress};
 use neha_computer::screen_backend::{LocalScreen, ScreenBackend, ScreenOutput};
@@ -162,6 +163,61 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
             .is_err(),
         "a stopped desktop serves nothing"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_hosted_desktop_resizes_without_restarting() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let Some(programs) = desktop_programs(root.path()) else {
+        eprintln!("skipped: this machine has no Xvnc and window manager");
+        return;
+    };
+    let desktops = Desktops::new(
+        root.path(),
+        DesktopSettings {
+            geometry: "1280x800".to_owned(),
+            displays: 97..=97,
+            ..settings(97, &programs)
+        },
+    );
+    let address = desktops.ensure("bot-1").await.expect("the desktop starts");
+    let local = LocalScreen::new(Some(format!(":{}", address.display)));
+    let screenshot = |output: ScreenOutput| match output {
+        ScreenOutput::Picture(picture) => (picture.display_width, picture.display_height),
+        _ => panic!("a screenshot carries pixels"),
+    };
+    let first = local
+        .perform("bot-1", &ScreenCommand::Screenshot)
+        .await
+        .unwrap();
+    assert_eq!(screenshot(first), (1280, 800));
+
+    desktops
+        .set_geometry(ScreenGeometry::Hd)
+        .await
+        .expect("RandR moves the running desktop to HD");
+    let enlarged = local
+        .perform("bot-1", &ScreenCommand::Screenshot)
+        .await
+        .unwrap();
+    assert_eq!(screenshot(enlarged), (1920, 1080));
+
+    desktops
+        .set_geometry(ScreenGeometry::Standard)
+        .await
+        .expect("RandR moves the running desktop back to Standard");
+    let restored = local
+        .perform("bot-1", &ScreenCommand::Screenshot)
+        .await
+        .unwrap();
+    assert_eq!(screenshot(restored), (1280, 800));
+    assert_eq!(
+        desktops.address("bot-1"),
+        Some(address),
+        "the resize keeps the same desktop"
+    );
+    desktops.stop("bot-1").await;
 }
 
 #[tokio::test]

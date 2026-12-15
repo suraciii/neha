@@ -3,7 +3,7 @@ import type { ProcessSessionStatus } from "./ProcessSessionStatus";
 import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
-import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
+import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
 /**
@@ -1408,7 +1408,12 @@ default_working_dir?: string | null,
 /**
  * Whether the Local Computer goes back to having no default working folder.
  */
-clear_default_working_dir?: boolean, };
+clear_default_working_dir?: boolean,
+/**
+ * The Hosted Computer's desktop resolution after the change; absent
+ * changes only who may use it.
+ */
+screen_geometry?: ScreenGeometry | null, };
 
 /**
  * One Run a Message queued or resumed.

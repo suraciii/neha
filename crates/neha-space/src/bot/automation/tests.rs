@@ -700,6 +700,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
                 name: "Local".to_owned(),
                 sharing: neha::record::ComputerSharing::Exclusive,
                 space: true,
+                screen_geometry: None,
                 paired: None,
                 screen: false,
                 supports_local_viewing: false,

@@ -14,7 +14,7 @@ use crate::record::{
     ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event,
     GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode,
     LocalExecutionPolicy, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus,
-    SkillLibrary,
+    ScreenGeometry, SkillLibrary,
 };
 use crate::seq::Seq;
 use crate::time::Timestamp;
@@ -2780,6 +2780,10 @@ pub struct ComputerUpdate {
     /// Whether the Local Computer goes back to having no default working folder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_default_working_dir: bool,
+    /// The Hosted Computer's desktop resolution after the change; absent
+    /// changes only who may use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_geometry: Option<ScreenGeometry>,
 }
 
 /// A credential a create, update, or probe command carries. The Record never

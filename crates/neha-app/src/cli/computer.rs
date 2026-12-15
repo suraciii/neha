@@ -428,6 +428,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     sharing,
                     default_working_dir,
                     clear_default_working_dir,
+                    screen_geometry: None,
                 }),
             )
             .await?;
@@ -1014,6 +1015,7 @@ mod tests {
             },
             name: name.to_owned(),
             sharing: ComputerSharing::Shared,
+            screen_geometry: None,
             space: kind == "hosted",
             paired: None,
             screen: false,
