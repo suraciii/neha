@@ -1256,7 +1256,12 @@ pub(super) fn legacy_relative_credential_path(
 
 /// Returns the path of the saved pairing.
 fn config_path() -> Result<PathBuf> {
-    Ok(config_directory()?.join("computer.json"))
+    Ok(config_path_in(&config_directory()?))
+}
+
+/// Returns the saved pairing path inside one configuration directory.
+pub(super) fn config_path_in(directory: &Path) -> PathBuf {
+    directory.join("computer.json")
 }
 
 /// Returns the path a pairing was saved at before the configuration moved.
