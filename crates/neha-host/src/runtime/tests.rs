@@ -534,6 +534,7 @@ async fn a_handoff_checkpoints_removes_closes_and_wakes_in_that_order() {
     {
         let mut state = runtime.server.state.write().expect("the Space state");
         let run = neha_space::state::RunView {
+            cwd_configured: false,
             result: None,
             delivered: false,
             tainted: None,
@@ -730,6 +731,7 @@ async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway
     {
         let mut state = runtime.server.state.write().expect("the Space state");
         let run = neha_space::state::RunView {
+            cwd_configured: false,
             result: None,
             delivered: false,
             tainted: None,

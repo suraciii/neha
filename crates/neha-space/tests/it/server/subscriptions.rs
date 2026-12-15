@@ -105,6 +105,7 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -161,6 +162,7 @@ async fn a_tail_subscription_skips_history_and_streams_live_events() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Live".to_owned(),
             computer: None,
@@ -189,6 +191,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -343,6 +346,7 @@ async fn subscription_catchup_is_bounded_and_recovers_without_reconnect() {
         &mut writer,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "After tail".to_owned(),
             computer: None,
@@ -468,6 +472,7 @@ async fn a_cursor_skips_the_events_it_already_holds() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -585,6 +590,7 @@ async fn a_subscription_streams_live_events_and_resumes() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -738,6 +744,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -821,6 +828,7 @@ async fn a_long_history_streams_in_pages_without_gaps() {
             serde_json::to_string(&ClientFrame::Command {
                 id: Id::new(),
                 command: CommandCall::BotCreate(BotCreate {
+                    working_dir: None,
                     description: None,
                     name: "Live".to_owned(),
                     computer: None,
@@ -974,6 +982,7 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
         &mut sender,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1174,6 +1183,7 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1213,6 +1223,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1264,6 +1276,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1301,6 +1315,8 @@ async fn event_payloads_follow_the_readers_capabilities() {
         &mut admin_socket,
         Id::new(),
         CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -1465,6 +1481,7 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
         &mut owner,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1517,6 +1534,8 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
 
     let update = |value, response_mode| {
         CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot,
@@ -1585,6 +1604,8 @@ async fn a_shared_bot_update_reaches_readers_without_private_fields() {
     // that share the record stay with the owner.
     let describe = |description, clear_description, instructions| {
         CommandCall::BotUpdate(BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description,
             clear_description,
             bot,

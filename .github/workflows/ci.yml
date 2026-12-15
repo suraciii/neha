@@ -501,7 +501,10 @@ jobs:
       # unprivileged user namespaces, and this bubblewrap is not setuid.
       - name: Prepare sandbox, display server, and S3 test store
         env:
-          INCLUDE_HOSTED_DESKTOP: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+          # Hosted desktop tests run in this job and must also run on pull
+          # requests; otherwise a screen regression can merge on a green PR
+          # and fail only after it reaches main.
+          INCLUDE_HOSTED_DESKTOP: 'true'
         run: |
           set -euo pipefail
           s3_log="$RUNNER_TEMP/s3-up.log"

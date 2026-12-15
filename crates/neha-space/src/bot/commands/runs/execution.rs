@@ -188,20 +188,21 @@ pub(crate) async fn finish_quiet_run(
             let owner = computer_view
                 .as_ref()
                 .map_or(pending.acting, |view| view.owner);
-            RunRuntime::Remote(
-                RemoteRuntime::lazy(
-                    lazy_connector(deps, &pending, pending.computer, owner, hosted, "watcher"),
-                    pending.bot.id,
-                    links.ids(),
-                    tool_timeout.saturating_add(TIMEOUT_GRACE),
-                )
-                .with_access(run_access(
-                    &pending.access.scoped(pending.computer, pending.computer),
-                    pending.cwd.as_deref(),
-                ))
-                .with_env(system_env.clone())
-                .with_hosted(hosted),
+            let mut runtime = RemoteRuntime::lazy(
+                lazy_connector(deps, &pending, pending.computer, owner, hosted, "watcher"),
+                pending.bot.id,
+                links.ids(),
+                tool_timeout.saturating_add(TIMEOUT_GRACE),
             )
+            .with_access(run_access(
+                &pending.access.scoped(pending.computer, pending.computer),
+                pending.cwd.as_deref(),
+            ))
+            .with_working_dir_fallback(pending.cwd_configured);
+            if let Some(cwd) = &pending.cwd {
+                runtime = runtime.with_working_dir(cwd);
+            }
+            RunRuntime::Remote(runtime.with_env(system_env.clone()).with_hosted(hosted))
         }
         _ => {
             let local =
@@ -885,7 +886,8 @@ pub(crate) async fn finish_run_with(
                 .with_access(run_access(
                     &pending.access.scoped(pending.computer, pending.computer),
                     pending.cwd.as_deref(),
-                ));
+                ))
+                .with_working_dir_fallback(pending.cwd_configured);
                 if let Some(cwd) = &pending.cwd {
                     runtime = runtime.with_working_dir(cwd);
                 }

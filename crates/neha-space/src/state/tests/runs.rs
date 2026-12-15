@@ -79,6 +79,120 @@ fn a_queued_run_waits_its_turn() {
 }
 
 #[test]
+fn a_run_context_records_configuration_only_while_the_run_is_queued() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    super::bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+    let queued = |run: Id| {
+        serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot_id,
+            "command": Id::new(),
+            "message": Id::new(),
+        })
+    };
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            queued(run),
+            4,
+        ))
+        .unwrap();
+    let mut configured_context = acted_event(
+        EventKind::RunContext,
+        bot,
+        owner,
+        serde_json::json!({
+            "run": run,
+            "working_dir": "/home/ada/project",
+            "writable": false,
+            "configured": true,
+        }),
+        5,
+    );
+    configured_context.version = 2;
+    state.apply(&configured_context).unwrap();
+    let view = &state.runs[&run];
+    assert_eq!(view.cwd.as_deref(), Some("/home/ada/project"));
+    assert!(view.cwd_configured);
+    assert!(!view.cwd_writable);
+    assert_eq!(view.status, RunStatus::Queued);
+
+    state
+        .apply(&acted_event(
+            EventKind::RunStarted,
+            bot,
+            owner,
+            queued(run),
+            6,
+        ))
+        .unwrap();
+    assert!(
+        state
+            .apply(&acted_event(
+                EventKind::RunContext,
+                bot,
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "working_dir": "/home/ada/later",
+                    "configured": true,
+                }),
+                7,
+            ))
+            .is_err(),
+        "a started Run does not take a new context"
+    );
+    assert_eq!(state.runs[&run].cwd.as_deref(), Some("/home/ada/project"));
+
+    // A record written before the configured marker existed reads as an
+    // explicit directory and never gains a configured source.
+    let old = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            queued(old),
+            8,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::RunContext,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": old,
+                "working_dir": "/home/ada/legacy",
+                "writable": true,
+            }),
+            9,
+        ))
+        .unwrap();
+    let view = &state.runs[&old];
+    assert_eq!(view.cwd.as_deref(), Some("/home/ada/legacy"));
+    assert!(!view.cwd_configured);
+    assert!(view.cwd_writable);
+}
+
+#[test]
 fn an_old_record_without_a_queued_event_still_replays() {
     // A record written before runs were queued holds only the start event;
     // the run it starts must still appear after a replay.

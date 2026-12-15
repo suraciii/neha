@@ -95,6 +95,7 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
     state.computers.insert(
         computer,
         neha_space::state::ComputerView {
+            default_working_dir: None,
             id: computer,
             owner: Id::new(),
             kind: "hosted".to_owned(),
@@ -367,6 +368,7 @@ async fn a_reset_follows_the_run_not_the_bot() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -764,7 +766,9 @@ async fn an_exclusive_computer_can_be_made_shared() {
         Id::new(),
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
-            sharing: ComputerSharing::Shared,
+            sharing: Some(ComputerSharing::Shared),
+            default_working_dir: None,
+            clear_default_working_dir: false,
             screen_geometry: None,
         }),
     )
@@ -778,7 +782,9 @@ async fn an_exclusive_computer_can_be_made_shared() {
         Id::new(),
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
-            sharing: ComputerSharing::Exclusive,
+            sharing: Some(ComputerSharing::Exclusive),
+            default_working_dir: None,
+            clear_default_working_dir: false,
             screen_geometry: None,
         }),
     )
@@ -797,7 +803,9 @@ async fn an_exclusive_computer_can_be_made_shared() {
         Id::new(),
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer: space_computer,
-            sharing: ComputerSharing::Exclusive,
+            sharing: Some(ComputerSharing::Exclusive),
+            default_working_dir: None,
+            clear_default_working_dir: false,
             screen_geometry: None,
         }),
     )

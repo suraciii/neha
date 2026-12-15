@@ -65,6 +65,7 @@ fn state() -> (State, Id, Id, Id, Id) {
     state.bots.insert(
         bot,
         BotView {
+            working_dir: None,
             description: None,
             id: bot,
             owner: user,
@@ -136,6 +137,7 @@ fn state() -> (State, Id, Id, Id, Id) {
     state.runs.insert(
         run,
         RunView {
+            cwd_configured: false,
             thread_id: None,
             result: None,
             delivered: false,

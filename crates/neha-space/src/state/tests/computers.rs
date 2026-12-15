@@ -249,10 +249,10 @@ fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
             EventKind::ComputerUpdated,
             Author::User(owner),
             serde_json::json!({"computer": local, "sharing": "exclusive"}),
-            6,
+            7,
         ))
         .unwrap_err();
-    assert_eq!(error, "only a Hosted or SSH Computer changes its settings");
+    assert_eq!(error, "a Local Computer's sharing cannot change");
     state
         .apply(&event(
             EventKind::ComputerRenamed,
@@ -466,6 +466,126 @@ fn recorded_owner_consent_reads_as_allow_on_a_record_without_a_policy() {
 }
 
 #[test]
+fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
+    let owner = Id::new();
+    let local = Id::new();
+    let hosted = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+                "sharing": "shared",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": hosted,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "workspaces/hosted",
+                "sharing": "shared",
+            }),
+            2,
+        ))
+        .unwrap();
+
+    state
+        .apply(&event(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "sharing": "shared",
+                "default_working_dir": "/home/ada/project",
+            }),
+            3,
+        ))
+        .unwrap();
+    {
+        let view = &state.computers[&local];
+        assert_eq!(
+            view.default_working_dir.as_deref(),
+            Some("/home/ada/project")
+        );
+        assert_eq!(view.sharing, ComputerSharing::Shared);
+    }
+
+    // The approved parent wrote a folder-only update at version 1; it still
+    // replays on the merged record.
+    let mut legacy = event(
+        EventKind::ComputerUpdated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": local,
+            "sharing": "shared",
+            "default_working_dir": "/home/ada/legacy",
+        }),
+        4,
+    );
+    legacy.version = 1;
+    state.apply(&legacy).unwrap();
+    assert_eq!(
+        state.computers[&local].default_working_dir.as_deref(),
+        Some("/home/ada/legacy")
+    );
+
+    state
+        .apply(&event(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "sharing": "shared",
+                "clear_default_working_dir": true,
+            }),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(state.computers[&local].default_working_dir, None);
+
+    // Only a Local Computer has a default working folder.
+    let error = state
+        .apply(&event(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": hosted,
+                "sharing": "shared",
+                "default_working_dir": "/home/ada/project",
+            }),
+            6,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "only a Local Computer has a default working directory"
+    );
+
+    // A Local Computer's sharing is fixed.
+    let error = state
+        .apply(&event(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            serde_json::json!({"computer": local, "sharing": "exclusive"}),
+            7,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "a Local Computer's sharing cannot change");
+    assert_eq!(state.computers[&local].sharing, ComputerSharing::Shared);
+}
+
+#[test]
 fn a_screen_size_change_moves_every_screens_generation_on_replay() {
     let owner = Id::new();
     let (computer, other) = (Id::new(), Id::new());
@@ -627,11 +747,7 @@ fn a_screen_size_change_is_refused_for_local_and_ssh_but_not_a_hosted_space_comp
         ))
         .unwrap();
     for (computer, seq, expected) in [
-        (
-            local,
-            4,
-            "only a Hosted or SSH Computer changes its settings",
-        ),
+        (local, 4, "only a Hosted Computer has a screen resolution"),
         (ssh, 5, "only a Hosted Computer has a screen resolution"),
     ] {
         let error = state

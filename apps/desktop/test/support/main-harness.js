@@ -38,10 +38,14 @@ function exposeMain(context) {
 }
 
 function loadMain(t, options = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
+  // A test may reopen the same desktop profile by passing `home`; the load
+  // that created it owns its removal.
+  const home = options.home ?? fs.mkdtempSync(path.join(os.tmpdir(), "neha-main-lifecycle-"));
   // A background pairing transaction can still write into the home while the
   // test ends; retry the removal instead of failing the test on that race.
-  t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  if (options.home === undefined) {
+    t.after(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  }
   // The shell starts the Local Space only after finding the three client
   // entry points. A test must not depend on a built `ui/dist`, so it points
   // the shell at its own minimal client directory.
@@ -53,10 +57,12 @@ function loadMain(t, options = {}) {
   const handlers = new Map();
   const ipc = new Map();
   const dialogs = [];
+  const openDialogs = [];
   const errors = [];
   const notifications = [];
   let menu = null;
   let dialogResponse = options.dialogResponse ?? 0;
+  let openDialogResult = options.openDialogResult ?? { canceled: true, filePaths: [] };
   let quitCalls = 0;
   // Electron's native Notification only prepares a notice when constructed;
   // the test shell records both construction and `show()`.
@@ -117,6 +123,16 @@ function loadMain(t, options = {}) {
         return {
           response,
         };
+      },
+      showOpenDialog: async (windowOrOptions, maybeOptions) => {
+        const window = maybeOptions === undefined ? null : windowOrOptions;
+        const dialogOptions = maybeOptions ?? windowOrOptions;
+        openDialogs.push({ window, options: dialogOptions });
+        const result =
+          typeof openDialogResult === "function"
+            ? await openDialogResult(dialogOptions)
+            : openDialogResult;
+        return result ?? { canceled: true, filePaths: [] };
       },
     },
     ipcMain: { handle: (name, handler) => ipc.set(name, handler) },
@@ -202,6 +218,7 @@ function loadMain(t, options = {}) {
     handlers,
     ipc,
     dialogs,
+    openDialogs,
     errors,
     logLines,
     notifications,
@@ -209,6 +226,9 @@ function loadMain(t, options = {}) {
     menu: () => menu,
     setDialogResponse(value) {
       dialogResponse = value;
+    },
+    setOpenDialogResult(value) {
+      openDialogResult = value;
     },
     electron,
     quitCalls: () => quitCalls,

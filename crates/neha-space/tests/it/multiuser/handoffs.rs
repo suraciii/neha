@@ -217,6 +217,8 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     command(
         &mut fixture.owner,
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,
@@ -250,6 +252,8 @@ async fn an_all_address_fails_only_the_bot_whose_model_is_gone() {
     command(
         &mut fixture.owner,
         CommandCall::BotUpdate(neha::surface::BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description: None,
             clear_description: false,
             picture: None,

@@ -65,6 +65,7 @@ export function createBotActions(deps: BotActionsDeps) {
     picture?: BotPicture,
     instructions?: string,
     description?: string,
+    workingDir?: string,
   ): Promise<string | null> {
     // A Space with no Provider has no Model for a Bot to work with, so the
     // client makes none.
@@ -78,6 +79,9 @@ export function createBotActions(deps: BotActionsDeps) {
         ...(picture === undefined ? {} : { picture }),
         ...(instructions === undefined || instructions.trim() === "" ? {} : { instructions }),
         ...(description === undefined || description.trim() === "" ? {} : { description }),
+        ...(workingDir === undefined || workingDir.trim() === ""
+          ? {}
+          : { working_dir: workingDir.trim() }),
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
@@ -334,6 +338,13 @@ export function createBotActions(deps: BotActionsDeps) {
     return deps.updateBot(trimmed === "" ? { clear_description: true } : { description: trimmed });
   }
 
+  // A working folder is one path on the Bot's Local Computer; an empty value
+  // goes back to the Computer's default folder (or the Bot's own folder).
+  async function saveBotWorkingDir(folder: string | null): Promise<boolean> {
+    const trimmed = folder?.trim() ?? "";
+    return deps.updateBot(trimmed === "" ? { clear_working_dir: true } : { working_dir: trimmed });
+  }
+
   async function saveBotModel(model: string | null, thinking: ThinkingLevel | null) {
     const patch: Record<string, unknown> = {};
     if (model !== (deps.chat.pageBot?.model ?? null)) {
@@ -356,6 +367,7 @@ export function createBotActions(deps: BotActionsDeps) {
     deleteBot,
     saveBotDescription,
     saveBotInstructions,
+    saveBotWorkingDir,
     saveBotModel,
   };
 }

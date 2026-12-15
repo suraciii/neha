@@ -302,6 +302,68 @@ impl Drop for UnfreezeDoneGuard {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+static UNFREEZE_TIMEOUTS: std::sync::Mutex<Option<HashMap<Id, Arc<tokio::sync::Notify>>>> =
+    std::sync::Mutex::new(None);
+
+/// Holds the Host's next unfreeze timeout for one Space until the test fires it.
+///
+/// Dropping the hold removes an unfired installation, so a test that fails
+/// before its unfreeze request cannot leave the timeout installed for the same
+/// Space later.
+#[cfg(any(test, feature = "test-support"))]
+pub struct UnfreezeTimeoutHold {
+    id: Id,
+    trigger: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl UnfreezeTimeoutHold {
+    /// Fires the held timeout so the Host compensates as it does on expiry.
+    pub fn expire(&self) {
+        self.trigger.notify_one();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for UnfreezeTimeoutHold {
+    fn drop(&mut self) {
+        if let Ok(mut holds) = UNFREEZE_TIMEOUTS.lock()
+            && let Some(holds) = holds.as_mut()
+            && holds
+                .get(&self.id)
+                .is_some_and(|trigger| Arc::ptr_eq(trigger, &self.trigger))
+        {
+            holds.remove(&self.id);
+        }
+    }
+}
+
+/// Holds the Host's next unfreeze request for `id` open until [`Self::expire`].
+///
+/// While held, the request's own timer is far longer than the test needs, so
+/// the test decides when the timeout fires after arranging the Space's state.
+/// The hold is consumed by that request; later requests use the real timeout.
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_unfreeze_timeout_for_test(id: Id) -> UnfreezeTimeoutHold {
+    let trigger = Arc::new(tokio::sync::Notify::new());
+    let mut holds = UNFREEZE_TIMEOUTS
+        .lock()
+        .expect("unfreeze timeout hold lock");
+    holds
+        .get_or_insert_with(HashMap::new)
+        .insert(id, Arc::clone(&trigger));
+    UnfreezeTimeoutHold { id, trigger }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_unfreeze_timeout(id: Id) -> Option<Arc<tokio::sync::Notify>> {
+    UNFREEZE_TIMEOUTS
+        .lock()
+        .ok()
+        .and_then(|mut holds| holds.as_mut().and_then(|holds| holds.remove(&id)))
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn pause_open(id: Id) {
     let pause = OPEN_PAUSES
         .lock()

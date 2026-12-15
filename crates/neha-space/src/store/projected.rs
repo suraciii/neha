@@ -2608,6 +2608,7 @@ mod tests {
         base.bots.insert(
             bot,
             BotView {
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,

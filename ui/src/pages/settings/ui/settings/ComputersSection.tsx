@@ -35,6 +35,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
 import { Field, Input } from "@/shared/ui/Field";
+import FolderField from "@/shared/ui/FolderField";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -193,6 +194,8 @@ export default function ComputersSection(
     onReset: (computer: string) => Promise<boolean>;
     /** Writes a Local Computer's execution policy for every Bot of its owner. */
     onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+    /** Writes a Local Computer's default working folder for its Bots. */
+    onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<boolean>;
     /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
     onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
     /** How many background processes one Computer is running right now. */
@@ -254,6 +257,20 @@ export default function ComputersSection(
   // or Reset control arms so the confirmation can name what ends with the
   // machine. The map keeps the answer per Computer while the section stays open.
   const [runningProcesses, setRunningProcesses] = createSignal<Record<string, number | null>>({});
+  // A Local Computer's default working folder draft: the path typed or picked
+  // until the Space confirms it. A refusal keeps the text so it can be fixed.
+  const [workingDraft, setWorkingDraft] = createSignal<{ computer: string; value: string } | null>(
+    null,
+  );
+  const [workingError, setWorkingError] = createSignal<string | null>(null);
+  const [workingSaving, setWorkingSaving] = createSignal(false);
+  createEffect(
+    () => selectedComputer(),
+    () => {
+      setWorkingDraft(null);
+      setWorkingError(null);
+    },
+  );
   const runningOn = (computer: string): number | null => runningProcesses()[computer] ?? null;
   // Each Computer's reads are tagged: a slow answer for one Computer (or an
   // older read of the same one) must not overwrite the count the confirmation
@@ -1831,6 +1848,126 @@ export default function ComputersSection(
     );
   }
 
+  // The folder the User is editing, or the Space's confirmed default.
+  function defaultWorkingDirOf(computer: Computer): string {
+    const draft = workingDraft();
+    if (draft !== null && draft.computer === computer.id) return draft.value;
+    return computer.default_working_dir ?? "";
+  }
+
+  function patchWorkingDraft(computer: Computer, value: string) {
+    setWorkingDraft({ computer: computer.id, value });
+    setWorkingError(null);
+  }
+
+  async function saveDefaultWorkingDir(computer: Computer): Promise<void> {
+    if (props.busy || workingSaving()) return;
+    const folder = defaultWorkingDirOf(computer).trim();
+    if (folder === (computer.default_working_dir ?? "")) return;
+    setWorkingSaving(true);
+    setWorkingError(null);
+    props.onNote(null);
+    let saved = false;
+    try {
+      saved = await props.onSetDefaultWorkingDir(computer, folder === "" ? null : folder);
+    } catch {
+      saved = false;
+    }
+    setWorkingSaving(false);
+    if (!saved) {
+      setWorkingError(t("settings.computers.workingDir.error"));
+      return;
+    }
+    setWorkingDraft(null);
+    props.onNote(
+      folder === ""
+        ? "settings.computers.workingDir.cleared"
+        : "settings.computers.workingDir.saved",
+    );
+  }
+
+  async function clearDefaultWorkingDir(computer: Computer): Promise<void> {
+    if (props.busy || workingSaving()) return;
+    if ((computer.default_working_dir ?? "") === "") {
+      setWorkingDraft(null);
+      setWorkingError(null);
+      return;
+    }
+    setWorkingSaving(true);
+    setWorkingError(null);
+    props.onNote(null);
+    let saved = false;
+    try {
+      saved = await props.onSetDefaultWorkingDir(computer, null);
+    } catch {
+      saved = false;
+    }
+    setWorkingSaving(false);
+    if (!saved) {
+      setWorkingError(t("settings.computers.workingDir.error"));
+      return;
+    }
+    setWorkingDraft(null);
+    props.onNote("settings.computers.workingDir.cleared");
+  }
+
+  function renderDefaultWorkingDir(computer: Computer) {
+    return (
+      <Show when={computer.kind === "local"}>
+        <form
+          class="computer-working-dir"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveDefaultWorkingDir(computer);
+          }}
+        >
+          <h3 class="computer-bots__title">{t("settings.computers.workingDir.title")}</h3>
+          <p class="computer-working-dir__hint">{t("settings.computers.workingDir.hint")}</p>
+          <FolderField
+            id={`computer-working-dir-${computer.id}`}
+            name="computer_default_working_dir"
+            ariaLabel={t("settings.computers.workingDir.title")}
+            computerId={computer.id}
+            value={defaultWorkingDirOf(computer)}
+            disabled={props.busy || workingSaving()}
+            onInput={(value) => patchWorkingDraft(computer, value)}
+          />
+          <div class="field-row">
+            <Button
+              type="submit"
+              disabled={
+                props.busy ||
+                workingSaving() ||
+                defaultWorkingDirOf(computer).trim() === (computer.default_working_dir ?? "")
+              }
+            >
+              {t("folder.save")}
+            </Button>
+            <Button
+              variant="quiet"
+              disabled={
+                props.busy ||
+                workingSaving() ||
+                ((computer.default_working_dir ?? "") === "" &&
+                  defaultWorkingDirOf(computer) === "")
+              }
+              onClick={() => void clearDefaultWorkingDir(computer)}
+            >
+              {t("settings.computers.workingDir.clear")}
+            </Button>
+          </div>
+          <Show when={workingError()}>
+            {(message) => (
+              <p class="field__error" role="alert">
+                {message()}
+              </p>
+            )}
+          </Show>
+        </form>
+      </Show>
+    );
+  }
+
   function renderPermission(computer: Computer) {
     return (
       <Show when={computer.kind === "local"}>
@@ -2250,6 +2387,8 @@ export default function ComputersSection(
         {renderScreenGeometry(computer)}
 
         {renderExecutionPolicy(computer)}
+
+        {renderDefaultWorkingDir(computer)}
 
         {renderPermission(computer)}
 

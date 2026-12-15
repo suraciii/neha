@@ -144,6 +144,14 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // Whether this machine's own Computer is paired AND online. A pairing
     // record on disk is not connectivity; only the shell can tell.
     localComputerStatus: () => ipcRenderer.invoke(CHANNELS.localComputerStatus),
+    // The native folder picker for a folder on this computer. Only the Local
+    // Space and a Space paired to this machine can open the dialog; the main
+    // process decides, and every other Space resolves null.
+    pickLocalFolder: () => ipcRenderer.invoke(CHANNELS.pickLocalFolder),
+    // The Local Space's first-run onboarding state, kept by the main process
+    // for this desktop profile. Every other Space reads false.
+    localOnboardingPending: () => ipcRenderer.invoke(CHANNELS.localOnboardingPending),
+    localOnboardingComplete: () => ipcRenderer.invoke(CHANNELS.localOnboardingComplete),
     onLocalComputerCode: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.localComputerCode, listener);

@@ -281,6 +281,8 @@ export interface SettingsDialogActions {
   onReset: (computer: string) => Promise<boolean>;
   /** From createSettings().setComputerExecutionPolicy. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** From createSettings().setComputerDefaultWorkingDir. */
+  onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<boolean>;
   /** From createSettings().setComputerScreenGeometry. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** How many background processes one Computer is running, for the stop and reset confirmations. */
@@ -988,6 +990,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onShare={props.actions.onShare}
               onReset={props.actions.onReset}
               onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
+              onSetDefaultWorkingDir={props.actions.onSetDefaultWorkingDir}
               onSetScreenGeometry={props.actions.onSetScreenGeometry}
               onRunningProcesses={props.actions.onRunningProcesses}
               onWatchProcessChanges={props.actions.onWatchProcessChanges}

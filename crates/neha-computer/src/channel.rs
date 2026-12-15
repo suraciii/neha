@@ -1,7 +1,7 @@
 //! The wire protocol between a Space and a real Computer.
 //!
-//! One frame is one JSON object. A Space accepts [`CHANNEL_VERSION`] and the
-//! preceding version, and both ends refuse a frame larger than
+//! One frame is one JSON object. A Space accepts [`MIN_CHANNEL_VERSION`]
+//! through [`CHANNEL_VERSION`], and both ends refuse a frame larger than
 //! [`MAX_CHANNEL_FRAME_BYTES`]. A field that
 //! carries bytes holds them as base64 in the URL-safe alphabet without
 //! padding (RFC 4648 §5), so a frame stays plain JSON text.
@@ -68,18 +68,41 @@ use neha::record::ScreenGeometry;
 /// submission, an optional horizontal axis on [`ControlEvent::Wheel`], the
 /// text and horizontal-wheel capability bits and platform name on
 /// [`DeviceFrame::Hello`], and [`DeviceFrame::ControlRejected`] for one event
-/// the screen cannot take without ending its session. A Space accepts version
-/// 20 and version 19 during a rolling upgrade and sends no text event or
-/// horizontal wheel to a version 19 Computer.
-/// Version 21 adds the Hosted Computer screen size: the one-way
-/// [`HostFrame::ScreenGeometry`] restatement and the acknowledged
+/// the screen cannot take without ending its session. A Space sends no text
+/// event or horizontal wheel to a Computer that does not declare the new
+/// capabilities.
+///
+/// Version 21 adds the Run's working directory to
+/// [`HostFrame::Write`] so a relative File delivery resolves inside that
+/// folder instead of the Bot's own folder, and carries the configured-folder
+/// fallback marker with it. It also adds the Hosted Computer screen size: the
+/// one-way [`HostFrame::ScreenGeometry`] restatement and the acknowledged
 /// [`HostFrame::SetScreenGeometry`] request, answered by
-/// [`DeviceFrame::ScreenGeometryApplied`]. A Space accepts version 21 and
-/// version 20 during a rolling upgrade, sends no geometry frame to a version
-/// 20 Computer, refuses a resolution change while a version 20 Computer is
+/// [`DeviceFrame::ScreenGeometryApplied`]. A Space accepts versions 18 through
+/// 21 during a rolling upgrade. It sends no geometry frame to a version 20
+/// Computer, refuses a resolution change while a version 20 Computer is
 /// connected or offline, and refuses a version 20 Worker whose Computer has a
-/// non-standard recorded size.
+/// non-standard recorded size. It sends neither Write field to a version 20 or
+/// older Computer: a relative write that needs the working folder is refused
+/// with an upgrade message before serialization instead of landing in the
+/// Bot's folder.
 pub const CHANNEL_VERSION: u32 = 21;
+
+/// The oldest Computer channel version this Space still accepts.
+///
+/// A version 17 daemon is refused before it can claim the Computer, so it never
+/// receives an action it cannot serve.
+pub const MIN_CHANNEL_VERSION: u32 = 18;
+
+/// The channel version that first carries the Run's working directory on
+/// [`HostFrame::Write`].
+///
+/// A File delivery is a write rather than an action: an older daemon ignores
+/// the new fields and resolves a relative path in the Bot's folder, which is a
+/// different file when the Run works in a configured folder. A Space refuses
+/// that relative write on an older daemon, and omits the fields when the path
+/// is absolute or no working directory applies.
+pub const WRITE_WORKING_DIR_VERSION: u32 = 21;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -380,6 +403,14 @@ pub enum HostFrame {
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
+        /// Whether `working_dir` came from the Bot's or Computer's
+        /// configuration rather than a directory the User named for this Run.
+        ///
+        /// A Computer that speaks an older version ignores the field and fails
+        /// on a missing folder as before. A Local Computer may fall back to the
+        /// Bot's own folder when a configured folder no longer exists.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
         /// The owner-granted write access this run carries.
         #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
         access: AccessFrame,
@@ -423,6 +454,10 @@ pub enum HostFrame {
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
+        /// Whether `working_dir` came from configuration, so a missing folder
+        /// falls back to the Bot's own folder on a Local Computer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
         /// The owner-granted write access this run carries. A read that
         /// verifies a write from an interrupted run must see the same paths
         /// that write could reach, including a full-access Bot's own machine.
@@ -439,10 +474,23 @@ pub enum HostFrame {
         path: String,
         /// The bytes, as URL-safe base64 without padding.
         bytes: String,
-        /// The owner-granted write access this run carries. The delivery
-        /// itself stays inside the Bot's folder: the Computer only uses the
-        /// frame to open a full-access Bot's runtime without the fence's
-        /// sandbox machinery.
+        /// The directory this run works in; absent means the Bot's folder.
+        ///
+        /// A Space sends this field only to a Computer that speaks
+        /// `WRITE_WORKING_DIR_VERSION`. An older Computer receives the
+        /// pre-version frame without it for an absolute path, and a relative
+        /// delivery that would resolve in another folder is refused before
+        /// serialization.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+        /// Whether `working_dir` came from configuration, so a missing folder
+        /// falls back to the Bot's own folder on a Local Computer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
+        /// The owner-granted write access this run carries. The Computer only
+        /// uses the frame to open a full-access Bot's runtime without the
+        /// fence's sandbox machinery; the run's `working_dir` (or the Bot's
+        /// folder when absent) remains the base for a relative path.
         #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
         access: AccessFrame,
     },
@@ -472,6 +520,10 @@ pub enum HostFrame {
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
+        /// Whether `working_dir` came from configuration, so a missing folder
+        /// falls back to the Bot's own folder on a Local Computer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
         /// Optional working directory requested for this process session,
         /// resolved within the Computer's authorized directories without
         /// widening grants.
@@ -1288,10 +1340,10 @@ mod tests {
     use super::{
         CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame,
         HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
-        MAX_CONTROL_TEXT_CHARS, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-        PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
-        SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession, WatchReason,
-        WireAction, WirePicture,
+        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION,
+        PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs,
+        ProcessReadView, ProcessSignal, SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION,
+        SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1303,6 +1355,8 @@ mod tests {
     #[test]
     fn the_channel_is_pinned_to_version_twenty_one_and_a_64_mib_frame() {
         assert_eq!(CHANNEL_VERSION, 21);
+        assert_eq!(MIN_CHANNEL_VERSION, 18);
+        assert_eq!(WRITE_WORKING_DIR_VERSION, 21);
         assert_eq!(SCREEN_GEOMETRY_VERSION, 21);
         assert_eq!(CONTROL_INPUT_VERSION, 20);
         assert_eq!(LOCAL_NATIVE_VERSION, 19);
@@ -1321,6 +1375,8 @@ mod tests {
         const { assert!(CONTROL_INPUT_VERSION <= CHANNEL_VERSION) };
         const { assert!(SCREEN_GEOMETRY_VERSION <= CHANNEL_VERSION) };
         const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
+        const { assert!(MIN_CHANNEL_VERSION <= WRITE_WORKING_DIR_VERSION) };
+        const { assert!(WRITE_WORKING_DIR_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
@@ -1413,6 +1469,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 7,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Shell {
@@ -1436,6 +1493,7 @@ mod tests {
                 // Version 13: a multi-line credential travels as a file the
                 // Computer writes 0600 for the action.
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 17,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Shell {
@@ -1461,6 +1519,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 8,
                     bot: "bot-1".to_owned(),
                     action: WireAction::ReadFile {
@@ -1482,6 +1541,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 9,
                     bot: "bot-1".to_owned(),
                     action: WireAction::WriteFile {
@@ -1504,6 +1564,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 10,
                     bot: "bot-1".to_owned(),
                     action: WireAction::ListFiles {
@@ -1525,6 +1586,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 15,
                     bot: "bot-1".to_owned(),
                     action: WireAction::RunScript {
@@ -1555,6 +1617,7 @@ mod tests {
                 // A screen-input action names the generation its reply was
                 // decided from, so the Computer can refuse a stale one.
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 16,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Screen {
@@ -1600,6 +1663,7 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "/home/me/report.pdf".to_owned(),
                     working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame::default(),
                 },
                 json!({
@@ -1615,6 +1679,7 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "/home/me/.config/neha/session".to_owned(),
                     working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame {
                         current_grants: None,
                         current_read_grants: None,
@@ -1637,6 +1702,8 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "out/report.bin".to_owned(),
                     bytes: "aGVsbG8".to_owned(),
+                    working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame::default(),
                 },
                 json!({
@@ -1653,6 +1720,8 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "out/report.bin".to_owned(),
                     bytes: "aGVsbG8".to_owned(),
+                    working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame {
                         current_grants: None,
                         current_read_grants: None,
@@ -1859,6 +1928,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 21,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Screen {
@@ -1893,6 +1963,7 @@ mod tests {
             ),
             (
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     id: 31,
                     bot: "bot-1".to_owned(),
                     run: "run-1".to_owned(),
@@ -1930,6 +2001,7 @@ mod tests {
                 // Version 18: a background session that outlives its Run,
                 // carries a label and an ownership key, and arms a watch.
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     id: 37,
                     bot: "bot-1".to_owned(),
                     run: "run-1".to_owned(),
@@ -2428,6 +2500,7 @@ mod tests {
     fn an_action_frame_round_trips_its_trace_context() {
         let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let frame = HostFrame::Action {
+            working_dir_fallback: false,
             id: 1,
             bot: "bot-1".to_owned(),
             action: WireAction::Shell {
@@ -2665,5 +2738,126 @@ mod tests {
         };
         let json = serde_json::to_string(&result).unwrap();
         assert_eq!(serde_json::from_str::<ActionResult>(&json).unwrap(), result);
+    }
+}
+
+#[cfg(test)]
+mod working_dir_fallback_tests {
+    use super::{AccessFrame, HostFrame, WireAction};
+
+    #[test]
+    fn an_action_working_dir_fallback_defaults_off_and_round_trips() {
+        let old: HostFrame = serde_json::from_value(serde_json::json!({
+            "type": "action",
+            "id": 1,
+            "bot": "bot-1",
+            "action": { "kind": "shell", "command": "pwd" },
+            "working_dir": "/tmp/project",
+        }))
+        .unwrap();
+        let HostFrame::Action {
+            working_dir_fallback,
+            ..
+        } = &old
+        else {
+            panic!("an action frame decodes as an action");
+        };
+        assert!(!working_dir_fallback, "an old Space sends no fallback flag");
+
+        let frame = HostFrame::Action {
+            id: 2,
+            bot: "bot-1".to_owned(),
+            action: WireAction::Shell {
+                command: "pwd".to_owned(),
+            },
+            working_dir: Some("/tmp/project".to_owned()),
+            working_dir_fallback: true,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+        let text = serde_json::to_string(&frame).unwrap();
+        assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<HostFrame>(&text).unwrap(), frame);
+    }
+
+    #[test]
+    fn read_and_write_working_dir_fallbacks_default_off_and_round_trip() {
+        let old_read: HostFrame = serde_json::from_value(serde_json::json!({
+            "type": "read",
+            "id": 1,
+            "bot": "bot-1",
+            "path": "notes.txt",
+            "working_dir": "/tmp/project",
+        }))
+        .unwrap();
+        let HostFrame::Read {
+            working_dir_fallback,
+            ..
+        } = &old_read
+        else {
+            panic!("a read frame decodes as a read");
+        };
+        assert!(!working_dir_fallback, "an old Space sends no fallback flag");
+
+        let read = HostFrame::Read {
+            id: 2,
+            bot: "bot-1".to_owned(),
+            path: "notes.txt".to_owned(),
+            working_dir: Some("/tmp/project".to_owned()),
+            working_dir_fallback: true,
+            access: AccessFrame::default(),
+        };
+        let text = serde_json::to_string(&read).unwrap();
+        assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<HostFrame>(&text).unwrap(), read);
+
+        let old_write: HostFrame = serde_json::from_value(serde_json::json!({
+            "type": "write",
+            "id": 3,
+            "bot": "bot-1",
+            "path": "notes.txt",
+            "bytes": "",
+        }))
+        .unwrap();
+        let HostFrame::Write {
+            working_dir,
+            working_dir_fallback,
+            ..
+        } = &old_write
+        else {
+            panic!("a write frame decodes as a write");
+        };
+        assert!(working_dir.is_none(), "an old Space sends no working dir");
+        assert!(!working_dir_fallback, "an old Space sends no fallback flag");
+
+        let write = HostFrame::Write {
+            id: 4,
+            bot: "bot-1".to_owned(),
+            path: "notes.txt".to_owned(),
+            bytes: String::new(),
+            working_dir: Some("/tmp/project".to_owned()),
+            working_dir_fallback: true,
+            access: AccessFrame::default(),
+        };
+        let text = serde_json::to_string(&write).unwrap();
+        assert!(text.contains("\"working_dir\":\"/tmp/project\""), "{text}");
+        assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<HostFrame>(&text).unwrap(), write);
+
+        // A new Space with no fallback omits the flag, matching old readers.
+        let plain = HostFrame::Read {
+            id: 5,
+            bot: "bot-1".to_owned(),
+            path: "notes.txt".to_owned(),
+            working_dir: None,
+            working_dir_fallback: false,
+            access: AccessFrame::default(),
+        };
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("working_dir_fallback"), "{text}");
+        assert!(!text.contains("working_dir"), "{text}");
     }
 }

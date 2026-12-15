@@ -1349,11 +1349,11 @@ impl DeploymentRuntime {
         if self.compute_pool_is_local(&pool) {
             if let Some(gateway) = self.gateway_url() {
                 let target = Self::internal_target(gateway, &path, None)?;
-                return self.post_unfreeze(&target, self.unfreeze_timeout).await;
+                return self.post_unfreeze(id, &target, self.unfreeze_timeout).await;
             }
             let address = self.healthy_space_node(&pool).await?;
             let target = Self::internal_target(&format!("http://{address}"), &path, None)?;
-            return self.post_unfreeze(&target, self.unfreeze_timeout).await;
+            return self.post_unfreeze(id, &target, self.unfreeze_timeout).await;
         }
         let gateway = self.gateway_url().ok_or_else(|| {
             HostingError::Unavailable(
@@ -1361,22 +1361,45 @@ impl DeploymentRuntime {
             )
         })?;
         let target = Self::internal_target(gateway, &path, None)?;
-        self.post_unfreeze(&target, self.gateway_control_timeout)
+        self.post_unfreeze(id, &target, self.gateway_control_timeout)
             .await
     }
 
     async fn post_unfreeze(
         &self,
+        id: Id,
         target: &InternalTarget,
         timeout: Duration,
     ) -> Result<(), HostingError> {
-        let response = self
-            .signed_internal_post(target, timeout)?
-            .send()
-            .await
-            .map_err(|error| {
-                HostingError::Message(format!("the Space unfreeze failed: {error}"))
-            })?;
+        let _ = id;
+        #[cfg(any(test, feature = "test-support"))]
+        let held_timeout = super::take_unfreeze_timeout(id);
+        #[cfg(any(test, feature = "test-support"))]
+        let request_timeout = if held_timeout.is_some() {
+            Duration::from_secs(60)
+        } else {
+            timeout
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let request_timeout = timeout;
+        let request = self.signed_internal_post(target, request_timeout)?.send();
+        #[cfg(any(test, feature = "test-support"))]
+        let response = match held_timeout {
+            Some(trigger) => tokio::select! {
+                response = request => response,
+                _ = trigger.notified() => {
+                    return Err(HostingError::Unavailable(
+                        "the Space unfreeze timed out".to_owned(),
+                    ));
+                }
+            },
+            None => request.await,
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let response = request.await;
+        let response = response.map_err(|error| {
+            HostingError::Message(format!("the Space unfreeze failed: {error}"))
+        })?;
         if response.status().is_success() {
             Ok(())
         } else {

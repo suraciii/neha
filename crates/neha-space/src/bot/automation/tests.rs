@@ -59,6 +59,7 @@ fn base_state() -> (crate::state::SharedState, Id, Id, Id) {
     state.bots.insert(
         bot,
         crate::state::BotView {
+            working_dir: None,
             description: None,
             id: bot,
             owner: user,
@@ -108,6 +109,7 @@ fn base_state() -> (crate::state::SharedState, Id, Id, Id) {
 
 fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::state::RunView {
     crate::state::RunView {
+        cwd_configured: false,
         result: None,
         delivered: false,
         tainted: None,
@@ -689,6 +691,7 @@ async fn offline_replacement_reuses_the_occupied_concurrency_slot() {
         state.write().unwrap().computers.insert(
             computer,
             crate::state::ComputerView {
+                default_working_dir: None,
                 id: computer,
                 owner: user,
                 kind: "local".to_owned(),

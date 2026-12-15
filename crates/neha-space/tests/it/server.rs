@@ -1304,6 +1304,7 @@ async fn hosted_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2475,6 +2476,7 @@ async fn create_bot(socket: &mut Socket) -> (Id, Id, Id) {
         socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2544,7 +2546,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::sync::Arc;
 
 use neha_computer::channel::{
-    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, WireAction, WirePicture,
+    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MIN_CHANNEL_VERSION, WireAction,
+    WirePicture,
 };
 use neha_computer::{Action, ActionStatus, ToolOutput};
 
@@ -2703,6 +2706,7 @@ fn add_bot(name: &str, computer: Option<Id>) -> CommandCall {
 
 fn add_bot_on(name: &str, computer: Option<BotComputer>) -> CommandCall {
     CommandCall::BotCreate(BotCreate {
+        working_dir: None,
         description: None,
         name: name.to_owned(),
         computer,
@@ -3558,6 +3562,8 @@ fn bot_update(
     grant_remove: Option<&str>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        working_dir: None,
+        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -6145,6 +6151,7 @@ fn long_text(prefix: &str, chars: usize) -> String {
 
 fn bot_create() -> CommandCall {
     CommandCall::BotCreate(BotCreate {
+        working_dir: None,
         description: None,
         name: "Scout".to_owned(),
         computer: None,

@@ -1229,6 +1229,7 @@ async fn assert_space_session_revoked(socket: &mut SpaceSocket) {
 
 fn running_run(bot: Id, run_id: Id) -> neha_space::state::RunView {
     neha_space::state::RunView {
+        cwd_configured: false,
         result: None,
         delivered: false,
         tainted: None,
@@ -1982,6 +1983,7 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
             server,
             &member_local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Worker".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(local_id)),

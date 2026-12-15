@@ -4,12 +4,13 @@ import type {
   BoardView,
   Bot,
   Commands,
+  Computer,
   GroupPrincipal,
   GroupRole,
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { taskTags } from "@/shared/lib/domain";
 import DialogShell from "@/shared/ui/DialogShell";
 import { boardCommandError } from "../model/errors";
@@ -19,6 +20,7 @@ interface BoardSettingsSheetProps {
   account: Account;
   users: User[];
   bots: Bot[];
+  computers: Computer[];
   commands: Commands;
   // Re-reads the Board after a write so the sheet shows the record's answer.
   onRefresh: () => Promise<void>;
@@ -44,7 +46,8 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
   const owner = () => props.board().owner;
   const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
-  // The sheet reads no Computers, so same-named Bots are told apart by ID tail.
+  // The sheet names Bots without their Computers, so same-named Bots are told
+  // apart by ID tail.
   const botLabel = (known: Bot) => botDisplayName(known, props.bots, []);
   const botName = (id: string) => {
     const known = props.bots.find((bot) => bot.id === id);
@@ -72,6 +75,29 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           .board()
           .members.some((member) => member.member.kind === "bot" && member.member.id === known.id),
     );
+  // A Local Bot joining a Board with other people or Everyone access gets one
+  // gentle note. A Bot member, a chosen claimant, or a Bot about to be granted
+  // counts as involved.
+  const localBotInvolved = () => {
+    const ids = [
+      ...botMembers().map((known) => known.member.id),
+      ...claimants(),
+      ...(addBot() === "" ? [] : [addBot()]),
+    ];
+    return ids.some((id) => {
+      const known = props.bots.find((bot) => bot.id === id);
+      return known !== undefined && botHomeIsLocal(known, props.computers);
+    });
+  };
+  const boardShared = () =>
+    props.board().everyone !== undefined ||
+    addUser() !== "" ||
+    owner() !== props.account.id ||
+    props
+      .board()
+      .members.some(
+        (known) => known.member.kind === "user" && known.member.id !== props.account.id,
+      );
 
   async function toggleClaimant(id: string): Promise<void> {
     if (claimants().includes(id)) {
@@ -402,6 +428,11 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             {said()}
           </p>
         )}
+      </Show>
+      <Show when={localBotInvolved() && boardShared()}>
+        <p class="field__hint" data-local-bot-note>
+          {t("collaboration.localBotNote")}
+        </p>
       </Show>
     </DialogShell>
   );

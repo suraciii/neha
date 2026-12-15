@@ -122,6 +122,9 @@ pub struct LocalRuntime {
     /// The directory a run works in. It is where relative paths resolve and
     /// where the shell starts.
     cwd: Option<PathBuf>,
+    /// Whether the requested run directory was missing or not a folder and the
+    /// runtime fell back to the Bot's folder instead.
+    cwd_fallback: bool,
     /// Environment entries a shell command sees, on top of the fixed PATH,
     /// HOME, and TMPDIR. A Space puts its short-lived Bot token here. The
     /// daemon reuses one runtime across runs, so its actions update this slot
@@ -266,6 +269,7 @@ impl LocalRuntime {
             in_flight_job: std::sync::Mutex::new(None),
             shell_lock: tokio::sync::Mutex::new(()),
             cwd: None,
+            cwd_fallback: false,
             env: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -360,6 +364,7 @@ impl LocalRuntime {
             in_flight_job: std::sync::Mutex::new(None),
             shell_lock: tokio::sync::Mutex::new(()),
             cwd: None,
+            cwd_fallback: false,
             env: Arc::new(std::sync::Mutex::new(Vec::new())),
             secret_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             cli_dir: default_cli_dir(),
@@ -597,6 +602,35 @@ impl LocalRuntime {
         current_grants: Option<&[String]>,
         current_read_grants: Option<&[String]>,
     ) -> Result<Self, RuntimeError> {
+        self.with_request_access_fallback(
+            full_access,
+            roots,
+            read_roots,
+            cwd,
+            current_grants,
+            current_read_grants,
+            false,
+        )
+    }
+
+    /// Applies one request's access choice and run directory, optionally
+    /// falling back to the Bot's folder when the configured directory is
+    /// missing or is not a folder.
+    ///
+    /// Only a missing directory, a non-directory component, or an existing
+    /// non-directory falls back. A permission or other I/O failure stays an
+    /// error so the action reports it instead of running somewhere else.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn with_request_access_fallback(
+        &self,
+        full_access: bool,
+        roots: &[String],
+        read_roots: &[String],
+        cwd: Option<&str>,
+        current_grants: Option<&[String]>,
+        current_read_grants: Option<&[String]>,
+        fallback: bool,
+    ) -> Result<Self, RuntimeError> {
         let _ = (
             full_access,
             roots,
@@ -606,9 +640,26 @@ impl LocalRuntime {
         );
         let mut runtime = self.reopened()?;
         if let Some(directory) = cwd {
-            runtime.cwd = Some(runtime.open_run_directory(directory)?);
+            match runtime.open_run_directory(directory) {
+                Ok(path) => {
+                    runtime.cwd = Some(path);
+                }
+                Err(error) if fallback && run_directory_can_fallback(&error) => {
+                    runtime.cwd = None;
+                    runtime.cwd_fallback = true;
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(runtime)
+    }
+
+    /// Returns whether a missing configured run directory fell back to the
+    /// Bot's folder for this request.
+    #[must_use]
+    #[cfg_attr(not(feature = "daemon"), allow(dead_code))]
+    pub(crate) fn cwd_fallback(&self) -> bool {
+        self.cwd_fallback
     }
 
     /// Copies this runtime's opened machine and Bot folder without an access
@@ -637,6 +688,7 @@ impl LocalRuntime {
             in_flight_job: std::sync::Mutex::new(None),
             shell_lock: tokio::sync::Mutex::new(()),
             cwd: None,
+            cwd_fallback: false,
             env: Arc::new(std::sync::Mutex::new(env)),
             secret_files: Arc::new(std::sync::Mutex::new(secret_files)),
             cli_dir: self.cli_dir.clone(),
@@ -663,9 +715,7 @@ impl LocalRuntime {
         };
         let resolved = std::fs::canonicalize(&joined).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotADirectory {
-                RuntimeError::Access(format!(
-                    "the working directory is not a folder: {directory}"
-                ))
+                RuntimeError::Access(format!("{NOT_FOLDER_ERROR}: {directory}"))
             } else {
                 RuntimeError::Io(error)
             }
@@ -675,7 +725,7 @@ impl LocalRuntime {
         let metadata = std::fs::metadata(&resolved).map_err(RuntimeError::Io)?;
         if !metadata.is_dir() {
             return Err(RuntimeError::Access(format!(
-                "the working directory is not a folder: {directory}"
+                "{NOT_FOLDER_ERROR}: {directory}"
             )));
         }
         if self.is_hidden(&resolved) || self.is_denied(&resolved) {
@@ -706,7 +756,7 @@ impl LocalRuntime {
         let metadata = std::fs::metadata(&path).map_err(RuntimeError::Io)?;
         if !metadata.is_dir() {
             return Err(RuntimeError::Access(format!(
-                "the working directory is not a folder: {}",
+                "{NOT_FOLDER_ERROR}: {}",
                 path.display()
             )));
         }
@@ -898,6 +948,22 @@ pub enum RuntimeError {
     Access(String),
 }
 
+/// Whether a configured run directory failed only because it is missing or is
+/// not a folder, so the Bot's own folder is a safe fallback.
+fn run_directory_can_fallback(error: &RuntimeError) -> bool {
+    match error {
+        RuntimeError::Io(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+        RuntimeError::Access(message) => message.starts_with(NOT_FOLDER_ERROR),
+        _ => false,
+    }
+}
+
+/// The error prefix `open_run_directory` uses for a non-directory path.
+const NOT_FOLDER_ERROR: &str = "the working directory is not a folder";
+
 /// What the integration tests need from inside this module.
 ///
 /// Integration tests live in `tests/` and see only the crate's public
@@ -1003,5 +1069,148 @@ pub mod test_support {
         cli_dir: Option<&Path>,
     ) -> Result<(), RuntimeError> {
         super::shell::validate_hosted_mounts(hidden, cli_dir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_configured_run_directory_falls_back_only_for_missing_or_non_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("bot");
+        std::fs::create_dir_all(&root).unwrap();
+        let runtime = LocalRuntime::machine(&root).unwrap();
+
+        let missing = temp.path().join("missing");
+        let missing_text = missing.to_string_lossy().into_owned();
+        let fell_back = runtime
+            .with_request_access_fallback(
+                false,
+                &[],
+                &[],
+                Some(&missing_text),
+                Some(&[]),
+                Some(&[]),
+                true,
+            )
+            .unwrap();
+        assert!(fell_back.cwd_fallback());
+        assert_eq!(fell_back.cwd, None);
+        assert!(
+            runtime
+                .with_request_access_fallback(
+                    false,
+                    &[],
+                    &[],
+                    Some(&missing_text),
+                    Some(&[]),
+                    Some(&[]),
+                    false,
+                )
+                .is_err(),
+            "an explicit missing folder stays an error"
+        );
+
+        let file = temp.path().join("plain.txt");
+        std::fs::write(&file, "not a folder").unwrap();
+        for path in [file.clone(), file.join("child")] {
+            let text = path.to_string_lossy().into_owned();
+            let fell_back = runtime
+                .with_request_access_fallback(
+                    false,
+                    &[],
+                    &[],
+                    Some(&text),
+                    Some(&[]),
+                    Some(&[]),
+                    true,
+                )
+                .unwrap();
+            assert!(fell_back.cwd_fallback(), "{path:?}");
+            assert_eq!(fell_back.cwd, None);
+        }
+
+        // The directory can disappear between the Space's choice and this
+        // open; the configured fallback still serves the Bot's folder.
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project_text = project.to_string_lossy().into_owned();
+        let opened = runtime
+            .with_request_access_fallback(
+                false,
+                &[],
+                &[],
+                Some(&project_text),
+                Some(&[]),
+                Some(&[]),
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            opened.cwd.as_deref(),
+            Some(std::fs::canonicalize(&project).unwrap().as_path())
+        );
+        assert!(!opened.cwd_fallback());
+        std::fs::remove_dir(&project).unwrap();
+        let disappeared = runtime
+            .with_request_access_fallback(
+                false,
+                &[],
+                &[],
+                Some(&project_text),
+                Some(&[]),
+                Some(&[]),
+                true,
+            )
+            .unwrap();
+        assert!(disappeared.cwd_fallback());
+        assert_eq!(disappeared.cwd, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_permission_denied_configured_directory_is_not_a_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("bot");
+        std::fs::create_dir_all(&root).unwrap();
+        let runtime = LocalRuntime::machine(&root).unwrap();
+        let parent = temp.path().join("locked");
+        let child = parent.join("project");
+        std::fs::create_dir_all(&child).unwrap();
+        let restore = Restore(parent.clone());
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::metadata(&child).is_ok() {
+            // A root-run test cannot observe a permission denial.
+            return;
+        }
+        let child_text = child.to_string_lossy().into_owned();
+        let error = runtime
+            .with_request_access_fallback(
+                false,
+                &[],
+                &[],
+                Some(&child_text),
+                Some(&[]),
+                Some(&[]),
+                true,
+            )
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            matches!(&error, RuntimeError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied),
+            "the real I/O error survives: {error:?}"
+        );
+        drop(restore);
     }
 }

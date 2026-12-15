@@ -282,6 +282,11 @@ fn viewed_bot(
         value["read_grants"] = json!([]);
         value["computer_access"] = json!({});
         value["granted_computers"] = json!([]);
+        if let Some(object) = value.as_object_mut() {
+            // A working folder names a path on the owner's machine; a shared
+            // reader sees the same shape as a Bot with no folder configured.
+            object.remove("working_dir");
+        }
     } else {
         value["granted_computers"] = json!(state.granted_computers(bot.id));
     }
@@ -401,6 +406,40 @@ pub(crate) async fn bot_create(
 
     let bot = Id::new();
     let chat = Id::new();
+    // A working folder is a path on one Local machine. Reject a Hosted or SSH
+    // target before creating anything the command would then have to undo.
+    if arguments.working_dir.is_some() {
+        let non_local = match &arguments.computer {
+            Some(BotComputer::Hosted) => true,
+            Some(BotComputer::Local) => false,
+            Some(BotComputer::Id(computer)) => {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state
+                    .computers
+                    .get(computer)
+                    .is_some_and(|view| view.owner == account.id && view.kind != "local")
+            }
+            None => {
+                let state = context
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                state
+                    .computers
+                    .values()
+                    .find(|view| view.owner == account.id && view.space)
+                    .is_none_or(|view| view.kind != "local")
+            }
+        };
+        if non_local {
+            return Err(ApiError::invalid_argument(
+                "a working directory is only for a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer uses its own default directory",
+            ));
+        }
+    }
     // A named Computer must be one the caller owns. Without a name the Bot
     // joins its owner's Space Computer, which is created when it is absent.
     let (computer, computer_view, created_computer, created_workspace) = match arguments.computer {
@@ -502,6 +541,13 @@ pub(crate) async fn bot_create(
         }
     };
     let computer_created = created_computer.is_some();
+    let working_dir = match arguments.working_dir.as_deref() {
+        Some(path) => Some(crate::commands::checked_working_dir(
+            path,
+            computer_view.path_style,
+        )?),
+        None => None,
+    };
     let assigned_hosted = computer_view.kind == "hosted";
     let assigned_non_default_hosted = assigned_hosted && !computer_view.space;
     let mut drafts = Vec::new();
@@ -510,6 +556,9 @@ pub(crate) async fn bot_create(
     }
     let picture = bot_picture_for_create(arguments.picture);
     let mut bot_created = json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions});
+    if let Some(working_dir) = &working_dir {
+        bot_created["working_dir"] = json!(working_dir);
+    }
     if let Some(description) = &description {
         bot_created["description"] = json!(description);
     }
@@ -543,6 +592,9 @@ pub(crate) async fn bot_create(
     });
     if let Some(description) = &description {
         created["description"] = json!(description);
+    }
+    if let Some(working_dir) = &working_dir {
+        created["working_dir"] = json!(working_dir);
     }
     if let Some(name) = &created_model_name {
         created["model_name"] = json!(name);
@@ -981,6 +1033,9 @@ pub(crate) async fn bot_move(
     let mut moved = bot_view;
     moved.usage = bot_usage_for_caller(context, account.id, moved.id).await?;
     moved.computer = computer;
+    // The move event clears the working folder: it named a path on the
+    // Computer the Bot leaves.
+    moved.working_dir = None;
     let result = json!({
         "bot": moved,
         "from": viewed_computer(
@@ -2019,6 +2074,7 @@ struct ChangeShape {
     renamed: bool,
     instructions: bool,
     description: bool,
+    working_dir: bool,
 }
 
 impl ChangeShape {
@@ -2033,6 +2089,7 @@ impl ChangeShape {
             && !self.renamed
             && !self.instructions
             && !self.description
+            && !self.working_dir
         {
             return Err(ApiError::invalid_argument("a Bot update needs a change"));
         }
@@ -2110,6 +2167,20 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
             "a Bot update sets or clears its description, not both",
         ));
     }
+    if update.working_dir.is_some() && update.clear_working_dir {
+        return Err(ApiError::invalid_argument(
+            "a Bot update sets or clears its working directory, not both",
+        ));
+    }
+    if update
+        .working_dir
+        .as_deref()
+        .is_some_and(|path| path.trim().is_empty())
+    {
+        return Err(ApiError::invalid_argument(
+            "a Bot's working directory cannot be empty; clear it instead",
+        ));
+    }
     let description = if update.clear_description {
         Some(None)
     } else if let Some(text) = &update.description {
@@ -2149,6 +2220,7 @@ fn check_update(update: &BotUpdate) -> Result<CheckedUpdate, ApiError> {
         renamed: name.is_some(),
         instructions: instructions.is_some(),
         description: description.is_some(),
+        working_dir: update.working_dir.is_some() || update.clear_working_dir,
     };
 
     Ok(CheckedUpdate {
@@ -2283,6 +2355,31 @@ fn plan_update(
         .access_capabilities(computer.id)
         .unwrap_or(AccessCapabilities::UNSUPPORTED);
     let path_style = access.path_style;
+    let working_dir = if checked.shape.working_dir {
+        if target != home {
+            return Err(ApiError::invalid_argument(
+                "a Bot's working directory belongs to its Home Computer",
+            ));
+        }
+        if computer.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "a working directory is only for a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer uses its own default directory",
+            ));
+        }
+        if update.clear_working_dir {
+            Some(None)
+        } else {
+            let path = update
+                .working_dir
+                .as_deref()
+                .ok_or_else(|| ApiError::internal("the update names a working directory change"))?;
+            Some(Some(crate::commands::checked_working_dir(
+                path, path_style,
+            )?))
+        }
+    } else {
+        None
+    };
     let grant_changes = checked.shape.grant_changes;
     if update.full_access.is_some() || grant_changes > 0 {
         if computer.kind != "local" {
@@ -2538,6 +2635,18 @@ fn plan_update(
             None => {
                 bot.description = None;
                 data["clear_description"] = json!(true);
+            }
+        }
+    }
+    if let Some(working_dir) = working_dir {
+        match working_dir {
+            Some(path) => {
+                bot.working_dir = Some(path.clone());
+                data["working_dir"] = json!(path);
+            }
+            None => {
+                bot.working_dir = None;
+                data["clear_working_dir"] = json!(true);
             }
         }
     }
@@ -2865,6 +2974,7 @@ mod tests {
             Id::new(),
             fingerprint.to_owned(),
             BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Scout".to_owned(),
                 computer: Some(BotComputer::Hosted),
@@ -2880,6 +2990,8 @@ mod tests {
     /// A Bot update that names no change yet.
     fn empty_update(bot: Id) -> BotUpdate {
         BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
             description: None,
             clear_description: false,
             bot,
@@ -3396,6 +3508,7 @@ mod tests {
             Id::new(),
             "create-bot".to_owned(),
             neha::surface::BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Scout".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
@@ -3443,6 +3556,7 @@ mod tests {
             Id::new(),
             "create-bot".to_owned(),
             neha::surface::BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Scout".to_owned(),
                 computer: Some(neha::surface::BotComputer::Hosted),
@@ -3707,6 +3821,7 @@ mod tests {
                 model: None,
                 picture: None,
                 instructions: None,
+                working_dir: None,
             },
         )
         .await

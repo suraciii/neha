@@ -154,6 +154,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onShare: settings.shareComputer,
     onReset: settings.resetComputer,
     onSetExecutionPolicy: settings.setComputerExecutionPolicy,
+    onSetDefaultWorkingDir: settings.setComputerDefaultWorkingDir,
     onSetScreenGeometry: settings.setComputerScreenGeometry,
     // The stop and reset confirmations name the background processes that end
     // with the machine. A failed read answers null, so the confirmation never

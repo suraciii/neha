@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
-import type { Account, Bot, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
+import type { Account, Bot, Computer, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { canManageGroup } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -13,6 +13,7 @@ interface GroupMembersProps {
   group: Group;
   users: User[];
   bots: Bot[];
+  computers: Computer[];
   onChange: (member: Group["members"][number]["member"], add: boolean) => Promise<string | null>;
   onChangeGrant: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
   onChangeSubscription: (
@@ -43,7 +44,7 @@ export default function GroupMembers(props: GroupMembersProps) {
     );
   const botName = (id: string) => {
     const known = botOf(id);
-    // The sheet reads no Computers, so same-named Bots keep an ID tail.
+    // Same-named Bots keep an ID tail so each row reads apart.
     if (known) return botDisplayName(known, props.bots, []);
     return t("bot.unlisted", { number: Math.max(unlistedBotIds().indexOf(id) + 1, 1) });
   };
@@ -54,6 +55,29 @@ export default function GroupMembers(props: GroupMembersProps) {
   const availableUsers = () =>
     props.users.filter((known) => known.id !== props.account.id && !hasUser(known.id));
   const availableBots = () => props.bots.filter((known) => !hasBot(known.id));
+  // A Local Bot shared with other people raises this one gentle line. The Bot
+  // may already be a member or be the one just chosen to join; the Group is
+  // shared when someone else is in it, its selected add is another User, or
+  // Everyone has a role.
+  const localBotInvolved = () => {
+    const chosen = bot();
+    const ids = [
+      ...props.group.members.flatMap((known) =>
+        known.member.kind === "bot" ? [known.member.id] : [],
+      ),
+      ...(chosen === "" ? [] : [chosen]),
+    ];
+    return ids.some((id) => {
+      const known = botOf(id);
+      return known !== undefined && botHomeIsLocal(known, props.computers);
+    });
+  };
+  const groupShared = () =>
+    props.group.everyone !== undefined ||
+    user() !== "" ||
+    props.group.members.some(
+      (known) => known.member.kind === "user" && known.member.id !== props.account.id,
+    );
   const canManage = () => canManageGroup(props.group, props.account);
   const roleOf = (known: Group["members"][number]): GroupRole | null => {
     if (known.member.kind === "user" && known.member.id === props.group.owner) return "manage";
@@ -312,6 +336,11 @@ export default function GroupMembers(props: GroupMembersProps) {
             </div>
           </Show>
         </section>
+        <Show when={localBotInvolved() && groupShared()}>
+          <p class="field__hint" data-local-bot-note>
+            {t("collaboration.localBotNote")}
+          </p>
+        </Show>
         <Show when={props.group.everyone}>
           {(everyone) => (
             <section class="group-members__section" aria-labelledby="group-members-everyone">

@@ -1003,7 +1003,7 @@ mod session_name_tests {
 
 #[cfg(test)]
 mod private_root_tests {
-    use super::private_roots_for;
+    use super::{denied_paths_for, private_roots_for, resolved_path};
 
     /// `neha serve` hands this list to the Space's `stdio` sandbox, so the
     /// Computer configuration directory must be one of its roots.
@@ -1072,6 +1072,48 @@ mod private_root_tests {
             roots.roots().iter().any(|path| path == root.path()),
             "{roots:?}"
         );
+    }
+
+    /// The daemon's deny list treats NEHA_HOME like its other configuration
+    /// roots: a missing home resolves its existing prefix lexically, and a
+    /// symlinked home resolves to the directory the runtime will compare.
+    #[test]
+    fn denied_paths_resolve_neha_home_even_when_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("neha-home").join("private");
+        let credential = root.path().join("credential.json");
+        let denied = denied_paths_for(None, credential.clone(), None, Some(missing.clone()));
+        assert!(denied.contains(&resolved_path(&credential)));
+        assert!(
+            denied.contains(&resolved_path(&missing)),
+            "the missing NEHA_HOME keeps its resolved path: {denied:?}"
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|path| path.ends_with("neha-home/private")),
+            "a directory created later is covered: {denied:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            let existing = root.path().join("existing-home");
+            std::fs::create_dir(&existing).unwrap();
+            let link = root.path().join("neha-home-link");
+            std::os::unix::fs::symlink(&existing, &link).unwrap();
+            let denied = denied_paths_for(None, credential, None, Some(link.clone()));
+            let canonical = std::fs::canonicalize(&existing).unwrap();
+            assert!(
+                denied.contains(&canonical),
+                "a symlinked NEHA_HOME resolves to its real directory: {denied:?}"
+            );
+            assert!(
+                !denied.contains(&link),
+                "the symlink spelling is not kept beside its target: {denied:?}"
+            );
+        }
+        #[cfg(not(unix))]
+        let _ = credential;
     }
 }
 
@@ -1648,11 +1690,26 @@ pub(super) fn hidden_roots() -> Result<Vec<PathBuf>> {
 /// a missing standard directory does not drop an explicitly named Computer
 /// directory from the fence; the result says whether the set is complete.
 pub(super) fn private_roots_without_creating() -> neha_space::config::PrivateRoots {
-    private_roots_for(
+    let roots = private_roots_for(
         config_directory().ok(),
         standard_config_from_env(),
         credential_path().ok().as_deref(),
-    )
+    );
+    let mut all = roots.roots().to_vec();
+    if let Some(home) = neha_home_root() {
+        let home = std::fs::canonicalize(&home).unwrap_or(home);
+        if !all.contains(&home) {
+            all.push(home);
+        }
+    }
+    neha_space::config::PrivateRoots::resolved(all, roots.is_complete())
+}
+
+/// Returns the Space home this process's environment names, if any.
+fn neha_home_root() -> Option<PathBuf> {
+    std::env::var_os("NEHA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 /// Returns the private roots for already resolved inputs, without creating
@@ -1763,15 +1820,40 @@ fn deduplicate_resolved(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
 /// Returns the files the file tools must refuse even when they appear later.
 ///
 /// These are the daemon configuration, the CLI session credential, and the
-/// per-Space ticket directory. The sandbox hides their directories; the file
-/// tools run with the machine user's rights, so they get the paths themselves,
-/// existing or not.
+/// per-Space ticket directory, plus a shared Space's `NEHA_HOME` directory.
+/// The sandbox hides the configuration directories; the file tools run with
+/// the machine user's rights, so they get the paths themselves, existing or
+/// not.
 pub(super) fn denied_paths() -> Result<Vec<PathBuf>> {
-    Ok(denied_paths_from(
+    Ok(denied_paths_for(
         config_path().ok(),
         credential_path()?,
         standard_config_from_env(),
+        neha_home_root(),
     ))
+}
+
+/// Returns the deny list for known paths plus a Space's `NEHA_HOME`, when
+/// this daemon shares its environment with a Space.
+///
+/// `NEHA_HOME` holds the Space's record, secrets, and tickets. It is denied
+/// rather than hidden so a Workspace nested under it still opens: the runtime
+/// exempts the Bot's own folder from a denied ancestor. The path is resolved
+/// even when missing, so a directory created later is covered.
+pub(super) fn denied_paths_for(
+    config_path: Option<PathBuf>,
+    credential_path: PathBuf,
+    standard_config: Option<PathBuf>,
+    neha_home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut paths = denied_paths_from(config_path, credential_path, standard_config);
+    if let Some(home) = neha_home {
+        let home = resolved_path(&home);
+        if !paths.contains(&home) {
+            paths.push(home);
+        }
+    }
+    paths
 }
 
 /// Returns the deny list for known paths.

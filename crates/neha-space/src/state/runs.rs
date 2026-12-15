@@ -122,6 +122,7 @@ where
             question: None,
             cwd: None,
             cwd_writable: false,
+            cwd_configured: false,
             once_grant: None,
             once_read_grant: None,
             computer: None,
@@ -229,6 +230,7 @@ where
                 question: None,
                 cwd: None,
                 cwd_writable: false,
+                cwd_configured: false,
                 once_grant: None,
                 once_read_grant: None,
                 computer,
@@ -268,6 +270,7 @@ where
     }
     run.cwd = Some(data.working_dir);
     run.cwd_writable = data.writable;
+    run.cwd_configured = data.configured;
     Ok(())
 }
 

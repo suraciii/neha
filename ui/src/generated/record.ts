@@ -726,7 +726,12 @@ instructions?: string | null,
 /**
  * A one-line description of what it does; absent means none.
  */
-description?: string | null, };
+description?: string | null,
+/**
+ * The folder it works in on its Local Computer; absent uses its own
+ * folder on that machine.
+ */
+working_dir?: string | null, };
 
 /**
  * The data of `neha.bot.deleted`.
@@ -920,7 +925,15 @@ description?: string | null,
 /**
  * Whether it goes back to having no description.
  */
-clear_description?: boolean, };
+clear_description?: boolean,
+/**
+ * Its new working folder; absent leaves it unchanged.
+ */
+working_dir?: string | null,
+/**
+ * Whether it goes back to its own folder on its Local Computer.
+ */
+clear_working_dir?: boolean, };
 
 /**
  * A Card a Message shows after its text.
@@ -1146,6 +1159,15 @@ ssh?: SshComputerConfig | null,
  * leaves it unchanged.
  */
 workspace?: string | null,
+/**
+ * A Local Computer's default working folder after the change; absent
+ * leaves it unchanged.
+ */
+default_working_dir?: string | null,
+/**
+ * Whether the Local Computer goes back to having no default working folder.
+ */
+clear_default_working_dir?: boolean,
 /**
  * The Hosted Computer's desktop resolution after the change; absent
  * leaves it unchanged.
@@ -2809,7 +2831,8 @@ export type RunContext = {
  */
 run: string,
 /**
- * The directory it works in.
+ * The directory it works in: the directory the User named or the folder
+ * configuration pinned when the run started.
  */
 working_dir: string,
 /**
@@ -2820,7 +2843,17 @@ working_dir: string,
  * be restored, because starting it here would widen the old record into a
  * write root the record never authorized.
  */
-writable: boolean, };
+writable: boolean,
+/**
+ * Whether the Bot's or Local Computer's configuration chose
+ * `working_dir` for this run.
+ *
+ * A configured folder is pinned when the Run starts and is not a write
+ * root of its own. Absent in a record written before the marker existed:
+ * such a directory is treated as one the User named, or as no directory
+ * recorded. Recorded only by `RunContext` version 2 and later.
+ */
+configured?: boolean, };
 
 /**
  * The data of `neha.run.finished`.

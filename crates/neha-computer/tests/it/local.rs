@@ -906,6 +906,22 @@ async fn a_machine_file_tool_refuses_a_hidden_root() {
         read.output.text
     );
     assert!(!read.output.text.contains("channel-secret-must-not-leak"));
+
+    // A missing final component must not turn the hidden refusal into a
+    // NotFound before the path through the symlink is resolved.
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: "leak/missing.db".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(
+        read.output
+            .text
+            .contains("the path is hidden from this Computer"),
+        "{}",
+        read.output.text
+    );
 }
 
 #[tokio::test]
@@ -1306,6 +1322,125 @@ async fn a_denied_file_is_refused_even_when_it_appears_later() {
         .await;
     assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
     assert_eq!(read.output.text, "readable");
+}
+
+/// A Workspace nested under NEHA_HOME opens and uses its Bot's folder, while
+/// the rest of NEHA_HOME stays denied for both file tools and working
+/// directories. A Workspace outside NEHA_HOME is unaffected.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_workspace_under_neha_home_denies_everything_outside_its_bot_folder() {
+    let directory = tempfile::tempdir().unwrap();
+    let neha_home = directory.path().join("neha-home");
+    let root = neha_home
+        .join("computer-workspaces")
+        .join("space")
+        .join("bot");
+    std::fs::create_dir_all(&root).unwrap();
+    let outside_file = neha_home.join("credential.json");
+    std::fs::write(&outside_file, "session-secret-must-not-leak").unwrap();
+    let outside_dir = neha_home.join("space-data");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    // The daemon resolves NEHA_HOME before building its runtimes; the runtime
+    // resolves its Bot folder. A symlinked spelling must still compare equal.
+    let link = directory.path().join("neha-home-link");
+    std::os::unix::fs::symlink(&neha_home, &link).unwrap();
+    let denied = std::fs::canonicalize(&neha_home).unwrap();
+    let runtime =
+        file_runtime_without_hidden(&link.join("computer-workspaces").join("space").join("bot"))
+            .with_denied(vec![denied]);
+
+    // The Bot's own folder is usable.
+    let write = runtime
+        .execute(Action::WriteFile {
+            path: "notes.txt".to_owned(),
+            content: "ok".to_owned(),
+        })
+        .await;
+    assert_eq!(write.status, ActionStatus::Succeeded, "{write:?}");
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: "notes.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert_eq!(read.output.text, "ok");
+
+    // Everything else under NEHA_HOME is refused by reads and writes.
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: outside_file.to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(
+        read.output
+            .text
+            .contains("the path is hidden from this Computer"),
+        "{}",
+        read.output.text
+    );
+    assert!(!read.output.text.contains("session-secret-must-not-leak"));
+    let target = outside_dir.join("new.txt");
+    let write = runtime
+        .execute(Action::WriteFile {
+            path: target.to_string_lossy().into_owned(),
+            content: "no".to_owned(),
+        })
+        .await;
+    assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
+    assert!(!target.exists(), "the denied write must not create a file");
+
+    // A working directory under NEHA_HOME outside the Bot's folder is refused;
+    // the Bot's folder itself is a valid run directory.
+    let error = match request_access(
+        &runtime,
+        false,
+        &[],
+        &[],
+        Some(&outside_dir.to_string_lossy()),
+    ) {
+        Ok(_) => panic!("a working directory under NEHA_HOME outside the Bot folder is refused"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("hidden or protected"), "{error}");
+    request_access(&runtime, false, &[], &[], Some(&root.to_string_lossy())).unwrap();
+
+    // A Workspace outside NEHA_HOME keeps its normal file access.
+    let other_root = directory.path().join("elsewhere").join("bot");
+    std::fs::create_dir_all(&other_root).unwrap();
+    let other = file_runtime_without_hidden(&other_root).with_denied(vec![neha_home.clone()]);
+    let write = other
+        .execute(Action::WriteFile {
+            path: "local.txt".to_owned(),
+            content: "local".to_owned(),
+        })
+        .await;
+    assert_eq!(write.status, ActionStatus::Succeeded, "{write:?}");
+    let read = other
+        .execute(Action::ReadFile {
+            path: "local.txt".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert_eq!(read.output.text, "local");
+    let visible = directory.path().join("visible.txt");
+    std::fs::write(&visible, "visible").unwrap();
+    let read = other
+        .execute(Action::ReadFile {
+            path: visible.to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
+    assert_eq!(read.output.text, "visible");
+    // NEHA_HOME stays denied even when the Workspace is not under it.
+    let read = other
+        .execute(Action::ReadFile {
+            path: outside_file.to_string_lossy().into_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(!read.output.text.contains("session-secret-must-not-leak"));
 }
 
 /// A file created inside the Computer's configuration after the runtime is

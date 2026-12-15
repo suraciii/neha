@@ -536,7 +536,9 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::BOT_PICTURE_CAPABILITY,
         neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
         neha::surface::BOT_RESPONSE_CAPABILITY,
+        neha::surface::BOT_WORKING_DIR_CAPABILITY,
         neha::surface::COMPACTION_CAPABILITY,
+        neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY,
         neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
         neha::surface::EXPIRY_CAPABILITY,
         neha::surface::IN_FLIGHT_MODE_CAPABILITY,
@@ -2614,4 +2616,93 @@ fn a_process_wake_reads_as_delivery_without_the_capability() {
     let capable = HashSet::from([neha::surface::PROCESS_EVENTS_CAPABILITY.to_owned()]);
     let projected = project_event(recorded, &capable);
     assert_eq!(projected.data["origin"], json!("process_event"));
+}
+
+#[test]
+fn working_folders_follow_the_readers_capability() {
+    let owner = Id::new();
+    let baseline = HashSet::new();
+    let bot_capable = HashSet::from([neha::surface::BOT_WORKING_DIR_CAPABILITY.to_owned()]);
+    let computer_capable =
+        HashSet::from([neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY.to_owned()]);
+    let run_capable = HashSet::from([neha::surface::RUN_WORKING_DIR_CAPABILITY.to_owned()]);
+
+    let created = event(
+        EventKind::BotCreated,
+        Author::User(owner),
+        json!({
+            "bot": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "working_dir": "/home/ada/project",
+        }),
+    );
+    assert!(
+        project_event(created.clone(), &baseline)
+            .data
+            .get("working_dir")
+            .is_none()
+    );
+    assert_eq!(
+        project_event(created, &bot_capable).data["working_dir"],
+        json!("/home/ada/project")
+    );
+
+    let updated = event(
+        EventKind::BotUpdated,
+        Author::User(owner),
+        json!({"bot": Id::new(), "clear_working_dir": true}),
+    );
+    assert!(
+        project_event(updated.clone(), &baseline)
+            .data
+            .get("clear_working_dir")
+            .is_none()
+    );
+    assert_eq!(
+        project_event(updated, &bot_capable).data["clear_working_dir"],
+        json!(true)
+    );
+
+    let computer = event(
+        EventKind::ComputerUpdated,
+        Author::User(owner),
+        json!({
+            "computer": Id::new(),
+            "sharing": "shared",
+            "default_working_dir": "/home/ada/project",
+        }),
+    );
+    let folded = project_event(computer.clone(), &baseline);
+    assert!(folded.data.get("default_working_dir").is_none());
+    assert_eq!(
+        folded.version, 1,
+        "a folder-only update reaches an older reader as the version 1 shape"
+    );
+    assert_eq!(
+        project_event(computer, &computer_capable).data["default_working_dir"],
+        json!("/home/ada/project")
+    );
+
+    let mut context = event(
+        EventKind::RunContext,
+        Author::Bot(Id::new()),
+        json!({
+            "run": Id::new(),
+            "working_dir": "/home/ada/project",
+            "configured": true,
+        }),
+    );
+    context.version = 2;
+    let projected = project_event(context.clone(), &baseline);
+    assert!(
+        projected.data.get("configured").is_none(),
+        "an older reader receives the version 1 shape"
+    );
+    assert_eq!(projected.version, 1);
+    let projected = project_event(context, &run_capable);
+    assert_eq!(projected.data["configured"], json!(true));
+    assert_eq!(projected.version, 2);
 }

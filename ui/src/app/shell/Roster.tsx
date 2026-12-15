@@ -146,6 +146,7 @@ interface RosterProps {
     picture?: BotPicture,
     instructions?: string,
     description?: string,
+    workingDir?: string,
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat, waiting?: AttentionEntry) => void;
@@ -161,7 +162,7 @@ interface RosterProps {
   onGroupSettings?: (group: Group) => void;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
-  // Reads the Computers a new Bot may work on, before the form offers them.
+  // Reads the Computers the roster's forms describe, before they offer them.
   onNameBot: () => void;
   // Opens the search surface over the client.
   onSearch: () => void;
@@ -647,6 +648,7 @@ export default function Roster(props: RosterProps) {
   }
 
   function openNewGroup() {
+    props.onNameBot();
     setNewGroupOpen(true);
   }
 
@@ -807,8 +809,8 @@ export default function Roster(props: RosterProps) {
           <Show when={naming()}>
             <NewBotForm
               computers={props.computers}
-              onCreate={(name, computer, picture, instructions, description) =>
-                props.onCreateBot(name, computer, picture, instructions, description)
+              onCreate={(name, computer, picture, instructions, description, workingDir) =>
+                props.onCreateBot(name, computer, picture, instructions, description, workingDir)
               }
               onCancel={() => {
                 setNaming(false);
@@ -1362,6 +1364,7 @@ export default function Roster(props: RosterProps) {
           account={props.account}
           users={props.users ?? []}
           bots={props.bots}
+          computers={props.computers}
           onCreate={(name, users, bots, isPublic, description) =>
             props.onCreateGroup?.(name, users, bots, isPublic, description) ??
             Promise.resolve(t("error.generic"))

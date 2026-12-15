@@ -24,6 +24,7 @@ use super::{ManagerSpawn, ManagerState, ManagerTask};
 /// A projected Run with the fields the manager's demand check reads.
 fn run_view(id: Id, status: crate::state::RunStatus) -> crate::state::RunView {
     crate::state::RunView {
+        cwd_configured: false,
         id,
         chat: Id::new(),
         bot: Id::new(),

@@ -47,7 +47,7 @@ async fn capabilityless_local_daemon(
     let mut device = raw_computer(running, token).await;
     let hello = json!({
         "type": "hello",
-        "version": CHANNEL_VERSION - 1,
+        "version": neha_computer::channel::CONTROL_INPUT_VERSION - 1,
         "computer": computer,
         "workspace": MACHINE_WORKSPACE,
         "sandbox": true,
@@ -133,7 +133,7 @@ async fn a_daemon_without_control_capabilities_reports_no_text_or_horizontal_whe
     let mut device = raw_computer(&running, &machine).await;
     let hello = json!({
         "type": "hello",
-        "version": CHANNEL_VERSION - 1,
+        "version": neha_computer::channel::CONTROL_INPUT_VERSION - 1,
         "computer": computer,
         "workspace": MACHINE_WORKSPACE,
         "sandbox": true,

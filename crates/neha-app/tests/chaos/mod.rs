@@ -678,7 +678,9 @@ async fn ten_process_kill_rounds_preserve_the_record_and_resume_runs() -> Result
                 .client()
                 .command(CommandCall::ComputerUpdate(ComputerUpdate {
                     computer: cluster.computer_id,
-                    sharing,
+                    sharing: Some(sharing),
+                    default_working_dir: None,
+                    clear_default_working_dir: false,
                     screen_geometry: None,
                 }))
                 .await?;

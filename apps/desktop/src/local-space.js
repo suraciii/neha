@@ -140,7 +140,13 @@ function reconcileLocalSpaceEntry() {
 }
 
 function computerEnv() {
-  const env = { ...process.env, NEHA_COMPUTER_HOME: ctx.computerHome() };
+  const env = {
+    ...process.env,
+    // Name both Neha data roots so the daemon can refuse them as working
+    // folders or workspaces; the desktop process usually has no NEHA_HOME.
+    NEHA_HOME: ctx.spaceHome(),
+    NEHA_COMPUTER_HOME: ctx.computerHome(),
+  };
   delete env.NEHA_PUBLIC_URL;
   return env;
 }
