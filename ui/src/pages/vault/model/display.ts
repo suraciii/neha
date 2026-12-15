@@ -3,9 +3,14 @@
 // a row shows come from the shared Vault rules, because a Bot's panel shows the
 // same values; a sealed value is never part of any of these.
 
-import type { VaultBots, VaultUse, VaultVariable } from "@/shared/api";
+import type { VaultBots, VaultTemplate, VaultUse, VaultVariable } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
+import { vaultTemplateLabel } from "@/shared/lib/vault";
+
+export function vaultCreateTitle(template: VaultTemplate): string {
+  return t("vault.create.pageTitle", { template: vaultTemplateLabel(template) ?? template });
+}
 
 // The Bots an entry allows when it allows only some of them. A Space written
 // before the field answers no list.

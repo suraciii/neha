@@ -33,14 +33,6 @@ export interface VaultWorkspaceDeps {
   refresh: () => Promise<"ready" | "error" | "superseded">;
 }
 
-/** One group's size, as the category row counts it. */
-export interface VaultCategoryCounts {
-  all: number;
-  login: number;
-  contact: number;
-  other: number;
-}
-
 // Whether an entry is readable at all. A record written before the flag says
 // nothing, so it answers readable.
 export function vaultReadable(entry: VaultEntry): boolean {
@@ -48,6 +40,7 @@ export function vaultReadable(entry: VaultEntry): boolean {
 }
 
 export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
+  const [searchOpen, setSearchOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [category, setCategory] = createSignal<VaultCategory>("all");
   // The Bot a search is narrowed to, or an entry no Bot may use yet.
@@ -114,10 +107,15 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     entries().filter((entry) => matchesQuery(entry) && matchesScope(entry)),
   );
 
-  const counts = createMemo<VaultCategoryCounts>(() => {
-    const out: VaultCategoryCounts = { all: 0, login: 0, contact: 0, other: 0 };
+  const counts = createMemo(() => {
+    const out: Record<VaultCategory, number> = {
+      all: sought().length,
+      login: 0,
+      contact: 0,
+      secret: 0,
+      other: 0,
+    };
     for (const entry of sought()) {
-      out.all += 1;
       out[vaultCategoryOf(entry)] += 1;
     }
     return out;
@@ -128,30 +126,21 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     return sought().filter((entry) => group === "all" || vaultCategoryOf(entry) === group);
   });
 
-  // A group with entries keeps its tab even when the current kind is filtered.
-  const hasOther = createMemo(() => entries().some((entry) => vaultCategoryOf(entry) === "other"));
-
-  // Removing the last technical entry drops the Other group with it; the list
-  // returns to All instead of resting on a group that no longer has a tab.
-  createEffect(
-    () => !hasOther() && category() === "other",
-    (stale) => {
-      if (stale) setCategory("all");
-    },
-  );
-
-  const narrowed = createMemo(
-    () => query().trim() !== "" || botScope() !== null || category() !== "all",
-  );
+  const hasSearch = () => query().trim() !== "" || botScope() !== null;
 
   // Settings owns the initial Vault read. Only MCP data is local to this pane.
   createEffect(deps.mcpEvents, () => {
     void readMcp();
   });
 
-  function clearNarrowing(): void {
+  function clearSearch(): void {
+    setSearchOpen(false);
     setQuery("");
     setBotScope(null);
+  }
+
+  function clearNarrowing(): void {
+    clearSearch();
     setCategory("all");
   }
 
@@ -232,6 +221,8 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
   return {
     status: deps.status,
     entries,
+    searchOpen,
+    openSearch: () => setSearchOpen(true),
     query,
     setQuery,
     category,
@@ -239,8 +230,8 @@ export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
     botScope,
     setBotScope,
     counts,
-    hasOther,
-    narrowed,
+    hasSearch,
+    clearSearch,
     visible,
     clearNarrowing,
     mcpServers: mcpWithCredential,

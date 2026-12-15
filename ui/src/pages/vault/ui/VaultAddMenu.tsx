@@ -1,12 +1,12 @@
-// The add menu: the entries a User saves most often, then the technical ones.
+// The add menu follows the same order as the list's filters.
 // Choosing a type opens its form as a page, so the list stays behind one Back.
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For } from "solid-js";
 import type { VaultTemplate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { vaultTemplateLabel } from "@/shared/lib/vault";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
-import { VAULT_EVERYDAY_TEMPLATES, VAULT_TEMPLATES } from "../model/templates";
+import { OTHER_TEMPLATES, PRIMARY_TEMPLATES } from "../model/templates";
 
 /** The mark a credential carries wherever a row or a menu shows its type. */
 export const templateIcon: Record<VaultTemplate, IconName> = {
@@ -20,20 +20,14 @@ export const templateIcon: Record<VaultTemplate, IconName> = {
 
 export default function VaultAddMenu(props: {
   onPick: (template: VaultTemplate) => void;
-  // A head-sized control shows the mark alone; a toolbar adds the words.
-  compact?: boolean;
-  buttonClass?: string;
+  label: string;
 }) {
   const [open, setOpen] = createSignal(false);
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
-  const technical = VAULT_TEMPLATES.filter(
-    (template) => !VAULT_EVERYDAY_TEMPLATES.includes(template),
-  );
 
   function choice(template: VaultTemplate) {
     return (
       <MenuItem
-        class="vault-add__item"
         icon={templateIcon[template]}
         label={vaultTemplateLabel(template) ?? template}
         onSelect={() => props.onPick(template)}
@@ -46,9 +40,8 @@ export default function VaultAddMenu(props: {
       <button
         ref={setAnchor}
         type="button"
-        class={props.buttonClass ?? "btn btn--quiet"}
+        class="btn btn--primary btn--sm vault__add"
         aria-label={t("vault.add")}
-        title={props.compact ? t("vault.add") : undefined}
         aria-haspopup="menu"
         aria-expanded={open() ? "true" : "false"}
         onClick={() => setOpen(!open())}
@@ -59,24 +52,21 @@ export default function VaultAddMenu(props: {
           setOpen(true);
         }}
       >
-        <Icon name="plus" size="sm" />
-        <Show when={!props.compact}>
-          <span>{t("vault.add")}</span>
-        </Show>
+        {props.label}
+        <Icon name="chevron-down" size="sm" />
       </button>
       <MenuPanel
         anchor={anchor()}
         open={open()}
         onClose={() => setOpen(false)}
         align="end"
-        minWidth={216}
+        minWidth={200}
         label={t("vault.add")}
         class="vault-add__pop"
       >
-        <For each={VAULT_EVERYDAY_TEMPLATES}>{choice}</For>
-        <hr class="vault-add__rule" />
-        <p class="vault-add__label">{t("vault.add.technical")}</p>
-        <For each={technical}>{choice}</For>
+        <For each={PRIMARY_TEMPLATES}>{choice}</For>
+        <hr class="action-menu__sep" />
+        <For each={OTHER_TEMPLATES}>{choice}</For>
       </MenuPanel>
     </>
   );
