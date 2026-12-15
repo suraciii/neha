@@ -84,51 +84,58 @@ python3 scripts/install.py --prefix /usr/local
 
 ```
 
-There is no separate `--service` switch: `neha computer run` is a foreground
-process, and the systemd unit below is the service wrapper.
-
-Pair once, as that same account and with the same `NEHA_COMPUTER_HOME` the
-service will use. Pairing needs the Space owner's approval or a startup ticket:
+`neha computer run` is a foreground process. Pair once as that same account,
+with the same `NEHA_COMPUTER_HOME` the service will use; pairing needs the
+Space owner's approval or a startup ticket:
 
 ```bash
-sudo -u neha env NEHA_COMPUTER_HOME=/var/lib/neha-computer \
-  /usr/local/bin/neha computer pair --space https://neha.example.com
+neha computer pair --space https://neha.example.com
 ```
 
-Keep `/var/lib/neha-computer` writable by `neha` and private to it; it holds the
-pairing table and the machine's ticket, not the Bot files. The daemon is the
-long-running half. Under systemd, put those same values in a unit so the
-service receives exactly the pairing it was given:
-
-```ini
-[Unit]
-Description=Neha Local Computer
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=neha
-Environment=NEHA_COMPUTER_HOME=/var/lib/neha-computer
-ExecStart=/usr/local/bin/neha computer run --space https://neha.example.com
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
+Then install and start the service:
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now neha-computer.service
-journalctl -u neha-computer.service -f
+neha computer service install
 ```
 
-The daemon is a foreground process, not a self-daemonizing one: the service
-manager is what keeps it alive, restarts it after a crash, and stops it on
-shutdown. Use a user unit with `loginctl enable-linger neha` when a system unit
-does not fit the host's policy. A unit that runs `neha computer run` must not
-run `neha computer pair` as well; pairing is a one-time interactive step.
+`install` writes `~/.config/systemd/user/neha-computer.service`, reloads the
+user manager, enables the unit, and starts or restarts it. It is idempotent:
+run it again after upgrading the binary or changing `--space` or `--workspace`.
+The unit pins the configuration directory the install validated, so the
+service reads the same pairing even when systemd's environment differs from
+your shell. Manage it with `neha computer service status [--json]`,
+`restart`, `start`, `stop`, and `uninstall`. `status` prints the unit path,
+whether it is installed, its active and enabled state, and a short recent
+summary; `--json` is stable for scripts and Agents.
+
+An absolute `XDG_CONFIG_HOME` moves the unit to
+`$XDG_CONFIG_HOME/systemd/user/neha-computer.service`; your systemd user
+manager must have been started with that same `XDG_CONFIG_HOME` (as a normal
+desktop or login session does) to load it.
+
+The user unit stays up after you log out when lingering is enabled; `install`
+prints a tip such as `sudo loginctl enable-linger $USER` when it is not. For a
+machine-wide unit, run the install with `sudo`:
+
+```bash
+sudo /usr/local/bin/neha computer service install --system --space https://neha.example.com
+```
+
+The system unit lives at `/etc/systemd/system/neha-computer.service` and runs
+as the account that invoked `sudo` (never root). `uninstall`, `start`, `stop`,
+`restart`, and `status --json` take the same `--system` flag. A deployment that
+keeps the pairing under a dedicated `NEHA_COMPUTER_HOME` must pass that same
+value to pairing and to the `sudo` install, for example
+`sudo env NEHA_COMPUTER_HOME=/var/lib/neha-computer /usr/local/bin/neha computer
+service install --system --space https://neha.example.com`; the unit pins it.
+If the install lacks permission to write the unit or talk to systemd, the
+error names `sudo` or suggests omitting `--system`.
+
+`neha computer service` is Linux-only. On macOS and Windows, use the desktop
+app or run `neha computer run` in the foreground.
+
+A unit that runs `neha computer run` must not run `neha computer pair` as well;
+pairing is a one-time interactive step.
 
 Linux without a desktop still has no screen, application, or browser tools.
 File and shell tools work; the Bot's shell runs natively as the account that

@@ -21,6 +21,7 @@ use crate::client;
 use crate::client::Credential;
 use crate::computer as computer_runtime;
 
+mod service;
 mod ssh;
 
 /// One Local Computer execution policy named on the command line.
@@ -145,6 +146,11 @@ pub(super) enum ComputerCommand {
     Ssh {
         #[command(subcommand)]
         command: ssh::SshCommand,
+    },
+    /// Install and manage the Linux systemd service that runs this machine's daemon.
+    Service {
+        #[command(subcommand)]
+        command: service::ServiceCommand,
     },
     /// Clear a Hosted Computer's Workspace.
     Reset {
@@ -424,6 +430,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             );
         }
         ComputerCommand::Ssh { command } => ssh::run(command).await?,
+        ComputerCommand::Service { command } => service::run(command)?,
         ComputerCommand::Reset { computer } => {
             let credential = Credential::load()?;
             let result: ComputerResetResult =

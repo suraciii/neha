@@ -21,8 +21,8 @@ like) work there. Its owner sets the execution policy in **Settings →
 Personal → Personal Computers**; a newly paired machine starts at Ask first
 and asks once before a Bot runs there. Background terminals work on a Bot's
 Home Local Computer in a main Run, but not on a Granted Computer or from a
-Subagent. Its shell has the `neha` CLI and receives Vault values. Pick it when
-the work needs that machine's files, tools, screen, or coding agents.
+Subagent. Pick it when the work needs that machine's files, tools, screen, or
+coding agents.
 
 **SSH Computer**: an existing host the Space signs in to over SSH, to work in
 the remote account's files and tools. It has no `neha` CLI, no Vault shell
@@ -42,8 +42,7 @@ not in your tool list, load them with `load_tools` from the `neha` group.
 `available`, `public_hosts_only`, and `refusal_reason`. Use the returned
 `origin` in every `neha computer pair --space <origin>` command; never guess
 an origin from the browser URL. `space_list_computers` lists the User's
-Computers and their online state. A new Bot starts on its owner's Default
-Computer unless its owner names another.
+Computers and their online state.
 
 If `ssh.available` is false, explain the `refusal_reason`: an HTTP-proxy egress
 deployment cannot use SSH Computers, and a deployment refusing private
@@ -55,9 +54,9 @@ before any card is shown.
 ## Local Computer: reverse pairing
 
 1. On the machine that will be the Local Computer, run
-   `neha computer pair --space <origin>` with the real origin from
-   `space_info`. A local, unproxied Space may use plain `neha computer pair`
-   with its startup ticket; remote origins must be public `https://`.
+   `neha computer pair --space <origin>` with the origin from `space_info`. A
+   local, unproxied Space may omit `--space`; remote origins must be public
+   `https://`.
 2. The command prints an eight-character Pairing code shown as `XXXX-XXXX` and
    waits; keep `neha computer run` running (the desktop app starts it for a
    Local Space).
@@ -103,5 +102,7 @@ User confirms the fingerprint and sign-in works,
 
 For a dev server, check `space_info` first: when the Space can reach it over
 SSH, an SSH Computer is the least setup; otherwise pair it as a Local Computer
-(`neha computer pair --space <origin>` then `neha computer run`), which dials
-out and needs no public listener.
+(`neha computer pair --space <origin>`), then `neha computer service install`
+keeps `neha computer run` alive under systemd. Use its status, restart, and
+uninstall subcommands; add `--system` with sudo for a system unit, or use the
+desktop app or foreground `neha computer run` on macOS/Windows.
