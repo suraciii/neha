@@ -717,7 +717,11 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
         write(
             root,
             "crates/neha-space/src/billing.rs",
-            "use ::neha_vault as vault;\nuse vault::VaultSelection;\n",
+            "use {\n"
+            "    ::neha_vault as vault,\n"
+            "    std::collections::HashMap,\n"
+            "};\n"
+            "use vault::VaultSelection;\n",
         )
         write(
             root,
@@ -727,7 +731,13 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
         write(
             root,
             "crates/neha-space/src/commands.rs",
-            "use crate::board;\nuse ::neha_vault as vault;\nuse neha_vault::VaultSelection;\n",
+            "use crate::board;\n"
+            "use {\n"
+            "    ::neha_vault as vault,\n"
+            "    std::collections::HashMap,\n"
+            "};\n"
+            "use vault::VaultSelection;\n"
+            "use neha_vault::VaultSelection;\n",
         )
         problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
@@ -758,7 +768,7 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
             in joined
         ), joined
         assert (
-            "crates/neha-space/src/billing.rs:1: `billing` must not import `neha_vault`"
+            "crates/neha-space/src/billing.rs:2: `billing` must not import `neha_vault`"
             in joined
         ), joined
         assert (

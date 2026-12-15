@@ -623,20 +623,28 @@ def extract_root_targets(src: str, include_super: bool) -> list[tuple[int, str]]
 def extract_external_crate_lines(src: str, crate_ident: str) -> list[int]:
     """Extract line numbers that reference an external crate path or import.
 
-    Finds `crate_ident::...` paths anywhere, `use [::]crate_ident` imports, and
+    Finds `crate_ident::...` paths anywhere, any `use` tree that names the
+    crate (including absolute, alias, and root brace trees), and
     `extern crate crate_ident` declarations, so a module cannot reach the
-    external crate through a multi-line group or an absolute/alias import the
-    `crate::` scanner would not see.
+    external crate through a multi-line group or an alias the `crate::`
+    scanner would not see.
     """
     starts = _line_starts(src)
     path_re = re.compile(rf"\b{re.escape(crate_ident)}\s*::")
-    use_re = re.compile(rf"\buse\s+(?:::)?\s*{re.escape(crate_ident)}\b")
     extern_re = re.compile(rf"\bextern\s+crate\s+{re.escape(crate_ident)}\b")
     lines = {
         _line_of(starts, match.start())
-        for pattern in (path_re, use_re, extern_re)
+        for pattern in (path_re, extern_re)
         for match in pattern.finditer(src)
     }
+    # A use tree can put the crate inside a root brace group, so scan the
+    # whole tree up to its terminating semicolon rather than only the first
+    # token after `use`.
+    ident_re = re.compile(rf"\b{re.escape(crate_ident)}\b")
+    for use_tree in re.finditer(r"\buse\b([^;]*);", src, re.DOTALL):
+        tree_start = use_tree.start(1)
+        for ident in ident_re.finditer(use_tree.group(1)):
+            lines.add(_line_of(starts, tree_start + ident.start()))
     return sorted(lines)
 
 
