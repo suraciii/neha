@@ -1762,7 +1762,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setScrollMode(false);
     setChromeCollapsed(false);
     // A retry or Bot change while already in landscape must keep the chrome
-    // collapsed; the first connection has no query yet and onSettled syncs it.
+    // collapsed; reset the orientation sync so it re-applies the opening state.
+    landscapeInitialized = false;
     syncLandscape?.();
     setWorkbenchView("screen");
     screen = openScreen(
