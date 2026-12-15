@@ -235,6 +235,14 @@ pub(crate) async fn process_session_stop(
     account: Id,
     request: ProcessSessionStop,
 ) -> Result<Outcome, ApiError> {
+    // The per-session terminal gate orders this stop with a reconciled end's
+    // transition and wake append: the mark cannot land after a generic wake
+    // was already built, and re-reading the row under the gate cannot insert
+    // a mark for an exit another path just recorded.
+    let _gate = context
+        .processes
+        .terminal_gate(request.computer, &request.session_id)
+        .await;
     let row = context
         .store
         .background_process(request.computer, request.session_id.clone())

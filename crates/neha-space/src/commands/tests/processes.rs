@@ -493,6 +493,65 @@ async fn a_second_failed_stop_does_not_roll_back_the_first_stops_mark() {
     );
 }
 
+/// A stop shares the per-session terminal gate with the reconciling end, so
+/// it cannot insert its mark into an exit that was already being recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_waits_for_the_terminal_gate_before_marking_the_row() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::PROCESS_BACKGROUND_VERSION,
+        None,
+    );
+    let sessions = fixture.space.plane.process_sessions();
+    let gate = sessions.terminal_gate(fixture.computer, "a-1").await;
+    let caller = session();
+    let stop = || {
+        execute(
+            &context,
+            &author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionStop(ProcessSessionStop {
+                computer: fixture.computer,
+                session_id: "a-1".to_owned(),
+            }),
+        )
+    };
+    let blocked = tokio::time::timeout(std::time::Duration::from_millis(50), stop()).await;
+    assert!(
+        blocked.is_err(),
+        "the stop waits while another path holds the terminal gate"
+    );
+    assert!(
+        !sessions.peek_user_stopped(fixture.computer, "a-1"),
+        "no stop mark is inserted before the gate opens"
+    );
+    let row = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "a-1".to_owned())
+        .await
+        .unwrap()
+        .expect("the fixture row stays");
+    assert_eq!(row.status, BackgroundProcessStatus::Running);
+    drop(gate);
+    stop().await.unwrap();
+    assert!(
+        sessions.peek_user_stopped(fixture.computer, "a-1"),
+        "the stop inserts its mark once it holds the gate"
+    );
+}
+
 /// Stopping a running process through the client command makes its exit wake
 /// report the user stop honestly and keep the ended row readable.
 #[tokio::test(flavor = "multi_thread")]
@@ -644,6 +703,16 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
     }
     // The stop removes the session before its exit frame arrives; the
     // reconnect sync or calibration sweep then records the end instead.
+    fixture
+        .space
+        .plane
+        .process_sessions()
+        .background_ended(fixture.computer, "w-2");
+    fixture
+        .space
+        .plane
+        .process_sessions()
+        .set_reconcile_exit_grace(std::time::Duration::from_millis(1));
     crate::bot::process_events::ended_elsewhere(
         fixture.space.deps(),
         fixture.computer,
@@ -679,6 +748,59 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
     assert!(
         !input.contains("Use process_list and process_read"),
         "{input}"
+    );
+}
+
+/// An in-process Hosted Computer has no channel, so the stop command marks
+/// the process and reaches its manager directly; the mark stays until the
+/// manager reports the exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_in_process_hosted_process_stop_marks_it_and_uses_its_manager() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    let owner = fixture.account(fixture.owner, false);
+    let process = row(
+        fixture.computer,
+        fixture.bot,
+        fixture.group,
+        fixture.owner,
+        "h-1",
+        "hosted build",
+    );
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process)
+        .await
+        .unwrap();
+    // The manager is the in-process Hosted Computer's session registry; no
+    // channel link exists for this Computer.
+    let _manager = fixture
+        .space
+        .plane
+        .process_sessions()
+        .manager(fixture.computer);
+    let stopped = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionStop(ProcessSessionStop {
+            computer: fixture.computer,
+            session_id: "h-1".to_owned(),
+        }),
+    )
+    .await
+    .expect("the manager path stops without a channel link");
+    assert_eq!(stopped.result["stopped"], json!(true));
+    assert!(
+        fixture
+            .space
+            .plane
+            .process_sessions()
+            .peek_user_stopped(fixture.computer, "h-1"),
+        "the stop mark waits for the manager's synchronous exit notice"
     );
 }
 
@@ -837,7 +959,7 @@ async fn wait_wake_input(space: &TestSpace, session: &str) -> Option<String> {
         if tokio::time::Instant::now() >= deadline {
             return None;
         }
-        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
     }
 }
 

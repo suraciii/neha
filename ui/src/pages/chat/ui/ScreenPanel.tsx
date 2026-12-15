@@ -2488,6 +2488,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             view={workbenchView()}
             items={workbenchItems()}
             commands={props.commands}
+            computer={processFilter() ?? undefined}
             processItems={processItems()}
             files={props.files}
             processesAvailable={processesAvailable()}

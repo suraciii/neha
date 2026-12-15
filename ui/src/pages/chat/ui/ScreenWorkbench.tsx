@@ -44,6 +44,7 @@ export default function ScreenWorkbench(props: {
   view: WorkbenchView;
   items: WorkbenchTab[];
   commands?: Commands;
+  computer?: string;
   processItems: ProcessSessionItem[];
   files?: Record<string, FileSummary>;
   processesAvailable: boolean;
@@ -71,6 +72,7 @@ export default function ScreenWorkbench(props: {
               items={props.processItems}
               commands={commands()}
               onChanged={props.onRefreshProcesses}
+              resetKey={props.computer}
             />
           )}
         </Show>

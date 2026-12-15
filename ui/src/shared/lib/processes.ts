@@ -98,6 +98,7 @@ export function shortCwd(cwd: string): string {
 // The working directory a row shows, or nothing when the Computer did not
 // report one (an older record, or another User's redacted process).
 export function processCwd(item: ProcessSessionItem): string | null {
+  if (!item.can_inspect) return null;
   const raw = item.cwd?.trim() ?? "";
   return raw === "" ? null : shortCwd(raw);
 }
@@ -140,39 +141,96 @@ export interface CodingAgentMeta {
 // that any supported shell could interpret.
 const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+interface CommandToken {
+  value: string;
+  quoted: boolean;
+  /**
+   * An unquoted word ended against a shell operator that continues straight
+   * into more text (`abc;rm`, `abc&calc`). Such a boundary is not read as a
+   * flag value: the command was not whitespace-delimited there.
+   */
+  operatorAttached: boolean;
+}
+
+const COMMAND_SEPARATORS = new Set(["&&", "||", ";", "|", "&"]);
+
+function isCommandSeparator(token: CommandToken | undefined): boolean {
+  return token !== undefined && !token.quoted && COMMAND_SEPARATORS.has(token.value);
+}
+
+function isFlagBoundary(token: CommandToken): boolean {
+  return isCommandSeparator(token) || (!token.quoted && token.value === "--");
+}
+
 // The command summary keeps shell metacharacters and can end inside an open
-// quote where it was truncated. Split on whitespace while carrying quotes as
-// literal grouping; a token left open at the end is an incomplete fragment and
-// produces no match.
-function tokenizeCommand(line: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
+// quote where it was truncated. Split on whitespace and unquoted operators
+// while carrying quotes as literal grouping: double quotes accept `\"` and
+// `\\`, single quotes stay literal, and a token left open at the end is an
+// incomplete fragment and produces no match.
+function tokenizeCommand(line: string): CommandToken[] {
+  const tokens: CommandToken[] = [];
+  let value = "";
+  let quoted = false;
   let active = false;
   let quote: "'" | '"' | null = null;
-  for (const character of line) {
-    if (quote !== null) {
-      if (character === quote) quote = null;
-      else current += character;
+
+  const flush = (operatorAttached = false) => {
+    if (!active) return;
+    tokens.push({ value, quoted, operatorAttached });
+    value = "";
+    quoted = false;
+    active = false;
+  };
+
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index] ?? "";
+    if (quote === "'") {
+      if (character === "'") quote = null;
+      else value += character;
+      active = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (character === "\\") {
+        const escaped = line[index + 1];
+        if (escaped === '"' || escaped === "\\") {
+          value += escaped;
+          index += 1;
+        } else {
+          value += character;
+        }
+      } else if (character === '"') {
+        quote = null;
+      } else {
+        value += character;
+      }
       active = true;
       continue;
     }
     if (character === "'" || character === '"') {
       quote = character;
+      quoted = true;
       active = true;
       continue;
     }
     if (/\s/.test(character)) {
-      if (active) {
-        tokens.push(current);
-        current = "";
-        active = false;
-      }
+      flush();
       continue;
     }
-    current += character;
+    if (character === "&" || character === "|" || character === ";") {
+      const doubled = character !== ";" && line[index + 1] === character;
+      const operator = doubled ? `${character}${character}` : character;
+      const following = line[index + operator.length];
+      const attached = active && !quoted && following !== undefined && !/\s/.test(following);
+      flush(attached);
+      tokens.push({ value: operator, quoted: false, operatorAttached: false });
+      if (doubled) index += 1;
+      continue;
+    }
+    value += character;
     active = true;
   }
-  if (quote === null && active) tokens.push(current);
+  if (quote === null) flush();
   return tokens;
 }
 
@@ -181,27 +239,65 @@ const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // The index of the program itself after the wrappers a starter commonly puts
 // in front of it. A path prefix is kept intact until the caller takes its
 // basename, so `/usr/local/bin/dsh` still names dsh.
-function executableIndex(tokens: string[]): number {
+function executableIndex(tokens: CommandToken[]): number {
   let index = 0;
   while (index < tokens.length) {
-    const token = tokens[index] ?? "";
-    if (token === "" || ENV_ASSIGNMENT.test(token) || token === "env" || token === "npx") {
+    const token = tokens[index];
+    if (token === undefined) break;
+    if (token.value === "" || ENV_ASSIGNMENT.test(token.value)) {
       index += 1;
       continue;
     }
-    if (token === "pnpm" && tokens[index + 1] === "exec") {
+    const name = normalizedCommandName(token);
+    if (name === "env") {
+      index += 1;
+      while (index < tokens.length) {
+        const option = tokens[index]?.value ?? "";
+        if (option === "-u") {
+          index += 2;
+          continue;
+        }
+        if (option === "-i" || option === "--") {
+          index += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (name === "npx") {
+      index += 1;
+      while (tokens[index]?.value === "-y" || tokens[index]?.value === "--yes") {
+        index += 1;
+      }
+      continue;
+    }
+    if (name === "pnpm" && tokens[index + 1]?.value === "exec") {
       index += 2;
       continue;
     }
-    if (token === "cd") {
-      // `cd <dir> && <command>`: the directory and the separator are not part
-      // of the command that names the tool.
-      index += 1;
-      if (index < tokens.length) index += 1;
-      if (tokens[index] === "&&" || tokens[index] === ";") index += 1;
+    if (name === "cd") {
+      // `cd <dir> && <command>` or `cd <dir>; <command>`: the directory and
+      // the separator are not part of the command that names the tool. With
+      // no such separator, cd is the only command on the line, so the
+      // directory is not a program.
+      let separator = index + 1;
+      while (separator < tokens.length) {
+        const candidate = tokens[separator];
+        if (
+          candidate !== undefined &&
+          !candidate.quoted &&
+          (candidate.value === "&&" || candidate.value === ";")
+        ) {
+          break;
+        }
+        separator += 1;
+      }
+      if (separator >= tokens.length) return tokens.length;
+      index = separator + 1;
       continue;
     }
-    if (token === "&&" || token === ";") {
+    if (isCommandSeparator(token)) {
       index += 1;
       continue;
     }
@@ -215,20 +311,49 @@ function commandBasename(token: string): string {
   return separator >= 0 ? token.slice(separator + 1) : token;
 }
 
-function flagValue(args: string[], names: readonly string[]): string | null {
+// Program names match case-insensitively and ignore the Windows command shim
+// suffixes, so `C:\tools\dsh.exe`, `PI.EXE`, and `claude.cmd` name their tools.
+function normalizedCommandName(token: CommandToken | undefined): string {
+  if (token === undefined) return "";
+  return commandBasename(token.value)
+    .toLowerCase()
+    .replace(/\.(?:exe|cmd|bat)$/, "");
+}
+
+// The next argument after one of these is prompt text, not another option.
+const PROMPT_VALUE_FLAGS = new Set(["-p", "--prompt", "--print"]);
+
+function flagValue(args: CommandToken[], names: readonly string[]): string | null {
   for (let index = 0; index < args.length; index += 1) {
-    const token = args[index] ?? "";
+    const token = args[index];
+    if (token === undefined) break;
+    if (isFlagBoundary(token)) return null;
+    if (token.quoted) continue;
     for (const name of names) {
-      if (token === name) return args[index + 1] ?? null;
-      if (token.startsWith(`${name}=`)) return token.slice(name.length + 1);
+      if (token.value === name) {
+        const value = args[index + 1];
+        if (value === undefined || isFlagBoundary(value)) return null;
+        if (value.operatorAttached && !value.quoted) return null;
+        return value.value;
+      }
+      if (token.value.startsWith(`${name}=`)) {
+        if (token.operatorAttached) return null;
+        return token.value.slice(name.length + 1);
+      }
+    }
+    if (PROMPT_VALUE_FLAGS.has(token.value)) {
+      const value = args[index + 1];
+      if (value === undefined || isFlagBoundary(value)) return null;
+      index += 1;
     }
   }
   return null;
 }
 
-function codexResumeId(args: string[]): string | null {
-  if (args[0] === "resume") return args[1] ?? null;
-  if (args[0] === "exec" && args[1] === "resume") return args[2] ?? null;
+function codexResumeId(args: CommandToken[]): string | null {
+  const first = args[0]?.value;
+  if (first === "resume") return args[1]?.value ?? null;
+  if (first === "exec" && args[1]?.value === "resume") return args[2]?.value ?? null;
   return null;
 }
 
@@ -239,7 +364,7 @@ export function detectCodingAgent(item: ProcessSessionItem): CodingAgentMeta | n
   if (!item.can_inspect || !item.command) return null;
   const tokens = tokenizeCommand(commandHeadline(item.command));
   const index = executableIndex(tokens);
-  const program = commandBasename(tokens[index] ?? "");
+  const program = normalizedCommandName(tokens[index]);
   if (program === "") return null;
   const args = tokens.slice(index + 1);
   let tool: string;

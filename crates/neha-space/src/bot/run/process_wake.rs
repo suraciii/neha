@@ -28,10 +28,13 @@ use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 /// The most automatic silence or provisional wakes one process may cause
 /// between human Messages.
 ///
-/// A final exit notice may follow the last silence wake. A reconciled end is
-/// provisional: the Computer's own exit notice may still follow it with the
-/// final snapshot, so the terminal path admits this number plus two when both
-/// a provisional and a confirmed notice exist.
+/// Eight automatic wakes are allowed, plus one final exit notice (`woke <=
+/// MAX_PROCESS_AUTO_WAKES`), matching `docs/tools.md`. The single exception is
+/// [`EndStage::LateOutput`]: when a reconciled end already took the final
+/// notice slot and the Computer's exit notice later brings final output, that
+/// one supplemental wake is admitted once (`woke <= MAX_PROCESS_AUTO_WAKES +
+/// 1`) so the snapshot is not lost. It is only produced by
+/// `process_events::on_ended` for a row already ended with non-empty output.
 pub(crate) const MAX_PROCESS_AUTO_WAKES: u32 = 8;
 
 /// The most snapshot text one wake carries.
@@ -52,10 +55,8 @@ pub(crate) enum WakeKind<'a> {
         stop_reason: Option<&'a str>,
         /// Its last output, when the Computer sent one.
         snapshot: Option<&'a str>,
-        /// Whether this wake records an end reconciled without the Computer's
-        /// own exit notice. A late notice can then still append its final
-        /// snapshot under the ordinary wake id.
-        reconciled: bool,
+        /// How this notice relates to the row's recorded end.
+        stage: EndStage,
     },
     /// The process stayed silent for its watch's window.
     WatchFired {
@@ -68,14 +69,28 @@ pub(crate) enum WakeKind<'a> {
     },
 }
 
+/// How an exit notice relates to the row's recorded end and earlier wakes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EndStage {
+    /// The notice that records a running process's end.
+    Confirmed,
+    /// An end recorded without the Computer's own exit notice.
+    Reconciled,
+    /// The Computer's exit notice arrived after a reconciled end and brought
+    /// final output the reconciled wake could not carry. This is the only
+    /// stage admitted after the eight-wake plus final-notice budget.
+    LateOutput,
+}
+
 impl WakeKind<'_> {
     /// The stable tag that names this wake in its deterministic ids.
     fn tag(&self) -> String {
         match self {
             Self::Ended {
-                reconciled: true, ..
-            } => "ended-reconciled".to_owned(),
-            Self::Ended { .. } => "ended".to_owned(),
+                stage: EndStage::Reconciled,
+                ..
+            } => RECONCILED_WAKE_TAG.to_owned(),
+            Self::Ended { .. } => ENDED_WAKE_TAG.to_owned(),
             Self::WatchFired { watch_id, .. } => format!("watch-{watch_id}"),
         }
     }
@@ -87,83 +102,176 @@ impl WakeKind<'_> {
     }
 }
 
-/// Records one wake and returns the Bot whose queue must be woken.
+/// The outcome of offering one wake to the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WakeOutcome {
+    /// A new wake Run was recorded for this Bot.
+    Queued(Id),
+    /// The deterministic wake already exists; a duplicate changed nothing.
+    Existing,
+    /// The wake was deliberately not recorded (policy, state, or budget).
+    Refused,
+    /// A transient read or write failed; a later notice may still record it.
+    Failed,
+}
+
+impl WakeOutcome {
+    /// The Bot to wake when this call recorded a new wake.
+    pub(crate) fn queued_bot(self) -> Option<Id> {
+        match self {
+            Self::Queued(bot) => Some(bot),
+            Self::Existing | Self::Refused | Self::Failed => None,
+        }
+    }
+
+    /// Whether a user-stop mark may be consumed: every outcome except a
+    /// transient failure has settled.
+    pub(crate) fn settled(self) -> bool {
+        !matches!(self, Self::Failed)
+    }
+}
+
+/// The tag of an ordinary confirmed or late-output exit wake.
+pub(crate) const ENDED_WAKE_TAG: &str = "ended";
+
+/// The tag of an exit wake recorded without the Computer's exit notice.
+const RECONCILED_WAKE_TAG: &str = "ended-reconciled";
+
+/// Returns the deterministic command id and fingerprint for one wake tag.
 ///
-/// `None` means the wake appended nothing: the process is unknown here, its
-/// owner may no longer act, the Thread is waiting for a person, the same wake
-/// was already recorded, or the automatic-wake budget is spent. Callers treat
-/// every `None` as a harmless no-op; none of them is an error worth failing a
-/// Computer channel over.
+/// Both the wake append and the terminal-wake existence check use this one
+/// derivation so a command recorded under another fingerprint can never be
+/// mistaken for the wake itself.
+pub(crate) fn wake_command(computer: Id, session: &str, tag: &str) -> (Id, String) {
+    let command = Id::from_deterministic(
+        0,
+        &[
+            b"process-wake",
+            computer.to_string().as_bytes(),
+            session.as_bytes(),
+            tag.as_bytes(),
+        ],
+    );
+    let fingerprint = format!("process-wake:{computer}:{session}:{tag}");
+    (command, fingerprint)
+}
+
+/// Whether a terminal exit wake for this session is already recorded.
+///
+/// Both terminal tags are checked: a reconciled wake and an ordinary end wake
+/// share the terminal handoff, so either proves the end was reported. The
+/// stored command must carry this wake's fingerprint; an unrelated command on
+/// the deterministic id is not a recorded wake.
+pub(crate) async fn terminal_wake_recorded(
+    plane: &EventPlane,
+    computer: Id,
+    session: &str,
+) -> Result<bool, crate::store::StoreError> {
+    for tag in [ENDED_WAKE_TAG, RECONCILED_WAKE_TAG] {
+        let (command, fingerprint) = wake_command(computer, session, tag);
+        if let Some(record) = plane.store.command(command).await?
+            && record.fingerprint == fingerprint
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Records one wake and reports whether a new Run was appended.
+///
+/// A wake may append nothing because the process is unknown here, its owner
+/// may no longer act, the Thread is waiting for a person, the same wake was
+/// already recorded, or the automatic-wake budget is spent. Those are settled
+/// refusals. A transient store failure is reported as [`WakeOutcome::Failed`]
+/// so a caller holding a user-stop mark can keep it for a later exit notice;
+/// it still says nothing to a Computer channel.
 pub(crate) async fn enqueue(
     plane: &EventPlane,
     computer: Id,
     session: &str,
     kind: WakeKind<'_>,
-) -> Option<Id> {
+) -> WakeOutcome {
     if plane.is_closed() {
-        return None;
+        return WakeOutcome::Refused;
     }
-    let row = plane
+    let row = match plane
         .store
         .background_process(computer, session.to_owned())
         .await
-        .ok()??;
+    {
+        Ok(Some(row)) => row,
+        Ok(None) => return WakeOutcome::Refused,
+        Err(_) => return WakeOutcome::Failed,
+    };
     // A watch belongs to a live process. An exit notice may still arrive after
     // the row was marked exited; only then does it wake.
     if kind.is_soft() && row.status != BackgroundProcessStatus::Running {
-        return None;
+        return WakeOutcome::Refused;
     }
     if !kind.is_soft() && !row.notify_on_exit {
-        return None;
+        return WakeOutcome::Refused;
     }
     let woke = row.consecutive_auto_wakes;
     let allowed = if kind.is_soft() {
         woke < MAX_PROCESS_AUTO_WAKES
-    } else if matches!(
-        kind,
-        WakeKind::Ended {
-            reconciled: true,
-            ..
-        }
-    ) {
-        woke <= MAX_PROCESS_AUTO_WAKES
     } else {
-        // A confirmed end follows a provisional reconciled one when the
-        // Computer's exit notice arrives after the grace; its snapshot must
-        // not be lost to the wake the reconciler already spent.
-        woke <= MAX_PROCESS_AUTO_WAKES + 1
+        // A final exit notice may follow the eight automatic wakes once. Only
+        // a late-output notice may follow a reconciled final notice as well,
+        // because the caller only builds it for non-empty final output.
+        let limit = match kind {
+            WakeKind::Ended {
+                stage: EndStage::LateOutput,
+                ..
+            } => MAX_PROCESS_AUTO_WAKES + 1,
+            WakeKind::Ended { .. } | WakeKind::WatchFired { .. } => MAX_PROCESS_AUTO_WAKES,
+        };
+        woke <= limit
     };
     if !allowed {
-        return None;
+        return WakeOutcome::Refused;
     }
     // Hold the state lock only for the admission checks; the record reads and
     // the append below must not run under it.
     {
-        let state = plane.state.read().ok()?;
-        let bot = state.bots.get(&row.bot_id)?;
+        let Ok(state) = plane.state.read() else {
+            return WakeOutcome::Failed;
+        };
+        let Some(bot) = state.bots.get(&row.bot_id) else {
+            return WakeOutcome::Refused;
+        };
         if bot.computer != computer {
             // The Bot moved to another Computer, and the cascade should have
             // ended this process already. Never wake a Run that would act on
             // an unknown machine.
-            return None;
+            return WakeOutcome::Refused;
         }
         if !state.reads_conversation(row.chat_id, row.acting_user_id)
             || !state.can_act_in_conversation(row.chat_id, row.bot_id, row.acting_user_id)
         {
-            return None;
+            return WakeOutcome::Refused;
         }
-        match state.container_kind(row.chat_id)? {
-            ContainerKind::Board if state.boards.get(&row.chat_id)?.archived => return None,
-            ContainerKind::Chat | ContainerKind::Group | ContainerKind::Board => {}
+        match state.container_kind(row.chat_id) {
+            Some(ContainerKind::Board) => {
+                if state
+                    .boards
+                    .get(&row.chat_id)
+                    .is_none_or(|board| board.archived)
+                {
+                    return WakeOutcome::Refused;
+                }
+            }
+            Some(ContainerKind::Chat | ContainerKind::Group) => {}
+            None => return WakeOutcome::Refused,
         }
         if kind.is_soft() && thread_is_waiting(&state, &row) {
-            return None;
+            return WakeOutcome::Refused;
         }
         if kind.is_soft() && watch_wake_already_queued(&state, &row) {
             // A slow lane can leave the previous silence wake queued while a
             // second watch fires. The queued wake will read the same session,
             // so a second Run would only spend another provider call.
-            return None;
+            return WakeOutcome::Refused;
         }
     }
     // The anchor Message routes the Run into its Thread. Hot state keeps no
@@ -180,7 +288,8 @@ pub(crate) async fn enqueue(
         Ok(Some(message)) if message.chat == row.chat_id => message,
         // A deleted or foreign anchor cannot route the wake. The process stays
         // readable, but its Conversation no longer exists as it was.
-        _ => return None,
+        Ok(_) => return WakeOutcome::Refused,
+        Err(_) => return WakeOutcome::Failed,
     };
     let launch = plane.process_sessions().launch_secrets(computer, session);
     // The launch values alone are not enough: a Vault value added or rotated
@@ -215,15 +324,7 @@ pub(crate) async fn enqueue(
             tag.as_bytes(),
         ],
     );
-    let command = Id::from_deterministic(
-        0,
-        &[
-            b"process-wake",
-            computer.to_string().as_bytes(),
-            session.as_bytes(),
-            tag.as_bytes(),
-        ],
-    );
+    let (command, fingerprint) = wake_command(computer, session, &tag);
     let data = RunQueued {
         run,
         chat: row.chat_id,
@@ -249,26 +350,24 @@ pub(crate) async fn enqueue(
         subagent_parent: None,
         input: Some(wake_text),
     };
-    let draft = EventDraft::new(
-        EventKind::RunQueued,
-        Author::Bot(row.bot_id),
-        serde_json::to_value(data).ok()?,
-    )
-    .acting(row.acting_user_id);
-    let request = AppendRequest::new(
-        command,
-        format!("process-wake:{computer}:{session}:{tag}"),
-        vec![draft],
-    );
-    let appended = plane.store.append(request).await.ok()?;
+    let Ok(draft) = serde_json::to_value(data) else {
+        return WakeOutcome::Failed;
+    };
+    let draft = EventDraft::new(EventKind::RunQueued, Author::Bot(row.bot_id), draft)
+        .acting(row.acting_user_id);
+    let request = AppendRequest::new(command, fingerprint, vec![draft]);
+    let appended = match plane.store.append(request).await {
+        Ok(appended) => appended,
+        Err(_) => return WakeOutcome::Failed,
+    };
     if appended.existing {
-        return None;
+        return WakeOutcome::Existing;
     }
     let _ = plane
         .store
         .bump_background_process_auto_wakes(computer, session.to_owned())
         .await;
-    Some(row.bot_id)
+    WakeOutcome::Queued(row.bot_id)
 }
 
 /// Whether the wake's Thread has a Run waiting for a person.
@@ -292,13 +391,14 @@ fn wake_text(
     scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
 ) -> String {
     let mut text = String::new();
-    let user_stopped = matches!(
-        kind,
-        WakeKind::Ended {
-            stop_reason: Some(reason),
-            ..
-        } if *reason == USER_STOPPED_REASON
-    );
+    let stop_reason = match kind {
+        WakeKind::Ended { stop_reason, .. } => *stop_reason,
+        WakeKind::WatchFired { .. } => None,
+    };
+    let user_stopped = stop_reason == Some(USER_STOPPED_REASON);
+    // A Computer-side stop or reclaim closes the session too, so a later
+    // process_read may be refused even when the stop was not a user's.
+    let can_read = stop_reason.is_none();
     // A machine-readable marker lets a later wake tell whether this session's
     // Run is still queued.
     text.push_str(&format!("[background process {}]\n", row.session_id));
@@ -308,9 +408,17 @@ fn wake_text(
             signal,
             stop_reason,
             snapshot,
-            ..
+            stage,
         } => {
-            text.push_str("A background process you started has ended.\n");
+            let late = *stage == EndStage::LateOutput;
+            if late {
+                text.push_str(
+                    "The final output of a background process you started arrived late, after \
+                     its end was already recorded.\n",
+                );
+            } else {
+                text.push_str("A background process you started has ended.\n");
+            }
             text.push_str(&format!("Command: {}\n", row.command_summary));
             if !row.label.is_empty() {
                 text.push_str(&format!("Label: {}\n", row.label));
@@ -335,7 +443,7 @@ fn wake_text(
                     "This background process was stopped directly by a user. Do not restart it \
                      unless the User asks.",
                 );
-                if snapshot.is_some_and(|snapshot| !snapshot.is_empty()) {
+                if has_final_output(snapshot.as_deref()) && scrubber.is_some() {
                     text.push_str(
                         " Its final output is below; the session is closed and cannot be read \
                          with process_read.",
@@ -355,6 +463,12 @@ fn wake_text(
                     "Tell the User only what they need to know; answer NO_REPLY when there is \
                      nothing to say.\n",
                 );
+            } else if late {
+                text.push_str(
+                    "This final output arrived after the process's end was already recorded. \
+                     Tell the User only what they need to know; answer NO_REPLY when there is \
+                     nothing to say.\n",
+                );
             } else {
                 text.push_str(
                     "Its output is kept, so process_read continues from where you last read. \
@@ -362,7 +476,7 @@ fn wake_text(
                      nothing to say.\n",
                 );
             }
-            append_snapshot(&mut text, snapshot.as_deref(), scrubber, !user_stopped);
+            append_snapshot(&mut text, snapshot.as_deref(), scrubber, can_read);
         }
         WakeKind::WatchFired {
             watch_id,
@@ -397,7 +511,10 @@ fn wake_text(
             append_snapshot(&mut text, Some(snapshot), scrubber, true);
         }
     }
-    if !user_stopped && row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES {
+    // A stop reason from the Computer or a user closes the session, so the
+    // budget note must not point the Model at process_read. The normal ended
+    // path (`stop_reason == None`) and silence wakes keep the existing note.
+    if can_read && row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES {
         text.push_str(
             "\nYou have used all automatic wakeups for this process. No further silence \
              wake will fire, and a new watch will be refused, until the User writes again. \
@@ -430,6 +547,11 @@ fn watch_wake_already_queued(state: &crate::state::State, row: &BackgroundProces
     })
 }
 
+/// Whether a wake snapshot carries visible final output.
+pub(crate) fn has_final_output(snapshot: Option<&str>) -> bool {
+    snapshot.is_some_and(|snapshot| !snapshot.trim().is_empty())
+}
+
 /// Appends the process's own output, scrubbed and bounded.
 ///
 /// The snapshot is scrubbed with the launch rules the session started under,
@@ -446,7 +568,7 @@ fn append_snapshot(
     scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
     can_read: bool,
 ) {
-    let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.is_empty()) else {
+    let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.trim().is_empty()) else {
         return;
     };
     let Some(scrubber) = scrubber else {
@@ -482,8 +604,8 @@ fn floor_char_boundary(text: &str, limit: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, append_snapshot,
-        floor_char_boundary, wake_text,
+        EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, WakeOutcome,
+        append_snapshot, floor_char_boundary, wake_text,
     };
     use crate::bot::commands::runs::Scrubbed;
     use crate::bot::process_events::USER_STOPPED_REASON;
@@ -528,7 +650,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: Some("build failed after bot-token-value\n"),
-                reconciled: false,
+                stage: EndStage::Confirmed,
             },
             Some(&scrubber),
         );
@@ -570,7 +692,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: Some("some output\n"),
-                reconciled: false,
+                stage: EndStage::Confirmed,
             },
             None,
         );
@@ -613,7 +735,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: None,
-                reconciled: false,
+                stage: EndStage::Confirmed,
             },
             Some(&Scrubbed::empty()),
         );
@@ -629,7 +751,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: None,
-                reconciled: false,
+                stage: EndStage::Confirmed,
             },
             Some(&Scrubbed::empty()),
         );
@@ -663,7 +785,7 @@ mod tests {
                 signal: Some("SIGKILL"),
                 stop_reason: Some(USER_STOPPED_REASON),
                 snapshot: Some(&snapshot),
-                reconciled: false,
+                stage: EndStage::Confirmed,
             },
             Some(&Scrubbed::empty()),
         );
@@ -690,7 +812,7 @@ mod tests {
             signal: None,
             stop_reason: Some(USER_STOPPED_REASON),
             snapshot: None,
-            reconciled: true,
+            stage: EndStage::Reconciled,
         };
         assert_eq!(reconciled.tag(), "ended-reconciled");
         let text = wake_text(&row(), &reconciled, Some(&Scrubbed::empty()));
@@ -708,7 +830,7 @@ mod tests {
             signal: None,
             stop_reason: Some(USER_STOPPED_REASON),
             snapshot: Some("last words\n"),
-            reconciled: false,
+            stage: EndStage::Confirmed,
         };
         assert_eq!(confirmed.tag(), "ended");
         let text = wake_text(&row(), &confirmed, Some(&Scrubbed::empty()));
@@ -729,13 +851,107 @@ mod tests {
                     "the Hosted Computer's background-process lifetime limit was reached",
                 ),
                 snapshot: None,
-                reconciled: false,
+                stage: EndStage::Confirmed,
             },
             Some(&Scrubbed::empty()),
         );
         assert!(text.contains("ended by the Computer"), "{text}");
         assert!(!text.contains("Its output is kept"), "{text}");
         assert!(text.contains("NO_REPLY"), "{text}");
+    }
+
+    /// A user stop whose scrubber could not be resolved must not announce
+    /// final output first and then withhold it, and a session closed by the
+    /// Computer must not point the Model at process_read or Promise output.
+    #[test]
+    fn a_stopped_wake_without_output_or_scrubber_never_points_at_process_read() {
+        let stopped = wake_text(
+            &row(),
+            &WakeKind::Ended {
+                exit_code: None,
+                signal: Some("SIGKILL"),
+                stop_reason: Some(USER_STOPPED_REASON),
+                snapshot: Some("secret output\n"),
+                stage: EndStage::Confirmed,
+            },
+            None,
+        );
+        assert!(
+            stopped.contains("cannot be read with process_read"),
+            "{stopped}"
+        );
+        assert!(
+            !stopped.contains("final output is below"),
+            "withheld output is never announced as shown below: {stopped}"
+        );
+        assert!(stopped.contains("withheld"), "{stopped}");
+        assert!(!stopped.contains("secret output"), "{stopped}");
+
+        let mut spent = row();
+        spent.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES - 1;
+        let snapshot = format!("{}\n", "x".repeat(MAX_WAKE_SNAPSHOT_BYTES + 1));
+        let reclaimed = wake_text(
+            &spent,
+            &WakeKind::Ended {
+                exit_code: None,
+                signal: None,
+                stop_reason: Some("the Computer reclaimed this process"),
+                snapshot: Some(&snapshot),
+                stage: EndStage::Confirmed,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            reclaimed.contains("ended by the Computer (the Computer reclaimed this process)"),
+            "{reclaimed}"
+        );
+        assert!(reclaimed.contains("[output truncated]\n"), "{reclaimed}");
+        assert!(
+            !reclaimed.contains("read the rest with process_read"),
+            "{reclaimed}"
+        );
+        assert!(
+            !reclaimed.contains("Use process_list and process_read"),
+            "a Computer-closed session skips the process_read budget footer: {reclaimed}"
+        );
+        assert!(!reclaimed.contains("Its output is kept"), "{reclaimed}");
+    }
+
+    /// A late final-output wake says why it arrived late instead of repeating
+    /// the end notice or claiming the output stays readable.
+    #[test]
+    fn a_late_output_wake_names_the_late_final_output() {
+        let text = wake_text(
+            &row(),
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("late line\n"),
+                stage: EndStage::LateOutput,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            text.contains("arrived late, after its end was already recorded"),
+            "{text}"
+        );
+        assert!(text.contains("late line"), "{text}");
+        assert!(text.contains("End: exit code 0"), "{text}");
+        assert!(
+            !text.contains("A background process you started has ended."),
+            "{text}"
+        );
+        assert!(!text.contains("Its output is kept"), "{text}");
+        assert!(text.starts_with("[background process process-1]\n"));
+    }
+
+    #[test]
+    fn only_visible_snapshot_text_counts_as_final_output() {
+        assert!(!super::has_final_output(None));
+        assert!(!super::has_final_output(Some("")));
+        assert!(!super::has_final_output(Some(" \n\t")));
+        assert!(super::has_final_output(Some("line\n")));
     }
 
     /// A second fired watch must join the wake that is still queued for the
@@ -819,13 +1035,15 @@ mod tests {
             snapshot: "$ ",
         };
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-1", watch()).await,
+            super::enqueue(&space.plane, computer, "process-1", watch())
+                .await
+                .queued_bot(),
             Some(bot),
             "the first fired watch queues its Run"
         );
         assert_eq!(
             super::enqueue(&space.plane, computer, "process-1", watch()).await,
-            None,
+            WakeOutcome::Refused,
             "a second fired watch joins the Run already queued"
         );
         {
@@ -872,7 +1090,9 @@ mod tests {
             input.push_str("\nLast output:\n[background process process-2]\n");
         }
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-2", watch()).await,
+            super::enqueue(&space.plane, computer, "process-2", watch())
+                .await
+                .queued_bot(),
             Some(bot),
             "a forged marker in untrusted output does not absorb the real watch"
         );
@@ -903,7 +1123,9 @@ mod tests {
             run.input = Some("[background process process-3]\n".to_owned());
         }
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-3", watch()).await,
+            super::enqueue(&space.plane, computer, "process-3", watch())
+                .await
+                .queued_bot(),
             Some(bot),
             "a queued wake for another acting User does not absorb it"
         );

@@ -301,6 +301,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const target = chosen();
     return target === null ? null : { computer: target.id };
   });
+  // A process terminal belongs to the Computer and Conversation on screen;
+  // switching either resets the section's expansion and wide dialog.
+  const processResetKey = () =>
+    `${props.conversationId ?? ""}\u0000${props.bot?.id ?? ""}\u0000${chosen()?.id ?? ""}`;
   let workspaceRef: HTMLSpanElement | undefined;
   const copyFeedback = createCopyFeedback({
     fallbackElement: () => workspaceRef,
@@ -671,6 +675,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         items={processList.items()}
         commands={props.commands}
         onChanged={processList.refresh}
+        resetKey={processResetKey()}
       />
 
       <Show when={props.schedule}>

@@ -6,6 +6,7 @@
 import {
   type Accessor,
   createEffect,
+  createMemo,
   createSignal,
   createUniqueId,
   For,
@@ -16,6 +17,7 @@ import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import {
+  type CodingAgentMeta,
   createProcessList,
   detectCodingAgent,
   listedProcesses,
@@ -43,7 +45,7 @@ interface InspectTarget {
 }
 
 // A live terminal refreshes quietly while it runs. One request is in flight at
-// a time; the visible page polls, and a hidden tab waits for the next tick.
+// a time; the visible page polls, and a hidden tab pauses until it is seen.
 const LIVE_PROCESS_INSPECT_MS = 2_500;
 
 // The running clock ticks every second while a process is fresh or a reader is
@@ -107,10 +109,64 @@ function errorCode(reason: unknown): string | null {
   return typeof code === "string" ? code : null;
 }
 
+// The expanded row and wide terminal state a list owns, shared by the Activity
+// section and the Chat header pill. A different Computer or Conversation resets
+// all three, so a terminal opened for one never lingers over the next.
+function createProcessDialogState(
+  items: Accessor<ProcessSessionItem[]>,
+  resetKey: Accessor<string | undefined>,
+) {
+  const [expandedId, setExpandedId] = createSignal<string | null>(null);
+  const [dialogSessionId, setDialogSessionId] = createSignal<string | null>(null);
+
+  const resetKeyValue = createMemo(() => resetKey());
+  createEffect(resetKeyValue, () => {
+    setExpandedId(null);
+    setDialogSessionId(null);
+  });
+  // A dialog whose row left the list closes for good: the session id is
+  // cleared so the same session reappearing later cannot reopen it by itself.
+  const dialogMissing = createMemo(() => {
+    const id = dialogSessionId();
+    if (id === null) return false;
+    return !items().some((item) => item.session_id === id);
+  });
+  createEffect(dialogMissing, (missing) => {
+    if (missing) setDialogSessionId(null);
+  });
+  // A dialog belongs to a row that is still in the list. Once the row leaves,
+  // its terminal must not linger with the last authorized item it saw.
+  const dialogItem = (): ProcessSessionItem | null => {
+    const id = dialogSessionId();
+    if (id === null) return null;
+    return items().find((item) => item.session_id === id) ?? null;
+  };
+
+  function toggleExpanded(sessionId: string) {
+    setExpandedId((current) => (current === sessionId ? null : sessionId));
+  }
+
+  function openDialog(item: ProcessSessionItem) {
+    setDialogSessionId(item.session_id);
+  }
+
+  return {
+    expandedId,
+    dialogSessionId,
+    dialogItem,
+    toggleExpanded,
+    openDialog,
+    closeDialog: () => setDialogSessionId(null),
+    collapse: () => setExpandedId(null),
+  };
+}
+
 // The one live read shared by the inline preview and the wide dialog. The
 // effect tracks only the identity, status, and terminal mode of the session,
-// never its label, so a renamed row keeps its open snapshot untouched.
-export function createLiveProcessInspect(
+// never its label, so a renamed row keeps its open snapshot untouched. A memo
+// reduces that key to one string, because a Solid effect reruns on every
+// upstream notification even when every field still reads the same.
+function createLiveProcessInspect(
   commands: Commands,
   item: () => ProcessSessionItem | undefined,
   active: () => boolean,
@@ -136,6 +192,15 @@ export function createLiveProcessInspect(
     inFlight = false;
   }
 
+  function targetOf(current: ProcessSessionItem): InspectTarget {
+    return {
+      computer: current.computer,
+      sessionId: current.session_id,
+      pipe: current.pty === false,
+      status: current.status,
+    };
+  }
+
   async function load(target: InspectTarget, silent: boolean) {
     const current = ++request;
     inFlight = true;
@@ -152,11 +217,13 @@ export function createLiveProcessInspect(
         view: target.pipe ? "stream" : "screen",
       });
       if (current !== request) return;
+      if (authorizedItem() === undefined) return;
       setSnapshot(answer);
       setGone(false);
       setFailed(false);
     } catch (reason) {
       if (current !== request) return;
+      if (authorizedItem() === undefined) return;
       if (target.status === "exited" && errorCode(reason) === "not_found") {
         // The process ended and its output is no longer retained: keep the
         // last frame on screen and say so neutrally, never as an error.
@@ -174,73 +241,109 @@ export function createLiveProcessInspect(
     }
   }
 
-  function schedulePoll() {
+  // Inspection belongs only to the active, still-authorized row. Every timer
+  // and event path reads through here, so a revoked or removed row stops
+  // scheduling and cannot restart loading on its own.
+  function authorizedItem(): ProcessSessionItem | undefined {
+    if (!active()) return undefined;
+    const current = item();
+    return current?.can_inspect === true ? current : undefined;
+  }
+
+  function watchingRunning(): boolean {
+    return authorizedItem()?.status === "running";
+  }
+
+  function armPoll() {
     clearTimer();
+    if (document.visibilityState !== "visible") return;
     timer = setTimeout(poll, LIVE_PROCESS_INSPECT_MS);
+  }
+
+  function schedulePoll() {
+    if (!watchingRunning()) {
+      clearTimer();
+      return;
+    }
+    armPoll();
   }
 
   function poll() {
     timer = undefined;
-    if (!active()) return;
-    const current = item();
-    if (current === undefined || current.status !== "running") return;
-    if (document.visibilityState === "visible" && !inFlight) {
-      void load(
-        {
-          computer: current.computer,
-          sessionId: current.session_id,
-          pipe: current.pty === false,
-          status: current.status,
-        },
-        true,
-      );
-    }
+    if (document.visibilityState !== "visible") return;
+    const current = authorizedItem();
+    if (current?.status !== "running") return;
+    if (!inFlight) void load(targetOf(current), true);
     schedulePoll();
   }
 
+  // Back on a visible page, catch up once immediately instead of waiting a
+  // full interval, then resume the quiet poll.
+  function onVisibilityChange() {
+    if (document.visibilityState === "visible") {
+      const current = authorizedItem();
+      if (current?.status !== "running") return;
+      if (!inFlight) void load(targetOf(current), true);
+      schedulePoll();
+    } else {
+      clearTimer();
+    }
+  }
+
   function retry() {
-    const current = item();
-    if (current === undefined || !active()) return;
-    void load(
-      {
-        computer: current.computer,
-        sessionId: current.session_id,
-        pipe: current.pty === false,
-        status: current.status,
-      },
-      false,
-    );
+    const current = authorizedItem();
+    if (current === undefined) return;
+    void load(targetOf(current), false);
     if (current.status === "running") schedulePoll();
   }
 
-  createEffect(
-    () =>
-      [
-        active(),
-        item()?.computer,
-        item()?.session_id,
-        item()?.status,
-        item()?.pty === false,
-      ] as const,
-    ([isActive, computer, sessionId, status, pipe]) => {
+  const key = createMemo(() => {
+    if (!active()) return null;
+    const current = item();
+    if (current === undefined || !current.can_inspect) return null;
+    return [
+      current.computer,
+      current.session_id,
+      current.status,
+      current.pty === false ? "1" : "0",
+    ].join("\u0000");
+  });
+
+  createEffect(key, (current) => {
+    cancel();
+    setLoading(false);
+    setFailed(false);
+    if (current === null) {
+      sessionKey = null;
+      setSnapshot(null);
+      setGone(false);
+      return;
+    }
+    const [computer = "", sessionId = "", status = "running", pipe = "0"] = current.split("\u0000");
+    const target: InspectTarget = {
+      computer,
+      sessionId,
+      pipe: pipe === "1",
+      status: status as ProcessSessionItem["status"],
+    };
+    const identity = `${computer}\u0000${sessionId}`;
+    if (identity !== sessionKey) {
+      sessionKey = identity;
+      setSnapshot(null);
+      setGone(false);
+    }
+    void load(target, false);
+    if (target.status === "running") armPoll();
+    return () => {
       cancel();
-      setLoading(false);
-      setFailed(false);
-      if (!isActive || computer === undefined || sessionId === undefined) return;
-      const key = `${computer}\u0000${sessionId}`;
-      if (key !== sessionKey) {
-        sessionKey = key;
-        setSnapshot(null);
-        setGone(false);
-      }
-      void load({ computer, sessionId, pipe, status: status ?? "running" }, false);
-      if (status === "running") schedulePoll();
-      return () => {
-        cancel();
-      };
-    },
-  );
-  onCleanup(cancel);
+    };
+  });
+
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  onCleanup(() => {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    cancel();
+  });
 
   return { snapshot, loading, failed, gone, retry };
 }
@@ -268,20 +371,26 @@ function ProcessMeta(props: { item: ProcessSessionItem; now: number }) {
 
 // One copy control for a path, a session identifier, or the visible output.
 // The icon-only form is the compact row action; the text form names the action
-// where there is room for it.
+// where there is room for it. Success and failure both read through the
+// button's label so an icon-only press is never silent to assistive tech.
 function ProcessCopyButton(props: { value: string; label: string; iconOnly?: boolean }) {
   const feedback = createCopyFeedback();
-  const copied = () => feedback.state() === "copied";
+  const state = () => feedback.state();
+  const copied = () => state() === "copied";
+  const failed = () => state() === "failed";
+  const label = () =>
+    copied() ? t("chat.processes.copied") : failed() ? t("chat.message.copyFailed") : props.label;
   return (
     <button
       class={props.iconOnly ? "link-btn process-copy process-copy--icon" : "link-btn process-copy"}
       type="button"
-      aria-label={props.label}
-      title={props.label}
+      aria-label={label()}
+      title={label()}
+      data-state={state()}
       onClick={() => void feedback.copy(props.value)}
     >
-      <Icon name={copied() ? "check" : "copy"} size="sm" />
-      <Show when={!props.iconOnly}>{copied() ? t("chat.processes.copied") : props.label}</Show>
+      <Icon name={copied() ? "check" : failed() ? "alert" : "copy"} size="sm" />
+      <Show when={!props.iconOnly}>{label()}</Show>
     </button>
   );
 }
@@ -302,6 +411,7 @@ function ProcessStop(props: {
   let trigger: HTMLButtonElement | undefined;
   let cancelButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
+  let restoreFocus = false;
 
   function focusSoon(target: HTMLButtonElement | undefined) {
     queueMicrotask(() => {
@@ -309,8 +419,25 @@ function ProcessStop(props: {
     });
   }
 
+  // A disarm restores the trigger only while the keyboard still belongs to
+  // this confirmation. If the reader moved elsewhere while a stop was in
+  // flight, their new focus stays where they put it.
+  function ownsFocus(): boolean {
+    const active = document.activeElement;
+    return (
+      active === null ||
+      active === document.body ||
+      active === confirmButton ||
+      active === cancelButton ||
+      active === trigger
+    );
+  }
+
   function disarm() {
+    if (!confirming()) return;
+    restoreFocus = ownsFocus();
     setConfirming(false);
+    setFailed(false);
   }
 
   createEffect(
@@ -321,7 +448,10 @@ function ProcessStop(props: {
       // rest of the surface keeps its own Escape behavior.
       if (armed && previous === false) focusSoon(cancelButton);
       // Disarming puts the keyboard back on the Stop control it replaced.
-      if (!armed && previous === true) focusSoon(trigger);
+      if (!armed && previous === true) {
+        if (restoreFocus) focusSoon(trigger);
+        restoreFocus = false;
+      }
     },
   );
 
@@ -343,6 +473,9 @@ function ProcessStop(props: {
         }
         event.preventDefault();
         event.stopImmediatePropagation();
+        // A stop in flight is not cancelled by Escape, and the surface still
+        // does not close under it.
+        if (stopping()) return;
         disarm();
       };
       document.addEventListener("keydown", onEscape, true);
@@ -359,7 +492,7 @@ function ProcessStop(props: {
         computer: props.item.computer,
         session_id: props.item.session_id,
       });
-      setConfirming(false);
+      disarm();
       props.onChanged();
     } catch {
       setFailed(true);
@@ -414,6 +547,102 @@ function ProcessStop(props: {
   );
 }
 
+// One row's session reference: the allowlisted identifier and its copy action.
+// Both the Activity row and the wide dialog show it the same way.
+function ProcessSessionRef(props: {
+  agent: CodingAgentMeta | null;
+  rowClass: string;
+  textClass: string;
+}) {
+  return (
+    <Show when={props.agent?.sessionId && props.agent.copyValue}>
+      <div class={props.rowClass}>
+        <span class={`${props.textClass} mono`} title={props.agent?.sessionId ?? undefined}>
+          {t("chat.processes.sessionLabel", { id: props.agent?.sessionId ?? "" })}
+        </span>
+        <ProcessCopyButton
+          value={props.agent?.copyValue ?? ""}
+          label={t(
+            props.agent?.copyKind === "session"
+              ? "chat.processes.copySession"
+              : "chat.processes.copyResume",
+          )}
+          iconOnly
+        />
+      </div>
+    </Show>
+  );
+}
+
+// The snapshot, loading, error, and ended-output states shared by the inline
+// preview and the wide terminal. Only the screen element differs: the dialog
+// hands it the sticky-scroll ref and handler, the row leaves it plain.
+function ProcessOutput(props: {
+  item: ProcessSessionItem;
+  inspect: ReturnType<typeof createLiveProcessInspect>;
+  screenClass: string;
+  screenRef?: (element: HTMLPreElement) => void;
+  onScroll?: () => void;
+}) {
+  return (
+    <Show when={props.item.can_inspect}>
+      <Show
+        when={props.inspect.loading() && props.inspect.snapshot() === null && !props.inspect.gone()}
+      >
+        <p class="process-note" role="status">
+          {t("chat.processes.loading")}
+        </p>
+      </Show>
+      <Show
+        when={props.inspect.failed() && props.inspect.snapshot() === null && !props.inspect.gone()}
+      >
+        <div class="process-error" role="alert">
+          <p>{t("chat.processes.loadFailed")}</p>
+          <button class="link-btn" type="button" onClick={() => props.inspect.retry()}>
+            {t("boot.retry")}
+          </button>
+        </div>
+      </Show>
+      <Show when={props.inspect.snapshot()}>
+        {(known) => (
+          <Show
+            when={known().screen}
+            fallback={
+              <Show
+                when={known().stream}
+                fallback={<p class="process-note">{t("chat.processes.noScreen")}</p>}
+              >
+                {(stream) => (
+                  <>
+                    <pre ref={props.screenRef} class={props.screenClass} onScroll={props.onScroll}>
+                      {stream().text}
+                    </pre>
+                    <Show when={stream().lost_bytes > 0}>
+                      <p class="process-note">{t("chat.processes.streamTruncated")}</p>
+                    </Show>
+                    <Show when={stream().at_end}>
+                      <p class="process-note">{t("chat.processes.streamEnd")}</p>
+                    </Show>
+                  </>
+                )}
+              </Show>
+            }
+          >
+            {(screen) => (
+              <pre ref={props.screenRef} class={props.screenClass} onScroll={props.onScroll}>
+                {screen().content}
+              </pre>
+            )}
+          </Show>
+        )}
+      </Show>
+      <Show when={props.inspect.gone()}>
+        <p class="process-note">{t("chat.processes.outputGone")}</p>
+      </Show>
+    </Show>
+  );
+}
+
 // One process. `detailed` opens the Activity panel's roomier terminal; the
 // header's quick list keeps the row compact. A Computer owner reading another
 // User's process has no inspect fields, so the row shows what the resource line
@@ -432,11 +661,15 @@ function ProcessRow(props: {
   const panelId = createUniqueId();
   const title = () => processTitle(props.item);
   const cwd = () => processCwd(props.item);
-  const agent = () => detectCodingAgent(props.item);
+  const agent = createMemo(() => (props.item.can_inspect ? detectCodingAgent(props.item) : null));
   const inspect = createLiveProcessInspect(
     props.commands,
     () => props.item,
-    () => props.expanded && props.dialogSessionId() !== props.item.session_id,
+    () =>
+      props.expanded && props.item.can_inspect && props.dialogSessionId() !== props.item.session_id,
+  );
+  const output = createMemo(() =>
+    props.item.can_inspect ? snapshotText(inspect.snapshot()) : null,
   );
   // A terminal process opens its rendered screen; a pipe has no screen, so the
   // same control says it shows the retained output rather than a terminal.
@@ -448,7 +681,7 @@ function ProcessRow(props: {
   return (
     <div class="process-row" data-session={props.item.session_id}>
       <div class="process-head">
-        <Show when={props.item.pty === true}>
+        <Show when={props.item.can_inspect && props.item.pty === true}>
           <Icon name="terminal" size="sm" class="process-icon" />
         </Show>
         <span
@@ -461,7 +694,9 @@ function ProcessRow(props: {
         >
           {title()}
         </span>
-        <Show when={agent()}>{(known) => <Badge tone="subtle">{known().tool}</Badge>}</Show>
+        <Show when={props.item.can_inspect && agent()}>
+          {(known) => <Badge tone="subtle">{known().tool}</Badge>}
+        </Show>
         <ProcessMeta item={props.item} now={props.now} />
       </div>
       <Show when={props.item.can_inspect && cwd()}>
@@ -478,28 +713,11 @@ function ProcessRow(props: {
           </div>
         )}
       </Show>
-      <Show when={props.item.can_inspect && agent()?.sessionId && agent()?.copyValue}>
-        <div class="process-ref-row">
-          <span class="process-ref mono" title={agent()?.sessionId ?? undefined}>
-            {t("chat.processes.sessionLabel", { id: agent()?.sessionId ?? "" })}
-          </span>
-          <ProcessCopyButton
-            value={agent()?.copyValue ?? ""}
-            label={t(
-              agent()?.copyKind === "session"
-                ? "chat.processes.copySession"
-                : "chat.processes.copyResume",
-            )}
-            iconOnly
-          />
-        </div>
+      <Show when={props.item.can_inspect}>
+        <ProcessSessionRef agent={agent()} rowClass="process-ref-row" textClass="process-ref" />
       </Show>
       <Show
-        when={
-          props.detailed ||
-          props.item.can_inspect ||
-          (props.item.can_stop && props.item.status === "running")
-        }
+        when={props.item.can_inspect || (props.item.can_stop && props.item.status === "running")}
       >
         <div class="process-actions">
           <Show when={props.item.can_inspect}>
@@ -526,61 +744,19 @@ function ProcessRow(props: {
           </Show>
         </div>
       </Show>
-      <Show when={props.expanded}>
+      <Show when={props.expanded && props.item.can_inspect}>
         <div
           class={`process-terminal${props.detailed ? "" : " process-terminal--preview"}`}
           id={panelId}
         >
-          <Show when={snapshotText(inspect.snapshot())}>
+          <Show when={output()}>
             {(text) => (
               <div class="process-toolbar">
                 <ProcessCopyButton value={text()} label={t("chat.processes.copyOutput")} />
               </div>
             )}
           </Show>
-          <Show when={inspect.loading() && inspect.snapshot() === null && !inspect.gone()}>
-            <p class="process-note" role="status">
-              {t("chat.processes.loading")}
-            </p>
-          </Show>
-          <Show when={inspect.failed() && inspect.snapshot() === null && !inspect.gone()}>
-            <div class="process-error" role="alert">
-              <p>{t("chat.processes.loadFailed")}</p>
-              <button class="link-btn" type="button" onClick={() => inspect.retry()}>
-                {t("boot.retry")}
-              </button>
-            </div>
-          </Show>
-          <Show when={inspect.snapshot()}>
-            {(known) => (
-              <Show
-                when={known().screen}
-                fallback={
-                  <Show
-                    when={known().stream}
-                    fallback={<p class="process-note">{t("chat.processes.noScreen")}</p>}
-                  >
-                    {(stream) => (
-                      <>
-                        <pre class="process-screen mono">{stream().text}</pre>
-                        <Show when={stream().lost_bytes > 0}>
-                          <p class="process-note">{t("chat.processes.streamTruncated")}</p>
-                        </Show>
-                        <Show when={stream().at_end}>
-                          <p class="process-note">{t("chat.processes.streamEnd")}</p>
-                        </Show>
-                      </>
-                    )}
-                  </Show>
-                }
-              >
-                {(screen) => <pre class="process-screen mono">{screen().content}</pre>}
-              </Show>
-            )}
-          </Show>
-          <Show when={inspect.gone()}>
-            <p class="process-note">{t("chat.processes.outputGone")}</p>
-          </Show>
+          <ProcessOutput item={props.item} inspect={inspect} screenClass="process-screen mono" />
         </div>
       </Show>
     </div>
@@ -597,25 +773,27 @@ function ProcessTerminalDialog(props: {
   onClose: () => void;
   restoreFocus?: () => HTMLElement | undefined;
 }) {
-  const inspect = createLiveProcessInspect(
-    props.commands,
-    () => props.item(),
-    () => true,
-  );
-  const agent = () => detectCodingAgent(props.item());
-  const title = () => processTitle(props.item());
+  const item = () => props.item();
+  const inspect = createLiveProcessInspect(props.commands, item, () => item().can_inspect);
+  const agent = createMemo(() => {
+    const current = item();
+    return current.can_inspect ? detectCodingAgent(current) : null;
+  });
+  const title = () => processTitle(item());
   const now = createProcessClock(
     () => {
-      const current = props.item();
+      const current = item();
       return current.status === "running" ? [current] : [];
     },
     () => true,
   );
   const cwd = () => {
-    const raw = props.item().cwd?.trim() ?? "";
+    const current = item();
+    if (!current.can_inspect) return null;
+    const raw = current.cwd?.trim() ?? "";
     return raw === "" ? null : raw;
   };
-  const output = () => snapshotText(inspect.snapshot());
+  const output = createMemo(() => (item().can_inspect ? snapshotText(inspect.snapshot()) : null));
   let screenRef: HTMLPreElement | undefined;
   let following = true;
   const onScreenScroll = () => {
@@ -626,9 +804,9 @@ function ProcessTerminalDialog(props: {
     following = element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
   };
   createEffect(
-    () => props.item().session_id,
-    () => {
-      following = true;
+    () => item().session_id,
+    (sessionId, previous) => {
+      if (sessionId !== previous) following = true;
     },
   );
   createEffect(
@@ -652,20 +830,18 @@ function ProcessTerminalDialog(props: {
     >
       <div class="process-dialog__bar">
         <div class="process-dialog__summary">
-          <Show when={agent()}>{(known) => <Badge tone="subtle">{known().tool}</Badge>}</Show>
-          <ProcessMeta item={props.item()} now={now()} />
-          <Show when={output()}>
+          <Show when={item().can_inspect && agent()}>
+            {(known) => <Badge tone="subtle">{known().tool}</Badge>}
+          </Show>
+          <ProcessMeta item={item()} now={now()} />
+          <Show when={item().can_inspect && output()}>
             {(text) => <ProcessCopyButton value={text()} label={t("chat.processes.copyOutput")} />}
           </Show>
-          <Show when={props.item().can_stop && props.item().status === "running"}>
-            <ProcessStop
-              item={props.item()}
-              commands={props.commands}
-              onChanged={props.onChanged}
-            />
+          <Show when={item().can_stop && item().status === "running"}>
+            <ProcessStop item={item()} commands={props.commands} onChanged={props.onChanged} />
           </Show>
         </div>
-        <Show when={cwd()}>
+        <Show when={item().can_inspect && cwd()}>
           {(path) => (
             <div class="process-dialog__field">
               <span class="process-dialog__path mono" title={path()}>
@@ -675,84 +851,23 @@ function ProcessTerminalDialog(props: {
             </div>
           )}
         </Show>
-        <Show when={agent()?.sessionId && agent()?.copyValue}>
-          <div class="process-dialog__field">
-            <span class="process-dialog__path mono" title={agent()?.sessionId ?? undefined}>
-              {t("chat.processes.sessionLabel", { id: agent()?.sessionId ?? "" })}
-            </span>
-            <ProcessCopyButton
-              value={agent()?.copyValue ?? ""}
-              label={t(
-                agent()?.copyKind === "session"
-                  ? "chat.processes.copySession"
-                  : "chat.processes.copyResume",
-              )}
-              iconOnly
-            />
-          </div>
+        <Show when={item().can_inspect}>
+          <ProcessSessionRef
+            agent={agent()}
+            rowClass="process-dialog__field"
+            textClass="process-dialog__path"
+          />
         </Show>
       </div>
-      <Show when={inspect.loading() && inspect.snapshot() === null && !inspect.gone()}>
-        <p class="process-note" role="status">
-          {t("chat.processes.loading")}
-        </p>
-      </Show>
-      <Show when={inspect.failed() && inspect.snapshot() === null && !inspect.gone()}>
-        <div class="process-error" role="alert">
-          <p>{t("chat.processes.loadFailed")}</p>
-          <button class="link-btn" type="button" onClick={() => inspect.retry()}>
-            {t("boot.retry")}
-          </button>
-        </div>
-      </Show>
-      <Show when={inspect.snapshot()}>
-        {(known) => (
-          <Show
-            when={known().screen}
-            fallback={
-              <Show
-                when={known().stream}
-                fallback={<p class="process-note">{t("chat.processes.noScreen")}</p>}
-              >
-                {(stream) => (
-                  <>
-                    <pre
-                      ref={(element) => {
-                        screenRef = element;
-                      }}
-                      class="process-dialog__screen mono"
-                      onScroll={onScreenScroll}
-                    >
-                      {stream().text}
-                    </pre>
-                    <Show when={stream().lost_bytes > 0}>
-                      <p class="process-note">{t("chat.processes.streamTruncated")}</p>
-                    </Show>
-                    <Show when={stream().at_end}>
-                      <p class="process-note">{t("chat.processes.streamEnd")}</p>
-                    </Show>
-                  </>
-                )}
-              </Show>
-            }
-          >
-            {(screen) => (
-              <pre
-                ref={(element) => {
-                  screenRef = element;
-                }}
-                class="process-dialog__screen mono"
-                onScroll={onScreenScroll}
-              >
-                {screen().content}
-              </pre>
-            )}
-          </Show>
-        )}
-      </Show>
-      <Show when={inspect.gone()}>
-        <p class="process-note">{t("chat.processes.outputGone")}</p>
-      </Show>
+      <ProcessOutput
+        item={item()}
+        inspect={inspect}
+        screenClass="process-dialog__screen mono"
+        screenRef={(element) => {
+          screenRef = element;
+        }}
+        onScroll={onScreenScroll}
+      />
     </DialogShell>
   );
 }
@@ -763,32 +878,19 @@ export function BackgroundProcessSection(props: {
   items: ProcessSessionItem[];
   commands: Commands;
   onChanged: () => void;
+  resetKey?: string;
 }) {
   // The Activity panel and the Screen workbench can show this section at the
   // same time, so the heading id belongs to this instance, not the page.
   const titleId = createUniqueId();
   const rows = () => listedProcesses(props.items);
   const runningRows = () => rows().filter((item) => item.status === "running");
-  const [expandedId, setExpandedId] = createSignal<string | null>(null);
-  const [dialogSessionId, setDialogSessionId] = createSignal<string | null>(null);
-  const [lastKnownItem, setLastKnownItem] = createSignal<ProcessSessionItem | null>(null);
-  const dialogItem = (): ProcessSessionItem | null => {
-    const id = dialogSessionId();
-    if (id === null) return null;
-    return props.items.find((item) => item.session_id === id) ?? lastKnownItem();
-  };
-  createEffect(
-    () => {
-      const id = dialogSessionId();
-      if (id === null) return null;
-      return props.items.find((item) => item.session_id === id) ?? null;
-    },
-    (found) => {
-      if (found !== null) setLastKnownItem(found);
-    },
+  const dialog = createProcessDialogState(
+    () => props.items,
+    () => props.resetKey,
   );
   const now = createProcessClock(runningRows, () => {
-    const watched = [expandedId(), dialogSessionId()];
+    const watched = [dialog.expandedId(), dialog.dialogSessionId()];
     return runningRows().some((item) => watched.includes(item.session_id));
   });
 
@@ -807,17 +909,10 @@ export function BackgroundProcessSection(props: {
                   commands={props.commands}
                   now={now()}
                   detailed
-                  expanded={expandedId() === item.session_id}
-                  dialogSessionId={dialogSessionId}
-                  onToggle={() =>
-                    setExpandedId((current) =>
-                      current === item.session_id ? null : item.session_id,
-                    )
-                  }
-                  onOpenDialog={() => {
-                    setLastKnownItem(item);
-                    setDialogSessionId(item.session_id);
-                  }}
+                  expanded={dialog.expandedId() === item.session_id}
+                  dialogSessionId={dialog.dialogSessionId}
+                  onToggle={() => dialog.toggleExpanded(item.session_id)}
+                  onOpenDialog={() => dialog.openDialog(item)}
                   onChanged={props.onChanged}
                 />
               )}
@@ -825,13 +920,13 @@ export function BackgroundProcessSection(props: {
           </div>
         </section>
       </Show>
-      <Show when={dialogItem()}>
+      <Show when={dialog.dialogItem()}>
         {(current) => (
           <ProcessTerminalDialog
             item={current}
             commands={props.commands}
             onChanged={props.onChanged}
-            onClose={() => setDialogSessionId(null)}
+            onClose={dialog.closeDialog}
           />
         )}
       </Show>
@@ -851,27 +946,23 @@ export function BackgroundProcessPill(props: {
 }) {
   const panelId = createUniqueId();
   const [open, setOpen] = createSignal(false);
-  const [expandedId, setExpandedId] = createSignal<string | null>(null);
-  const [dialogSessionId, setDialogSessionId] = createSignal<string | null>(null);
-  const [lastKnownItem, setLastKnownItem] = createSignal<ProcessSessionItem | null>(null);
   let trigger: HTMLButtonElement | undefined;
   let restoreFallback: HTMLElement | undefined;
   const count = () => props.items.length;
   const cursor = () => props.allItems ?? props.items;
   const running = () => props.items.filter((item) => item.status === "running");
-  const dialogItem = (): ProcessSessionItem | null => {
-    const id = dialogSessionId();
-    if (id === null) return null;
-    return cursor().find((item) => item.session_id === id) ?? lastKnownItem();
-  };
+  const dialog = createProcessDialogState(cursor, () => props.resetKey);
   const label = () =>
     t(count() === 1 ? "chat.processes.count.one" : "chat.processes.count.other", {
       count: count(),
     });
-  const now = createProcessClock(running, () => {
-    const watched = [expandedId(), dialogSessionId()];
-    return running().some((item) => watched.includes(item.session_id));
-  });
+  const now = createProcessClock(
+    () => (open() ? running() : []),
+    () => {
+      const watched = [dialog.expandedId(), dialog.dialogSessionId()];
+      return open() && running().some((item) => watched.includes(item.session_id));
+    },
+  );
 
   createEffect(
     () => count(),
@@ -879,23 +970,14 @@ export function BackgroundProcessPill(props: {
       if (current === 0) setOpen(false);
     },
   );
+  const resetKeyValue = createMemo(() => props.resetKey);
+  createEffect(resetKeyValue, () => {
+    setOpen(false);
+  });
   createEffect(
-    () => props.resetKey,
-    () => {
-      setOpen(false);
-      setExpandedId(null);
-      setDialogSessionId(null);
-      setLastKnownItem(null);
-    },
-  );
-  createEffect(
-    () => {
-      const id = dialogSessionId();
-      if (id === null) return null;
-      return cursor().find((item) => item.session_id === id) ?? null;
-    },
-    (found) => {
-      if (found !== null) setLastKnownItem(found);
+    () => open(),
+    (shown) => {
+      if (!shown) dialog.collapse();
     },
   );
 
@@ -911,11 +993,32 @@ export function BackgroundProcessPill(props: {
 
   function openDialog(item: ProcessSessionItem) {
     restoreFallback = headerFallback();
-    setLastKnownItem(item);
-    setDialogSessionId(item.session_id);
+    dialog.openDialog(item);
     // Close the Popover before the dialog takes the keyboard so the two layers
     // never stack; the dialog restores focus to the trigger when it closes.
     setOpen(false);
+  }
+
+  // A control can be hidden by a closed ancestor rather than by its own
+  // display, so walk the ancestor chain as the equivalent of offsetParent.
+  function shownInTree(element: HTMLElement): boolean {
+    if (!element.isConnected || element.hidden || element.hasAttribute("disabled")) return false;
+    for (
+      let current: HTMLElement | null = element;
+      current !== null;
+      current = current.parentElement
+    ) {
+      if (current.hidden) return false;
+      const style = window.getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // The pill leaves the DOM once its last process ends, so a dialog that
@@ -929,13 +1032,7 @@ export function BackgroundProcessPill(props: {
     )) {
       if (!(candidate instanceof HTMLElement)) continue;
       if (candidate === trigger || candidate.closest(".chat__processes-wrap")) continue;
-      if (
-        candidate.hasAttribute("disabled") ||
-        candidate.hidden ||
-        window.getComputedStyle(candidate).display === "none"
-      ) {
-        continue;
-      }
+      if (!shownInTree(candidate)) continue;
       return candidate;
     }
     return undefined;
@@ -983,13 +1080,9 @@ export function BackgroundProcessPill(props: {
                     commands={props.commands}
                     now={now()}
                     detailed={false}
-                    expanded={expandedId() === item.session_id}
-                    dialogSessionId={dialogSessionId}
-                    onToggle={() =>
-                      setExpandedId((current) =>
-                        current === item.session_id ? null : item.session_id,
-                      )
-                    }
+                    expanded={dialog.expandedId() === item.session_id}
+                    dialogSessionId={dialog.dialogSessionId}
+                    onToggle={() => dialog.toggleExpanded(item.session_id)}
                     onOpenDialog={() => openDialog(item)}
                     onChanged={props.onChanged}
                   />
@@ -999,15 +1092,15 @@ export function BackgroundProcessPill(props: {
           </Popover>
         </div>
       </Show>
-      <Show when={dialogItem()}>
+      <Show when={dialog.dialogItem()}>
         {(current) => (
           <ProcessTerminalDialog
             item={current}
             commands={props.commands}
             onChanged={props.onChanged}
-            onClose={() => setDialogSessionId(null)}
+            onClose={dialog.closeDialog}
             restoreFocus={() =>
-              trigger?.isConnected
+              props.items.length > 0 && trigger?.isConnected
                 ? trigger
                 : restoreFallback?.isConnected
                   ? restoreFallback
