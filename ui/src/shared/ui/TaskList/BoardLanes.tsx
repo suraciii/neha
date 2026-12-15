@@ -292,7 +292,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     >
       <div class="board-lanes__filters">
         <button
-          class="btn btn--quiet board-lanes__filter-toggle"
+          class={`chip chip--button board-lanes__filter-toggle${
+            filtered() || filtersOpen() ? " is-active" : ""
+          }`}
           type="button"
           aria-expanded={filtersOpen() ? "true" : "false"}
           aria-controls="board-task-filter-panel"

@@ -194,6 +194,18 @@ function tab(view: View, label: string): HTMLButtonElement {
   return found;
 }
 
+// Opens the Board head's More menu and picks one of its lifecycle actions.
+async function boardAction(view: View, label: string): Promise<void> {
+  flush(() => fireEvent.click(element(view, ".board-view .page__actions [aria-haspopup='menu']")));
+  await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+  const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!item) throw new Error(`no ${label} Board action`);
+  flush(() => fireEvent.click(item));
+  await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+}
+
 describe("a standalone Board", () => {
   it("opens as its own container, not as a Chat or Group", async () => {
     mobile();
@@ -1031,7 +1043,18 @@ describe("a standalone Board", () => {
     space.tasks = [taskFixture("t1", "m1", "ready")];
     const view = await openBoard();
 
-    flush(() => fireEvent.click(button(view, "Archive")));
+    // Archive lives in the More menu; canceling its confirmation returns focus
+    // to that menu's trigger.
+    await boardAction(view, "Archive");
+    await waitFor(() => expect(element(view, ".inline-confirm")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".inline-confirm button")));
+    await waitFor(() => expect(view.container.querySelector(".inline-confirm")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element(view, ".board-view .page__actions [aria-haspopup='menu']"),
+      ),
+    );
+    await boardAction(view, "Archive");
     flush(() => fireEvent.click(element(view, ".inline-confirm .btn--primary")));
     await waitFor(() => expect(space.boardArchives).toEqual([{ board: "board1", archived: true }]));
     await waitFor(() =>
@@ -1054,7 +1077,7 @@ describe("a standalone Board", () => {
     expect(view.container.querySelector(".board-library__input")).toBeNull();
 
     // Restore returns the controls the archive withheld.
-    flush(() => fireEvent.click(button(view, "Restore")));
+    await boardAction(view, "Restore");
     await waitFor(() =>
       expect(space.boardArchives.at(-1)).toEqual({ board: "board1", archived: false }),
     );
@@ -1697,7 +1720,7 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
     await waitFor(() => expect(element(view, ".board-view h1")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Delete Board")));
+    await boardAction(view, "Delete Board");
     expect(element(view, ".inline-confirm")).toBeTruthy();
     flush(() => fireEvent.click(rosterRow(view, "Second Board")));
     await waitFor(() =>
@@ -1734,7 +1757,7 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(space.boardUpdates.at(-1)?.name).toBe("Launch Delivery"));
     flush(() => fireEvent.click(button(view, "Close")));
     await drain();
-    flush(() => fireEvent.click(button(view, "Delete Board")));
+    await boardAction(view, "Delete Board");
     flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
     await waitFor(() => expect(space.boardDeletes).toHaveLength(1));
     await waitFor(() =>
@@ -2185,14 +2208,28 @@ describe("a standalone Board", () => {
   it("mutually disarms Archive and Delete on desktop and consolidates actions into overflow menu on mobile", async () => {
     space.boards = [boardFixture()];
     const view = await openBoard();
-    flush(() => fireEvent.click(button(view, "Archive")));
+    // Both lifecycle actions live in More, with the danger Delete last.
+    flush(() =>
+      fireEvent.click(element(view, ".board-view .page__actions [aria-haspopup='menu']")),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(items.map((item) => item.textContent?.trim())).toEqual(["Archive", "Delete Board"]);
+    expect(items[1]?.classList.contains("action-menu__item--danger")).toBe(true);
+    flush(() => fireEvent.click(items[0]!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
     await waitFor(() =>
       expect(view.container.querySelector(".board-view__confirm fieldset")).toBeTruthy(),
     );
     expect(element(view, ".board-view__confirm").textContent).toContain("Archive Launch Board");
+    expect(
+      [...view.container.querySelectorAll<HTMLButtonElement>(".board-view__actions button")].some(
+        (known) => known.textContent?.trim() === "Archive",
+      ),
+    ).toBe(false);
 
     // Arming Delete disarms Archive so only one confirmation is visible.
-    flush(() => fireEvent.click(button(view, "Delete Board")));
+    await boardAction(view, "Delete Board");
     await waitFor(() =>
       expect(element(view, ".board-view__confirm").textContent).toContain("Delete Launch Board"),
     );
