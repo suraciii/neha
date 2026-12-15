@@ -1296,6 +1296,22 @@ describe("ProcessTerminalDialog", () => {
       await vi.advanceTimersByTimeAsync(7_500);
       await settle();
       expect(inspectCalls(command)).toBe(before);
+
+      // The same session reappearing must not reopen the dialog from its old
+      // state; only a fresh explicit press opens it.
+      setItems([item()]);
+      setAllItems([item()]);
+      await settle();
+      expect(view.container.querySelector(".chat__processes")).not.toBeNull();
+      expect(document.querySelector(".dialog")).toBeNull();
+      expect(inspectCalls(command)).toBe(before);
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+      await settle();
+      const reopened = element<HTMLElement>(document, ".chat__processes-panel");
+      fireEvent.click(element<HTMLButtonElement>(reopened, ".process-dialog-open"));
+      await settle();
+      expect(document.querySelector(".dialog")).not.toBeNull();
+      expect(inspectCalls(command)).toBe(before + 1);
     } finally {
       vi.useRealTimers();
     }

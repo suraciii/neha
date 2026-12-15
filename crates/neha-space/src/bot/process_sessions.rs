@@ -15,6 +15,8 @@
 //! whether a background process still runs.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -283,6 +285,25 @@ pub(crate) struct ProcessSessions {
     /// constant so one Space's deferred ends can wait less in wall-clock time
     /// without any global setting.
     reconcile_exit_grace: Mutex<Option<Duration>>,
+    /// Test-only count of completed `finish_reconciled_end` calls and the
+    /// notification that wakes a test waiting for the next one.
+    #[cfg(test)]
+    reconcile_finished: AtomicUsize,
+    #[cfg(test)]
+    reconcile_finished_notify: tokio::sync::Notify,
+}
+
+/// Counts one deferred end as finished when it leaves
+/// `finish_reconciled_end`, on every return path.
+#[cfg(test)]
+pub(crate) struct ReconcileFinishGuard(Arc<ProcessSessions>);
+
+#[cfg(test)]
+impl Drop for ReconcileFinishGuard {
+    fn drop(&mut self) {
+        self.0.reconcile_finished.fetch_add(1, Ordering::SeqCst);
+        self.0.reconcile_finished_notify.notify_waiters();
+    }
 }
 
 impl ProcessSessions {
@@ -1137,6 +1158,32 @@ impl ProcessSessions {
             .reconcile_exit_grace
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(grace);
+    }
+
+    /// Counts one deferred end as running once the guard drops.
+    #[cfg(test)]
+    pub(crate) fn reconcile_finish_guard(self: &Arc<Self>) -> ReconcileFinishGuard {
+        ReconcileFinishGuard(Arc::clone(self))
+    }
+
+    /// How many deferred end calls have finished in this Space.
+    #[cfg(test)]
+    pub(crate) fn reconcile_finished_count(&self) -> usize {
+        self.reconcile_finished.load(Ordering::SeqCst)
+    }
+
+    /// Waits until at least `count` deferred end calls have finished.
+    #[cfg(test)]
+    pub(crate) async fn wait_for_reconcile_finished(&self, count: usize) {
+        loop {
+            let notified = self.reconcile_finished_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.reconcile_finished.load(Ordering::SeqCst) >= count {
+                return;
+            }
+            notified.await;
+        }
     }
 
     /// Returns the Computer cursors one session's next stop must name.
@@ -2784,6 +2831,18 @@ mod tests {
         assert!(
             !sessions.reconcile_current(computer, "bg-1", second),
             "a running sync invalidates the pending end"
+        );
+        let older = sessions.begin_reconcile(computer, "bg-3");
+        let newer = sessions.begin_reconcile(computer, "bg-3");
+        sessions.cancel_reconcile(computer, "bg-3", older);
+        assert!(
+            sessions.reconcile_current(computer, "bg-3", newer),
+            "cancelling a stale token leaves a newer schedule current"
+        );
+        sessions.cancel_reconcile(computer, "bg-3", newer);
+        assert!(
+            !sessions.reconcile_current(computer, "bg-3", newer),
+            "cancelling the current token releases the session"
         );
         let forgotten = sessions.begin_reconcile(computer, "bg-2");
         sessions.forget_background(computer, "bg-2");

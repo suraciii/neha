@@ -89,8 +89,8 @@ impl WakeKind<'_> {
             Self::Ended {
                 stage: EndStage::Reconciled,
                 ..
-            } => "ended-reconciled".to_owned(),
-            Self::Ended { .. } => "ended".to_owned(),
+            } => RECONCILED_WAKE_TAG.to_owned(),
+            Self::Ended { .. } => ENDED_WAKE_TAG.to_owned(),
             Self::WatchFired { watch_id, .. } => format!("watch-{watch_id}"),
         }
     }
@@ -129,6 +129,53 @@ impl WakeOutcome {
     pub(crate) fn settled(self) -> bool {
         !matches!(self, Self::Failed)
     }
+}
+
+/// The tag of an ordinary confirmed or late-output exit wake.
+pub(crate) const ENDED_WAKE_TAG: &str = "ended";
+
+/// The tag of an exit wake recorded without the Computer's exit notice.
+const RECONCILED_WAKE_TAG: &str = "ended-reconciled";
+
+/// Returns the deterministic command id and fingerprint for one wake tag.
+///
+/// Both the wake append and the terminal-wake existence check use this one
+/// derivation so a command recorded under another fingerprint can never be
+/// mistaken for the wake itself.
+pub(crate) fn wake_command(computer: Id, session: &str, tag: &str) -> (Id, String) {
+    let command = Id::from_deterministic(
+        0,
+        &[
+            b"process-wake",
+            computer.to_string().as_bytes(),
+            session.as_bytes(),
+            tag.as_bytes(),
+        ],
+    );
+    let fingerprint = format!("process-wake:{computer}:{session}:{tag}");
+    (command, fingerprint)
+}
+
+/// Whether a terminal exit wake for this session is already recorded.
+///
+/// Both terminal tags are checked: a reconciled wake and an ordinary end wake
+/// share the terminal handoff, so either proves the end was reported. The
+/// stored command must carry this wake's fingerprint; an unrelated command on
+/// the deterministic id is not a recorded wake.
+pub(crate) async fn terminal_wake_recorded(
+    plane: &EventPlane,
+    computer: Id,
+    session: &str,
+) -> Result<bool, crate::store::StoreError> {
+    for tag in [ENDED_WAKE_TAG, RECONCILED_WAKE_TAG] {
+        let (command, fingerprint) = wake_command(computer, session, tag);
+        if let Some(record) = plane.store.command(command).await?
+            && record.fingerprint == fingerprint
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Records one wake and reports whether a new Run was appended.
@@ -277,15 +324,7 @@ pub(crate) async fn enqueue(
             tag.as_bytes(),
         ],
     );
-    let command = Id::from_deterministic(
-        0,
-        &[
-            b"process-wake",
-            computer.to_string().as_bytes(),
-            session.as_bytes(),
-            tag.as_bytes(),
-        ],
-    );
+    let (command, fingerprint) = wake_command(computer, session, &tag);
     let data = RunQueued {
         run,
         chat: row.chat_id,
@@ -316,11 +355,7 @@ pub(crate) async fn enqueue(
     };
     let draft = EventDraft::new(EventKind::RunQueued, Author::Bot(row.bot_id), draft)
         .acting(row.acting_user_id);
-    let request = AppendRequest::new(
-        command,
-        format!("process-wake:{computer}:{session}:{tag}"),
-        vec![draft],
-    );
+    let request = AppendRequest::new(command, fingerprint, vec![draft]);
     let appended = match plane.store.append(request).await {
         Ok(appended) => appended,
         Err(_) => return WakeOutcome::Failed,

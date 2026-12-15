@@ -124,6 +124,16 @@ function createProcessDialogState(
     setExpandedId(null);
     setDialogSessionId(null);
   });
+  // A dialog whose row left the list closes for good: the session id is
+  // cleared so the same session reappearing later cannot reopen it by itself.
+  const dialogMissing = createMemo(() => {
+    const id = dialogSessionId();
+    if (id === null) return false;
+    return !items().some((item) => item.session_id === id);
+  });
+  createEffect(dialogMissing, (missing) => {
+    if (missing) setDialogSessionId(null);
+  });
   // A dialog belongs to a row that is still in the list. Once the row leaves,
   // its terminal must not linger with the last authorized item it saw.
   const dialogItem = (): ProcessSessionItem | null => {
