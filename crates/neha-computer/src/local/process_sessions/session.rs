@@ -188,7 +188,7 @@ pub(super) struct Session {
     /// The processes observed below the session's leader on a platform
     /// without a subreaper. The exit kills whatever the group signal missed.
     #[cfg(target_os = "macos")]
-    pub(super) tree: Mutex<Option<super::darwin_process::Tree>>,
+    pub(super) tree: Mutex<Option<crate::local::darwin_process::Tree>>,
     pub(super) _pumps: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// How many pumps the readers started, recorded once they exist.
     ///
@@ -1012,7 +1012,7 @@ impl Session {
             let Some(birth) = self.birth else {
                 return Identity::Unknown;
             };
-            super::darwin_process::presence(self.pid, birth)
+            crate::local::darwin_process::presence(self.pid, birth)
         }
         #[cfg(windows)]
         {
@@ -1618,7 +1618,7 @@ pub(super) async fn finish(
 pub(super) async fn end_group_before_reap(
     session: &Arc<Session>,
     mut child: tokio::process::Child,
-    mut tree: Option<&mut super::darwin_process::Tree>,
+    mut tree: Option<&mut crate::local::darwin_process::Tree>,
 ) -> std::io::Result<std::process::ExitStatus> {
     let Some(pid) = child.id() else {
         return child.wait().await;
@@ -1630,7 +1630,7 @@ pub(super) async fn end_group_before_reap(
     tick.tick().await;
     let mut since_sample = Duration::ZERO;
     let mut retry_at: Option<tokio::time::Instant> = None;
-    while !super::darwin_process::exited_unreaped(pid) {
+    while !crate::local::darwin_process::exited_unreaped(pid) {
         // A leader whose identity the platform would not name was already
         // signalled while it was still this session's; the plain wait below
         // is what ends it, so an unreadable identity cannot hold this forever.

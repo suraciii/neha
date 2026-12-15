@@ -497,7 +497,7 @@ impl ProcessManager {
             }
         };
         #[cfg(target_os = "macos")]
-        let birth = match super::darwin_process::birth(spawned.pid) {
+        let birth = match crate::local::darwin_process::birth(spawned.pid) {
             Some(birth) => Some(birth),
             None => {
                 spawned.wait.refuse().await;

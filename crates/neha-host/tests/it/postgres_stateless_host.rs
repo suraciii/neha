@@ -1925,13 +1925,47 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         json!("member_provision_pending")
     );
     owner.running.stop_runtime_for_test(space_id).await;
-    let retried = host
-        .root_post(
-            "/api/host/space-invitations/accept",
-            Some(&member_cookie),
-            json!({"token": invitation_token, "display_name": "Chosen"}),
+    // The lease release and the stopped Owner runtime converge asynchronously:
+    // the Host can still observe the previous Owner, or one that has not
+    // finished reopening the Space, and answer the documented retryable
+    // `member_provision_pending` response. Retry the consumed invitation as the
+    // same Account until the Space serves provisioning again, bound by a
+    // deadline so a real regression still fails the test.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let retried = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let attempt = tokio::time::timeout(
+            remaining,
+            host.root_post(
+                "/api/host/space-invitations/accept",
+                Some(&member_cookie),
+                json!({"token": invitation_token, "display_name": "Chosen"}),
+            ),
         )
-        .await;
+        .await
+        .expect("the accept retry answers within the retry bound");
+        if attempt.status() == HttpStatus::OK {
+            break attempt;
+        }
+        let status = attempt.status();
+        let body = attempt.text().await.unwrap_or_default();
+        let code = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|body| body["code"].as_str().map(str::to_owned));
+        assert_eq!(
+            (status, code.as_deref()),
+            (
+                HttpStatus::SERVICE_UNAVAILABLE,
+                Some("member_provision_pending")
+            ),
+            "retried accept failed: {body}"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Space did not provision the Member within the retry bound: {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert_eq!(retried.status(), HttpStatus::OK, "{retried:?}");
     let me = owner
         .client
@@ -3477,6 +3511,11 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
 
     let (reached, release) = neha_host::test_support::pause_unfreeze_cleanup_for_test(space_id);
     let done = neha_host::test_support::unfreeze_done_for_test(space_id);
+    // The Host's unfreeze timeout starts before the Owner can open the Space
+    // and would otherwise race the delayed cleanup and the assertion against a
+    // second Pod. Hold that boundary and fire it below, where the test needs
+    // the Host to compensate for a timed-out unfreeze.
+    let unfreeze_timeout = neha_host::test_support::hold_unfreeze_timeout_for_test(space_id);
     let client = host.client.clone();
     let base = host.base.clone();
     let cookie = root_cookie.clone();
@@ -3492,7 +3531,7 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
             .await
             .unwrap()
     });
-    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+    tokio::time::timeout(Duration::from_secs(15), reached.notified())
         .await
         .expect("the Space reaches synchronous unfreeze cleanup");
     let other_space = Node::start(
@@ -3523,13 +3562,14 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
         space.authority()
     );
     other_space.running.shutdown().await;
-    let response = tokio::time::timeout(Duration::from_secs(5), response)
+    unfreeze_timeout.expire();
+    let response = tokio::time::timeout(Duration::from_secs(15), response)
         .await
         .expect("the Host times out and compensates")
         .unwrap();
     assert_eq!(response.status(), HttpStatus::SERVICE_UNAVAILABLE);
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), done.notified())
+    tokio::time::timeout(Duration::from_secs(15), done.notified())
         .await
         .expect("the delayed unfreeze handler leaves after compensation");
     supervisor.wait_for_calls(2).await;

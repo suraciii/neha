@@ -230,6 +230,21 @@ impl LocalRuntime {
             .any(|root| path_within(path, root))
     }
 
+    /// Whether a machine read names a hidden or denied target.
+    ///
+    /// The caller may name a file that does not exist yet, or a short-name
+    /// spelling of an existing directory. Resolve the deepest existing
+    /// ancestor before the open: otherwise the open reports NotFound before
+    /// the opened-descriptor check can recognize the hidden root, and a
+    /// Windows short-name spelling slips past the lexical check.
+    fn refuses_machine_path(&self, path: &Path) -> bool {
+        if self.is_hidden(path) || self.is_denied(path) {
+            return true;
+        }
+        resolve_machine_target(path)
+            .is_ok_and(|resolved| self.is_hidden(&resolved) || self.is_denied(&resolved))
+    }
+
     /// Returns whether a path is denied for the file tools.
     pub(super) fn is_denied(&self, path: &Path) -> bool {
         self.denied.iter().any(|denied| {
@@ -354,7 +369,7 @@ impl LocalRuntime {
         use std::os::fd::FromRawFd as _;
 
         let shown = self.relative(path);
-        if self.is_hidden(path) || self.is_denied(path) {
+        if self.refuses_machine_path(path) {
             return Err(hidden_error(&shown));
         }
         let name = c_name(path.as_os_str())
@@ -383,7 +398,7 @@ impl LocalRuntime {
     /// Opens a Windows machine file through its handle.
     #[cfg(windows)]
     fn open_machine_read(&self, path: &Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
-        if self.is_hidden(path) || self.is_denied(path) {
+        if self.refuses_machine_path(path) {
             return Err(hidden_error(self.relative(path)));
         }
         let (file, metadata) = win::open_machine_read(path)

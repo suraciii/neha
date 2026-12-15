@@ -106,7 +106,10 @@ pub fn registration_mode_from_env() -> Result<RegistrationMode, neha_space::Conf
 pub mod test_support {
     pub use super::auth::authenticator::test_support as authenticator;
     pub use super::runtime::test_support as hosting;
-    pub use super::runtime::{pause_unfreeze_cleanup_for_test, unfreeze_done_for_test};
+    pub use super::runtime::{
+        UnfreezeTimeoutHold, hold_unfreeze_timeout_for_test, pause_unfreeze_cleanup_for_test,
+        unfreeze_done_for_test,
+    };
 
     /// PostgreSQL fixtures covering both Space and Host schemas.
     #[cfg(feature = "postgres")]
