@@ -130,7 +130,7 @@ export default function RosterBoardsSection(props: {
                 </button>
                 <Show when={waiting()}>
                   <button
-                    class="roster__board-requests-count roster__board-requests-count--row"
+                    class="roster__board-requests-count--row"
                     type="button"
                     data-board-requests={board.board}
                     aria-label={t("boards.requests.roster", {
@@ -139,7 +139,7 @@ export default function RosterBoardsSection(props: {
                     })}
                     onClick={() => props.onBoardRequests?.(board)}
                   >
-                    {requestCount(board.board)}
+                    <span class="roster__board-requests-count">{requestCount(board.board)}</span>
                   </button>
                 </Show>
               </div>

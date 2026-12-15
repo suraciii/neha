@@ -40,6 +40,9 @@ import { watchViewportHeight } from "@/shared/lib/viewport";
 // here and update that script in the same change;
 // `routeContract.test.ts` executes the Android script against the history this
 // route actually writes, so either drift fails the client's own suite.
+// Dialog overlays add `nehaDialog: true` to their step (see
+// shared/lib/navigation/historyDialog.ts); the Android script reads it so a
+// dialog over the Chats root still has an in-app step to return to.
 export interface Screen {
   chat: string | null;
   view: ShellView;

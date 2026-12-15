@@ -28,6 +28,7 @@ import {
   taskFilterActive,
 } from "@/shared/lib/domain";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
+import { createHistoryDialog } from "@/shared/lib/navigation";
 import { createMediaQuery, createNarrowViewport } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
@@ -104,7 +105,6 @@ export default function BoardView(props: BoardViewProps) {
   const [threadSnapshot, setThreadSnapshot] = createSignal<TaskView | null>(null);
   const [taskFormOpen, setTaskFormOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
-  const [requestQueueOpen, setRequestQueueOpen] = createSignal(false);
   const [requestNotice, setRequestNotice] = createSignal<string | null>(null);
   const [infoOpen, setInfoOpen] = createSignal(false);
   // The Task narrowing lives above the lanes so opening a Thread and coming
@@ -120,6 +120,7 @@ export default function BoardView(props: BoardViewProps) {
   const [actionBusy, setActionBusy] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const narrow = createNarrowViewport();
+  const requestQueue = createHistoryDialog({ isMobile: narrow, key: "BoardRequests" });
   const wideViewport = createMediaQuery("(min-width: 1340px)");
   let boardGeneration = 0;
   let taskGeneration = 0;
@@ -279,6 +280,8 @@ export default function BoardView(props: BoardViewProps) {
     } catch {
       // A Thread preview is decoration: the Task keeps its own id when the
       // summaries cannot be read.
+      if (current !== taskGeneration || boardId !== props.boardId) return;
+      setThreadHints({});
     }
   }
 
@@ -291,18 +294,28 @@ export default function BoardView(props: BoardViewProps) {
       setFiles(Object.fromEntries(rows.map((file) => [file.id, file])));
     } catch {
       // A Thread still shows its File rows by id when the names are unavailable.
+      if (current !== taskGeneration || boardId !== props.boardId) return;
+      setFiles({});
+      setThreadHints({});
     }
   }
 
   async function taskForRequest(entry: AttentionEntry): Promise<TaskView | null> {
     const boardId = props.boardId;
+    const id = attentionId(entry);
+    if (!boardRequests().some((known) => attentionId(known) === id)) return null;
     const direct = locateBoardRequestTask(entry, boardId, tasks());
     if (direct !== null || entry.kind !== "question") return direct;
     try {
       const messages = await props.commands.command("conversation_read", {
         conversation: boardId,
       });
-      if (boardId !== props.boardId) return null;
+      if (
+        boardId !== props.boardId ||
+        !boardRequests().some((known) => attentionId(known) === id)
+      ) {
+        return null;
+      }
       return locateBoardRequestTask(
         entry,
         boardId,
@@ -316,17 +329,31 @@ export default function BoardView(props: BoardViewProps) {
 
   async function openRequest(entry: AttentionEntry): Promise<void> {
     const boardId = props.boardId;
+    const id = attentionId(entry);
+    if (!boardRequests().some((known) => attentionId(known) === id)) return;
     const task = await taskForRequest(entry);
     if (boardId !== props.boardId) return;
+    // The answer, expiry, or a revocation can land while the locator read is
+    // in flight. The old row must not navigate to a request that is gone.
+    if (!boardRequests().some((known) => attentionId(known) === id)) return;
     if (task === null) {
-      setRequestQueueOpen(true);
+      requestQueue.show();
       setRequestNotice(t("boards.requests.unlocated"));
       return;
     }
     setRequestNotice(null);
-    setRequestQueueOpen(false);
+    requestQueue.leave();
     openThread(task);
   }
+
+  // A phone's Back closes the dialog without running its Close control, so
+  // the notice clears whenever the queue leaves the screen.
+  createEffect(
+    () => requestQueue.open(),
+    (open) => {
+      if (!open) setRequestNotice(null);
+    },
+  );
 
   // Opens the place a Search result named: a File in Library, the Board Canvas,
   // a Task by id, or the Task whose Thread carries a searched Message. A
@@ -345,7 +372,7 @@ export default function BoardView(props: BoardViewProps) {
       if (focus.tab !== undefined) setTab(focus.tab);
       if (focus.requests === true) {
         setTab("tasks");
-        setRequestQueueOpen(true);
+        requestQueue.show();
         setRequestNotice(null);
         if (focus.requestId) {
           const entry = boardRequests().find((known) => attentionId(known) === focus.requestId);
@@ -410,7 +437,7 @@ export default function BoardView(props: BoardViewProps) {
         setTitles({});
         setFiles({});
         setThreadHints({});
-        setRequestQueueOpen(false);
+        requestQueue.leave();
         setRequestNotice(null);
         setInfoOpen(false);
         setActionError(null);
@@ -684,7 +711,7 @@ export default function BoardView(props: BoardViewProps) {
                       aria-label={t("boards.requests.count", { count: boardRequests().length })}
                       onClick={() => {
                         setRequestNotice(null);
-                        setRequestQueueOpen(true);
+                        requestQueue.show();
                       }}
                     >
                       <span class="board-view__request-count">{boardRequests().length}</span>
@@ -918,7 +945,11 @@ export default function BoardView(props: BoardViewProps) {
                           attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
                           onFilterChange={(filter) => setTaskFilter(filter)}
                           onOpen={openThread}
-                          restoreFocus={returnFocus()}
+                          // In the docked view the lanes stay mounted while
+                          // the Thread opens. Handing them the wish then would
+                          // focus the card behind the Thread and consume the
+                          // wish before the Thread's Back needs it.
+                          restoreFocus={docked() && props.taskId !== null ? null : returnFocus()}
                           onFocusRestored={() => setReturnFocus(null)}
                         />
                       </Show>
@@ -994,7 +1025,7 @@ export default function BoardView(props: BoardViewProps) {
                     boardRequests().length > 0
                       ? () => {
                           setRequestNotice(null);
-                          setRequestQueueOpen(true);
+                          requestQueue.show();
                         }
                       : undefined
                   }
@@ -1003,13 +1034,13 @@ export default function BoardView(props: BoardViewProps) {
             )}
           </Show>
 
-          <Show when={requestQueueOpen()}>
+          <Show when={requestQueue.open()}>
             <DialogShell
               title={t("boards.requests.title")}
               closeLabel={t("common.close")}
               size="md"
               onClose={() => {
-                setRequestQueueOpen(false);
+                requestQueue.close();
                 setRequestNotice(null);
               }}
             >

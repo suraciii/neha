@@ -1158,7 +1158,7 @@
   }
 
   .roster__board-item .roster__row {
-    padding-inline-end: 44px;
+    padding-inline-end: 52px;
   }
 
   .roster__board-requests {
@@ -1208,24 +1208,32 @@
     position: absolute;
     top: 50%;
     right: 8px;
+    display: grid;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    padding: 0;
+    place-items: center;
     margin: 0;
     transform: translateY(-50%);
     cursor: pointer;
     border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
   }
 
   .roster__board-requests-count--row:hover:not(:disabled) {
+    background: transparent;
+  }
+
+  .roster__board-requests-count--row:hover:not(:disabled) .roster__board-requests-count {
     background: var(--ink-2);
   }
 
   @media (max-width: 900px) {
     .roster__board-requests {
       min-height: 40px;
-    }
-
-    .roster__board-requests-count--row {
-      min-width: 24px;
-      height: 24px;
     }
   }
 }

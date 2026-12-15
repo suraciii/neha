@@ -280,8 +280,8 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   }
 
   const sparse = () =>
-    visible().length > 0 &&
-    visible().every((task) => boardTaskLane(task.state) === "todo") &&
+    props.tasks.length > 0 &&
+    props.tasks.every((task) => boardTaskLane(task.state) === "todo") &&
     !stacked();
 
   function jumpTo(lane: BoardTaskLane): void {

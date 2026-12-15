@@ -16,6 +16,8 @@ export default function BoardRequestsSheet(props: {
   onClose: () => void;
 }) {
   const groups = () => boardRequestsByBoard(props.entries, props.boards, props.account);
+  const boardName = (id: string) =>
+    props.boards.find((known) => known.board === id)?.name ?? t("boards.title");
   return (
     <DialogShell
       title={t("boards.requests.title")}
@@ -29,10 +31,8 @@ export default function BoardRequestsSheet(props: {
       >
         <For each={[...groups().entries()]}>
           {([board, entries]) => (
-            <section class="board-requests-sheet__group" aria-label={board}>
-              <h3 class="board-requests-sheet__board">
-                {props.boards.find((known) => known.board === board)?.name ?? t("boards.title")}
-              </h3>
+            <section class="board-requests-sheet__group" aria-label={boardName(board)}>
+              <h3 class="board-requests-sheet__board">{boardName(board)}</h3>
               <ul class="board-requests-sheet__list">
                 <For each={entries}>
                   {(entry) => (

@@ -91,7 +91,7 @@ import { t, useCatalog } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
 import { messageFor } from "@/shared/lib/errors";
-import { browserLocation, isConsoleAddress } from "@/shared/lib/navigation";
+import { browserLocation, createHistoryDialog, isConsoleAddress } from "@/shared/lib/navigation";
 import {
   browserConnectHintApplies,
   dismissBrowserConnectHint,
@@ -1540,7 +1540,7 @@ export default function App() {
     openBoard(boardId, { focus: { tab: "tasks", requests: true, requestId: request ?? null } });
   }
 
-  const [boardRequestsOpen, setBoardRequestsOpen] = createSignal(false);
+  const boardInbox = createHistoryDialog({ isMobile, key: "BoardInbox" });
 
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
@@ -1788,7 +1788,7 @@ export default function App() {
                           onBoard={(known) => openBoard(known.board)}
                           onBoardRequests={(known) => {
                             if (known) openBoardRequest(known.board);
-                            else setBoardRequestsOpen(true);
+                            else boardInbox.show();
                           }}
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
@@ -1804,16 +1804,16 @@ export default function App() {
                           notificationBusy={notificationBusy}
                           onNotificationMute={setNotificationMuted}
                         />
-                        <Show when={boardRequestsOpen()}>
+                        <Show when={boardInbox.open()}>
                           <BoardRequestsSheet
                             entries={attentionEntries()}
                             boards={boards.active()}
                             account={account()}
                             onOpen={(id, request) => {
-                              setBoardRequestsOpen(false);
+                              boardInbox.leave();
                               openBoardRequest(id, request);
                             }}
-                            onClose={() => setBoardRequestsOpen(false)}
+                            onClose={() => boardInbox.close()}
                           />
                         </Show>
                         <Show when={!isMobile() && !libraryView()}>
