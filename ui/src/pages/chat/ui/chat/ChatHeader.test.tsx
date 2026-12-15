@@ -563,6 +563,13 @@ describe("ChatHeader background processes", () => {
     });
     expect(panel.querySelectorAll(".process-row")).toHaveLength(1);
     fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
+    expect(view.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    const confirm = await waitFor(() => {
+      const found = panel.querySelector<HTMLButtonElement>(".process-confirm-stop");
+      if (!found) throw new Error("the stop control did not arm");
+      return found;
+    });
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("process_session_stop", {
         computer: "p1",

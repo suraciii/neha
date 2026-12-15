@@ -406,6 +406,280 @@ async fn only_the_author_and_the_computer_owner_may_inspect_or_stop() {
     assert_eq!(member_stop.result["stopped"], json!(true));
 }
 
+/// A stop that never reached the Computer leaves no user-stop mark behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_stop_rolls_back_its_user_stop_mark() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let refused = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionStop(ProcessSessionStop {
+            computer: fixture.computer,
+            session_id: "a-1".to_owned(),
+        }),
+    )
+    .await
+    .err()
+    .expect("the Computer is disconnected");
+    assert_eq!(refused.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        !fixture
+            .space
+            .plane
+            .process_sessions()
+            .take_user_stopped(fixture.computer, "a-1"),
+        "a stop that never reached the Computer leaves no mark"
+    );
+}
+
+/// A second stop racing the first inserts no mark, so its own failure must
+/// not roll back the first stop's mark.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_failed_stop_does_not_roll_back_the_first_stops_mark() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::PROCESS_BACKGROUND_VERSION,
+        None,
+    );
+    execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionStop(ProcessSessionStop {
+            computer: fixture.computer,
+            session_id: "a-1".to_owned(),
+        }),
+    )
+    .await
+    .unwrap();
+    // The row stays Running until the Computer reports the end, so a second
+    // Stop still targets the same running process.
+    fixture.space.plane.links.disconnect(&link);
+    let refused = execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionStop(ProcessSessionStop {
+            computer: fixture.computer,
+            session_id: "a-1".to_owned(),
+        }),
+    )
+    .await
+    .err()
+    .expect("the second stop cannot reach the disconnected Computer");
+    assert_eq!(refused.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        fixture
+            .space
+            .plane
+            .process_sessions()
+            .take_user_stopped(fixture.computer, "a-1"),
+        "the second stop's failure must not clear the first stop's mark"
+    );
+}
+
+/// Stopping a running process through the client command makes its exit wake
+/// report the user stop honestly and keep the ended row readable.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_process_exit_wake_reports_a_user_stop() {
+    let fixture = Fixture::open().await;
+    fixture.space.plane.runs.stop();
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let process = wake_row(&fixture, "w-1").await;
+    fixture.space.plane.process_sessions().opened_background(
+        fixture.computer,
+        fixture.bot_owner,
+        &process.owner_key,
+        "w-1",
+        Some(std::sync::Arc::new(LaunchSecrets::default())),
+    );
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::PROCESS_BACKGROUND_VERSION,
+        None,
+    );
+    execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionStop(ProcessSessionStop {
+            computer: fixture.computer,
+            session_id: "w-1".to_owned(),
+        }),
+    )
+    .await
+    .unwrap();
+    match tokio::time::timeout(std::time::Duration::from_secs(2), outgoing.recv())
+        .await
+        .expect("the Computer hears the stop")
+        .expect("the link stays open")
+    {
+        HostFrame::ProcessStopScope { session, .. } => {
+            assert_eq!(session, Some("w-1".to_owned()));
+        }
+        other => panic!("expected a session-scoped stop, got {other:?}"),
+    }
+    let scope = crate::bot::process_events::EventScope::from_deps(fixture.space.deps());
+    crate::bot::process_events::handle(
+        &scope,
+        fixture.computer,
+        crate::bot::process_events::PendingEvent::Ended(neha_computer::SessionEnded {
+            bot: fixture.bot_owner.to_string(),
+            run: Id::new().to_string(),
+            session: "w-1".to_owned(),
+            owner_key: Some(process.owner_key.clone()),
+            exit_code: None,
+            signal: Some("SIGKILL".to_owned()),
+            stop_reason: None,
+            snapshot: Some("final output\n".to_owned()),
+        }),
+    )
+    .await;
+    let input = wake_input(&fixture.space, "w-1").expect("the exit wake is queued");
+    assert!(
+        input.contains("End: stopped directly by a user."),
+        "{input}"
+    );
+    assert!(
+        input.contains("Do not restart it unless the User asks"),
+        "{input}"
+    );
+    assert!(
+        input.contains("cannot be read with process_read"),
+        "{input}"
+    );
+    assert!(input.contains("final output"), "{input}");
+    assert!(!input.contains("SIGKILL"), "{input}");
+    assert!(!input.contains("Its output is kept"), "{input}");
+    assert!(
+        !input.contains("read the rest with process_read"),
+        "{input}"
+    );
+    assert!(
+        !input.contains("Use process_list and process_read"),
+        "{input}"
+    );
+    let kept = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "w-1".to_owned())
+        .await
+        .unwrap()
+        .expect("the row stays for copying its cwd and session id");
+    assert_eq!(kept.status, BackgroundProcessStatus::Exited);
+}
+
+/// A stop that removes the session from the Computer before `ProcessEnded`
+/// arrives still wakes as a user stop when calibration records the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
+    let fixture = Fixture::open().await;
+    fixture.space.plane.runs.stop();
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let process = wake_row(&fixture, "w-2").await;
+    fixture.space.plane.process_sessions().opened_background(
+        fixture.computer,
+        fixture.bot_owner,
+        &process.owner_key,
+        "w-2",
+        Some(std::sync::Arc::new(LaunchSecrets::default())),
+    );
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::PROCESS_BACKGROUND_VERSION,
+        None,
+    );
+    execute(
+        &context,
+        &author,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionStop(ProcessSessionStop {
+            computer: fixture.computer,
+            session_id: "w-2".to_owned(),
+        }),
+    )
+    .await
+    .unwrap();
+    match tokio::time::timeout(std::time::Duration::from_secs(2), outgoing.recv())
+        .await
+        .expect("the Computer hears the stop")
+        .expect("the link stays open")
+    {
+        HostFrame::ProcessStopScope { session, .. } => {
+            assert_eq!(session, Some("w-2".to_owned()));
+        }
+        other => panic!("expected a session-scoped stop, got {other:?}"),
+    }
+    // The stop removes the session before its exit frame arrives; the
+    // reconnect sync or calibration sweep then records the end instead.
+    crate::bot::process_events::ended_elsewhere(
+        fixture.space.deps(),
+        fixture.computer,
+        "w-2".to_owned(),
+        "the Computer no longer holds this process",
+    )
+    .await;
+    let input = wake_input(&fixture.space, "w-2").expect("the reconciling wake is queued");
+    assert!(
+        input.contains("End: stopped directly by a user."),
+        "{input}"
+    );
+    assert!(
+        input.contains("Do not restart it unless the User asks"),
+        "{input}"
+    );
+    assert!(
+        input.contains("cannot be read with process_read"),
+        "{input}"
+    );
+    assert!(
+        !input.contains("the Computer no longer holds this process"),
+        "{input}"
+    );
+    assert!(!input.contains("SIGKILL"), "{input}");
+    assert!(!input.contains("Its output is kept"), "{input}");
+    assert!(
+        !input.contains("read the rest with process_read"),
+        "{input}"
+    );
+    assert!(
+        !input.contains("Use process_list and process_read"),
+        "{input}"
+    );
+}
+
 /// The Screen and Stream answers one fake Computer sends a peek.
 fn peek_screen(content: &str) -> ProcessReply {
     ProcessReply {
@@ -464,6 +738,24 @@ async fn answer_peek(
     outgoing: &mut tokio::sync::mpsc::Receiver<HostFrame>,
     reply: ProcessReply,
 ) {
+    let text = serde_json::to_string(&reply).unwrap();
+    answer_peek_with(
+        link,
+        outgoing,
+        Answer::ActionResult {
+            result: ActionResult::succeeded(ToolOutput::full(text)),
+            picture: None,
+        },
+    )
+    .await;
+}
+
+/// Answers one peek with any channel answer.
+async fn answer_peek_with(
+    link: std::sync::Arc<crate::computer_link::ComputerLink>,
+    outgoing: &mut tokio::sync::mpsc::Receiver<HostFrame>,
+    answer: Answer,
+) {
     let frame = tokio::time::timeout(std::time::Duration::from_secs(5), outgoing.recv())
         .await
         .expect("the Space asks for the peek")
@@ -471,14 +763,36 @@ async fn answer_peek(
     let HostFrame::ProcessPeek { id, .. } = frame else {
         panic!("expected a process peek, got {frame:?}");
     };
-    let text = serde_json::to_string(&reply).unwrap();
-    link.deliver(
-        id,
-        Answer::ActionResult {
-            result: ActionResult::succeeded(ToolOutput::full(text)),
-            picture: None,
-        },
+    link.deliver(id, answer);
+}
+
+/// Executes one inspect while its fake Computer answers with `answer`.
+#[allow(clippy::too_many_arguments)]
+async fn inspect_with_answer(
+    fixture: &Fixture,
+    context: &CommandContext<'_>,
+    author: &Account,
+    caller: &crate::identity::Session,
+    link: &std::sync::Arc<crate::computer_link::ComputerLink>,
+    outgoing: &mut tokio::sync::mpsc::Receiver<HostFrame>,
+    session: &str,
+    answer: Answer,
+) -> Result<Outcome, ApiError> {
+    let (result, ()) = tokio::join!(
+        execute(
+            context,
+            author,
+            caller,
+            Id::new(),
+            CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+                computer: fixture.computer,
+                session_id: session.to_owned(),
+                view: ProcessSessionView::Stream,
+            }),
+        ),
+        answer_peek_with(std::sync::Arc::clone(link), outgoing, answer),
     );
+    result
 }
 
 /// Puts one launch's rules in the durable seal only, as a restarted Space
@@ -492,6 +806,85 @@ async fn seal_launch(fixture: &Fixture, session: &str, launch: &LaunchSecrets) {
     )
     .await
     .unwrap();
+}
+
+/// Returns the wake text of one queued ProcessEvent Run for a session.
+fn wake_input(space: &TestSpace, session: &str) -> Option<String> {
+    let marker = format!("[background process {session}]");
+    let state = space.state.read().unwrap();
+    state
+        .runs
+        .values()
+        .find(|run| {
+            run.origin == neha::record::RunOrigin::ProcessEvent
+                && run
+                    .input
+                    .as_deref()
+                    .is_some_and(|input| input.lines().next() == Some(marker.as_str()))
+        })
+        .and_then(|run| run.input.clone())
+}
+
+/// Adds one background row in the Fixture's owner Chat with an anchor Message
+/// so its exit can wake a Run.
+async fn wake_row(fixture: &Fixture, session: &str) -> BackgroundProcessRow {
+    let message = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            &format!("process-wake-{session}"),
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(fixture.owner),
+                json!({"message": message, "chat": fixture.chat_owner, "text": "run it"}),
+            )],
+            json!({}),
+        )
+        .await;
+    let mut process = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        session,
+        "owner wake build",
+    );
+    process.origin_message_id = message;
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process.clone())
+        .await
+        .unwrap();
+    process
+}
+
+/// Inserts one extra background row in the Fixture's owner Chat.
+async fn background_row(
+    fixture: &Fixture,
+    session: &str,
+    status: BackgroundProcessStatus,
+) -> BackgroundProcessRow {
+    let mut process = row(
+        fixture.computer,
+        fixture.bot_owner,
+        fixture.chat_owner,
+        fixture.owner,
+        session,
+        "inspect build",
+    );
+    process.status = status;
+    process.exited_at = (status == BackgroundProcessStatus::Exited).then_some(1_700_000_000_000);
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process.clone())
+        .await
+        .unwrap();
+    process
 }
 
 /// A terminal inspect loads the session's launch rules, scrubs both its
@@ -646,6 +1039,218 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
         refused.test_message().contains("withheld"),
         "the refusal names the withholding: {}",
         refused.test_message()
+    );
+}
+
+/// An ended process whose Computer no longer holds its session is NotFound; a
+/// running process with no session stays Unavailable.
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_maps_only_an_ended_process_without_its_session_to_not_found() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    for (session, status) in [
+        ("e-1", BackgroundProcessStatus::Exited),
+        ("r-1", BackgroundProcessStatus::Running),
+    ] {
+        background_row(&fixture, session, status).await;
+        seal_launch(&fixture, session, &LaunchSecrets::default()).await;
+    }
+    // The manager is the Computer this Space runs itself; it holds no session
+    // for either row, exactly as after the process was removed.
+    let _manager = fixture
+        .space
+        .plane
+        .process_sessions()
+        .manager(fixture.computer);
+    let inspect = |session: &str| {
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: session.to_owned(),
+            view: ProcessSessionView::Stream,
+        })
+    };
+    let gone = execute(&context, &author, &session(), Id::new(), inspect("e-1"))
+        .await
+        .err()
+        .expect("the ended process no longer has a session");
+    assert_eq!(gone.code(), neha::error::ErrorCode::NotFound);
+    assert_eq!(
+        gone.test_message(),
+        "this background process has ended and its output is no longer retained"
+    );
+    let running = execute(&context, &author, &session(), Id::new(), inspect("r-1"))
+        .await
+        .err()
+        .expect("a running process still has no session");
+    assert_eq!(running.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        running
+            .test_message()
+            .contains("this Computer has no session"),
+        "the running row keeps the Computer's refusal: {}",
+        running.test_message()
+    );
+}
+
+/// Only a Computer's own no-session failure on an ended row becomes NotFound;
+/// offline Computers, unreadable launch rules, disconnects, and other refusals
+/// stay Unavailable.
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_keeps_other_unavailability() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let caller = session();
+    for session in ["e-offline", "e-nosecret", "e-1", "e-2", "e-3", "e-4", "e-5"] {
+        let status = if session == "e-5" {
+            BackgroundProcessStatus::Running
+        } else {
+            BackgroundProcessStatus::Exited
+        };
+        background_row(&fixture, session, status).await;
+        if session != "e-nosecret" {
+            seal_launch(&fixture, session, &LaunchSecrets::default()).await;
+        }
+    }
+    let inspect = |session: &str| {
+        CommandCall::ProcessSessionInspect(ProcessSessionInspect {
+            computer: fixture.computer,
+            session_id: session.to_owned(),
+            view: ProcessSessionView::Stream,
+        })
+    };
+    let offline = execute(&context, &author, &caller, Id::new(), inspect("e-offline"))
+        .await
+        .err()
+        .expect("an offline Computer cannot answer");
+    assert_eq!(offline.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        offline.test_message().contains("disconnected"),
+        "the offline refusal names the Computer: {}",
+        offline.test_message()
+    );
+
+    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
+    let link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::PROCESS_PEEK_VERSION,
+        None,
+    );
+    let withheld = execute(&context, &author, &caller, Id::new(), inspect("e-nosecret"))
+        .await
+        .err()
+        .expect("launch rules that cannot be read withhold the output");
+    assert_eq!(withheld.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        withheld.test_message().contains("withheld"),
+        "a missing launch rule stays Unavailable: {}",
+        withheld.test_message()
+    );
+
+    for (session, answer) in [
+        (
+            "e-1",
+            Answer::Failed(
+                "this Computer has no session \"e-1\"; it may have ended or the Computer reconnected"
+                    .to_owned(),
+            ),
+        ),
+        ("e-2", Answer::Failed("this Computer has no such session".to_owned())),
+    ] {
+        let gone = inspect_with_answer(
+            &fixture,
+            &context,
+            &author,
+            &caller,
+            &link,
+            &mut outgoing,
+            session,
+            answer,
+        )
+        .await
+        .err()
+        .expect("the ended process's session is gone");
+        assert_eq!(
+            gone.code(),
+            neha::error::ErrorCode::NotFound,
+            "{session}: {}",
+            gone.test_message()
+        );
+        assert_eq!(
+            gone.test_message(),
+            "this background process has ended and its output is no longer retained"
+        );
+    }
+
+    let other_refusal = inspect_with_answer(
+        &fixture,
+        &context,
+        &author,
+        &caller,
+        &link,
+        &mut outgoing,
+        "e-3",
+        Answer::Failed(
+            "session \"e-3\" belongs to another background owner, so this Computer will not use it"
+                .to_owned(),
+        ),
+    )
+    .await
+    .err()
+    .expect("an owner mismatch is not a missing session");
+    assert_eq!(other_refusal.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        other_refusal
+            .test_message()
+            .contains("could not read the process output"),
+        "the Computer's refusal keeps its shape: {}",
+        other_refusal.test_message()
+    );
+
+    let disconnected = inspect_with_answer(
+        &fixture,
+        &context,
+        &author,
+        &caller,
+        &link,
+        &mut outgoing,
+        "e-4",
+        Answer::Gone("the Computer disconnected".to_owned()),
+    )
+    .await
+    .err()
+    .expect("a disconnected answer is not a missing session");
+    assert_eq!(disconnected.code(), neha::error::ErrorCode::Unavailable);
+
+    let running = inspect_with_answer(
+        &fixture,
+        &context,
+        &author,
+        &caller,
+        &link,
+        &mut outgoing,
+        "e-5",
+        Answer::Failed(
+            "this Computer has no session \"e-5\"; it may have ended or the Computer reconnected"
+                .to_owned(),
+        ),
+    )
+    .await
+    .err()
+    .expect("a running process with no session is not NotFound");
+    assert_eq!(running.code(), neha::error::ErrorCode::Unavailable);
+    assert!(
+        running
+            .test_message()
+            .contains("this Computer has no session"),
+        "the running row keeps the Computer's refusal: {}",
+        running.test_message()
     );
 }
 

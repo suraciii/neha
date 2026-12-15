@@ -120,6 +120,169 @@ export function processDetail(item: ProcessSessionItem, now: number): string | n
     : t("chat.processes.exitCode", { code: item.exit_code });
 }
 
+// One coding agent recognized from an explicit CLI line. The tool label is
+// display copy; the session identifier is only ever read from an explicit
+// flag or resume position and must survive a strict allowlist, because the
+// reader can copy the resume command straight into a shell.
+export interface CodingAgentMeta {
+  /** Display label rendered in `<Badge tone="subtle">`: "dsh" | "pi" | "Codex" | "Claude" */
+  tool: string;
+  /** Safe allowlisted session identifier extracted from explicit CLI flags, if present */
+  sessionId: string | null;
+  /** Copy text for the session action: dsh -> sessionId; pi/codex/claude -> safe resume command */
+  copyValue: string | null;
+  /** Whether copyValue is a resume command vs bare session ID (selects aria-label) */
+  copyKind: "session" | "resume" | null;
+}
+
+// A copied identifier is a shell argument whenever the reader pastes it, so
+// it starts with a letter or digit and contains no quoting or metacharacter
+// that any supported shell could interpret.
+const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+// The command summary keeps shell metacharacters and can end inside an open
+// quote where it was truncated. Split on whitespace while carrying quotes as
+// literal grouping; a token left open at the end is an incomplete fragment and
+// produces no match.
+function tokenizeCommand(line: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let active = false;
+  let quote: "'" | '"' | null = null;
+  for (const character of line) {
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      else current += character;
+      active = true;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      active = true;
+      continue;
+    }
+    if (/\s/.test(character)) {
+      if (active) {
+        tokens.push(current);
+        current = "";
+        active = false;
+      }
+      continue;
+    }
+    current += character;
+    active = true;
+  }
+  if (quote === null && active) tokens.push(current);
+  return tokens;
+}
+
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// The index of the program itself after the wrappers a starter commonly puts
+// in front of it. A path prefix is kept intact until the caller takes its
+// basename, so `/usr/local/bin/dsh` still names dsh.
+function executableIndex(tokens: string[]): number {
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index] ?? "";
+    if (token === "" || ENV_ASSIGNMENT.test(token) || token === "env" || token === "npx") {
+      index += 1;
+      continue;
+    }
+    if (token === "pnpm" && tokens[index + 1] === "exec") {
+      index += 2;
+      continue;
+    }
+    if (token === "cd") {
+      // `cd <dir> && <command>`: the directory and the separator are not part
+      // of the command that names the tool.
+      index += 1;
+      if (index < tokens.length) index += 1;
+      if (tokens[index] === "&&" || tokens[index] === ";") index += 1;
+      continue;
+    }
+    if (token === "&&" || token === ";") {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
+function commandBasename(token: string): string {
+  const separator = Math.max(token.lastIndexOf("/"), token.lastIndexOf("\\"));
+  return separator >= 0 ? token.slice(separator + 1) : token;
+}
+
+function flagValue(args: string[], names: readonly string[]): string | null {
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index] ?? "";
+    for (const name of names) {
+      if (token === name) return args[index + 1] ?? null;
+      if (token.startsWith(`${name}=`)) return token.slice(name.length + 1);
+    }
+  }
+  return null;
+}
+
+function codexResumeId(args: string[]): string | null {
+  if (args[0] === "resume") return args[1] ?? null;
+  if (args[0] === "exec" && args[1] === "resume") return args[2] ?? null;
+  return null;
+}
+
+// What a reader may learn about a coding agent from its recorded command line.
+// Nothing is read before the privacy gate: another User's redacted process has
+// no label, command, directory, or session to leak.
+export function detectCodingAgent(item: ProcessSessionItem): CodingAgentMeta | null {
+  if (!item.can_inspect || !item.command) return null;
+  const tokens = tokenizeCommand(commandHeadline(item.command));
+  const index = executableIndex(tokens);
+  const program = commandBasename(tokens[index] ?? "");
+  if (program === "") return null;
+  const args = tokens.slice(index + 1);
+  let tool: string;
+  let collected: string | null;
+  let copyKind: "session" | "resume";
+  let copyValueOf: (id: string) => string;
+  switch (program) {
+    case "dsh":
+      tool = "dsh";
+      collected = flagValue(args, ["--session-id"]);
+      copyKind = "session";
+      copyValueOf = (id) => id;
+      break;
+    case "pi":
+      tool = "pi";
+      collected = flagValue(args, ["--session-id", "--session"]);
+      copyKind = "resume";
+      copyValueOf = (id) => `pi --session ${id}`;
+      break;
+    case "codex":
+      tool = "Codex";
+      collected = codexResumeId(args);
+      copyKind = "resume";
+      copyValueOf = (id) => `codex resume ${id}`;
+      break;
+    case "claude":
+      tool = "Claude";
+      collected = flagValue(args, ["--resume", "--session-id"]);
+      copyKind = "resume";
+      copyValueOf = (id) => `claude --resume ${id}`;
+      break;
+    default:
+      return null;
+  }
+  const sessionId = collected !== null && SAFE_SESSION_ID.test(collected) ? collected : null;
+  return {
+    tool,
+    sessionId,
+    copyValue: sessionId === null ? null : copyValueOf(sessionId),
+    copyKind: sessionId === null ? null : copyKind,
+  };
+}
+
 type ProcessChangeListener = (computer: string) => void;
 
 // The transport owns one `onBackgroundProcessesChanged` slot, so one registry

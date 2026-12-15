@@ -19,6 +19,7 @@
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued, RunStatus};
 
+use crate::bot::process_events::USER_STOPPED_REASON;
 use crate::bot::process_sessions::EventPlane;
 use crate::state::{ContainerKind, StateAccess as _};
 use crate::store::AppendRequest;
@@ -270,6 +271,13 @@ fn wake_text(
     scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
 ) -> String {
     let mut text = String::new();
+    let user_stopped = matches!(
+        kind,
+        WakeKind::Ended {
+            stop_reason: Some(reason),
+            ..
+        } if *reason == USER_STOPPED_REASON
+    );
     // A machine-readable marker lets a later wake tell whether this session's
     // Run is still queued.
     text.push_str(&format!("[background process {}]\n", row.session_id));
@@ -289,22 +297,40 @@ fn wake_text(
                 text.push_str(&format!("Working directory: {}\n", row.cwd));
             }
             text.push_str("End: ");
-            if let Some(reason) = stop_reason {
-                text.push_str(&format!("ended by the Computer ({reason})"));
+            if user_stopped {
+                text.push_str("stopped directly by a user.\n");
+            } else if let Some(reason) = stop_reason {
+                text.push_str(&format!("ended by the Computer ({reason})\n"));
             } else if let Some(signal) = signal {
-                text.push_str(&format!("signal {signal}"));
+                text.push_str(&format!("signal {signal}\n"));
             } else if let Some(code) = exit_code {
-                text.push_str(&format!("exit code {code}"));
+                text.push_str(&format!("exit code {code}\n"));
             } else {
-                text.push_str("the Computer reported no status");
+                text.push_str("the Computer reported no status\n");
             }
-            text.push('\n');
-            text.push_str(
-                "Its output is kept, so process_read continues from where you last read. \
-                 Tell the User only what they need to know; answer NO_REPLY when there is \
-                 nothing to say.\n",
-            );
-            append_snapshot(&mut text, snapshot.as_deref(), scrubber);
+            if user_stopped {
+                text.push_str(
+                    "This background process was stopped directly by a user. Do not restart it \
+                     unless the User asks. Its final output is below; the session is closed and \
+                     cannot be read with process_read. Reply briefly only if something needs to \
+                     be handed off; otherwise answer NO_REPLY.\n",
+                );
+            } else if stop_reason.is_some() {
+                // A stop reason other than a user stop still ended the session
+                // on the Computer's side; a later read may already be refused,
+                // so never promise that the output stays readable.
+                text.push_str(
+                    "Tell the User only what they need to know; answer NO_REPLY when there is \
+                     nothing to say.\n",
+                );
+            } else {
+                text.push_str(
+                    "Its output is kept, so process_read continues from where you last read. \
+                     Tell the User only what they need to know; answer NO_REPLY when there is \
+                     nothing to say.\n",
+                );
+            }
+            append_snapshot(&mut text, snapshot.as_deref(), scrubber, !user_stopped);
         }
         WakeKind::WatchFired {
             watch_id,
@@ -336,10 +362,10 @@ fn wake_text(
                  the silence wake with process_read or process_write; answer NO_REPLY when \
                  there is nothing to tell the User.\n",
             );
-            append_snapshot(&mut text, Some(snapshot), scrubber);
+            append_snapshot(&mut text, Some(snapshot), scrubber, true);
         }
     }
-    if row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES {
+    if !user_stopped && row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES {
         text.push_str(
             "\nYou have used all automatic wakeups for this process. No further silence \
              wake will fire, and a new watch will be refused, until the User writes again. \
@@ -379,10 +405,14 @@ fn watch_wake_already_queued(state: &crate::state::State, row: &BackgroundProces
 /// `space_secrets` row or a restart that could not unseal it), the output is
 /// withheld whole: a value this Space cannot prove it would remove must never
 /// enter the record.
+///
+/// `can_read` is false when the session is closed to `process_read`: the
+/// truncation marker must then not point the Model at a read that will fail.
 fn append_snapshot(
     text: &mut String,
     snapshot: Option<&str>,
     scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
+    can_read: bool,
 ) {
     let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.is_empty()) else {
         return;
@@ -398,7 +428,11 @@ fn append_snapshot(
     text.push_str("\nLast output:\n");
     text.push_str(&scrubbed[..trimmed]);
     if trimmed < scrubbed.len() {
-        text.push_str("\n[output truncated; read the rest with process_read]\n");
+        if can_read {
+            text.push_str("\n[output truncated; read the rest with process_read]\n");
+        } else {
+            text.push_str("\n[output truncated]\n");
+        }
     } else if !scrubbed.ends_with('\n') {
         text.push('\n');
     }
@@ -420,6 +454,7 @@ mod tests {
         floor_char_boundary, wake_text,
     };
     use crate::bot::commands::runs::Scrubbed;
+    use crate::bot::process_events::USER_STOPPED_REASON;
     use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
     use neha::id::Id;
 
@@ -484,6 +519,7 @@ mod tests {
             &mut text,
             Some("prefix rotated-vault-value suffix\n"),
             Some(&scrubber),
+            true,
         );
         assert!(
             !text.contains("rotated-vault-value"),
@@ -568,11 +604,64 @@ mod tests {
     fn a_long_snapshot_is_cut_on_a_character_boundary() {
         let mut text = String::new();
         let snapshot = "é".repeat(MAX_WAKE_SNAPSHOT_BYTES);
-        append_snapshot(&mut text, Some(&snapshot), Some(&Scrubbed::empty()));
+        append_snapshot(&mut text, Some(&snapshot), Some(&Scrubbed::empty()), true);
         assert!(text.contains("truncated"));
+        assert!(text.contains("read the rest with process_read"));
         assert!(std::str::from_utf8(text.as_bytes()).is_ok());
         assert_eq!(floor_char_boundary(&snapshot, 1), 0);
         assert_eq!(floor_char_boundary(&snapshot, 2), 2);
+    }
+
+    /// A person's stop is reported as exactly that: the Computer's kill signal
+    /// is not the cause, the session cannot be read again, no further budget
+    /// note may point at process_read, and truncation does not invite one.
+    #[test]
+    fn a_user_stopped_wake_forbids_restart_and_says_the_session_is_closed() {
+        let mut row = row();
+        row.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES - 1;
+        let snapshot = format!("{}\n", "x".repeat(MAX_WAKE_SNAPSHOT_BYTES + 1));
+        let text = wake_text(
+            &row,
+            &WakeKind::Ended {
+                exit_code: None,
+                signal: Some("SIGKILL"),
+                stop_reason: Some(USER_STOPPED_REASON),
+                snapshot: Some(&snapshot),
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(text.contains("End: stopped directly by a user."), "{text}");
+        assert!(
+            text.contains("Do not restart it unless the User asks"),
+            "{text}"
+        );
+        assert!(text.contains("cannot be read with process_read"), "{text}");
+        assert!(text.contains("[output truncated]\n"), "{text}");
+        assert!(!text.contains("SIGKILL"), "{text}");
+        assert!(!text.contains("Its output is kept"), "{text}");
+        assert!(!text.contains("read the rest with process_read"), "{text}");
+        assert!(!text.contains("used all automatic wakeups"), "{text}");
+    }
+
+    /// Another Computer stop reason ends the session too, so its wake must not
+    /// promise that process_read continues to work.
+    #[test]
+    fn a_computer_stop_reason_does_not_claim_the_output_stays_readable() {
+        let text = wake_text(
+            &row(),
+            &WakeKind::Ended {
+                exit_code: None,
+                signal: None,
+                stop_reason: Some(
+                    "the Hosted Computer's background-process lifetime limit was reached",
+                ),
+                snapshot: None,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(text.contains("ended by the Computer"), "{text}");
+        assert!(!text.contains("Its output is kept"), "{text}");
+        assert!(text.contains("NO_REPLY"), "{text}");
     }
 
     /// A second fired watch must join the wake that is still queued for the

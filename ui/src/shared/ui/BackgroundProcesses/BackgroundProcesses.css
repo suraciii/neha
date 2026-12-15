@@ -1,6 +1,7 @@
 /* The background-process rows shared by the Activity panel and the Chat
-   header, and the header's quiet pill. One row is a name, its directory, its
-   state, and at most two quiet actions: no card around a card. */
+   header, the wide read-only terminal, and the header's quiet pill. One row is
+   a name, its directory, its state, and its quiet actions: no card around a
+   card. */
 
 @layer pages {
   .process-list {
@@ -75,8 +76,17 @@
     color: var(--ink-4);
   }
 
-  .process-cwd {
-    display: block;
+  .process-cwd-row,
+  .process-ref-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .process-cwd,
+  .process-ref {
+    flex: 1;
     min-width: 0;
     overflow: hidden;
     color: var(--ink-4);
@@ -95,6 +105,7 @@
 
   .process-stop,
   .process-expand,
+  .process-dialog-open,
   .process-cancel,
   .process-confirm-stop {
     padding: 0;
@@ -102,16 +113,37 @@
     font-size: var(--text-sm);
   }
 
+  .process-confirm-stop {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
   .process-stop:hover:not(:disabled),
   .process-expand:hover:not(:disabled),
+  .process-dialog-open:hover:not(:disabled),
   .process-cancel:hover:not(:disabled),
   .process-confirm-stop:hover:not(:disabled) {
     color: var(--ink);
   }
 
-  .process-confirm-stop {
-    color: var(--ink);
-    font-weight: 500;
+  .process-copy {
+    flex: none;
+    justify-content: center;
+    padding: 2px 4px;
+  }
+
+  .process-copy--icon {
+    width: var(--h-ctl-sm);
+    padding: 0;
+  }
+
+  .process-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
   }
 
   .process-error {
@@ -120,6 +152,11 @@
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.4;
+  }
+
+  .process-terminal .process-error,
+  .process-dialog__body .process-error {
+    flex: none;
   }
 
   .process-note {
@@ -158,6 +195,68 @@
      the rows beside it stay reachable without a nested scroll fight. */
   .process-terminal--preview .process-screen {
     max-height: 160px;
+  }
+
+  /* The wide terminal: the dialog body is one column whose screen is the
+     viewport that takes the remaining height without wrapping 120 columns. */
+
+  .process-dialog__body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow: hidden;
+    padding: 12px 16px 16px;
+  }
+
+  .process-dialog__bar {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    min-width: 0;
+  }
+
+  .process-dialog__summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    min-width: 0;
+  }
+
+  .process-dialog__field {
+    display: flex;
+    flex: 1 1 220px;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .process-dialog__path {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .process-dialog__screen {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 8px 10px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    tab-size: 4;
+    white-space: pre;
   }
 
   /* The Chat header's pill: the terminal glyph and the count of the
@@ -209,6 +308,30 @@
     .chat__processes {
       height: 40px;
       padding: 0 12px;
+    }
+
+    .process-stop,
+    .process-expand,
+    .process-dialog-open,
+    .process-cancel,
+    .process-confirm-stop {
+      min-height: 40px;
+    }
+
+    .process-copy {
+      min-height: 40px;
+    }
+
+    .process-copy--icon {
+      width: 40px;
+      min-width: 40px;
+      min-height: 40px;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .process-dialog__body {
+      padding: 8px 12px 12px;
     }
   }
 

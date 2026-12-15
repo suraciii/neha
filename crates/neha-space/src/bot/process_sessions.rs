@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use neha::id::Id;
 use neha_computer::{ProcessManager, ProcessReply, SyncedProcessSession};
@@ -183,6 +183,20 @@ struct EarlyWatch {
 /// Computer that invents session ids from growing memory.
 const MAX_EARLY_WATCHES: usize = 32;
 
+/// How long a person's stop mark waits for its process's end before expiring.
+///
+/// A stop that succeeds always reaches an end path (an exit notice, a
+/// reconnect sync, or the calibration sweep). The bound only keeps a mark
+/// whose end could never be observed from making a much later natural exit
+/// look like a user stop.
+const USER_STOPPED_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// How many user-stop marks one Space process keeps.
+///
+/// A Computer that invents session ids must not grow this table without
+/// bound; the oldest mark is dropped when a fresh one would exceed it.
+const MAX_USER_STOPPED: usize = 1024;
+
 /// What one tracked Run holds in the session registry.
 #[derive(Default)]
 struct TrackedRun {
@@ -207,6 +221,15 @@ pub(crate) struct ProcessSessions {
     early_ends: Mutex<VecDeque<EarlyEnd>>,
     /// Watches that fired before their start answer wrote the row.
     early_watches: Mutex<VecDeque<EarlyWatch>>,
+    /// Background sessions a person asked to stop from a client, by Computer
+    /// and session id, with the instant the mark was taken.
+    ///
+    /// The mark is taken before the Computer is told to stop, because an
+    /// in-process Computer can report the end synchronously. Every terminal
+    /// path consumes it so the wake can say the User stopped the process, and
+    /// a failed stop rolls it back while only the stop that inserted it owns
+    /// that rollback.
+    user_stopped: Mutex<HashMap<(Id, String), Instant>>,
     /// The current connection generation of each Computer.
     generations: Mutex<HashMap<Id, String>>,
     /// The weak Run dependencies whose consumer owns in-process sessions.
@@ -647,6 +670,50 @@ impl ProcessSessions {
         });
     }
 
+    /// Marks one background session as stopped directly by a person.
+    ///
+    /// Returns whether this call inserted the mark. A second stop racing the
+    /// first observes `false` and must not roll back the first stop's mark
+    /// when its own stop request fails.
+    pub(crate) fn mark_user_stopped(&self, computer: Id, session: &str) -> bool {
+        let mut stopped = self
+            .user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        stopped.retain(|_, marked| now.saturating_duration_since(*marked) < USER_STOPPED_TTL);
+        let key = (computer, session.to_owned());
+        if stopped.len() >= MAX_USER_STOPPED && !stopped.contains_key(&key) {
+            let oldest = stopped
+                .iter()
+                .min_by_key(|(_, marked)| **marked)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                stopped.remove(&oldest);
+            }
+        }
+        stopped.insert(key, now).is_none()
+    }
+
+    /// Consumes the user-stop mark of one background session, when present.
+    pub(crate) fn take_user_stopped(&self, computer: Id, session: &str) -> bool {
+        let mut stopped = self
+            .user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        stopped.retain(|_, marked| now.saturating_duration_since(*marked) < USER_STOPPED_TTL);
+        stopped.remove(&(computer, session.to_owned())).is_some()
+    }
+
+    /// Forgets the user-stop mark of one background session.
+    pub(crate) fn clear_user_stopped(&self, computer: Id, session: &str) {
+        self.user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(computer, session.to_owned()));
+    }
+
     /// Forgets one stopped session entirely.
     pub(crate) fn finished(&self, computer: Id, session: &str) {
         self.sessions
@@ -668,6 +735,7 @@ impl ProcessSessions {
     /// cascade, so nothing could resume the session here anyway.
     pub(crate) fn forget_background(&self, computer: Id, session: &str) {
         self.finished(computer, session);
+        self.clear_user_stopped(computer, session);
         self.early_ends
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1614,7 +1682,7 @@ fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
 mod tests {
     use neha::id::Id;
 
-    use super::{LaunchSecrets, ProcessSessions};
+    use super::{LaunchSecrets, MAX_USER_STOPPED, ProcessSessions};
 
     /// The empty startup rule set one registry test names.
     fn no_secrets() -> std::sync::Arc<LaunchSecrets> {
@@ -1735,6 +1803,65 @@ mod tests {
         // A later exit notice is not kept after the session is known.
         sessions.ended(computer, run, "computer-a-1", None);
         assert_eq!(sessions.active(computer), 0);
+    }
+
+    /// A stop mark belongs to the stop that inserted it: a racing second stop
+    /// observes the existing mark, so its own failure cannot roll the first
+    /// mark back, and forgetting the background session drops it.
+    #[test]
+    fn a_second_user_stop_does_not_own_the_first_mark() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let other = Id::new();
+        assert!(sessions.mark_user_stopped(computer, "bg-1"));
+        assert!(
+            !sessions.mark_user_stopped(computer, "bg-1"),
+            "a concurrent second stop only observes the existing mark"
+        );
+        assert!(
+            !sessions.take_user_stopped(other, "bg-1"),
+            "a mark belongs to its Computer"
+        );
+        assert!(
+            sessions.take_user_stopped(computer, "bg-1"),
+            "the first stop's mark survives the second stop"
+        );
+        assert!(!sessions.take_user_stopped(computer, "bg-1"));
+
+        assert!(sessions.mark_user_stopped(computer, "bg-2"));
+        sessions.clear_user_stopped(computer, "bg-2");
+        assert!(!sessions.take_user_stopped(computer, "bg-2"));
+
+        assert!(sessions.mark_user_stopped(computer, "bg-3"));
+        sessions.forget_background(computer, "bg-3");
+        assert!(
+            !sessions.take_user_stopped(computer, "bg-3"),
+            "forgetting a background session drops its mark"
+        );
+    }
+
+    /// The stop-mark table is bounded: a Computer that invents session ids
+    /// cannot grow it without limit, and the newest mark still lands.
+    #[test]
+    fn user_stop_marks_are_bounded() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        for index in 0..MAX_USER_STOPPED {
+            assert!(sessions.mark_user_stopped(computer, &format!("bg-{index}")));
+        }
+        assert!(
+            sessions.mark_user_stopped(computer, "bg-fresh"),
+            "a fresh mark evicts an older one instead of being dropped"
+        );
+        let kept = (0..MAX_USER_STOPPED)
+            .filter(|index| sessions.take_user_stopped(computer, &format!("bg-{index}")))
+            .count();
+        assert_eq!(
+            kept,
+            MAX_USER_STOPPED - 1,
+            "only one old mark was evicted for the fresh one"
+        );
+        assert!(sessions.take_user_stopped(computer, "bg-fresh"));
     }
 
     /// One session as a Computer lists it.

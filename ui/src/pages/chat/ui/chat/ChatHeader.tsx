@@ -542,14 +542,16 @@ export default function ChatHeader(props: ChatHeaderProps) {
           }
         />
       </Show>
-      <Show when={runningProcessesHere().length > 0}>
-        <BackgroundProcessPill
-          items={runningProcessesHere()}
-          commands={props.commands}
-          onOpen={processList.refresh}
-          onChanged={processList.refresh}
-        />
-      </Show>
+      {/* The pill stays mounted while a wide terminal dialog is open, even
+          after the last process ends, so the reader can finish reading it. */}
+      <BackgroundProcessPill
+        items={runningProcessesHere()}
+        allItems={processList.items()}
+        resetKey={props.conversationId}
+        commands={props.commands}
+        onOpen={processList.refresh}
+        onChanged={processList.refresh}
+      />
       <Show when={props.group}>
         <TabBar class="segmented chat__group-view" label={t("group.view.label")}>
           <button
