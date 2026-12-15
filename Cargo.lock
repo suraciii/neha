@@ -3036,6 +3036,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-crypto"
+version = "2026.12.1"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "libc",
+ "rand 0.10.4",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "neha-gateway"
 version = "2026.12.1"
 dependencies = [
@@ -3136,6 +3148,7 @@ dependencies = [
  "futures-util",
  "libc",
  "neha",
+ "neha-net",
  "neha-sandbox",
  "proptest",
  "rand 0.10.4",
@@ -3151,6 +3164,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "neha-net"
+version = "2026.12.1"
+dependencies = [
+ "http",
+ "neha",
+ "proptest",
+ "reqwest",
+ "tokio",
 ]
 
 [[package]]
@@ -3180,15 +3204,16 @@ dependencies = [
  "neha",
  "neha-channel",
  "neha-computer",
+ "neha-crypto",
  "neha-loop",
  "neha-mcp",
+ "neha-net",
  "neha-space-api",
+ "neha-telemetry",
  "opendal",
  "opentelemetry",
- "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "p256",
- "prometheus",
  "proptest",
  "rand 0.10.4",
  "reqwest",
@@ -3273,6 +3298,23 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "neha-telemetry"
+version = "2026.12.1"
+dependencies = [
+ "http",
+ "neha",
+ "neha-loop",
+ "opentelemetry",
+ "opentelemetry-prometheus",
+ "opentelemetry_sdk",
+ "prometheus",
+ "rand 0.10.4",
+ "serde_json",
+ "tracing",
+ "tracing-opentelemetry",
 ]
 
 [[package]]

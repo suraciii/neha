@@ -10,6 +10,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::config::ConfigError;
+
 /// What a Deployment's client surface offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "deployment.ts")]
@@ -67,11 +69,12 @@ impl fmt::Display for AddressMode {
 }
 
 /// The Deployment topology an Operator selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[ts(export_to = "deployment.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum DeploymentMode {
     /// A Space on the User's own machine.
+    #[default]
     Local,
     /// One Hosted Deployment on one host.
     Standalone,
@@ -87,6 +90,57 @@ impl DeploymentMode {
             Self::Local => "local",
             Self::Standalone => "standalone",
             Self::Cluster => "cluster",
+        }
+    }
+
+    /// Reads `NEHA_DEPLOYMENT_MODE`; an unset value keeps the local default.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_env_lookup(|name| std::env::var_os(name))
+    }
+
+    /// Reads `NEHA_DEPLOYMENT_MODE` from a caller-supplied environment lookup.
+    #[doc(hidden)]
+    pub fn from_env_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        let Some(value) = lookup("NEHA_DEPLOYMENT_MODE") else {
+            return Ok(Self::default());
+        };
+        let value = value
+            .into_string()
+            .map_err(|_| ConfigError::Invalid("NEHA_DEPLOYMENT_MODE is not UTF-8".to_owned()))?;
+        match value.trim().to_ascii_lowercase().as_str() {
+            "local" => Ok(Self::Local),
+            "standalone" => Ok(Self::Standalone),
+            "cluster" => Ok(Self::Cluster),
+            _ => Err(ConfigError::Invalid(
+                "NEHA_DEPLOYMENT_MODE must be \"local\", \"standalone\", or \"cluster\"".to_owned(),
+            )),
+        }
+    }
+
+    /// Returns whether this is a Cluster deployment.
+    #[must_use]
+    pub fn is_cluster(self) -> bool {
+        self == Self::Cluster
+    }
+
+    /// Returns whether this deployment requires PostgreSQL.
+    ///
+    /// SQLite is reserved for Local (single-machine) mode; every service
+    /// deployment (`Standalone` and `Cluster`) uses PostgreSQL.
+    #[must_use]
+    pub fn requires_postgres(self) -> bool {
+        matches!(self, Self::Standalone | Self::Cluster)
+    }
+
+    /// Returns the human-readable label used in startup diagnostics.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::Standalone => "Standalone",
+            Self::Cluster => "Cluster",
         }
     }
 }

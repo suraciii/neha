@@ -195,6 +195,13 @@ async fn metrics_are_token_protected_and_readyz_turns_503_when_closed() {
     );
     let first = response.text().await.unwrap();
     assert!(first.contains("neha_build_info"), "{first}");
+    assert!(
+        first.contains(&format!(
+            "schema_version=\"{}\"",
+            neha_space::schema::build_schema_version()
+        )),
+        "a scrape names the Space's schema version: {first}"
+    );
     assert!(first.contains("neha_http_requests_total"), "{first}");
     assert!(first.contains("neha_workers_running"), "{first}");
     assert!(

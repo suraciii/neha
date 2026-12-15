@@ -16,11 +16,13 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::OAuthTokenAuthMethod;
 use serde::Deserialize;
-use thiserror::Error;
 
 use crate::home::Home;
 use crate::kek;
 use crate::net::OutboundAllowEntry;
+
+pub use neha::config::ConfigError;
+pub use neha::deployment::DeploymentMode;
 
 /// The file a Space reads its configuration from.
 const CONFIG_FILE: &str = "config.toml";
@@ -125,66 +127,6 @@ impl OAuthClientConfig {
     #[must_use]
     pub fn matches(&self, url: &str) -> bool {
         self.url == url
-    }
-}
-
-/// The deployment topology an Operator selected.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DeploymentMode {
-    /// A Space on the User's own machine.
-    #[default]
-    Local,
-    /// One Hosted Space on one host.
-    Standalone,
-    /// A Hosted Space in a multi-node Kubernetes cluster.
-    Cluster,
-}
-
-impl DeploymentMode {
-    /// Reads `NEHA_DEPLOYMENT_MODE`; an unset value keeps the local default.
-    pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_env_lookup(|name| std::env::var_os(name))
-    }
-
-    pub(crate) fn from_env_lookup(
-        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
-    ) -> Result<Self, ConfigError> {
-        let Some(value) = utf8_env(&mut lookup, "NEHA_DEPLOYMENT_MODE")? else {
-            return Ok(Self::default());
-        };
-        match value.trim().to_ascii_lowercase().as_str() {
-            "local" => Ok(Self::Local),
-            "standalone" => Ok(Self::Standalone),
-            "cluster" => Ok(Self::Cluster),
-            _ => Err(ConfigError::Invalid(
-                "NEHA_DEPLOYMENT_MODE must be \"local\", \"standalone\", or \"cluster\"".to_owned(),
-            )),
-        }
-    }
-
-    /// Returns whether this is a Cluster deployment.
-    #[must_use]
-    pub fn is_cluster(self) -> bool {
-        self == Self::Cluster
-    }
-
-    /// Returns whether this deployment requires PostgreSQL.
-    ///
-    /// SQLite is reserved for Local (single-machine) mode; every service
-    /// deployment (`Standalone` and `Cluster`) uses PostgreSQL.
-    #[must_use]
-    pub fn requires_postgres(self) -> bool {
-        matches!(self, Self::Standalone | Self::Cluster)
-    }
-
-    /// Returns the human-readable label used in startup diagnostics.
-    #[must_use]
-    fn label(self) -> &'static str {
-        match self {
-            Self::Local => "Local",
-            Self::Standalone => "Standalone",
-            Self::Cluster => "Cluster",
-        }
     }
 }
 
@@ -666,7 +608,7 @@ impl Default for AddressMode {
     }
 }
 
-pub use neha_mcp::SecurityPolicy;
+pub use neha_net::net::SecurityPolicy;
 
 /// The resolved policy one deployment runs under.
 ///
@@ -2935,38 +2877,6 @@ fn prefix(value: String) -> Result<String, ConfigError> {
     }
 
     Ok(prefix.to_owned())
-}
-
-/// The configuration cannot be read.
-#[derive(Debug, Error)]
-pub enum ConfigError {
-    /// The file exists but cannot be read.
-    #[error("cannot read the configuration at {}: {source}", path.display())]
-    Read {
-        /// The file that cannot be read.
-        path: PathBuf,
-        /// Why it cannot be read.
-        #[source]
-        source: std::io::Error,
-    },
-    /// The file is not the TOML this build knows.
-    #[error(
-        "cannot parse the configuration at {}, line {line}, column {column}: {message}",
-        path.display()
-    )]
-    Parse {
-        /// The file that cannot be parsed.
-        path: PathBuf,
-        /// The 1-based line the failure points at.
-        line: usize,
-        /// The 1-based column the failure points at.
-        column: usize,
-        /// What went wrong, without the offending line's text.
-        message: String,
-    },
-    /// A value is not valid for the store it names.
-    #[error("the configuration is invalid: {0}")]
-    Invalid(String),
 }
 
 /// Turns a TOML failure into an error that never carries the document text.
