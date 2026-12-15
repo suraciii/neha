@@ -6646,6 +6646,244 @@ async fn a_completed_restore_stays_complete_across_start_stop_and_repeated_resto
 }
 
 #[tokio::test]
+async fn archive_persists_a_completed_restore_before_reclaiming_its_job() {
+    let app = Arc::new(TestApp::new());
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    assert_eq!(
+        app.call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let restore_job = transfer_job_name("restore", COMPUTER, 1);
+    app.mock.update_status(
+        "jobs",
+        &restore_job,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    // Archive without starting first: reclaiming the completed restore Job
+    // must persist its durable state before the Job delete completes.
+    let (reached, release) = app.mock.defer_next_delete("jobs", &restore_job);
+    let archive_app = Arc::clone(&app);
+    let archive = spawn_call(
+        archive_app,
+        "POST",
+        worker_uri(COMPUTER, "archive"),
+        Some(archive_body(COMPUTER, 1)),
+        Some(2),
+    );
+    await_reached(&reached).await;
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("complete"),
+        "the completed restore state must be persisted before the Job delete completes"
+    );
+    app.mock.remove("jobs", &restore_job);
+    release.notify_one();
+    let (status, body) = archive.await.unwrap();
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(app.mock.get("jobs", &restore_job).is_none());
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("complete"),
+        "the completed restore state must be durable before its Job is deleted"
+    );
+    let archive_job = transfer_job_name("archive", COMPUTER, 1);
+    app.mock.update_status(
+        "jobs",
+        &archive_job,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT,
+        "start must not turn the completed restore into a failure"
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(5), true)
+            .await
+            .0,
+        StatusCode::ACCEPTED,
+        "reset must not turn the completed restore into a failure"
+    );
+}
+
+#[tokio::test]
+async fn archive_rejects_a_failed_restore_and_keeps_its_failed_job() {
+    let app = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    assert_eq!(
+        app.call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let restore_job = transfer_job_name("restore", COMPUTER, 1);
+    app.mock.update_status(
+        "jobs",
+        &restore_job,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    let (status, body) = app
+        .call(
+            "POST",
+            &worker_uri(COMPUTER, "archive"),
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("the last restore failed; delete and restore again")
+    );
+    assert!(app.mock.get("jobs", &restore_job).is_some());
+    assert_eq!(app.mock.list("jobs").len(), 1);
+    assert!(app.mock.list("pods").is_empty());
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("failed")
+    );
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.archive-generation")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn archive_persists_a_completed_reset_before_reclaiming_its_job() {
+    let app = Arc::new(TestApp::new());
+    assert_eq!(
+        app.call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "reset"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    let reset_job = app.mock.list("jobs")[0]["metadata"]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.mock.update_status(
+        "jobs",
+        &reset_job,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    let (reached, release) = app.mock.defer_next_delete("jobs", &reset_job);
+    let archive_app = Arc::clone(&app);
+    let archive = spawn_call(
+        archive_app,
+        "POST",
+        worker_uri(COMPUTER, "archive"),
+        Some(archive_body(COMPUTER, 1)),
+        Some(3),
+    );
+    await_reached(&reached).await;
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.reset-state"],
+        json!("complete"),
+        "the completed reset state must be persisted before the Job delete completes"
+    );
+    app.mock.remove("jobs", &reset_job);
+    release.notify_one();
+    let (status, body) = archive.await.unwrap();
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(app.mock.get("jobs", &reset_job).is_none());
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.reset-state"],
+        json!("complete"),
+        "the completed reset state must be durable before its Job is deleted"
+    );
+    let archive_job = transfer_job_name("archive", COMPUTER, 1);
+    app.mock.update_status(
+        "jobs",
+        &archive_job,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT,
+        "start must not turn the completed reset into a failure"
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(5), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, body) = app
+        .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(6), true)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "reset must not turn the completed reset into a failure"
+    );
+    assert_eq!(body, json!({ "generation": 2 }));
+}
+
+#[tokio::test]
 async fn a_legacy_restored_pvc_without_restore_state_still_starts() {
     let app = TestApp::new();
     app.call(

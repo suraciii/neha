@@ -1120,9 +1120,10 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     /// Reports whether this backend may use the Workspace archive ledger yet.
     ///
     /// SQLite is always ready because one process owns its database. A
-    /// PostgreSQL Space becomes ready only after `--contract` raised
-    /// `neha_schema.min_reader_version` to [`crate::schema::SCHEMA_VERSION`],
-    /// so an N-1 Pod never has an archive row or an archive wakeup it cannot
+    /// PostgreSQL Space becomes ready once `neha_schema.min_reader_version`
+    /// reaches the fixed [`crate::schema::WORKSPACE_ARCHIVES_SCHEMA_VERSION`]
+    /// baseline (schema 45; an expanded 45/45 target already qualifies), so a
+    /// schema-45 reader never has an archive row or wakeup it cannot
     /// understand; the answer latches for the process lifetime. Until then
     /// every archive read and write below is a silent no-op, which is what
     /// keeps an expanded but not yet contracted schema safe for N-1 readers.

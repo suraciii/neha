@@ -1859,7 +1859,7 @@ async fn an_expanded_v45_target_accepts_archiving_and_archived_rows() {
         .fetch_one(&target.admin)
         .await
         .unwrap();
-    assert!(rows > 0, "the disabled-archiving migration copied events");
+    assert!(rows > 0, "the archiving-enabled migration copied events");
     let archived: (String, Option<String>) = sqlx::query_as(
         "SELECT state, object_key FROM computer_workspace_archives \
          WHERE space_id = $1 AND computer_id = $2",

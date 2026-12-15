@@ -60,8 +60,8 @@ const MAX_REMEMBERED_OWNERS: usize = 65_536;
 /// How many oldest remembered owners are evicted together when the table is
 /// full, matching [`SpaceCache`]'s batch eviction.
 const REMEMBERED_OWNERS_EVICT_BATCH: usize = 64;
-/// Maximum number of confirmed-absent Space entries remembered across the
-/// selector/address aliases of each Space.
+/// Maximum number of confirmed-absent Space entries remembered across lookup
+/// selectors.
 const MAX_ABSENT_SPACES: usize = 1_024;
 /// Minimum time a confirmed-absent Space is excluded from stale fallbacks;
 /// extended to the configured owner-refresh cooldown when that is longer.
@@ -669,15 +669,28 @@ impl SpaceCache {
 /// Cooldown state for `421`-triggered directory reads.
 ///
 /// Failed reads share a global cooldown so a failing database is never hammered
-/// during a rollout or outage. Successful reads are keyed by `(space_id, pod)`
-/// so a handover on one Space or Pod never suppresses the refresh for another
-/// Space or Pod draining inside the same window (for example under
-/// `maxSurge: 100%`), while a `421` storm against the same Space on the same
-/// stale Pod shares one read.
+/// during a rollout or outage. Successful reads are keyed by
+/// `(space_id, selector, pod)` so a handover on one Space or Pod never
+/// suppresses the refresh for another Space or Pod draining inside the same
+/// window (for example under `maxSurge: 100%`), while a `421` storm against the
+/// same Space selector on the same stale Pod shares one read. Address and id
+/// lookups are separate keys because an absent active address only means the
+/// queried address is not currently routable (the Space may be disabled or
+/// soft-deleted), whereas an absent id means the Space row is gone. The
+/// `space_id` component keeps a reused address from inheriting an old Space's
+/// cooldown. Each entry also remembers whether the shared read found its
+/// queried selector absent so a cooldown cache miss reports `NotFound` only for
+/// the same Space and selector that was actually queried.
 #[derive(Default)]
 struct MisdirectedCooldown {
     last_failure: Option<FailedMisdirectedRefresh>,
-    per_source: HashMap<(Id, SocketAddr), Instant>,
+    per_source: HashMap<(Id, OwnedSpaceSelector, SocketAddr), MisdirectedCooldownEntry>,
+}
+
+struct MisdirectedCooldownEntry {
+    at: Instant,
+    /// Whether the shared read found its queried selector absent.
+    not_found: bool,
 }
 
 struct FailedMisdirectedRefresh {
@@ -685,7 +698,11 @@ struct FailedMisdirectedRefresh {
     message: String,
 }
 
-/// A Space an authoritative directory read confirmed absent.
+/// A queried selector an authoritative directory read found absent.
+///
+/// An address-keyed record means only that the public address is not currently
+/// routable (disabled or soft-deleted included); it never implies the Space row
+/// itself is gone.
 struct AbsentSpace {
     expires_at: Instant,
     /// The Space id behind an address-keyed absence, when known.
@@ -700,9 +717,12 @@ struct AbsentSpace {
 /// waiting for `refresh_lock` reuse a completion that happened after they
 /// arrived.
 ///
-/// Absence records are keyed per Space (handler selector plus the placement
-/// id when known) so one Space's authoritative refresh never forgets another
-/// Space's confirmed deletion.
+/// Absence is one-way: a missing id proves the Space row does not exist (and
+/// so its public address is absent too), while a missing active address may
+/// merely be a disabled or soft-deleted Space whose owner must still be
+/// reachable for internal control. Records are therefore keyed by the
+/// selector actually queried, and one Space's refresh never forgets another
+/// Space's confirmed absence.
 #[derive(Default)]
 struct OwnerRefreshState {
     last_completed: Option<Instant>,
@@ -743,8 +763,11 @@ impl OwnerRefreshState {
         );
     }
 
-    /// Remembers an authoritatively absent Space under its handler selector
-    /// and, when available, its placement id.
+    /// Remembers an authoritatively absent queried selector.
+    ///
+    /// Only the queried selector is recorded. An address-keyed absence keeps
+    /// the known Space id so a later active placement can clear it, but never
+    /// creates an id alias that would block internal control.
     fn record_absent(
         &mut self,
         selector: SpaceSelector<'_>,
@@ -764,19 +787,15 @@ impl OwnerRefreshState {
             expires_at,
             now,
         );
-        if let Some(placement) = fallback {
-            self.insert_absent(
-                OwnedSpaceSelector::Id(placement.id),
-                Some(placement.id),
-                expires_at,
-                now,
-            );
-        }
     }
 
-    /// Clears only the absence records matching the Space a refresh found
-    /// alive: the current selector, its placement id, and any alias carrying
-    /// that id.
+    /// Clears absence records for a Space a refresh found.
+    ///
+    /// An active placement clears the current selector, its id record, and
+    /// every address record carrying that Space id. An inactive placement
+    /// clears only the id record: an id lookup may return a disabled or
+    /// soft-deleted Space, and it must never make that Space publicly
+    /// routable again.
     fn clear_absent(
         &mut self,
         selector: SpaceSelector<'_>,
@@ -784,15 +803,24 @@ impl OwnerRefreshState {
         now: Instant,
     ) {
         self.prune_absent(now);
-        let selector_key = OwnedSpaceSelector::from(selector);
         let id_key = OwnedSpaceSelector::Id(placement.id);
+        if !placement.active {
+            self.absent.remove(&id_key);
+            return;
+        }
+        let selector_key = OwnedSpaceSelector::from(selector);
         self.absent.retain(|key, entry| {
             *key != selector_key && *key != id_key && entry.space_id != Some(placement.id)
         });
     }
 
-    /// Returns whether the current selector or its fallback placement names a
-    /// recently confirmed-absent Space.
+    /// Returns whether the current selector names a recently confirmed-absent
+    /// Space.
+    ///
+    /// An id lookup trusts only an id-keyed absence. An address lookup trusts
+    /// its own address record or, when the fallback placement names the Space
+    /// id, an id-keyed absence: a missing Space row necessarily lacks its
+    /// public address too.
     fn is_absent(
         &mut self,
         selector: SpaceSelector<'_>,
@@ -800,27 +828,17 @@ impl OwnerRefreshState {
         now: Instant,
     ) -> bool {
         self.prune_absent(now);
-        if self
-            .absent
-            .contains_key(&OwnedSpaceSelector::from(selector))
-        {
-            return true;
-        }
-        let selector_id = match selector {
-            SpaceSelector::Id(id) => Some(id),
-            SpaceSelector::Address(_) => fallback.map(|placement| placement.id),
-        };
-        for id in [selector_id, fallback.map(|placement| placement.id)]
-            .into_iter()
-            .flatten()
-        {
-            if self.absent.contains_key(&OwnedSpaceSelector::Id(id))
-                || self.absent.values().any(|entry| entry.space_id == Some(id))
-            {
-                return true;
+        match selector {
+            SpaceSelector::Id(id) => self.absent.contains_key(&OwnedSpaceSelector::Id(id)),
+            SpaceSelector::Address(address) => {
+                self.absent
+                    .contains_key(&OwnedSpaceSelector::Address(address.to_owned()))
+                    || fallback.is_some_and(|placement| {
+                        self.absent
+                            .contains_key(&OwnedSpaceSelector::Id(placement.id))
+                    })
             }
         }
-        false
     }
 }
 
@@ -828,7 +846,10 @@ impl OwnerRefreshState {
 enum MisdirectedRefresh {
     /// The directory (or a fresher cached read) names the current placement.
     Found(SpacePlacement),
-    /// An authoritative directory read confirmed the Space is gone.
+    /// An authoritative directory read (or its selector-scoped cooldown)
+    /// confirmed the queried selector absent. For an address lookup this may
+    /// only mean the Space is disabled or soft-deleted; it never implies the
+    /// Space row is gone, and the record applies only to the same selector.
     NotFound,
     /// A shared cooldown suppressed the read and the placement cache was empty;
     /// the already-known placement must still be used to retry.
@@ -836,10 +857,16 @@ enum MisdirectedRefresh {
 }
 
 impl MisdirectedCooldown {
-    fn record_success(&mut self, key: (Id, SocketAddr), now: Instant, cooldown: Duration) {
+    fn record(
+        &mut self,
+        key: (Id, OwnedSpaceSelector, SocketAddr),
+        now: Instant,
+        cooldown: Duration,
+        not_found: bool,
+    ) {
         self.last_failure = None;
         self.per_source
-            .retain(|_, &mut at| now.saturating_duration_since(at) < cooldown);
+            .retain(|_, entry| now.saturating_duration_since(entry.at) < cooldown);
         if cooldown.is_zero() {
             return;
         }
@@ -848,12 +875,31 @@ impl MisdirectedCooldown {
             && let Some(oldest) = self
                 .per_source
                 .iter()
-                .min_by_key(|(_, at)| **at)
-                .map(|(key, _)| *key)
+                .min_by_key(|(_, entry)| entry.at)
+                .map(|(key, _)| key.clone())
         {
             self.per_source.remove(&oldest);
         }
-        self.per_source.insert(key, now);
+        self.per_source
+            .insert(key, MisdirectedCooldownEntry { at: now, not_found });
+    }
+
+    fn record_success(
+        &mut self,
+        key: (Id, OwnedSpaceSelector, SocketAddr),
+        now: Instant,
+        cooldown: Duration,
+    ) {
+        self.record(key, now, cooldown, false);
+    }
+
+    fn record_not_found(
+        &mut self,
+        key: (Id, OwnedSpaceSelector, SocketAddr),
+        now: Instant,
+        cooldown: Duration,
+    ) {
+        self.record(key, now, cooldown, true);
     }
 }
 
@@ -1069,13 +1115,17 @@ impl State {
                 },
             }
         }
-        if matches!(&result, Ok(Some(_)))
-            && let SpaceSelector::Address(address) = selector
-        {
-            self.negative
+        if let Ok(Some(placement)) = &result {
+            if let SpaceSelector::Address(address) = selector {
+                self.negative
+                    .lock()
+                    .expect("Gateway negative cache")
+                    .remove(address);
+            }
+            self.owner_refresh
                 .lock()
-                .expect("Gateway negative cache")
-                .remove(address);
+                .expect("Gateway owner refresh state")
+                .clear_absent(selector, placement, fetched_at);
         }
         result
     }
@@ -1098,11 +1148,13 @@ impl State {
     /// Space's single cache key is evicted, membership is refreshed, and its
     /// placement is read again. A failed read is shared globally for the
     /// cooldown so a failing database is never hammered, while successful
-    /// reads are rate-limited per `(space_id, answered)`. An authoritative
-    /// `Ok(None)` is returned as [`MisdirectedRefresh::NotFound`], while a
-    /// cooldown that suppresses the read with an empty cache returns
-    /// [`MisdirectedRefresh::CooldownCacheMiss`] so a live Space is never
-    /// misreported as missing.
+    /// reads are rate-limited per `(space_id, selector, answered)`. An
+    /// authoritative `Ok(None)` is returned as [`MisdirectedRefresh::NotFound`].
+    /// A shared cooldown that suppresses the read with an empty cache returns
+    /// [`MisdirectedRefresh::NotFound`] only when its shared read found the
+    /// current Space's selector absent, or [`MisdirectedRefresh::CooldownCacheMiss`]
+    /// otherwise so a live Space (or the other selector of the same Space) is
+    /// never misreported as missing.
     #[allow(clippy::too_many_arguments)]
     async fn refresh_after_misdirected(
         &self,
@@ -1127,9 +1179,9 @@ impl State {
         self.refresh_waiters.fetch_sub(1, Ordering::SeqCst);
         let now = Instant::now();
         let cooldown = Duration::from_millis(self.misdirected_cooldown_ms.load(Ordering::SeqCst));
-        let key = (space_id, answered);
+        let key = (space_id, OwnedSpaceSelector::from(selector), answered);
 
-        let in_cooldown = {
+        let cooldown_entry = {
             let mut state = self
                 .misdirected_cooldown
                 .lock()
@@ -1143,13 +1195,18 @@ impl State {
             state
                 .per_source
                 .get(&key)
-                .is_some_and(|&last_success| now.saturating_duration_since(last_success) < cooldown)
+                .filter(|entry| now.saturating_duration_since(entry.at) < cooldown)
+                .map(|entry| entry.not_found)
         };
-        if in_cooldown {
-            return Ok(self.cached_space(selector, now).map_or(
-                MisdirectedRefresh::CooldownCacheMiss,
-                MisdirectedRefresh::Found,
-            ));
+        if let Some(not_found) = cooldown_entry {
+            if let Some(placement) = self.cached_space(selector, now) {
+                return Ok(MisdirectedRefresh::Found(placement));
+            }
+            return Ok(if not_found {
+                MisdirectedRefresh::NotFound
+            } else {
+                MisdirectedRefresh::CooldownCacheMiss
+            });
         }
 
         if let Some(entry) = self.peek_cached(selector, now) {
@@ -1192,7 +1249,7 @@ impl State {
                 Ok(MisdirectedRefresh::Found(placement))
             }
             Ok(None) => {
-                state.record_success(key, finished_at, cooldown);
+                state.record_not_found(key, finished_at, cooldown);
                 Ok(MisdirectedRefresh::NotFound)
             }
             Err(error) => {
@@ -2198,18 +2255,19 @@ impl State {
                 Ok(refreshed) => refreshed,
                 Err(_) => return WakeOutcome::Failed(StatusCode::BAD_GATEWAY),
             };
+            if matches!(refreshed, MisdirectedRefresh::NotFound) {
+                return WakeOutcome::Failed(StatusCode::NOT_FOUND);
+            }
             let Ok(snapshot) = self.snapshot() else {
                 return WakeOutcome::Failed(StatusCode::SERVICE_UNAVAILABLE);
             };
             let space_id_text = space_id.to_string();
-            if let Some(owner) = match refreshed {
-                MisdirectedRefresh::Found(placement) => {
-                    resolve_placement_owner(&placement, &snapshot)
-                }
-                MisdirectedRefresh::NotFound | MisdirectedRefresh::CooldownCacheMiss => None,
-            }
-            .filter(|owner| !tried.contains(owner))
-            {
+            let owner = if let MisdirectedRefresh::Found(placement) = refreshed {
+                resolve_placement_owner(&placement, &snapshot)
+            } else {
+                None
+            };
+            if let Some(owner) = owner.filter(|owner| !tried.contains(owner)) {
                 return WakeOutcome::Owner(owner);
             }
             let Some(next) = rendezvous_excluding(&space_id_text, compute_pool, &snapshot, &tried)
@@ -3894,6 +3952,7 @@ mod tests {
                 .lock()
                 .expect("directory lock")
                 .get(address)
+                .filter(|placement| placement.active)
                 .cloned();
             Box::pin(async move { Ok(placement) })
         }
@@ -4489,8 +4548,12 @@ mod tests {
             Duration::from_secs(30),
         );
         assert!(
-            state.is_absent(SpaceSelector::Id(placement_a.id), None, base),
-            "an address-keyed absence also records the placement id alias"
+            state.is_absent(SpaceSelector::Address("alpha"), Some(&placement_a), base),
+            "an address-keyed absence is remembered under its address"
+        );
+        assert!(
+            !state.is_absent(SpaceSelector::Id(placement_a.id), None, base),
+            "an address-keyed absence must not block internal id control"
         );
         state.record_absent(
             SpaceSelector::Id(placement_b.id),
@@ -4500,12 +4563,11 @@ mod tests {
         );
         assert!(
             state.is_absent(SpaceSelector::Address("beta"), Some(&placement_b), base),
-            "an id-keyed absence is detected through the fallback placement address"
+            "an id-keyed absence also proves the Space's address absent"
         );
 
         state.clear_absent(SpaceSelector::Address("alpha"), &placement_a, base);
         assert!(!state.is_absent(SpaceSelector::Address("alpha"), Some(&placement_a), base));
-        assert!(!state.is_absent(SpaceSelector::Id(placement_a.id), None, base));
         assert!(state.is_absent(SpaceSelector::Id(placement_b.id), Some(&placement_b), base));
         assert!(state.is_absent(SpaceSelector::Address("beta"), Some(&placement_b), base));
 
@@ -4519,7 +4581,34 @@ mod tests {
         state.clear_absent(SpaceSelector::Id(placement_c.id), &placement_c, base);
         assert!(
             !state.is_absent(SpaceSelector::Address("gamma"), Some(&placement_c), base),
-            "a refresh by id clears the address alias of the same Space"
+            "an active refresh by id clears the address absence of the same Space"
+        );
+
+        let placement_d = placement(Id::from_deterministic(103, &[]), None);
+        let disabled_d = SpacePlacement {
+            active: false,
+            ..placement_d.clone()
+        };
+        state.record_absent(
+            SpaceSelector::Address("delta"),
+            Some(&placement_d),
+            base,
+            Duration::from_secs(30),
+        );
+        state.record_absent(
+            SpaceSelector::Id(placement_d.id),
+            Some(&placement_d),
+            base,
+            Duration::from_secs(30),
+        );
+        state.clear_absent(SpaceSelector::Id(placement_d.id), &disabled_d, base);
+        assert!(
+            !state.is_absent(SpaceSelector::Id(placement_d.id), Some(&placement_d), base),
+            "an inactive refresh by id clears only the id record"
+        );
+        assert!(
+            state.is_absent(SpaceSelector::Address("delta"), Some(&placement_d), base),
+            "an inactive refresh by id must keep the public address absence"
         );
 
         let later = base + Duration::from_secs(31);
@@ -4631,16 +4720,29 @@ mod tests {
         state
             .owner_refresh_cooldown_ms
             .store(300_000, Ordering::SeqCst);
+        let (_, by_address) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(
+            by_address.is_none(),
+            "an unrelated refresh must not clear the deleted Space's address absence"
+        );
+        assert_eq!(directory.reads.load(Ordering::SeqCst), 3);
         let (_, by_id) = state
             .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
             .await
             .unwrap();
-        assert!(by_id.is_none());
+        assert_eq!(
+            by_id,
+            Some(gone),
+            "an address-keyed absence must not block internal id control"
+        );
         assert_eq!(directory.reads.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]
-    async fn absence_confirmed_by_id_blocks_an_address_reuse_and_vice_versa() {
+    async fn an_id_absence_blocks_an_address_reuse_of_the_same_space() {
         let gone = placement(Id::from_deterministic(30, &[]), None);
         let directory = Arc::new(PlacementDirectory {
             nodes: Mutex::new(Vec::new()),
@@ -4656,6 +4758,7 @@ mod tests {
             .await
             .unwrap();
         assert!(missing.is_none());
+        let reads = directory.reads.load(Ordering::SeqCst);
         let (_, by_address) = state
             .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
             .await
@@ -4664,28 +4767,182 @@ mod tests {
             by_address.is_none(),
             "an absence confirmed by id must block an address reuse of the same Space"
         );
+        assert_eq!(
+            directory.reads.load(Ordering::SeqCst),
+            reads,
+            "the address reuse stays inside the owner-refresh cooldown"
+        );
+    }
 
+    #[tokio::test]
+    async fn an_address_absence_never_blocks_an_id_reuse_of_the_same_space() {
+        let disabled = SpacePlacement {
+            active: false,
+            ..placement(Id::from_deterministic(31, &[]), None)
+        };
+        let public = SpacePlacement {
+            active: true,
+            ..disabled.clone()
+        };
         let directory = Arc::new(PlacementDirectory {
             nodes: Mutex::new(Vec::new()),
-            placements: Mutex::new(HashMap::new()),
+            placements: Mutex::new(HashMap::from([("disabled".to_owned(), disabled.clone())])),
             reads: AtomicUsize::new(0),
         });
-        let state = Arc::new(State::new(config(), directory, None).await.unwrap());
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, public_lookup) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("disabled"), Some(&public))
+            .await
+            .unwrap();
+        assert!(
+            public_lookup.is_none(),
+            "an address lookup only sees active Spaces"
+        );
+        let reads = directory.reads.load(Ordering::SeqCst);
+        let (_, by_id) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(disabled.id), Some(&disabled))
+            .await
+            .unwrap();
+        assert_eq!(
+            by_id,
+            Some(disabled),
+            "an address-keyed absence must not block internal id control for a disabled Space"
+        );
+        assert_eq!(
+            directory.reads.load(Ordering::SeqCst),
+            reads,
+            "the id control reuses the owner refresh"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_inactive_id_refresh_keeps_the_address_absence_for_public_routing() {
+        let id = Id::from_deterministic(32, &[]);
+        let disabled = SpacePlacement {
+            active: false,
+            ..placement(id, None)
+        };
+        let public = SpacePlacement {
+            active: true,
+            ..disabled.clone()
+        };
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::from([("disabled".to_owned(), disabled.clone())])),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, public_lookup) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("disabled"), Some(&public))
+            .await
+            .unwrap();
+        assert!(public_lookup.is_none());
+
+        state.owner_refresh_cooldown_ms.store(0, Ordering::SeqCst);
+        let (_, id_lookup) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(id), Some(&public))
+            .await
+            .unwrap();
+        assert_eq!(
+            id_lookup,
+            Some(disabled),
+            "internal id control still finds the disabled Space"
+        );
+        assert!(
+            state.owner_refresh.lock().unwrap().is_absent(
+                SpaceSelector::Address("disabled"),
+                Some(&public),
+                Instant::now()
+            ),
+            "an inactive id refresh must not clear the public address absence"
+        );
+
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let reads = directory.reads.load(Ordering::SeqCst);
+        let (_, public_reuse) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("disabled"), Some(&public))
+            .await
+            .unwrap();
+        assert!(
+            public_reuse.is_none(),
+            "an old active public fallback must not revive a disabled Space"
+        );
+        assert_eq!(directory.reads.load(Ordering::SeqCst), reads);
+    }
+
+    #[tokio::test]
+    async fn a_reenabled_space_clears_an_absent_public_address() {
+        let id = Id::from_deterministic(33, &[]);
+        let disabled = SpacePlacement {
+            active: false,
+            ..placement(id, None)
+        };
+        let active = placement(id, None);
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::from([("space".to_owned(), disabled.clone())])),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
         state
             .owner_refresh_cooldown_ms
             .store(300_000, Ordering::SeqCst);
         let (_, missing) = state
-            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
-            .await
-            .unwrap();
-        assert!(missing.is_none());
-        let (_, by_id) = state
-            .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
+            .resolve_unresolved_owner(SpaceSelector::Address("space"), Some(&active))
             .await
             .unwrap();
         assert!(
-            by_id.is_none(),
-            "an absence confirmed by address must block an id reuse of the same Space"
+            missing.is_none(),
+            "the disabled Space is not publicly routable"
+        );
+        assert!(state.owner_refresh.lock().unwrap().is_absent(
+            SpaceSelector::Address("space"),
+            Some(&active),
+            Instant::now()
+        ));
+
+        directory
+            .placements
+            .lock()
+            .unwrap()
+            .insert("space".to_owned(), active.clone());
+        let fetched = state
+            .lookup_space(SpaceSelector::Address("space"), false)
+            .await
+            .unwrap();
+        assert_eq!(fetched, Some(active.clone()));
+        assert!(
+            !state.owner_refresh.lock().unwrap().is_absent(
+                SpaceSelector::Address("space"),
+                Some(&active),
+                Instant::now()
+            ),
+            "an active lookup_space result clears the remembered absence immediately"
+        );
+
+        state.space_cache.lock().unwrap().clear();
+        let reads = directory.reads.load(Ordering::SeqCst);
+        let (_, reused) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("space"), Some(&active))
+            .await
+            .unwrap();
+        assert_eq!(
+            reused,
+            Some(active),
+            "a re-enabled Space must not become 404 inside the cooldown"
+        );
+        assert_eq!(
+            directory.reads.load(Ordering::SeqCst),
+            reads,
+            "the owner-refresh cooldown is still active"
         );
     }
 

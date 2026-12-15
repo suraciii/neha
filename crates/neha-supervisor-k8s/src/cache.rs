@@ -458,8 +458,8 @@ async fn run_reflector<K: CachedResource>(
     let mut backoff = REFLECTOR_RETRY_INITIAL;
     loop {
         let outcome = sync_once::<K>(&view, &notify, &api, &mut writer).await;
-        let (healthy, clean) = match outcome {
-            CycleOutcome::Closed { healthy } => (healthy, true),
+        let healthy = match outcome {
+            CycleOutcome::Closed { healthy } => healthy,
             CycleOutcome::Failed { error, healthy } => {
                 tracing::warn!(
                     target: "neha::supervisor",
@@ -468,17 +468,16 @@ async fn run_reflector<K: CachedResource>(
                     %error,
                     "the Kubernetes reflector stream failed; reconnecting"
                 );
-                (healthy, false)
+                healthy
             }
         };
         if healthy {
             backoff = REFLECTOR_RETRY_INITIAL;
         }
-        // A healthy watch that reached its normal server-side timeout resumes in
-        // place without a relist; every terminal cycle relists after a backoff.
-        if !(clean && healthy) {
-            tokio::time::sleep(backoff).await;
-        }
+        // Every returned cycle is terminal and relists after a backoff; a
+        // healthy watch that reached its server-side timeout resumed in place
+        // inside `sync_once`.
+        tokio::time::sleep(backoff).await;
         if !healthy {
             backoff = (backoff * 2).min(REFLECTOR_RETRY_MAX);
         }
