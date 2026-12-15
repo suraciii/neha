@@ -13,16 +13,16 @@
 
 use std::collections::BTreeMap;
 
+use neha::computer::{
+    Action, DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WAIT, MAX_WRITE_BYTES, Pointer, ScreenCommand,
+    ScrollDirection,
+};
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
 use neha::record::{MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, PlanEntry, PlanState, QuestionInput};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultKind, VaultSchema, VaultTemplate, VaultVariable};
-use neha_computer::Action;
-use neha_computer::local::{DEFAULT_TIMEOUT, MAX_COMMAND_BYTES, MAX_WRITE_BYTES};
-use neha_computer::screen_backend::MAX_WAIT;
-use neha_computer::screen_driver::{Pointer, ScreenCommand, ScrollDirection};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -1699,7 +1699,7 @@ pub enum Call {
     /// The loop records it like a Computer action, but its frame is answered
     /// beside the Computer's serial work so a read that waits for output holds
     /// nothing else behind it.
-    Process(neha_computer::ProcessCall),
+    Process(neha::computer::ProcessCall),
     /// A tool the Space serves itself.
     Space(SpaceCall),
     /// A record operation on the Bot's memory.
@@ -2454,7 +2454,7 @@ struct ProcessWriteArguments {
     #[serde(default)]
     input: Option<String>,
     #[serde(default)]
-    signal: Option<neha_computer::ProcessSignal>,
+    signal: Option<neha::computer::ProcessSignal>,
     #[serde(default)]
     watch_idle_secs: Option<u32>,
 }
@@ -2847,7 +2847,7 @@ pub fn vault(name: &str, arguments: &str) -> Result<VaultCall, String> {
 /// Bounds are checked here, on the step that made the call, so a malformed
 /// request never reaches a Computer: a wait over the cap is clamped to it, and
 /// a write either delivers text or one signal.
-fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCall, String> {
+fn process_call(name: &str, arguments: &str) -> Result<neha::computer::ProcessCall, String> {
     let session = |session_id: String| check_process_session(&session_id);
     match name {
         PROCESS_START => {
@@ -2910,7 +2910,7 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                 }
                 (None, None) => None,
             };
-            Ok(neha_computer::ProcessCall::Start {
+            Ok(neha::computer::ProcessCall::Start {
                 command: arguments.command,
                 cwd,
                 pty: arguments.pty,
@@ -2930,7 +2930,7 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             session(arguments.session_id.clone())?;
             let view = parse_process_read_view(arguments.view.as_deref())?;
-            if view == neha_computer::channel::ProcessReadView::Screen
+            if view == neha::computer::ProcessReadView::Screen
                 && (arguments.stdout_cursor.unwrap_or(0) != 0
                     || arguments.stderr_cursor.unwrap_or(0) != 0
                     || arguments.wait_for_exit)
@@ -2942,7 +2942,7 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                 );
             }
             let watch = arguments.watch_idle_secs.map(process_watch_idle);
-            Ok(neha_computer::ProcessCall::Read {
+            Ok(neha::computer::ProcessCall::Read {
                 session: arguments.session_id,
                 stdout_cursor: arguments.stdout_cursor.unwrap_or(0),
                 stderr_cursor: arguments.stderr_cursor.unwrap_or(0),
@@ -2969,14 +2969,14 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
                             "one process_write delivers at most {MAX_PROCESS_INPUT_BYTES} bytes"
                         ));
                     }
-                    Ok(neha_computer::ProcessCall::Write {
+                    Ok(neha::computer::ProcessCall::Write {
                         session: arguments.session_id,
                         input: Some(input),
                         signal: None,
                         watch_idle_secs: watch,
                     })
                 }
-                (None, Some(signal)) => Ok(neha_computer::ProcessCall::Write {
+                (None, Some(signal)) => Ok(neha::computer::ProcessCall::Write {
                     session: arguments.session_id,
                     input: None,
                     signal: Some(signal),
@@ -2992,13 +2992,13 @@ fn process_call(name: &str, arguments: &str) -> Result<neha_computer::ProcessCal
             let arguments: ProcessStopArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             session(arguments.session_id.clone())?;
-            Ok(neha_computer::ProcessCall::Stop {
+            Ok(neha::computer::ProcessCall::Stop {
                 session: arguments.session_id,
             })
         }
         PROCESS_LIST => {
             serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(neha_computer::ProcessCall::List)
+            Ok(neha::computer::ProcessCall::List)
         }
         _ => Err(format!("{name} is not a managed process tool")),
     }
@@ -3032,12 +3032,10 @@ fn process_start_watch_idle(secs: u32) -> Result<u32, String> {
     }
 }
 
-fn parse_process_read_view(
-    view: Option<&str>,
-) -> Result<neha_computer::channel::ProcessReadView, String> {
+fn parse_process_read_view(view: Option<&str>) -> Result<neha::computer::ProcessReadView, String> {
     match view.map(str::trim) {
-        None | Some("" | "stream") => Ok(neha_computer::channel::ProcessReadView::Stream),
-        Some("screen") => Ok(neha_computer::channel::ProcessReadView::Screen),
+        None | Some("" | "stream") => Ok(neha::computer::ProcessReadView::Stream),
+        Some("screen") => Ok(neha::computer::ProcessReadView::Screen),
         Some(other) => Err(format!(
             "process_read view is `stream` or `screen`, not `{other}`"
         )),
@@ -3928,13 +3926,13 @@ impl ScreenKind {
 mod tests {
     use std::collections::BTreeMap;
 
+    use neha::computer::Action;
+    use neha::computer::{Pointer, ScreenCommand};
     use neha::id::Id;
     use neha::memory::{MemoryKind, MemoryScope};
     use neha::record::MAX_PLAN_TITLE_BYTES;
     use neha::seq::Seq;
     use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
-    use neha_computer::Action;
-    use neha_computer::screen_driver::{Pointer, ScreenCommand};
 
     use super::{
         APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST,
@@ -4308,14 +4306,11 @@ mod tests {
             .expect("the screen_act schema");
         let wait = &batch.parameters["properties"]["actions"]["items"]["properties"];
         assert!(
-            neha_computer::screen_backend::MAX_WAIT < neha_computer::local::DEFAULT_TIMEOUT,
+            neha::computer::MAX_WAIT < neha::computer::DEFAULT_TIMEOUT,
             "a wait must finish before the Space's remote timeout grace starts"
         );
         assert_eq!(wait["ms"]["maximum"], serde_json::json!(MAX_WAIT_MS));
-        assert_eq!(
-            MAX_WAIT_MS,
-            neha_computer::screen_backend::MAX_WAIT.as_millis() as u64
-        );
+        assert_eq!(MAX_WAIT_MS, neha::computer::MAX_WAIT.as_millis() as u64);
         // Pin the advertised contract too: both sides drifting together must
         // still fail, because the documented limit and the description say 25.
         assert_eq!(
@@ -6159,7 +6154,7 @@ mod tests {
             r#"{"command":"npm run dev","cwd":"worktrees/feat","pty":true}"#,
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Start {
+        let Call::Process(neha::computer::ProcessCall::Start {
             cwd, pty, wait_ms, ..
         }) = start
         else {
@@ -6178,7 +6173,7 @@ mod tests {
             r#"{"session_id":"process-1","wait_ms":600000,"wait_for_exit":true}"#,
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Read {
+        let Call::Process(neha::computer::ProcessCall::Read {
             wait_ms,
             wait_for_exit,
             ..
@@ -6220,7 +6215,7 @@ mod tests {
         let list = parse(PROCESS_LIST, "{}");
         assert!(matches!(
             list,
-            Ok(Call::Process(neha_computer::ProcessCall::List))
+            Ok(Call::Process(neha::computer::ProcessCall::List))
         ));
         let stop = parse(PROCESS_STOP, r#"{"session_id":"process-1"}"#);
         assert!(stop.is_ok(), "{stop:?}");
@@ -6239,7 +6234,7 @@ mod tests {
             r#"{"command":"codex exec build","pty":true,"background":true,"label":"Codex build","watch_idle_secs":30,"watch_max_secs":900}"#,
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Start {
+        let Call::Process(neha::computer::ProcessCall::Start {
             background,
             label,
             notify_on_exit,
@@ -6294,7 +6289,7 @@ mod tests {
             })
             .to_string();
             let start = parse(PROCESS_START, &arguments).expect("a legal window parses");
-            let Call::Process(neha_computer::ProcessCall::Start {
+            let Call::Process(neha::computer::ProcessCall::Start {
                 watch_idle_secs, ..
             }) = start
             else {
@@ -6325,7 +6320,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Start { label, .. }) = start else {
+        let Call::Process(neha::computer::ProcessCall::Start { label, .. }) = start else {
             panic!("a start parses");
         };
         assert_eq!(label.as_deref(), Some("abc"));
@@ -6335,7 +6330,7 @@ mod tests {
             r#"{"command":"sleep 1","background":true,"label":"\u0007\u202e"}"#,
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Start { label, .. }) = blank else {
+        let Call::Process(neha::computer::ProcessCall::Start { label, .. }) = blank else {
             panic!("a start parses");
         };
         assert_eq!(label, None);
@@ -6347,7 +6342,7 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Start { label, .. }) = start else {
+        let Call::Process(neha::computer::ProcessCall::Start { label, .. }) = start else {
             panic!("a start parses");
         };
         assert_eq!(
@@ -6363,7 +6358,7 @@ mod tests {
             r#"{"session_id":"process-1","view":"screen","watch_idle_secs":20}"#,
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Read {
+        let Call::Process(neha::computer::ProcessCall::Read {
             view,
             wait_ms,
             watch_idle_secs,
@@ -6373,7 +6368,7 @@ mod tests {
         else {
             panic!("a screen read parses");
         };
-        assert_eq!(view, neha_computer::channel::ProcessReadView::Screen);
+        assert_eq!(view, neha::computer::ProcessReadView::Screen);
         assert_eq!(stdout_cursor, 0);
         assert_eq!(watch_idle_secs, Some(20));
         assert_eq!(wait_ms, 0, "arming a watch answers at once");
@@ -6403,7 +6398,7 @@ mod tests {
             r#"{"session_id":"process-1","view":"screen","watch_idle_secs":0}"#,
         )
         .unwrap();
-        let Call::Process(neha_computer::ProcessCall::Read {
+        let Call::Process(neha::computer::ProcessCall::Read {
             watch_idle_secs, ..
         }) = disarm
         else {

@@ -1111,7 +1111,7 @@ fn recorded_picture(digest: &str, bytes: Vec<u8>) -> Option<Picture> {
         return None;
     }
 
-    Picture::from_jpeg(bytes)
+    neha_computer::picture::from_jpeg(bytes)
 }
 
 /// Loads the pictures a replay may forward to a run's Model.

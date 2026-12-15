@@ -336,7 +336,7 @@ impl PictureBytes {
     /// The picture as the loop reads it, when its media type is one this build
     /// makes and its bytes decode as a bounded JPEG.
     pub fn into_picture(self) -> Option<neha_computer::Picture> {
-        neha_computer::Picture::from_encoded(
+        neha_computer::picture::from_encoded(
             &self.media_type,
             self.bytes,
             self.width,

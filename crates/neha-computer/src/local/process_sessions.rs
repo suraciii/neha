@@ -18,10 +18,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::channel::{ProcessReadView, ProcessSignal, SyncedProcessSession};
+use crate::channel::SyncedProcessSession;
 
 use super::LocalRuntime;
 use super::process::{BoxedRead, Identity};
+
+#[cfg(target_os = "macos")]
+pub(super) use neha_sandbox::darwin_process;
 
 mod types;
 pub use types::*;

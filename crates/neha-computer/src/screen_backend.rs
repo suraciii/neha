@@ -13,7 +13,7 @@ use crate::{Desktops, Picture, ScreenDriver};
 /// The tool schema derives its maximum from this execution-side limit, and the
 /// limit stays below the shell's default timeout so a remote answer can arrive
 /// before the Space stops waiting for it.
-pub const MAX_WAIT: Duration = Duration::from_secs(25);
+pub use neha::computer::MAX_WAIT;
 
 /// The result of one desktop action, before channel encoding.
 pub enum ScreenOutput {

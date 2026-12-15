@@ -238,6 +238,104 @@ def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
         assert "crates/neha-space/src/store.rs" in problems[0], problems[0]
 
 
+def test_api_crate_name_and_app_api_metadata_are_equivalent() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-good-api/Cargo.toml",
+            '[package]\nname = "neha-good-api"\n'
+            '[package.metadata.arch]\nlayer = "app"\napi = true\n',
+        )
+        for crate, layer in (
+            ("neha-domain-api", "domain"),
+            ("neha-infra-api", "infra"),
+        ):
+            write(
+                root,
+                f"crates/{crate}/Cargo.toml",
+                f'[package]\nname = "{crate}"\n'
+                f'[package.metadata.arch]\nlayer = "{layer}"\n',
+            )
+        write(
+            root,
+            "crates/neha-partial-api/Cargo.toml",
+            '[package]\nname = "neha-partial-api"\n'
+            '[package.metadata.arch]\nlayer = "app"\napi = false\n',
+        )
+        write(
+            root,
+            "crates/neha-widget/Cargo.toml",
+            '[package]\nname = "neha-widget"\n'
+            '[package.metadata.arch]\nlayer = "app"\napi = true\n',
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert len(problems) == 4, problems
+        assert "crates/neha-good-api/Cargo.toml" not in joined, joined
+        for crate in ("neha-domain-api", "neha-infra-api", "neha-partial-api"):
+            assert (
+                f"crates/{crate}/Cargo.toml: crate `{crate}` ends with `-api`, so "
+                f"`[package.metadata.arch]` must declare `layer = \"app\"` and `api = true`"
+                in problems
+            ), problems
+        assert (
+            "crates/neha-widget/Cargo.toml: `[package.metadata.arch]` declares "
+            "`layer = \"app\"` and `api = true`, so crate `neha-widget` must have "
+            "an `-api` name suffix"
+            in joined
+        ), joined
+
+
+def test_neha_forbids_any_sibling_workspace_crate_dependency() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        for crate in ("neha-record", "neha-extra", "neha-workspace-member"):
+            write(
+                root,
+                f"crates/{crate}/Cargo.toml",
+                f'[package]\nname = "{crate}"\n'
+                '[package.metadata.arch]\nlayer = "domain"\n',
+            )
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\n"
+            '  "crates/neha",\n'
+            '  "crates/neha-space",\n'
+            '  "crates/neha-record",\n'
+            '  "crates/neha-extra",\n'
+            '  "crates/neha-workspace-member",\n'
+            "]\n"
+            "[workspace.dependencies]\n"
+            'ws_alias = { package = "neha-workspace-member", '
+            'path = "crates/neha-workspace-member" }\n',
+        )
+        write(
+            root,
+            "crates/neha/Cargo.toml",
+            '[package]\nname = "neha"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            "[dependencies]\n"
+            'serde = "1"\n'
+            'neha-record = { path = "../neha-record" }\n'
+            'renamed_alias = { package = "neha-extra", path = "../neha-extra" }\n'
+            "ws_alias.workspace = true\n",
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        assert len(problems) == 3, problems
+        guidance = (
+            "keep `neha` pure domain/record/wire types with zero sibling crate dependencies"
+        )
+        for crate in ("neha-record", "neha-extra", "neha-workspace-member"):
+            assert (
+                f"crates/neha/Cargo.toml: forbidden dependency `{crate}` ({guidance})"
+                in problems
+            ), problems
+
+
 def test_workspace_layer_metadata_naming_and_matrix() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -505,6 +603,8 @@ def main() -> int:
         test_control_plane_isolation_including_super_and_group_imports,
         test_board_vault_upward_and_billing_cycle,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,
+        test_api_crate_name_and_app_api_metadata_are_equivalent,
+        test_neha_forbids_any_sibling_workspace_crate_dependency,
         test_workspace_layer_metadata_naming_and_matrix,
         test_workspace_layer_ratchet_and_transitive_metadata_graph,
         test_cli_entry_passes_on_real_repo,

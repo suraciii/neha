@@ -29,10 +29,10 @@
 //! The default-off `daemon` feature adds the `daemon` module: the outbound
 //! Computer channel, the Worker runtime, the Worker diagnostics, the
 //! multicall `neha-worker` binary, and [`archive`], the Supervisor's internal
-//! Workspace transfer commands. It stays off so `neha-loop` and `neha-space`
-//! link the runtime seam without a WebSocket and TLS client stack. The
-//! `signals` module is the one Ctrl-C/SIGTERM stop every daemon in the
-//! workspace installs.
+//! Workspace transfer commands. It stays off so `neha-space` links the runtime
+//! seam without a WebSocket and TLS client stack; `neha-loop` depends only on
+//! the `neha::computer` vocabulary. The `signals` module is the one
+//! Ctrl-C/SIGTERM stop every daemon in the workspace installs.
 
 pub mod action;
 #[cfg(feature = "daemon")]
@@ -44,14 +44,16 @@ pub mod local;
 pub mod output;
 pub mod picture;
 pub mod resident;
-pub mod sandbox;
 pub mod screen;
 pub mod screen_backend;
 pub mod screen_driver;
 pub mod signals;
 
+/// The bubblewrap mount rules shared with another crate's sandbox.
+pub use neha_sandbox::sandbox;
+
 #[cfg(windows)]
-pub mod win32;
+pub use neha_sandbox::win32;
 
 /// Darwin process-tree helpers shared with another crate's sandbox.
 ///
@@ -60,8 +62,12 @@ pub mod win32;
 /// and group-kill calls this crate uses for a Computer's shell.
 #[cfg(target_os = "macos")]
 pub mod darwin {
-    pub use crate::local::darwin_process::{Tree, kill_group};
+    pub use neha_sandbox::darwin_process::{Tree, kill_group};
 }
+
+// The Computer vocabulary is defined in `neha::computer`; re-export it here so
+// every historical `neha_computer::*` path keeps working.
+pub use neha::computer::*;
 
 pub use action::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, ShellOutput, ToolOutput,
