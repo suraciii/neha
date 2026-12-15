@@ -56,8 +56,11 @@ kubectl apply -k <pool-deployment-overlay>
 ```
 
 Do not compose the pool component with `cluster-single`: pool-only mode forbids
-`NEHA_GATEWAY_SINGLE_SPACE_ADDRESS`. The Edge cluster may serve a single Space
-or many; the remote pool always speaks the multi-Space protocol.
+`NEHA_GATEWAY_SINGLE_SPACE_ADDRESS` on the pool Gateway. The Edge cluster must
+also use a MultiSpace / Subdomain deployment to assign Spaces to a remote pool:
+a SingleOrigin deployment fixes its only Space to `default` and rejects a
+non-default `NEHA_COMPUTE_POOL`, so a `cluster-single` Edge cannot allocate to
+`pool-b` through this component.
 
 ## Replace before applying
 

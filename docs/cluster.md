@@ -1036,8 +1036,10 @@ Cluster or cluster-single render.
    every `cluster_nodes` row without a compute-pool filter, so a cold Space's
    wake could select a remote Pod with an unreachable cross-cluster address,
    or with overlapping Pod CIDRs could dial a different pool's Pod at the same
-   IP. The contract then requires every N-1 Space and Host Pod to exit and
-   advances Space to 46/46 and Host to 15/15. Only after that contract may the
+   IP. The contract job refuses while any N-1 Cluster or Space Pod still
+   registers in `cluster_nodes`; the operator must also make sure every N-1
+   Host Pod has exited before running it. The contract advances Space to 46/46
+   and Host to 15/15. Only after that contract may the
    Host accept a non-default pool in `NEHA_COMPUTE_POOLS`; an older Space
    binary has no pool guard, so the Host refuses to create a non-default-pool
    Space while an active N-1 Space Pod is registered rather than silently
