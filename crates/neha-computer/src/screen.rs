@@ -1675,9 +1675,19 @@ async fn start_input_method(
     // the daemon; keeping the blocking engine start here also means the
     // caller never waits while holding the desktop-table lock.
     tokio::spawn(async move {
+        let mut sender = sender;
         // The lock stays with the task until the daemon and its directory are
-        // gone, or it moves into the engine when the caller receives it.
-        let guard = input_display_lock(display).lock_owned().await;
+        // gone, or it moves into the engine when the caller receives it. A
+        // caller that goes away while the task waits for the lock leaves
+        // nothing to clean up.
+        let guard = tokio::select! {
+            biased;
+            guard = input_display_lock(display).lock_owned() => guard,
+            () = sender.closed() => return,
+        };
+        if sender.is_closed() {
+            return;
+        }
         let Ok(directory) = prepare_ibus_directory(display) else {
             let _ = sender.send(Err(()));
             return;
@@ -1690,8 +1700,19 @@ async fn start_input_method(
             let _ = sender.send(Err(()));
             return;
         };
-        let started =
-            tokio::task::spawn_blocking(move || crate::ibus_input::IbusInput::start(display)).await;
+        let cancel = crate::ibus_input::StartCancel::new();
+        let start_cancel = cancel.clone();
+        let mut start_task = tokio::task::spawn_blocking(move || {
+            crate::ibus_input::IbusInput::start(display, start_cancel)
+        });
+        let started = tokio::select! {
+            biased;
+            result = &mut start_task => result,
+            () = sender.closed() => {
+                cancel.cancel();
+                start_task.await
+            }
+        };
         match started {
             Ok(Ok(mut input)) => {
                 input.hold_display_lock(guard);

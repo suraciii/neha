@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -44,12 +45,7 @@ const IBUS_SERVICE: &str = "org.freedesktop.IBus";
 /// The engine interface carrying `ProcessKeyEvent` and the focus methods.
 const ENGINE_INTERFACE: &str = "org.freedesktop.IBus.Engine";
 /// How long a fresh desktop may take to make its private bus answer.
-#[cfg(not(test))]
 const START_TIMEOUT: Duration = Duration::from_secs(3);
-/// Unit tests cancel starts while they wait; keep that wait short and off the
-/// async runtime without changing a real desktop's grace.
-#[cfg(test)]
-const START_TIMEOUT: Duration = Duration::from_millis(150);
 /// The pause between connection attempts while the daemon binds its socket.
 const CONNECT_RETRY: Duration = Duration::from_millis(50);
 /// The socket path a desktop's private IBus daemon listens on.
@@ -63,6 +59,62 @@ pub(crate) fn bus_path(display: u16) -> PathBuf {
 /// The D-Bus address that names [`bus_path`]'s socket.
 pub(crate) fn address(display: u16) -> String {
     format!("unix:path={}", bus_path(display).display())
+}
+
+/// Cancellation flag for one Hosted IBus start attempt.
+///
+/// A cancelled start must never register its engine on a replacement daemon
+/// that later binds the same display's bus. The flag is checked through the
+/// connect and registration steps, and the retry sleep wakes immediately when
+/// the caller cancels the attempt.
+#[derive(Clone, Default)]
+pub(crate) struct StartCancel {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl StartCancel {
+    /// Returns a flag that has not been cancelled.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the start attempt to stop before registering anything.
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+    }
+
+    /// Whether cancellation was requested.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        loop {
+            if self.is_cancelled() {
+                return;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+fn start_cancelled() -> String {
+    "the private IBus engine start was cancelled".to_owned()
+}
+
+fn ensure_starting(cancel: &StartCancel) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        Err(start_cancelled())
+    } else {
+        Ok(())
+    }
 }
 
 /// Plaintext submitted to the engine, zeroed when it goes away.
@@ -440,13 +492,16 @@ impl IbusInput {
     /// retried until [`START_TIMEOUT`]. On success the daemon has accepted the
     /// component, created the engine through the factory, and made it the
     /// global engine. On failure no background thread or registration is left
-    /// behind, and the caller keeps its XTest fallback.
-    pub(crate) fn start(display: u16) -> Result<Self, String> {
+    /// behind, and the caller keeps its XTest fallback. A cancelled attempt
+    /// stops before registering on whichever daemon may have bound the bus.
+    pub(crate) fn start(display: u16, cancel: StartCancel) -> Result<Self, String> {
+        ensure_starting(&cancel)?;
         let shared = Arc::new(Shared::new());
         let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready, registered) = std::sync::mpsc::channel::<Result<(), String>>();
         let (commits, commit_requests) = tokio::sync::mpsc::unbounded_channel();
         let thread_shared = Arc::clone(&shared);
+        let thread_cancel = cancel.clone();
         let bus_address = address(display);
         let handle = thread::Builder::new()
             .name(format!("neha-ibus-{display}"))
@@ -457,6 +512,7 @@ impl IbusInput {
                     ready,
                     shutdown_rx,
                     commit_requests,
+                    thread_cancel,
                 );
             })
             .map_err(|error| format!("could not spawn the IBus engine thread: {error}"))?;
@@ -532,6 +588,7 @@ fn run_engine_thread(
     ready: std::sync::mpsc::Sender<Result<(), String>>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut commit_requests: tokio::sync::mpsc::UnboundedReceiver<CommitRequest>,
+    cancel: StartCancel,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -546,14 +603,21 @@ fn run_engine_thread(
             return;
         }
     };
-    let connection = match runtime.block_on(activate(shared.clone(), &bus_address)) {
-        Ok(connection) => connection,
-        Err(error) => {
-            shared.close();
-            let _ = ready.send(Err(error));
-            return;
-        }
-    };
+    let connection =
+        match runtime.block_on(activate::<RealBus>(shared.clone(), &bus_address, &cancel)) {
+            Ok(connection) => connection,
+            Err(error) => {
+                shared.close();
+                let _ = ready.send(Err(error));
+                return;
+            }
+        };
+    if cancel.is_cancelled() {
+        shared.close();
+        drop(connection);
+        let _ = ready.send(Err(start_cancelled()));
+        return;
+    }
     if ready.send(Ok(())).is_err() {
         shared.close();
         return;
@@ -629,87 +693,274 @@ where
     }
 }
 
+/// The private-bus operations one activation attempt performs.
+///
+/// Production uses [`RealBus`]; tests substitute a scripted bus to prove a
+/// cancelled attempt that outlives its caller cannot register on a
+/// replacement daemon bound to the same display's bus address.
+#[allow(async_fn_in_trait)]
+trait EngineBus {
+    type Connection;
+
+    async fn connect(bus_address: &str) -> Result<Self::Connection, String>;
+    async fn export_objects(
+        connection: &Self::Connection,
+        shared: Arc<Shared>,
+    ) -> Result<(), String>;
+    async fn register_component(
+        connection: &Self::Connection,
+        component: OwnedVariant,
+    ) -> Result<(), String>;
+    async fn set_global_engine(connection: &Self::Connection) -> Result<(), String>;
+}
+
+/// The real private IBus daemon connection.
+struct RealBus;
+
+impl EngineBus for RealBus {
+    type Connection = Connection;
+
+    async fn connect(bus_address: &str) -> Result<Connection, String> {
+        zbus::connection::Builder::address(bus_address)
+            .build()
+            .await
+            .map_err(|error| format!("could not connect to the private IBus bus: {error}"))
+    }
+
+    async fn export_objects(connection: &Connection, shared: Arc<Shared>) -> Result<(), String> {
+        connection
+            .object_server()
+            .at(ENGINE_PATH, Engine { shared })
+            .await
+            .map_err(|error| format!("could not export the IBus engine object: {error}"))?;
+        connection
+            .object_server()
+            .at(FACTORY_PATH, Factory)
+            .await
+            .map_err(|error| format!("could not export the IBus factory object: {error}"))?;
+        Ok(())
+    }
+
+    async fn register_component(
+        connection: &Connection,
+        component: OwnedVariant,
+    ) -> Result<(), String> {
+        connection
+            .call_method(
+                Some(IBUS_SERVICE),
+                IBUS_PATH,
+                Some(IBUS_SERVICE),
+                "RegisterComponent",
+                &(component,),
+            )
+            .await
+            .map_err(|error| format!("the IBus daemon refused the Neha component: {error}"))?;
+        Ok(())
+    }
+
+    async fn set_global_engine(connection: &Connection) -> Result<(), String> {
+        connection
+            .call_method(
+                Some(IBUS_SERVICE),
+                IBUS_PATH,
+                Some(IBUS_SERVICE),
+                "SetGlobalEngine",
+                &(ENGINE_NAME,),
+            )
+            .await
+            .map_err(|error| {
+                format!("the IBus daemon could not activate the Neha engine: {error}")
+            })?;
+        Ok(())
+    }
+}
+
 /// Connects and activates the engine, retrying while the daemon comes up.
-async fn activate(shared: Arc<Shared>, bus_address: &str) -> Result<Connection, String> {
+async fn activate<B: EngineBus>(
+    shared: Arc<Shared>,
+    bus_address: &str,
+    cancel: &StartCancel,
+) -> Result<B::Connection, String> {
     let deadline = tokio::time::Instant::now() + START_TIMEOUT;
     let mut last_error = "the private IBus daemon did not answer".to_owned();
     loop {
+        ensure_starting(cancel)?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(format!(
                 "the private IBus daemon did not accept the Neha engine: {last_error}"
             ));
         }
-        match tokio::time::timeout(
-            remaining,
-            register_and_activate(shared.clone(), bus_address),
-        )
-        .await
-        {
-            Ok(Ok(connection)) => return Ok(connection),
-            Ok(Err(error)) => last_error = error,
+        let attempt = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(start_cancelled()),
+            result = tokio::time::timeout(
+                remaining,
+                register_and_activate::<B>(shared.clone(), bus_address, cancel),
+            ) => result,
+        };
+        match attempt {
+            Ok(Ok(connection)) => {
+                ensure_starting(cancel)?;
+                return Ok(connection);
+            }
+            Ok(Err(error)) => {
+                if cancel.is_cancelled() {
+                    return Err(start_cancelled());
+                }
+                last_error = error;
+            }
             Err(_) => {
+                if cancel.is_cancelled() {
+                    return Err(start_cancelled());
+                }
                 return Err(format!(
                     "the private IBus daemon did not accept the Neha engine in time: {last_error}"
                 ));
             }
         }
+        ensure_starting(cancel)?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(format!(
                 "the private IBus daemon did not accept the Neha engine: {last_error}"
             ));
         }
-        tokio::time::sleep(CONNECT_RETRY.min(remaining)).await;
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(start_cancelled()),
+            () = tokio::time::sleep(CONNECT_RETRY.min(remaining)) => {}
+        }
     }
 }
 
 /// One connection attempt: export the objects, register, and activate.
-async fn register_and_activate(
+async fn register_and_activate<B: EngineBus>(
     shared: Arc<Shared>,
     bus_address: &str,
-) -> Result<Connection, String> {
-    let connection = zbus::connection::Builder::address(bus_address)
-        .build()
-        .await
-        .map_err(|error| format!("could not connect to the private IBus bus: {error}"))?;
-    connection
-        .object_server()
-        .at(ENGINE_PATH, Engine { shared })
-        .await
-        .map_err(|error| format!("could not export the IBus engine object: {error}"))?;
-    connection
-        .object_server()
-        .at(FACTORY_PATH, Factory)
-        .await
-        .map_err(|error| format!("could not export the IBus factory object: {error}"))?;
+    cancel: &StartCancel,
+) -> Result<B::Connection, String> {
+    ensure_starting(cancel)?;
+    let connection = B::connect(bus_address).await?;
+    ensure_starting(cancel)?;
+    B::export_objects(&connection, shared).await?;
+    ensure_starting(cancel)?;
     let component = component_variant()?;
-    connection
-        .call_method(
-            Some(IBUS_SERVICE),
-            IBUS_PATH,
-            Some(IBUS_SERVICE),
-            "RegisterComponent",
-            &(component,),
-        )
-        .await
-        .map_err(|error| format!("the IBus daemon refused the Neha component: {error}"))?;
-    connection
-        .call_method(
-            Some(IBUS_SERVICE),
-            IBUS_PATH,
-            Some(IBUS_SERVICE),
-            "SetGlobalEngine",
-            &(ENGINE_NAME,),
-        )
-        .await
-        .map_err(|error| format!("the IBus daemon could not activate the Neha engine: {error}"))?;
+    ensure_starting(cancel)?;
+    B::register_component(&connection, component).await?;
+    ensure_starting(cancel)?;
+    B::set_global_engine(&connection).await?;
+    ensure_starting(cancel)?;
     Ok(connection)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static FAKE_BUS: std::sync::OnceLock<FakeBusState> = std::sync::OnceLock::new();
+
+    fn fake_bus() -> &'static FakeBusState {
+        FAKE_BUS.get_or_init(FakeBusState::default)
+    }
+
+    #[derive(Default)]
+    struct FakeBusState {
+        next_connection: std::sync::atomic::AtomicUsize,
+        registered: Mutex<Vec<usize>>,
+        activated: Mutex<Vec<usize>>,
+        export_started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        export_release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    struct FakeBus;
+
+    impl EngineBus for FakeBus {
+        type Connection = usize;
+
+        async fn connect(_bus_address: &str) -> Result<usize, String> {
+            Ok(fake_bus()
+                .next_connection
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        }
+
+        async fn export_objects(connection: &usize, _shared: Arc<Shared>) -> Result<(), String> {
+            if *connection == 0 {
+                let started = { fake_bus().export_started.lock().unwrap().take() };
+                if let Some(started) = started {
+                    let _ = started.send(());
+                }
+                let release = { fake_bus().export_release.lock().unwrap().take() };
+                if let Some(release) = release {
+                    let _ = release.await;
+                }
+            }
+            Ok(())
+        }
+
+        async fn register_component(
+            connection: &usize,
+            _component: OwnedVariant,
+        ) -> Result<(), String> {
+            fake_bus().registered.lock().unwrap().push(*connection);
+            Ok(())
+        }
+
+        async fn set_global_engine(connection: &usize) -> Result<(), String> {
+            fake_bus().activated.lock().unwrap().push(*connection);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_start_cannot_register_on_a_replacement_daemon_for_the_same_display() {
+        let state = fake_bus();
+        state
+            .next_connection
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        state.registered.lock().unwrap().clear();
+        state.activated.lock().unwrap().clear();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *state.export_started.lock().unwrap() = Some(started_tx);
+        *state.export_release.lock().unwrap() = Some(release_rx);
+        let address = "unix:path=/tmp/neha-ibus-same-display/bus.sock";
+        let old_cancel = StartCancel::new();
+        let old = activate::<FakeBus>(Arc::new(Shared::new()), address, &old_cancel);
+        tokio::pin!(old);
+        tokio::select! {
+            started = started_rx => {
+                started.expect("the old attempt connects and starts exporting");
+            }
+            result = &mut old => {
+                panic!("the old attempt finished before cancellation: {result:?}");
+            }
+        }
+        old_cancel.cancel();
+        // The replacement daemon binds the same display's bus address while
+        // the cancelled attempt is still inside its export call.
+        let replacement =
+            activate::<FakeBus>(Arc::new(Shared::new()), address, &StartCancel::new())
+                .await
+                .expect("the replacement registers on the same display bus");
+        assert_eq!(replacement, 1, "the old attempt took connection 0");
+        let _ = release_tx.send(());
+        let old_result = old.await;
+        assert!(
+            old_result.is_err(),
+            "the cancelled attempt must not complete activation"
+        );
+        assert_eq!(
+            state.registered.lock().unwrap().as_slice(),
+            &[replacement],
+            "the cancelled attempt must not register on the replacement daemon"
+        );
+        assert_eq!(
+            state.activated.lock().unwrap().as_slice(),
+            &[replacement],
+            "the cancelled attempt must not make itself the global engine"
+        );
+    }
 
     #[test]
     fn secret_text_zeroizes_its_plaintext_buffer() {
