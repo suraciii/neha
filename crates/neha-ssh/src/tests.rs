@@ -3,20 +3,20 @@
 //! Each test runs an in-process SSH server on loopback, so the Space reaches a
 //! real SSH and SFTP peer without a network or a system server.
 
+use std::collections::HashMap;
 use std::future::Future as _;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use neha::computer::{Action, ActionStatus, ByteError, ComputerRuntime, Picture, PictureFormat};
 use neha::id::Id;
 use neha::record::{SshAuthKind, SshComputerConfig};
 use neha::surface::SshAuthInput;
-use neha_computer::{Action, ActionStatus, ByteError, ComputerRuntime, LocalRuntime};
 use russh::keys::{Algorithm, PrivateKey};
 
-use crate::home::Home;
-use crate::secrets::{Secrets, SshSecret};
+use crate::{SshCredentialStore, SshSecret};
 
 use super::mock::test_support::{ChannelRefusal, MockHooks, MockSshServer, StallGate};
 use super::pool::{
@@ -25,21 +25,59 @@ use super::pool::{
 };
 use super::runtime::{MAX_LIST_ENTRIES, MAX_SFTP_WRITE};
 use super::{
-    SshPool, SshProbeInput, SshRuntime, SshStatus, SshTarget, read_only_refusal, secret_from_input,
-    validate_settings,
+    SshEgress, SshPool, SshProbeInput, SshRuntime, SshStatus, SshTarget, read_only_refusal,
+    secret_from_input, validate_settings,
 };
 
-/// One test's sealed credentials and connection pool.
+/// One test's in-memory credential store. It stands in for the Space's sealed
+/// store so the pool's credential seam is exercised without a database.
+#[derive(Default)]
+struct TestCredentialStore {
+    credentials: Mutex<HashMap<Id, SshSecret>>,
+}
+
+impl TestCredentialStore {
+    /// Stores the credential one Computer signs in with.
+    async fn store_ssh_credential_for_test(
+        &self,
+        computer: Id,
+        secret: &SshSecret,
+    ) -> Result<(), String> {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(computer, secret.clone());
+        Ok(())
+    }
+}
+
+impl SshCredentialStore for TestCredentialStore {
+    fn ssh_credential<'a>(
+        &'a self,
+        computer: Id,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<Option<SshSecret>, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            Ok(self
+                .credentials
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&computer)
+                .cloned())
+        })
+    }
+}
+
+/// One test's credential store and connection pool.
 struct Fixture {
-    _home: tempfile::TempDir,
     pool: Arc<SshPool>,
-    secrets: Arc<Secrets>,
+    secrets: Arc<TestCredentialStore>,
 }
 
 impl Fixture {
     /// The egress policy one fixture Space runs under.
-    fn egress(allow_private: bool) -> crate::ssh::SshEgress {
-        crate::ssh::SshEgress {
+    fn egress(allow_private: bool) -> SshEgress {
+        SshEgress {
             allow_private,
             allowlist: std::sync::Arc::from([]),
             proxy_delegated: false,
@@ -47,16 +85,10 @@ impl Fixture {
     }
 
     async fn new(allow_private: bool) -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let opened = Home::open(home.path()).unwrap();
-        let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
-        let pool = SshPool::new(Arc::clone(&secrets), Fixture::egress(allow_private));
+        let secrets = Arc::new(TestCredentialStore::default());
+        let pool = SshPool::new(secrets.clone(), Fixture::egress(allow_private));
 
-        Self {
-            _home: home,
-            pool,
-            secrets,
-        }
+        Self { pool, secrets }
     }
 
     /// Builds a pool with the given dial and probe-step limits.
@@ -65,21 +97,15 @@ impl Fixture {
         dial_timeout: Duration,
         setup_timeout: Duration,
     ) -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let opened = Home::open(home.path()).unwrap();
-        let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
+        let secrets = Arc::new(TestCredentialStore::default());
         let pool = SshPool::with_timeouts_for_test(
-            Arc::clone(&secrets),
+            secrets.clone(),
             Self::egress(allow_private),
             dial_timeout,
             setup_timeout,
         );
 
-        Self {
-            _home: home,
-            pool,
-            secrets,
-        }
+        Self { pool, secrets }
     }
 
     /// Records a password-signed-in Computer that points at the mock server.
@@ -114,7 +140,44 @@ impl Fixture {
             target,
             generation,
             Duration::from_secs(10),
+            test_encoder,
         )
+    }
+}
+
+/// The picture encoder these runtime tests inject: none reads an image file.
+fn test_encoder(_bytes: &[u8], format: PictureFormat) -> Result<Picture, String> {
+    Err(format!(
+        "{} pictures are not configured in this test",
+        format.name()
+    ))
+}
+
+/// The picture encoder one test injects to prove the runtime carries one.
+fn fake_picture_encoder(bytes: &[u8], format: PictureFormat) -> Result<Picture, String> {
+    if format != PictureFormat::Png || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("not a PNG this test encodes".to_owned());
+    }
+    Ok(Picture {
+        media_type: "image/jpeg",
+        bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+        width: 4,
+        height: 3,
+        display_width: 4,
+        display_height: 3,
+    })
+}
+
+/// A credential store that cannot open a credential.
+struct FailingStore;
+
+impl SshCredentialStore for FailingStore {
+    fn ssh_credential<'a>(
+        &'a self,
+        _computer: Id,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<Option<SshSecret>, String>> + Send + 'a>>
+    {
+        Box::pin(async { Err("the vault is sealed".to_owned()) })
     }
 }
 
@@ -397,7 +460,7 @@ async fn a_failed_connection_marks_the_computer_unreachable() {
 }
 
 #[tokio::test]
-async fn a_shell_renders_the_same_text_as_the_in_process_runtime() {
+async fn a_shell_renders_its_exit_and_both_streams() {
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
     let target = fixture.target(&server, false, "").await;
@@ -408,16 +471,12 @@ async fn a_shell_renders_the_same_text_as_the_in_process_runtime() {
             command: command.to_owned(),
         })
         .await;
-    let directory = tempfile::tempdir().unwrap();
-    let local = LocalRuntime::new(directory.path()).unwrap();
-    let local = local
-        .execute(Action::Shell {
-            command: command.to_owned(),
-        })
-        .await;
 
     assert_eq!(remote.status, ActionStatus::Failed);
-    assert_eq!(remote.output.text, local.output.text);
+    assert_eq!(
+        remote.output.text,
+        "exit code: 3\nstdout:\nout\nstderr:\nerr\n"
+    );
     let shell = remote.output.shell.expect("a returned shell is structured");
     assert_eq!(shell.exit_code, Some(3));
     assert_eq!(shell.stdout, "out");
@@ -550,6 +609,7 @@ async fn a_timed_out_command_gets_term_then_kill() {
         target,
         generation,
         Duration::from_millis(100),
+        test_encoder,
     );
     let result = runtime
         .execute(Action::Shell {
@@ -604,6 +664,7 @@ async fn a_cancelled_command_still_gets_term_then_kill() {
         target,
         generation,
         Duration::from_secs(30),
+        test_encoder,
     );
     let started = server.root().join("started");
     let task = tokio::spawn(async move {
@@ -649,6 +710,7 @@ async fn a_command_that_runs_past_its_limit_times_out() {
         target,
         generation,
         Duration::from_millis(300),
+        test_encoder,
     );
     let started = std::time::Instant::now();
     let result = runtime
@@ -680,6 +742,92 @@ async fn a_connection_that_goes_away_is_unknown() {
         })
         .await;
     assert_eq!(result.status, ActionStatus::Unknown);
+}
+
+#[tokio::test]
+async fn an_image_file_read_uses_the_injected_encoder_and_keeps_its_picture() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let png = b"\x89PNG\r\n\x1a\nfake-image-body";
+    std::fs::write(server.root().join("shot.png"), png).unwrap();
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        fixture.pool.generation(computer),
+        Duration::from_secs(10),
+        fake_picture_encoder,
+    );
+
+    let result = runtime
+        .execute(Action::ReadFile {
+            path: "shot.png".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(
+        result.output.text,
+        format!("image: shot.png (PNG, 4x3, {} bytes)", png.len())
+    );
+    let picture = runtime.take_picture().expect("the read kept its picture");
+    assert_eq!(
+        picture,
+        Picture {
+            media_type: "image/jpeg",
+            bytes: vec![0xff, 0xd8, 0xff, 0xd9],
+            width: 4,
+            height: 3,
+            display_width: 4,
+            display_height: 3,
+        }
+    );
+    assert!(runtime.take_picture().is_none(), "the loop takes it once");
+}
+
+#[tokio::test]
+async fn a_credential_store_failure_keeps_the_pool_sentence_and_never_dials() {
+    let server = MockSshServer::start().await;
+    let store: Arc<dyn SshCredentialStore> = Arc::new(FailingStore);
+    let pool = SshPool::new(store, Fixture::egress(true));
+    let computer = Id::new();
+    let runtime = SshRuntime::new(
+        Arc::clone(&pool),
+        SshTarget {
+            computer,
+            config: SshComputerConfig {
+                host: "127.0.0.1".to_owned(),
+                port: server.port(),
+                username: "tester".to_owned(),
+                host_key_fingerprint: server.fingerprint().to_owned(),
+                auth_kind: SshAuthKind::Password,
+                read_only: false,
+            },
+            workspace: String::new(),
+        },
+        pool.generation(computer),
+        Duration::from_secs(10),
+        test_encoder,
+    );
+
+    let result = runtime
+        .execute(Action::Shell {
+            command: "printf no".to_owned(),
+        })
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("cannot read the SSH credential: the vault is sealed")
+    );
+    assert_eq!(server.connections(), 0, "a failed read never dials");
+    assert!(matches!(
+        pool.status(computer),
+        SshStatus::Unreachable(ref reason)
+            if reason == "cannot read the SSH credential: the vault is sealed"
+    ));
 }
 
 #[tokio::test]
@@ -813,7 +961,7 @@ async fn a_large_file_keeps_its_head_and_tail() {
     let server = MockSshServer::start().await;
     let target = fixture.target(&server, false, "").await;
     let runtime = fixture.runtime(target);
-    let length = (neha_computer::MAX_READ_BYTES + 4096) as u64;
+    let length = (neha::computer::MAX_READ_BYTES + 4096) as u64;
     let file = std::fs::File::create(server.root().join("large.bin")).unwrap();
     file.set_len(length).unwrap();
 
@@ -825,7 +973,7 @@ async fn a_large_file_keeps_its_head_and_tail() {
 
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
     assert!(result.output.truncated);
-    let omitted = length - neha_computer::HEAD_BYTES as u64 - neha_computer::TAIL_BYTES as u64;
+    let omitted = length - neha::computer::HEAD_BYTES as u64 - neha::computer::TAIL_BYTES as u64;
     assert_eq!(result.output.omitted_bytes, omitted);
 }
 
@@ -1108,6 +1256,7 @@ async fn a_timeout_covers_the_channel_before_the_command_starts() {
         target,
         generation,
         Duration::from_millis(100),
+        test_encoder,
     );
     let result = tokio::time::timeout(
         Duration::from_secs(5),
@@ -1469,7 +1618,7 @@ async fn a_file_that_grows_past_the_read_limit_is_refused() {
     let target = fixture.target(&server, false, "").await;
     let runtime = fixture.runtime(target);
     let file = std::fs::File::create(server.root().join("grows.bin")).unwrap();
-    file.set_len(neha_computer::MAX_READ_BYTES as u64 + 1)
+    file.set_len(neha::computer::MAX_READ_BYTES as u64 + 1)
         .unwrap();
 
     let result = runtime
@@ -1635,15 +1784,13 @@ const WRONG_FINGERPRINT: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 
 #[tokio::test]
 async fn a_proxy_delegated_deployment_refuses_an_ssh_dial() {
-    let home = tempfile::tempdir().unwrap();
-    let opened = Home::open(home.path()).unwrap();
-    let secrets = Arc::new(Secrets::for_test(&opened).await.unwrap());
+    let secrets = Arc::new(TestCredentialStore::default());
     // The Deployment delegates tenant egress to an HTTP proxy and keeps
     // private endpoints closed, so an SSH connection could only bypass the
     // filter the operator relies on.
     let pool = SshPool::new(
-        Arc::clone(&secrets),
-        crate::ssh::SshEgress {
+        secrets.clone(),
+        SshEgress {
             allow_private: false,
             allowlist: std::sync::Arc::from([]),
             proxy_delegated: true,
@@ -1670,8 +1817,8 @@ async fn a_proxy_delegated_deployment_refuses_an_ssh_dial() {
 
     // Private-endpoint permission is not permission to bypass the proxy.
     let private_pool = SshPool::new(
-        Arc::clone(&secrets),
-        crate::ssh::SshEgress {
+        secrets.clone(),
+        SshEgress {
             allow_private: true,
             allowlist: std::sync::Arc::from([]),
             proxy_delegated: true,
@@ -1714,6 +1861,7 @@ async fn a_proxy_delegated_deployment_refuses_an_ssh_dial() {
         },
         pool.generation(computer),
         Duration::from_secs(5),
+        test_encoder,
     );
     let result = runtime
         .execute(Action::Shell {
@@ -1930,6 +2078,7 @@ async fn an_sftp_action_that_drags_past_its_time_limit_is_timed_out() {
         target,
         generation,
         Duration::from_millis(300),
+        test_encoder,
     );
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(
@@ -1982,6 +2131,7 @@ async fn a_write_that_drags_past_its_time_limit_is_unknown() {
         target,
         generation,
         Duration::from_secs(1),
+        test_encoder,
     );
     // Two write requests: the first chunk lands, the second is held.
     let content = "x".repeat(MAX_SFTP_WRITE + 1024);
@@ -2041,6 +2191,7 @@ async fn a_transfer_write_that_drags_past_its_time_limit_is_lost() {
         target,
         generation,
         Duration::from_secs(1),
+        test_encoder,
     );
     let bytes = "x".repeat(MAX_SFTP_WRITE + 1024);
     let error = tokio::time::timeout(
@@ -2084,6 +2235,7 @@ async fn a_stalled_byte_read_is_timed_out() {
         target,
         generation,
         Duration::from_millis(300),
+        test_encoder,
     );
     let error = tokio::time::timeout(Duration::from_secs(5), runtime.read_bytes("stall.txt"))
         .await

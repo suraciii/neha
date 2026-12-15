@@ -1,0 +1,38 @@
+[package]
+name = "neha-ssh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "infra"
+
+[features]
+# Compiles the in-process mock SSH server used by Space integration tests.
+test-support = ["dep:rand", "dep:tempfile"]
+
+[dependencies]
+base64.workspace = true
+neha = { path = "../neha" }
+neha-net = { path = "../neha-net" }
+rand = { workspace = true, optional = true }
+russh = "0.66"
+russh-sftp = "4"
+serde = { workspace = true, features = ["derive"] }
+sha2.workspace = true
+tempfile = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-util", "net", "process", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+rand.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

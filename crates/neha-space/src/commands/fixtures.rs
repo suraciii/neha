@@ -70,7 +70,7 @@ impl TestSpace {
                 }
             })
         });
-        let blobs = Blobs::open(&home, &Storage::Local).unwrap();
+        let blobs = Blobs::open(&home.blobs_dir(), &Storage::Local).unwrap();
         let secrets = Arc::new(
             Secrets::load(&home, store.record(), store.space_scope().to_owned())
                 .await
@@ -84,7 +84,7 @@ impl TestSpace {
         crate::metrics::install_mcp_telemetry();
         let config = SpaceConfig::default();
         let ssh = crate::ssh::SshPool::new(
-            Arc::clone(&secrets),
+            secrets.clone(),
             crate::ssh::SshEgress::of(&config.policy.security),
         );
         let plane = Arc::new(crate::commands::plane::CommandPlane {

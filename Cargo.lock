@@ -2926,6 +2926,7 @@ version = "2026.12.1"
 dependencies = [
  "hmac",
  "jiff 1.0.3",
+ "libc",
  "proptest",
  "serde",
  "serde_json",
@@ -2973,6 +2974,21 @@ dependencies = [
  "tracing",
  "uuid",
  "x11rb",
+]
+
+[[package]]
+name = "neha-blob"
+version = "2026.12.1"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "neha",
+ "opendal",
+ "reqwest",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -3203,6 +3219,7 @@ dependencies = [
  "hkdf",
  "libc",
  "neha",
+ "neha-blob",
  "neha-channel",
  "neha-computer",
  "neha-crypto",
@@ -3211,16 +3228,14 @@ dependencies = [
  "neha-net",
  "neha-space-api",
  "neha-sql",
+ "neha-ssh",
  "neha-telemetry",
- "opendal",
  "opentelemetry",
  "opentelemetry_sdk",
  "p256",
  "proptest",
  "rand 0.10.4",
  "reqwest",
- "russh",
- "russh-sftp",
  "rustls",
  "sad-web-push",
  "serde",
@@ -3264,6 +3279,24 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "neha-ssh"
+version = "2026.12.1"
+dependencies = [
+ "base64 0.23.1",
+ "neha",
+ "neha-net",
+ "rand 0.10.4",
+ "russh",
+ "russh-sftp",
+ "rustix",
+ "serde",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

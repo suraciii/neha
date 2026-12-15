@@ -66,7 +66,7 @@ async fn a_delegated_outbound_proxy_refuses_ssh_with_its_reason() {
     let mut config = SpaceConfig::default();
     config.policy.security.outbound_proxy = Some("http://proxy.example.com:8080".into());
     let ssh = SshPool::new(
-        Arc::clone(&space.plane.secrets),
+        space.plane.secrets.clone(),
         SshEgress::of(&config.policy.security),
     );
     let context = CommandContext {

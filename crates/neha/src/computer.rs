@@ -7,6 +7,7 @@
 //! adapter. The local process runtime lives in `neha-computer`, while other
 //! adapters (such as the SSH Computer) implement the seam outside the domain.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -702,4 +703,608 @@ pub struct ProcessReply {
 
 fn is_zero(value: &usize) -> bool {
     *value == 0
+}
+
+/// How many bytes of the beginning an output keeps.
+pub const HEAD_BYTES: usize = 8 * 1024;
+/// How many bytes of the end an output keeps.
+pub const TAIL_BYTES: usize = 24 * 1024;
+/// The largest file one read returns whole; a larger file keeps a head and tail.
+pub const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
+/// How many complete stdout bytes a shell result carries to the Space.
+const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
+
+/// Keeps a bounded head and tail, naming the bytes in between.
+#[must_use]
+pub fn truncate(text: String) -> ToolOutput {
+    let bytes = text.as_bytes();
+    if bytes.len() <= HEAD_BYTES + TAIL_BYTES {
+        return ToolOutput::full(text);
+    }
+    let head_end = floor_boundary(&text, HEAD_BYTES);
+    let tail_start = ceil_boundary(&text, bytes.len() - TAIL_BYTES);
+    let omitted = tail_start - head_end;
+    let mut output = String::with_capacity(HEAD_BYTES + TAIL_BYTES + 64);
+    output.push_str(&text[..head_end]);
+    output.push_str(&format!("\n[... {omitted} bytes omitted ...]\n"));
+    output.push_str(&text[tail_start..]);
+
+    ToolOutput {
+        text: output,
+        truncated: true,
+        omitted_bytes: omitted as u64,
+        shell: None,
+    }
+}
+
+fn floor_boundary(text: &str, mut index: usize) -> usize {
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_boundary(text: &str, mut index: usize) -> usize {
+    while index < text.len() && !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+/// One shell stream's bounded head and tail.
+///
+/// Bytes are pushed as the stream delivers them, so a runtime that reads a
+/// pipe and one that reads a connection collect the same value.
+#[derive(Default)]
+pub struct ShellStream {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    total: u64,
+    /// The complete stream, while it still fits the Space's redaction budget.
+    raw: Vec<u8>,
+    raw_complete: bool,
+}
+
+impl ShellStream {
+    /// Starts an empty stream.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            total: 0,
+            raw: Vec::new(),
+            raw_complete: true,
+        }
+    }
+
+    /// Adds the bytes one read delivered.
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.total = self.total.saturating_add(bytes.len() as u64);
+        if self.raw_complete {
+            if self.raw.len().saturating_add(bytes.len()) > MAX_SHELL_STDOUT_BYTES {
+                self.raw_complete = false;
+                self.raw.clear();
+            } else {
+                self.raw.extend_from_slice(bytes);
+            }
+        }
+        let mut rest = bytes;
+        if self.head.len() < HEAD_BYTES {
+            let room = HEAD_BYTES - self.head.len();
+            let take = rest.len().min(room);
+            self.head.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+        }
+        for byte in rest {
+            if self.tail.len() == TAIL_BYTES {
+                self.tail.pop_front();
+            }
+            self.tail.push_back(*byte);
+        }
+    }
+
+    /// How many bytes the stream held.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    fn full(&self) -> Vec<u8> {
+        let mut bytes = self.head.clone();
+        bytes.extend(self.tail.iter().copied());
+        bytes
+    }
+
+    fn raw(&self) -> &[u8] {
+        &self.raw
+    }
+
+    fn prefix(&self, length: usize) -> Vec<u8> {
+        let length = length.min(self.total as usize).min(self.head.len());
+        self.head[..length].to_vec()
+    }
+
+    fn suffix(&self, length: usize) -> Vec<u8> {
+        // The tail is the only retained part a suffix may come from. Reaching
+        // into the head would repeat bytes the head block already answered,
+        // and a scrubbed tail can be shorter than the requested budget.
+        let length = length.min(self.tail.len());
+        self.tail
+            .iter()
+            .skip(self.tail.len() - length)
+            .copied()
+            .collect()
+    }
+}
+
+/// How a shell command ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ShellExit {
+    /// The command exited with this code.
+    Code(i32),
+    /// This machine killed the command with a numbered Unix signal.
+    Signal {
+        /// The signal number.
+        number: i32,
+        /// The signal's common name.
+        name: &'static str,
+    },
+    /// The remote side killed the command and named only the signal.
+    NamedSignal(String),
+    /// The command ended and reported no status.
+    #[default]
+    Missing,
+}
+
+impl ShellExit {
+    /// Reads the exit of a finished local process.
+    #[must_use]
+    pub fn from_status(status: &std::process::ExitStatus) -> Self {
+        if let Some(code) = status.code() {
+            return Self::Code(code);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+
+            if let Some(signal) = status.signal() {
+                return Self::Signal {
+                    number: signal,
+                    name: signal_name(signal),
+                };
+            }
+        }
+        Self::Missing
+    }
+
+    /// The exit code when the command exited normally.
+    #[must_use]
+    pub fn code(&self) -> Option<i32> {
+        match self {
+            Self::Code(code) => Some(*code),
+            Self::Signal { .. } | Self::NamedSignal(_) | Self::Missing => None,
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Code(code) => code.to_string(),
+            Self::Signal { number, name } => {
+                format!("none (killed by signal {number} / {name})")
+            }
+            Self::NamedSignal(name) => format!("none (killed by signal {name})"),
+            Self::Missing => "none".to_owned(),
+        }
+    }
+}
+
+/// What one shell execution reported about its exit and its streams.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellOutcome {
+    /// The command's exit.
+    pub exit: ShellExit,
+    /// Whether the command ran past its time limit.
+    pub timed_out: bool,
+    /// Whether stdout could not be drained.
+    pub stdout_lost: bool,
+    /// Whether either stream could not be drained.
+    pub drain_lost: bool,
+}
+
+/// Renders the bounded output of one shell execution.
+///
+/// The text is the same for every runtime: a timed-out sentence, the exit, a
+/// drain note, and the stdout and stderr blocks under one shared budget.
+#[must_use]
+pub fn render_shell(
+    stdout: &ShellStream,
+    stderr: &ShellStream,
+    outcome: &ShellOutcome,
+    timeout: Duration,
+) -> ToolOutput {
+    let exit = &outcome.exit;
+    let timed_out = outcome.timed_out;
+    let stdout_lost = outcome.stdout_lost;
+    let drain_lost = outcome.drain_lost;
+    let exit_code = exit.code();
+    let shell =
+        (!timed_out && !stdout_lost && stdout.raw_complete && exit_code.is_some()).then(|| {
+            Box::new(ShellOutput {
+                exit_code,
+                // The Space redacts the complete stdout and computes this digest;
+                // the Computer never records or hashes plaintext itself.
+                stdout_sha256: String::new(),
+                stdout: String::from_utf8_lossy(stdout.raw()).into_owned(),
+                stdout_truncated: stdout.total > (HEAD_BYTES + TAIL_BYTES) as u64,
+                stdout_complete: stdout.raw_complete,
+            })
+        });
+    let total = stdout.total.saturating_add(stderr.total);
+    let mut text = String::new();
+    if timed_out {
+        text.push_str(&format!(
+            "the command ran past its {}s time limit and was killed\n",
+            seconds(timeout)
+        ));
+    }
+    text.push_str(&format!("exit code: {}\n", exit.text()));
+    if drain_lost {
+        text.push_str("[the shell's output could not be drained]\n");
+    }
+
+    if total <= (HEAD_BYTES + TAIL_BYTES) as u64 {
+        if stdout.total > 0 {
+            text.push_str("stdout:\n");
+            text.push_str(&String::from_utf8_lossy(&stdout.full()));
+            text.push('\n');
+        }
+        if stderr.total > 0 {
+            text.push_str("stderr:\n");
+            text.push_str(&String::from_utf8_lossy(&stderr.full()));
+            text.push('\n');
+        }
+        return ToolOutput {
+            text,
+            truncated: false,
+            omitted_bytes: 0,
+            shell,
+        };
+    }
+
+    // One shared budget: the first HEAD_BYTES of the output and then its
+    // last TAIL_BYTES. The omitted count is the real number of bytes
+    // between what is shown.
+    let head_stdout = HEAD_BYTES.min(stdout.total as usize);
+    let head_stderr = (HEAD_BYTES - head_stdout).min(stderr.total as usize);
+    let tail_stderr = TAIL_BYTES.min(stderr.total as usize);
+    let tail_stdout = (TAIL_BYTES - tail_stderr).min(stdout.total as usize);
+    // The omission count names what is actually missing from the answer.
+    let stdout_head = stdout.prefix(head_stdout);
+    let stderr_head = stderr.prefix(head_stderr);
+    let stdout_tail = stdout.suffix(tail_stdout);
+    let stderr_tail = stderr.suffix(tail_stderr);
+    if !stdout_head.is_empty() {
+        text.push_str("stdout:\n");
+        text.push_str(&String::from_utf8_lossy(&stdout_head));
+        text.push('\n');
+    }
+    if !stderr_head.is_empty() {
+        text.push_str("stderr:\n");
+        text.push_str(&String::from_utf8_lossy(&stderr_head));
+        text.push('\n');
+    }
+    let shown =
+        (stdout_head.len() + stderr_head.len() + stdout_tail.len() + stderr_tail.len()) as u64;
+    let omitted = total.saturating_sub(shown);
+    text.push_str(&format!("[... {omitted} bytes omitted ...]\n"));
+    if !stdout_tail.is_empty() {
+        text.push_str("stdout tail:\n");
+        text.push_str(&String::from_utf8_lossy(&stdout_tail));
+        text.push('\n');
+    }
+    if !stderr_tail.is_empty() {
+        text.push_str("stderr tail:\n");
+        text.push_str(&String::from_utf8_lossy(&stderr_tail));
+        text.push('\n');
+    }
+
+    ToolOutput {
+        text,
+        truncated: true,
+        omitted_bytes: omitted,
+        shell,
+    }
+}
+
+/// Builds the action result of a shell that reported its exit.
+///
+/// A timeout is [`ActionStatus::TimedOut`]; an exit code of zero is
+/// [`ActionStatus::Succeeded`]; anything else is a failure with the same
+/// wording the in-process runtime has always used.
+#[must_use]
+pub fn shell_result(output: ToolOutput, outcome: &ShellOutcome) -> ActionResult {
+    if outcome.timed_out {
+        return ActionResult {
+            status: ActionStatus::TimedOut,
+            output,
+            error: Some("timed out".to_owned()),
+        };
+    }
+    if outcome.exit.code() == Some(0) {
+        return ActionResult::succeeded(output);
+    }
+    let reason = outcome.exit.code().map_or_else(
+        || "the command was terminated by a signal".to_owned(),
+        |code| format!("the command exited with code {code}"),
+    );
+
+    ActionResult {
+        status: ActionStatus::Failed,
+        output,
+        error: Some(reason),
+    }
+}
+
+/// What one file read returned.
+#[derive(Debug)]
+pub enum FileContent {
+    /// A raster image the model reads as a picture.
+    Picture {
+        /// The decoded picture.
+        picture: Picture,
+        /// The one-line summary the model reads instead of pixels.
+        text: String,
+    },
+    /// Text rendered with its truncation details.
+    Text(ToolOutput),
+}
+
+/// The raster image format a file read recognized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureFormat {
+    /// Portable Network Graphics.
+    Png,
+    /// JPEG.
+    Jpeg,
+    /// WebP.
+    WebP,
+    /// Graphics Interchange Format.
+    Gif,
+}
+
+impl PictureFormat {
+    /// The format's name as a read summary spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::WebP => "WebP",
+            Self::Gif => "GIF",
+        }
+    }
+}
+
+/// Recognizes the raster formats a file read may turn into a picture.
+#[must_use]
+pub fn picture_format(bytes: &[u8]) -> Option<PictureFormat> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(PictureFormat::Png)
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(PictureFormat::Jpeg)
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(PictureFormat::WebP)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(PictureFormat::Gif)
+    } else {
+        None
+    }
+}
+
+/// Encodes one recognized image into the picture a Model reads.
+///
+/// The domain recognizes the format and owns the read bounds; the adapter
+/// that links the image codec supplies the encoder, so this crate never
+/// depends on a decoder.
+pub type PictureEncoder = fn(&[u8], PictureFormat) -> Result<Picture, String>;
+
+/// Renders the bytes one file read returned.
+///
+/// `bytes` is the whole file when it fit [`MAX_READ_BYTES`], or its beginning
+/// otherwise; `tail` carries the end of a file that did not fit. `shown` names
+/// the file in a summary or a refusal, and `length` is its full size. A
+/// recognized image is decoded through `encode`; the read keeps the image
+/// bounds even when the adapter refuses it.
+///
+/// # Errors
+///
+/// Returns the refusal for an image larger than the read limit or one the
+/// adapter cannot decode.
+pub fn render_file(
+    bytes: &[u8],
+    tail: Option<&[u8]>,
+    length: u64,
+    shown: &str,
+    encode: PictureEncoder,
+) -> Result<FileContent, String> {
+    if let Some(format) = picture_format(bytes) {
+        if length > MAX_READ_BYTES as u64 {
+            return Err(format!(
+                "the image is larger than the {MAX_READ_BYTES}-byte read limit: {shown}"
+            ));
+        }
+        return match encode(bytes, format) {
+            Ok(picture) => {
+                let text = format!(
+                    "image: {shown} ({}, {}x{}, {length} bytes)",
+                    format.name(),
+                    picture.display_width,
+                    picture.display_height
+                );
+                Ok(FileContent::Picture { picture, text })
+            }
+            Err(error) => Err(format!("cannot read image {shown}: {error}")),
+        };
+    }
+    let output = match tail {
+        Some(tail) => join_head_and_tail(bytes, tail, length),
+        None => truncate(String::from_utf8_lossy(bytes).into_owned()),
+    };
+
+    Ok(FileContent::Text(output))
+}
+
+fn join_head_and_tail(head: &[u8], tail: &[u8], length: u64) -> ToolOutput {
+    let omitted = length
+        .saturating_sub(head.len() as u64)
+        .saturating_sub(tail.len() as u64);
+    let mut text = String::from_utf8_lossy(head).into_owned();
+    text.push_str(&format!("\n[... {omitted} bytes omitted ...]\n"));
+    text.push_str(&String::from_utf8_lossy(tail));
+
+    ToolOutput {
+        text,
+        truncated: true,
+        omitted_bytes: omitted,
+        shell: None,
+    }
+}
+
+/// Formats a duration as seconds without inventing precision it does not have.
+fn seconds(duration: Duration) -> String {
+    if duration.subsec_nanos() == 0 {
+        return duration.as_secs().to_string();
+    }
+    format!("{:.3}", duration.as_secs_f64())
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+
+/// Returns the common name for a Unix signal number.
+#[cfg(unix)]
+fn signal_name(signal: i32) -> &'static str {
+    match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGUSR1 => "SIGUSR1",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGCHLD => "SIGCHLD",
+        libc::SIGCONT => "SIGCONT",
+        libc::SIGSTOP => "SIGSTOP",
+        libc::SIGTSTP => "SIGTSTP",
+        libc::SIGTTIN => "SIGTTIN",
+        libc::SIGTTOU => "SIGTTOU",
+        _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        FileContent, HEAD_BYTES, MAX_READ_BYTES, Picture, PictureFormat, ShellStream, TAIL_BYTES,
+        render_file, truncate,
+    };
+
+    /// A fake decoder that counts as a picture the read summary names.
+    fn picture(bytes: &[u8], format: PictureFormat) -> Result<Picture, String> {
+        let _ = (bytes, format);
+        Ok(Picture {
+            media_type: "image/jpeg",
+            bytes: Vec::new(),
+            width: 8,
+            height: 8,
+            display_width: 64,
+            display_height: 48,
+        })
+    }
+
+    #[test]
+    fn a_short_output_is_whole() {
+        let output = truncate("hello".to_owned());
+
+        assert_eq!(output.text, "hello");
+        assert!(!output.truncated);
+    }
+
+    #[test]
+    fn a_long_output_keeps_the_head_and_tail() {
+        let text = format!("{}{}", "a".repeat(HEAD_BYTES), "z".repeat(TAIL_BYTES + 100));
+        let output = truncate(text);
+
+        assert!(output.truncated);
+        assert!(output.text.starts_with("aaa"));
+        assert!(output.text.ends_with("zzz"));
+        assert_eq!(output.omitted_bytes, 100);
+    }
+
+    #[test]
+    fn the_complete_stdout_stream_is_kept_for_space_redaction() {
+        let mut first = ShellStream::new();
+        let mut second = ShellStream::new();
+        let left = vec![b'a'; HEAD_BYTES + TAIL_BYTES + 10];
+        let mut right = left.clone();
+        right[HEAD_BYTES + 2] = b'b';
+        first.total = left.len() as u64;
+        second.total = right.len() as u64;
+        first.head.extend_from_slice(&left[..HEAD_BYTES]);
+        second.head.extend_from_slice(&right[..HEAD_BYTES]);
+        first.raw = left;
+        second.raw = right;
+        assert_eq!(first.full(), second.full());
+        assert_ne!(first.raw(), second.raw());
+        assert!(first.raw_complete && second.raw_complete);
+    }
+
+    #[test]
+    fn a_recognized_image_is_encoded_through_the_injected_encoder() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let rendered = render_file(png, None, png.len() as u64, "shot.png", picture)
+            .expect("the picture is encoded");
+        let FileContent::Picture { picture, text } = rendered else {
+            panic!("a recognized image becomes a picture");
+        };
+        assert_eq!(picture.display_width, 64);
+        assert_eq!(
+            text,
+            format!("image: shot.png (PNG, 64x48, {} bytes)", png.len())
+        );
+    }
+
+    #[test]
+    fn an_image_past_the_read_limit_is_refused_before_decoding() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let error = render_file(png, None, MAX_READ_BYTES as u64 + 1, "huge.png", |_, _| {
+            panic!("an oversized image is never decoded")
+        })
+        .expect_err("an oversized image is refused");
+        assert!(
+            error.contains("larger than the 8388608-byte read limit"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_encoder_refusal_names_the_file_and_reason() {
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0];
+        let error = render_file(&jpeg, None, jpeg.len() as u64, "bad.jpg", |_, _| {
+            Err("the image could not be decoded: broken".to_owned())
+        })
+        .expect_err("the encoder refused it");
+        assert_eq!(
+            error,
+            "cannot read image bad.jpg: the image could not be decoded: broken"
+        );
+    }
 }

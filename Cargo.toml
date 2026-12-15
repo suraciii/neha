@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/neha",
     "crates/neha-app",
+    "crates/neha-blob",
     "crates/neha-channel",
     "crates/neha-computer",
     "crates/neha-crypto",
@@ -16,6 +17,7 @@ members = [
     "crates/neha-space",
     "crates/neha-space-api",
     "crates/neha-sql",
+    "crates/neha-ssh",
     "crates/neha-supervisor-docker",
     "crates/neha-supervisor-k8s",
     "crates/neha-telemetry",

@@ -7,8 +7,10 @@
 
 use std::time::Duration;
 
-use neha_computer::output::{ShellExit, ShellOutcome, ShellStream, render_shell, shell_result};
-use neha_computer::{ActionResult, ActionStatus, ToolOutput};
+use neha::computer::{
+    ActionResult, ActionStatus, ShellExit, ShellOutcome, ShellStream, ToolOutput, render_shell,
+    shell_result,
+};
 use russh::client::Msg;
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Sig};
 

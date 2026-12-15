@@ -30,6 +30,18 @@ pub mod test_support {
     use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::sync::{Mutex, Notify, watch};
 
+    /// Returns a fresh Ed25519 private key in OpenSSH PEM form.
+    ///
+    /// A Space test stores it in a Vault entry when it needs a credential
+    /// that the SSH key validator accepts and never signs in with.
+    pub fn private_key_pem() -> String {
+        PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
+            .expect("a test client key")
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .expect("an OpenSSH private key")
+            .to_string()
+    }
+
     /// A one-way gate that holds one server step until a test opens it.
     ///
     /// Waiting costs nothing and no timer is involved: a test learns that the
@@ -116,6 +128,117 @@ pub mod test_support {
         pub reason: String,
     }
 
+    /// Kills one mock command's process group after a channel close or a
+    /// terminal signal, so the shell's children do not outlive the test.
+    #[cfg(unix)]
+    fn kill_command_group(pid: Option<u32>) {
+        let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) else {
+            return;
+        };
+        let Some(pid) = rustix::process::Pid::from_raw(pid) else {
+            return;
+        };
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+    }
+
+    #[cfg(not(unix))]
+    fn kill_command_group(_pid: Option<u32>) {}
+
+    /// One running mock command's cancellation state.
+    ///
+    /// The registry key is a server-wide command id, not a `ChannelId`:
+    /// channel ids are only unique within one connection. The state is
+    /// registered before the shell task starts, so a cancel that races the
+    /// spawn is observed when the shell records its process-group id.
+    #[derive(Default)]
+    struct CommandState {
+        inner: std::sync::Mutex<CommandStateInner>,
+    }
+
+    #[derive(Default)]
+    struct CommandStateInner {
+        pid: Option<u32>,
+        cancelled: bool,
+    }
+
+    impl CommandState {
+        /// Records the spawned shell's pid; returns whether it was already cancelled.
+        fn record_pid(&self, pid: Option<u32>) -> bool {
+            let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+            inner.pid = pid;
+            inner.cancelled
+        }
+
+        /// Marks the command cancelled and kills its process group if known.
+        fn cancel(&self) {
+            let pid = {
+                let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+                inner.cancelled = true;
+                inner.pid
+            };
+            kill_command_group(pid);
+        }
+    }
+
+    /// Next server-wide mock command id.
+    static NEXT_COMMAND_ID: AtomicU64 = AtomicU64::new(1);
+
+    /// Running mock commands keyed by server-wide command id.
+    ///
+    /// `closing` shares one lock with registration: once the server drops, a
+    /// racing `exec_request` either registered first and is drained, or sees
+    /// `closing` and is refused.
+    #[derive(Default)]
+    struct CommandRegistry {
+        inner: std::sync::Mutex<CommandRegistryInner>,
+    }
+
+    #[derive(Default)]
+    struct CommandRegistryInner {
+        closing: bool,
+        commands: HashMap<u64, Arc<CommandState>>,
+    }
+
+    impl CommandRegistry {
+        /// Registers one command unless the server is already closing.
+        fn register(&self, id: u64, state: Arc<CommandState>) -> bool {
+            let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+            if inner.closing {
+                return false;
+            }
+            inner.commands.insert(id, state);
+            true
+        }
+
+        /// Removes one finished or cancelled command.
+        fn remove(&self, id: u64) -> Option<Arc<CommandState>> {
+            self.inner
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .commands
+                .remove(&id)
+        }
+
+        /// Cancels one command after a terminal signal.
+        fn cancel(&self, id: u64) {
+            if let Some(state) = self.remove(id) {
+                state.cancel();
+            }
+        }
+
+        /// Refuses new registrations and cancels every running command.
+        fn close_all(&self) {
+            let states: Vec<Arc<CommandState>> = {
+                let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+                inner.closing = true;
+                inner.commands.drain().map(|(_, state)| state).collect()
+            };
+            for state in states {
+                state.cancel();
+            }
+        }
+    }
+
     /// An SSH server that accepts one generated key and one password.
     pub struct MockSshServer {
         address: SocketAddr,
@@ -129,6 +252,7 @@ pub mod test_support {
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
         signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+        commands: Arc<CommandRegistry>,
     }
 
     impl MockSshServer {
@@ -159,12 +283,14 @@ pub mod test_support {
             let authentications = Arc::new(AtomicU64::new(0));
             let passwords = Arc::new(std::sync::Mutex::new(Vec::new()));
             let signals = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let commands: Arc<CommandRegistry> = Arc::new(CommandRegistry::default());
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
             let server_root = root_path.clone();
             let server_connections = Arc::clone(&connections);
             let server_authentications = Arc::clone(&authentications);
             let server_passwords = Arc::clone(&passwords);
             let server_signals = Arc::clone(&signals);
+            let server_commands = Arc::clone(&commands);
             let server_password = password.clone();
             let join = tokio::spawn(async move {
                 let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -185,6 +311,7 @@ pub mod test_support {
                     authentications: server_authentications,
                     passwords: server_passwords,
                     signals: server_signals,
+                    commands: server_commands,
                     hooks,
                 };
                 let running = server.run_on_socket(Arc::new(config), &listener);
@@ -205,6 +332,7 @@ pub mod test_support {
                 authentications,
                 passwords,
                 signals,
+                commands,
             }
         }
 
@@ -279,6 +407,7 @@ pub mod test_support {
 
     impl Drop for MockSshServer {
         fn drop(&mut self) {
+            self.commands.close_all();
             self.join.abort();
         }
     }
@@ -292,6 +421,7 @@ pub mod test_support {
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
         signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+        commands: Arc<CommandRegistry>,
         hooks: MockHooks,
     }
 
@@ -308,6 +438,8 @@ pub mod test_support {
                 authentications: Arc::clone(&self.authentications),
                 passwords: Arc::clone(&self.passwords),
                 signals: Arc::clone(&self.signals),
+                commands: Arc::clone(&self.commands),
+                command_ids: HashMap::new(),
                 hooks: self.hooks.clone(),
             }
         }
@@ -323,6 +455,8 @@ pub mod test_support {
         /// credential reached which host.
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
         signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+        commands: Arc<CommandRegistry>,
+        command_ids: HashMap<ChannelId, u64>,
         hooks: MockHooks,
     }
 
@@ -403,14 +537,23 @@ pub mod test_support {
                 session.channel_failure(channel_id)?;
                 return Ok(());
             };
-            session.channel_success(channel_id)?;
             if command.trim() == "!disconnect" {
+                session.channel_success(channel_id)?;
                 session.disconnect(Disconnect::ByApplication, "", "")?;
                 return Ok(());
             }
+            let command_id = NEXT_COMMAND_ID.fetch_add(1, Ordering::Relaxed);
+            let state = Arc::new(CommandState::default());
+            if !self.commands.register(command_id, Arc::clone(&state)) {
+                session.channel_failure(channel_id)?;
+                return Ok(());
+            }
+            self.command_ids.insert(channel_id, command_id);
+            session.channel_success(channel_id)?;
             let root = self.root.clone();
+            let commands = Arc::clone(&self.commands);
             tokio::spawn(async move {
-                run_command(channel, command, root).await;
+                run_command(channel, command, root, command_id, commands, state).await;
             });
             Ok(())
         }
@@ -473,6 +616,9 @@ pub mod test_support {
             // A real host may close on TERM; keeping the channel alive proves
             // the client still escalates to KILL after the grace period.
             if matches!(signal, Sig::KILL) {
+                if let Some(command_id) = self.command_ids.remove(&channel) {
+                    self.commands.cancel(command_id);
+                }
                 session.close(channel)?;
             }
             Ok(())
@@ -480,17 +626,39 @@ pub mod test_support {
     }
 
     /// Runs one exec command through the local shell and pipes it to a channel.
-    async fn run_command(channel: Channel<Msg>, command: String, root: PathBuf) {
-        let mut child = match tokio::process::Command::new("sh")
+    async fn run_command(
+        channel: Channel<Msg>,
+        command: String,
+        root: PathBuf,
+        command_id: u64,
+        commands: Arc<CommandRegistry>,
+        state: Arc<CommandState>,
+    ) {
+        struct CommandSlot {
+            commands: Arc<CommandRegistry>,
+            command_id: u64,
+        }
+        impl Drop for CommandSlot {
+            fn drop(&mut self) {
+                self.commands.remove(self.command_id);
+            }
+        }
+        let _slot = CommandSlot {
+            commands: Arc::clone(&commands),
+            command_id,
+        };
+        let mut shell = tokio::process::Command::new("sh");
+        shell
             .arg("-c")
             .arg(&command)
             .current_dir(root)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-        {
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        shell.process_group(0);
+        let mut child = match shell.spawn() {
             Ok(child) => child,
             Err(error) => {
                 let _ = channel
@@ -501,6 +669,13 @@ pub mod test_support {
                 return;
             }
         };
+        let pid = child.id();
+        if state.record_pid(pid) {
+            kill_command_group(pid);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return;
+        }
         let (mut read, write) = channel.split();
         let write = Arc::new(write);
         let stdin = child.stdin.take();
@@ -509,19 +684,26 @@ pub mod test_support {
                 return false;
             };
             let mut closed = false;
-            while let Some(message) = read.wait().await {
-                match message {
-                    ChannelMsg::Data { data } => {
+            loop {
+                match read.wait().await {
+                    Some(ChannelMsg::Data { data }) => {
                         if stdin.write_all(&data).await.is_err() {
                             break;
                         }
                     }
-                    ChannelMsg::Eof => break,
-                    ChannelMsg::Close => {
+                    Some(ChannelMsg::Eof) => break,
+                    Some(ChannelMsg::Close) => {
                         closed = true;
                         break;
                     }
-                    _ => {}
+                    Some(_) => {}
+                    None => {
+                        // The peer closed the channel; like a real host, the
+                        // shell is killed instead of being left to outlive
+                        // the connection.
+                        closed = true;
+                        break;
+                    }
                 }
             }
             let _ = stdin.shutdown().await;
@@ -533,6 +715,8 @@ pub mod test_support {
             status = child.wait() => status,
             closed = input => {
                 if closed.unwrap_or(false) {
+                    #[cfg(unix)]
+                    kill_command_group(child.id());
                     let _ = child.kill().await;
                 }
                 child.wait().await

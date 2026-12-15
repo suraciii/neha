@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use neha::id::Id;
-use neha_space_api::responses::SshProbeResult;
+use neha::ssh::SshProbeResult;
+use neha_net::net::{OutboundAllowEntry, resolve_outbound_tcp};
 use russh::Disconnect;
 use russh::client::AuthResult;
 use russh::client::{Handle, Msg};
@@ -40,10 +41,13 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::secrets::{Secrets, SshSecret};
+use crate::SshSecret;
 
 use super::handler::{ConnectError, PinnedHostKeyHandler, ServerKey};
-use super::{SshError, SshProbeInput, SshStatus, SshTarget, validate_probe_settings};
+use super::{
+    SshCredentialStore, SshEgress, SshError, SshProbeInput, SshStatus, SshTarget,
+    validate_probe_settings,
+};
 
 /// How long one address may take to accept a connection and finish its handshake.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -87,12 +91,12 @@ const SIGN_IN_REFUSED: &str = "the SSH Computer refused the sign-in";
 const PROXY_DELEGATED: &str = "this deployment routes tenant egress through an HTTP proxy, which an SSH connection cannot use; remove NEHA_OUTBOUND_PROXY or reach the host with a Local Computer";
 
 /// The Space's SSH connections.
-pub(crate) struct SshPool {
-    secrets: Arc<Secrets>,
+pub struct SshPool {
+    secrets: Arc<dyn SshCredentialStore>,
     /// The Deployment's tenant egress policy: whether a private address is
     /// reachable, and which private addresses the Operator named.
     allow_private: bool,
-    allowlist: Arc<[crate::net::OutboundAllowEntry]>,
+    allowlist: Arc<[OutboundAllowEntry]>,
     /// Whether the Deployment sends tenant egress through an HTTP proxy.
     ///
     /// An SSH connection is raw TCP, so it cannot honour a delegated proxy
@@ -241,16 +245,17 @@ impl Connection {
 
 impl SshPool {
     /// Builds an empty pool and starts its idle sweeper.
-    pub(crate) fn new(secrets: Arc<Secrets>, policy: crate::ssh::SshEgress) -> Arc<Self> {
+    pub fn new(secrets: Arc<dyn SshCredentialStore>, policy: SshEgress) -> Arc<Self> {
         Self::with_timeouts(secrets, policy, DIAL_TIMEOUT, DIAL_TIMEOUT)
     }
 
     /// Builds a pool with the given limits; tests shorten them instead of
     /// waiting out the real ones.
-    #[cfg(test)]
-    pub(crate) fn with_timeouts_for_test(
-        secrets: Arc<Secrets>,
-        policy: crate::ssh::SshEgress,
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_timeouts_for_test(
+        secrets: Arc<dyn SshCredentialStore>,
+        policy: SshEgress,
         dial_timeout: Duration,
         setup_timeout: Duration,
     ) -> Arc<Self> {
@@ -258,8 +263,8 @@ impl SshPool {
     }
 
     fn with_timeouts(
-        secrets: Arc<Secrets>,
-        policy: crate::ssh::SshEgress,
+        secrets: Arc<dyn SshCredentialStore>,
+        policy: SshEgress,
         dial_timeout: Duration,
         setup_timeout: Duration,
     ) -> Arc<Self> {
@@ -294,7 +299,7 @@ impl SshPool {
     ///
     /// A runtime records this when it starts so it can notice, before every
     /// action, that the owner changed the Computer or its credential.
-    pub(crate) fn generation(&self, computer: Id) -> u64 {
+    pub fn generation(&self, computer: Id) -> u64 {
         self.lock_state()
             .generations
             .get(&computer)
@@ -322,7 +327,7 @@ impl SshPool {
     /// asks for a snapshot meanwhile waits, so it never observes the evicted
     /// settings paired with the next generation, nor old settings paired with
     /// a credential that is already being replaced.
-    pub(crate) async fn changing(&self, computer: Id) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+    pub async fn changing(&self, computer: Id) -> tokio::sync::OwnedRwLockWriteGuard<()> {
         self.barrier(computer).write_owned().await
     }
 
@@ -338,7 +343,7 @@ impl SshPool {
     /// # Errors
     ///
     /// Returns the sentence `read` produced when it found no snapshot.
-    pub(crate) async fn consistent<R, Fut>(
+    pub async fn consistent<R, Fut>(
         &self,
         computer: Id,
         read: impl FnOnce() -> Fut,
@@ -363,7 +368,7 @@ impl SshPool {
     ///
     /// A settings change also holds [`Self::changing`] across this call, so a
     /// snapshot read never sees the eviction without the append that follows.
-    pub(crate) fn evict(&self, computer: Id) {
+    pub fn evict(&self, computer: Id) {
         let connection = {
             let mut state = self.lock_state();
             let generation = state
@@ -392,12 +397,12 @@ impl SshPool {
     /// A command that would record a Computer asks this before it resolves the
     /// host, so a Deployment that can never dial an SSH host says so in one
     /// step.
-    pub(crate) fn dial_refusal(&self) -> Option<&'static str> {
+    pub fn dial_refusal(&self) -> Option<&'static str> {
         self.proxy_delegated.then_some(PROXY_DELEGATED)
     }
 
     /// Returns the Computer's last connection state in this process.
-    pub(crate) fn status(&self, computer: Id) -> SshStatus {
+    pub fn status(&self, computer: Id) -> SshStatus {
         self.lock_state()
             .statuses
             .get(&computer)
@@ -420,7 +425,7 @@ impl SshPool {
     /// # Errors
     ///
     /// Returns the sentence a command answers as invalid input.
-    pub(crate) async fn probe(
+    pub async fn probe(
         &self,
         computer: Option<Id>,
         expected_generation: Option<u64>,
@@ -443,22 +448,18 @@ impl SshPool {
         if let Some(refusal) = self.dial_refusal() {
             return Err(refusal.to_owned());
         }
-        let addresses = match crate::net::resolve_outbound_tcp(
-            input.host,
-            input.port,
-            self.allow_private,
-            &self.allowlist,
-        )
-        .await
-        {
-            Ok(addresses) => addresses,
-            Err(error) if error.is_refusal() => return Err(error.to_string()),
-            Err(error) => {
-                let result = unreachable(error.to_string());
-                self.record_probe_status(computer, expected_generation, false, &result);
-                return Ok(result);
-            }
-        };
+        let addresses =
+            match resolve_outbound_tcp(input.host, input.port, self.allow_private, &self.allowlist)
+                .await
+            {
+                Ok(addresses) => addresses,
+                Err(error) if error.is_refusal() => return Err(error.to_string()),
+                Err(error) => {
+                    let result = unreachable(error.to_string());
+                    self.record_probe_status(computer, expected_generation, false, &result);
+                    return Ok(result);
+                }
+            };
         let observed = Arc::new(Mutex::new(None));
         let mut handle = match dial(
             Arc::clone(&self.config),
@@ -816,7 +817,7 @@ impl SshPool {
         if let Some(refusal) = self.dial_refusal() {
             return Err(SetupFailure::plain(refusal));
         }
-        let addresses = crate::net::resolve_outbound_tcp(
+        let addresses = resolve_outbound_tcp(
             &target.config.host,
             target.config.port,
             self.allow_private,

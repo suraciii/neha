@@ -869,7 +869,7 @@ impl SpaceServer {
                 let _ = stopping.send(());
             }
         }));
-        let blobs = Blobs::open(&home, &storage)?;
+        let blobs = Blobs::open(&home.blobs_dir(), &storage)?;
         match blobs.check().await {
             Ok(()) => {}
             // A store that is temporarily unreachable does not refuse the
@@ -994,11 +994,8 @@ impl SpaceServer {
         }
         // One pool serves every SSH Computer this process reaches. The
         // deployment's outbound policy decides which addresses it may dial.
-        let secrets = Arc::new(secrets);
-        let ssh = crate::ssh::SshPool::new(
-            Arc::clone(&secrets),
-            crate::ssh::SshEgress::of(&policy.security),
-        );
+        let ssh =
+            crate::ssh::SshPool::new(secrets.clone(), crate::ssh::SshEgress::of(&policy.security));
         let server = Self {
             _home_lock: home_lock,
             ownership,

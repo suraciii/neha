@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 pub use neha::record::{PlatformPermission, RunStatus};
+pub use neha::ssh::SshStatus;
 /// A File, as the projection holds it and a client reads it.
 pub use neha::surface::FileSummary as FileView;
 /// A Page, as the projection holds it and a client reads it.
@@ -327,20 +328,6 @@ pub struct BotUsage {
     /// Total recorded cache savings in micro-USD.
     #[serde(default)]
     pub cache_savings_micro_usd: u64,
-}
-
-/// How an SSH Computer's last connection attempt ended in this Space process.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "state.ts")]
-#[serde(rename_all = "snake_case")]
-pub enum SshStatus {
-    /// The Space holds no connection and can dial when work needs one.
-    Ready,
-    /// The Space holds an open, authenticated connection.
-    Connected,
-    /// The last attempt failed. The sentence names the failure and no
-    /// credential.
-    Unreachable(String),
 }
 
 /// A Computer.
