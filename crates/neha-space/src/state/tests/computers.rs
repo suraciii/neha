@@ -249,7 +249,7 @@ fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
             EventKind::ComputerUpdated,
             Author::User(owner),
             serde_json::json!({"computer": local, "sharing": "exclusive"}),
-            6,
+            7,
         ))
         .unwrap_err();
     assert_eq!(error, "a Local Computer's sharing cannot change");
@@ -521,6 +521,25 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
         assert_eq!(view.sharing, ComputerSharing::Shared);
     }
 
+    // The approved parent wrote a folder-only update at version 1; it still
+    // replays on the merged record.
+    let mut legacy = event(
+        EventKind::ComputerUpdated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": local,
+            "sharing": "shared",
+            "default_working_dir": "/home/ada/legacy",
+        }),
+        4,
+    );
+    legacy.version = 1;
+    state.apply(&legacy).unwrap();
+    assert_eq!(
+        state.computers[&local].default_working_dir.as_deref(),
+        Some("/home/ada/legacy")
+    );
+
     state
         .apply(&event(
             EventKind::ComputerUpdated,
@@ -530,7 +549,7 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
                 "sharing": "shared",
                 "clear_default_working_dir": true,
             }),
-            4,
+            5,
         ))
         .unwrap();
     assert_eq!(state.computers[&local].default_working_dir, None);
@@ -545,7 +564,7 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
                 "sharing": "shared",
                 "default_working_dir": "/home/ada/project",
             }),
-            5,
+            6,
         ))
         .unwrap_err();
     assert_eq!(
@@ -559,7 +578,7 @@ fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
             EventKind::ComputerUpdated,
             Author::User(owner),
             serde_json::json!({"computer": local, "sharing": "exclusive"}),
-            6,
+            7,
         ))
         .unwrap_err();
     assert_eq!(error, "a Local Computer's sharing cannot change");

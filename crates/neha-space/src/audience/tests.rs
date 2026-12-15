@@ -2675,11 +2675,11 @@ fn working_folders_follow_the_readers_capability() {
             "default_working_dir": "/home/ada/project",
         }),
     );
-    assert!(
-        project_event(computer.clone(), &baseline)
-            .data
-            .get("default_working_dir")
-            .is_none()
+    let folded = project_event(computer.clone(), &baseline);
+    assert!(folded.data.get("default_working_dir").is_none());
+    assert_eq!(
+        folded.version, 1,
+        "a folder-only update reaches an older reader as the version 1 shape"
     );
     assert_eq!(
         project_event(computer, &computer_capable).data["default_working_dir"],

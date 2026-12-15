@@ -2146,8 +2146,8 @@ fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
     assert!(
         EventKind::ComputerUpdated
             .check_version(1, &folder_value)
-            .is_err(),
-        "a working folder requires version 2"
+            .is_ok(),
+        "a working-folder update from the approved parent remains replayable at version 1"
     );
     assert!(
         EventKind::ComputerUpdated

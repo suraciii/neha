@@ -1940,6 +1940,11 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
     {
         data.remove("default_working_dir");
         data.remove("clear_default_working_dir");
+        // A folder-only update is the version 1 shape this reader knows; a
+        // screen geometry keeps the newer version.
+        if !data.contains_key("screen_geometry") && event.version > neha::record::KIND_VERSION {
+            event.version = neha::record::KIND_VERSION;
+        }
     }
     // The Run's working-directory source arrived after the base RunContext
     // vocabulary. A reader without the capability reads the version 1 shape it

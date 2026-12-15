@@ -465,15 +465,12 @@ impl EventKind {
         }
         if self == Self::ComputerUpdated
             && version < 2
-            && data.as_object().is_some_and(|updated| {
-                updated.contains_key("screen_geometry")
-                    || updated.contains_key("default_working_dir")
-                    || updated.contains_key("clear_default_working_dir")
-            })
+            && data
+                .as_object()
+                .is_some_and(|updated| updated.contains_key("screen_geometry"))
         {
             return Err(EventDataError::Data(
-                "a Computer update with a screen geometry or working folder requires version 2"
-                    .to_owned(),
+                "a Computer update with a screen geometry requires version 2".to_owned(),
             ));
         }
         if self == Self::MessageAdded {
