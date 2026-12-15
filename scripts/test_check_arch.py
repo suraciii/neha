@@ -29,12 +29,16 @@ def clean_repo(root: Path) -> None:
     write(
         root,
         "crates/neha/Cargo.toml",
-        '[package]\nname = "neha"\n[dependencies]\nserde = "1"\n',
+        '[package]\nname = "neha"\n'
+        '[package.metadata.arch]\nlayer = "domain"\n'
+        '[dependencies]\nserde = "1"\n',
     )
     write(
         root,
         "crates/neha-space/Cargo.toml",
-        '[package]\nname = "neha-space"\n[dependencies]\nneha = { path = "../neha" }\n',
+        '[package]\nname = "neha-space"\n'
+        '[package.metadata.arch]\nlayer = "app"\n'
+        '[dependencies]\nneha = { path = "../neha" }\n',
     )
     write(
         root,
@@ -90,7 +94,7 @@ def test_clean_repo_and_ignores_tests_comments_strings() -> None:
             "crates/neha-space/src/ssh/contract.rs",
             "use crate::commands;\nuse crate::vault;\n",
         )
-        problems = check_arch.run_checks(root, frozenset())
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
         assert problems == [], problems
 
 
@@ -114,7 +118,7 @@ def test_cfg_test_field_never_blanks_following_production_code() -> None:
             "    pub fn prod_bad() { let _ = crate::commands::x; }\n"
             "}\n",
         )
-        problems = check_arch.run_checks(root, frozenset())
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "Tier 1 `store` must not depend upward on Tier 5 `commands`" in joined, joined
 
@@ -145,7 +149,7 @@ def test_multiline_nested_groups_mod_rs_super_and_char_literals() -> None:
             "#[cfg(any(test, unix))]\n"
             "pub fn bad() { let _ = crate::vault::x; }\n",
         )
-        problems = check_arch.run_checks(root, frozenset())
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "bot/mod.rs:3: Tier 3 `bot` must not depend upward on Tier 5 `commands`" in joined, joined
         assert "bot/mod.rs:5: Tier 3 `bot` must not import `board`" in joined, joined
@@ -159,16 +163,20 @@ def test_forbidden_crate_dependencies_including_renamed_packages() -> None:
         write(
             root,
             "crates/neha-space/Cargo.toml",
-            '[package]\nname = "neha-space"\n[dependencies]\n'
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\n'
             'cp = { package = "neha-host", path = "../neha-host" }\n'
             'kube = "1"\n',
         )
         write(
             root,
             "crates/neha/Cargo.toml",
-            '[package]\nname = "neha"\n[dependencies]\nneha-space = { path = "../neha-space" }\n',
+            '[package]\nname = "neha"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            '[dependencies]\nneha-space = { path = "../neha-space" }\n',
         )
-        problems = check_arch.run_checks(root, frozenset())
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "forbidden dependency `neha-host`" in joined, joined
         assert "forbidden dependency `kube`" in joined, joined
@@ -189,7 +197,7 @@ def test_control_plane_isolation_including_super_and_group_imports() -> None:
             "crates/neha-host/src/control_plane/routes.rs",
             "use crate::{auth, runtime};\npub fn bad(_: SpaceServer) {}\n",
         )
-        problems = check_arch.run_checks(root, frozenset())
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "control_plane/mod.rs:1: control_plane must not reference `crate::runtime`" in joined, joined
         assert "control_plane/routes.rs:1: control_plane must not reference `crate::runtime`" in joined, joined
@@ -207,7 +215,7 @@ def test_board_vault_upward_and_billing_cycle() -> None:
             "#[cfg(not(test))]\nuse crate::vault;\n",
         )
         write(root, "crates/neha-space/src/billing.rs", "use crate::workers;\n")
-        problems = check_arch.run_checks(root, frozenset())
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
         joined = "\n".join(problems)
         assert "must not import `board`" in joined, joined
         assert "Tier 3 `bot` must not depend upward on Tier 5 `commands`" in joined, joined
@@ -224,10 +232,257 @@ def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
             ("crates/neha-space/src/billing.rs", "workers"),
             ("crates/neha-space/src/store.rs", "bot"),
         })
-        problems = check_arch.run_checks(root, allow)
+        problems = check_arch.run_checks(root, allow, frozenset())
         assert len(problems) == 1, problems
         assert "stale NEHA_SPACE_UPWARD_ALLOWLIST entry" in problems[0], problems[0]
         assert "crates/neha-space/src/store.rs" in problems[0], problems[0]
+
+
+def test_workspace_layer_metadata_naming_and_matrix() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        # Valid named infra base + adapter + api contract.
+        write(
+            root,
+            "crates/neha-net/Cargo.toml",
+            '[package]\nname = "neha-net"\n'
+            '[package.metadata.arch]\nlayer = "infra"\nbase = true\n'
+            '[dependencies]\nneha = { path = "../neha" }\n',
+        )
+        write(
+            root,
+            "crates/neha-ssh/Cargo.toml",
+            '[package]\nname = "neha-ssh"\n'
+            '[package.metadata.arch]\nlayer = "infra"\n'
+            '[dependencies]\nneha = { path = "../neha" }\nneha-net = { path = "../neha-net" }\n',
+        )
+        write(
+            root,
+            "crates/neha-host-api/Cargo.toml",
+            '[package]\nname = "neha-host-api"\n'
+            '[package.metadata.arch]\nlayer = "app"\napi = true\n'
+            '[dependencies]\nneha = { path = "../neha" }\n',
+        )
+        assert check_arch.run_checks(root, frozenset(), frozenset()) == []
+
+        # Root workspace dependency rename + unlisted member + extra member outside crates/.
+        write(
+            root,
+            "Cargo.toml",
+            '[workspace]\nmembers = [\n'
+            '  "crates/neha",\n'
+            '  "crates/neha-space",\n'
+            '  "crates/neha-net",\n'
+            '  "crates/neha-ssh",\n'
+            '  "crates/neha-host-api",\n'
+            '  "crates/neha-common",\n'
+            '  "crates/neha-space-bot",\n'
+            '  "crates/neha-model",\n'
+            '  "crates/neha-unlabeled",\n'
+            '  "crates/neha-badmeta",\n'
+            '  "tools/extra-helper",\n'
+            ']\n'
+            '[workspace.dependencies]\n'
+            'http_client = { package = "reqwest", version = "0.13" }\n'
+            'ssh_adapter = { package = "neha-ssh", path = "crates/neha-ssh" }\n',
+        )
+        write(
+            root,
+            "crates/neha-orphan/Cargo.toml",
+            '[package]\nname = "neha-orphan"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n',
+        )
+        write(
+            root,
+            "tools/extra-helper/Cargo.toml",
+            '[package]\nname = "neha-extra-helper"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            '[build-dependencies]\nhttp_client.workspace = true\n'
+            '[target.\'cfg(unix)\'.dependencies]\nssh_adapter.workspace = true\n',
+        )
+        write(
+            root,
+            "crates/neha-common/Cargo.toml",
+            '[package]\nname = "neha-common"\n'
+            '[package.metadata.arch]\nlayer = "infra"\nbase = true\n'
+            '[dependencies]\nneha-ssh = { path = "../neha-ssh" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space-bot/Cargo.toml",
+            '[package]\nname = "neha-space-bot"\n'
+            '[package.metadata.arch]\nlayer = "domain"\napi = true\n'
+            '[dependencies]\nneha-ssh = { path = "../neha-ssh" }\nneha-host-api = { path = "../neha-host-api" }\n'
+            '[build-dependencies]\nsqlx = "0.9"\n',
+        )
+        write(
+            root,
+            "crates/neha-model/Cargo.toml",
+            '[package]\nname = "neha-model"\n'
+            '[package.metadata.arch]\nlayer = "infra"\n'
+            '[dependencies]\nneha-ssh = { path = "../neha-ssh" }\nneha-host-api = { path = "../neha-host-api" }\n',
+        )
+        write(
+            root,
+            "crates/neha-unlabeled/Cargo.toml",
+            '[package]\nname = "neha-unlabeled"\n',
+        )
+        write(
+            root,
+            "crates/neha-badmeta/Cargo.toml",
+            '[package]\nname = "neha-badmeta"\n'
+            '[package.metadata.arch]\nlayer = "domain"\nbase = true\nextra = 1\napi = "yes"\n',
+        )
+        write(
+            root,
+            "crates/neha-host-api/Cargo.toml",
+            '[package]\nname = "neha-host-api"\n'
+            '[package.metadata.arch]\nlayer = "app"\napi = true\n'
+            '[dependencies]\nneha-net = { path = "../neha-net" }\nreqwest = "0.13"\n',
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert "crates/neha-orphan/Cargo.toml: crate under `crates/` is missing from root `[workspace].members`" in joined, joined
+        assert "forbidden catch-all crate name `neha-common`" in joined, joined
+        assert "forbidden catch-all crate name `neha-extra-helper`" in joined, joined
+        assert "tools/extra-helper/Cargo.toml: `domain` crate `neha-extra-helper` must not depend on heavy I/O crate `reqwest`" in joined, joined
+        assert "tools/extra-helper/Cargo.toml: `domain` crate `neha-extra-helper` must not depend on `infra` crate `neha-ssh`" in joined, joined
+        assert "must not use the `neha-space-` prefix" in joined, joined
+        assert "missing `[package.metadata.arch]`" in joined, joined
+        assert "unknown `[package.metadata.arch]` key(s): extra" in joined, joined
+        assert "`[package.metadata.arch].api` must be a boolean" in joined, joined
+        assert "base = true` is only valid on `layer = \"infra\"`" in joined, joined
+        assert "api = true` is only valid on `layer = \"app\"`" in joined, joined
+        assert "`domain` crate `neha-space-bot` must not depend on `infra` crate `neha-ssh`" in joined, joined
+        assert "`domain` crate `neha-space-bot` must not depend on `app` crate `neha-host-api`" in joined, joined
+        assert "`domain` crate `neha-space-bot` must not depend on heavy I/O crate `sqlx`" in joined, joined
+        assert "`infra(base)` crate `neha-common` must not depend on `infra` adapter `neha-ssh`" in joined, joined
+        assert "`infra` adapter `neha-model` must not depend on sibling `infra` adapter `neha-ssh`" in joined, joined
+        assert "`infra` crate `neha-model` must not depend on `app` crate `neha-host-api`" in joined, joined
+        assert "`app(api)` wire contract `neha-host-api` must depend only on `domain` crates" in joined, joined
+        assert "`app(api)` crate `neha-host-api` must not depend on heavy I/O crate `reqwest`" in joined, joined
+
+
+def test_workspace_layer_ratchet_and_transitive_metadata_graph() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-loop/Cargo.toml",
+            '[package]\nname = "neha-loop"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            '[dependencies]\nneha-computer = { path = "../neha-computer" }\n',
+        )
+        write(
+            root,
+            "crates/neha-computer/Cargo.toml",
+            '[package]\nname = "neha-computer"\n'
+            '[package.metadata.arch]\nlayer = "infra"\n',
+        )
+        allow = frozenset({
+            ("neha-loop", "neha-computer"),
+            ("neha-loop", "neha-space"),
+        })
+        problems = check_arch.run_checks(root, frozenset(), allow)
+        assert len(problems) == 1, problems
+        assert "stale WORKSPACE_LAYER_ALLOWLIST entry" in problems[0], problems[0]
+
+    # Transitive checks:
+    # 1. `neha-loop -> neha-computer` is allowlisted ONLY as `neha-loop`'s direct edge.
+    # 2. A second, non-allowlisted path `neha-loop -> neha-sub -> neha-computer` MUST fail.
+    # 3. `neha-space-api -> neha-loop -> neha-computer -> reqwest` MUST fail (both layer and heavy I/O).
+    # 4. `neha-channel -> neha-loop -> neha-computer` MUST fail (transitive sibling infra).
+    # 5. Build deps, multi-entry dev+normal deps, and empty `dep_kinds` (fail-closed) MUST all be checked;
+    #    pure dev deps MUST be skipped.
+    arch = {
+        "neha-loop": ("domain", False, False),
+        "neha-sub": ("domain", False, False),
+        "neha-computer": ("infra", False, False),
+        "neha-channel": ("infra", False, False),
+        "neha-space-api": ("app", True, False),
+        "neha-host-api": ("app", True, False),
+    }
+    metadata = {
+        "workspace_members": [
+            "ws:neha-loop",
+            "ws:neha-sub",
+            "ws:neha-computer",
+            "ws:neha-channel",
+            "ws:neha-space-api",
+            "ws:neha-host-api",
+        ],
+        "packages": [
+            {"id": "ws:neha-loop", "name": "neha-loop"},
+            {"id": "ws:neha-sub", "name": "neha-sub"},
+            {"id": "ws:neha-computer", "name": "neha-computer"},
+            {"id": "ws:neha-channel", "name": "neha-channel"},
+            {"id": "ws:neha-space-api", "name": "neha-space-api"},
+            {"id": "ws:neha-host-api", "name": "neha-host-api"},
+            {"id": "ext:helper", "name": "helper"},
+            {"id": "ext:reqwest", "name": "reqwest"},
+            {"id": "ext:sqlx", "name": "sqlx"},
+            {"id": "ext:hyper", "name": "hyper"},
+            {"id": "ext:rustls", "name": "rustls"},
+        ],
+        "resolve": {
+            "nodes": [
+                {
+                    "id": "ws:neha-loop",
+                    "deps": [
+                        {"pkg": "ws:neha-computer", "dep_kinds": [{"kind": None}]},
+                        {"pkg": "ws:neha-sub", "dep_kinds": [{"kind": None}]},
+                        {"pkg": "ext:sqlx", "dep_kinds": [{"kind": "dev"}]},
+                    ],
+                },
+                {
+                    "id": "ws:neha-sub",
+                    "deps": [
+                        {"pkg": "ws:neha-computer", "dep_kinds": [{"kind": "dev"}, {"kind": None}]},
+                    ],
+                },
+                {
+                    "id": "ws:neha-computer",
+                    "deps": [{"pkg": "ext:reqwest", "dep_kinds": [{"kind": None}]}],
+                },
+                {
+                    "id": "ws:neha-channel",
+                    "deps": [{"pkg": "ws:neha-loop", "dep_kinds": [{"kind": None}]}],
+                },
+                {
+                    "id": "ws:neha-space-api",
+                    "deps": [
+                        {"pkg": "ws:neha-loop", "dep_kinds": [{"kind": None}]},
+                        {"pkg": "ext:hyper", "dep_kinds": []},
+                    ],
+                },
+                {
+                    "id": "ws:neha-host-api",
+                    "deps": [{"pkg": "ext:helper", "dep_kinds": [{"kind": "build"}]}],
+                },
+                {
+                    "id": "ext:helper",
+                    "deps": [{"pkg": "ext:rustls", "dep_kinds": [{"kind": None}]}],
+                },
+            ]
+        },
+    }
+    meta_problems = check_arch.check_metadata_graph(
+        metadata,
+        arch,
+        frozenset({("neha-loop", "neha-computer")}),
+    )
+    joined = "\n".join(meta_problems)
+    assert "neha-loop -> neha-sub -> neha-computer" in joined, joined
+    assert "neha-loop -> neha-sub -> neha-computer -> reqwest" in joined, joined
+    assert "neha-channel -> neha-loop -> neha-computer" in joined, joined
+    assert "neha-space-api -> neha-loop -> neha-computer" in joined, joined
+    assert "neha-space-api -> neha-loop -> neha-computer -> reqwest" in joined, joined
+    assert "neha-space-api -> hyper" in joined, joined
+    assert "neha-host-api -> helper -> rustls" in joined, joined
+    # Pure dev dep `neha-loop -> sqlx` must not trigger.
+    assert "neha-loop -> sqlx" not in joined, joined
 
 
 def test_cli_entry_passes_on_real_repo() -> None:
@@ -250,6 +505,8 @@ def main() -> int:
         test_control_plane_isolation_including_super_and_group_imports,
         test_board_vault_upward_and_billing_cycle,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,
+        test_workspace_layer_metadata_naming_and_matrix,
+        test_workspace_layer_ratchet_and_transitive_metadata_graph,
         test_cli_entry_passes_on_real_repo,
     )
     for test in tests:

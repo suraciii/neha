@@ -2377,10 +2377,16 @@ impl Recorder for RunRecorder<'_> {
             .cloned()
             .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
         let home = crate::bot::computer_access::home_computer(&run, &bot);
+        // Space management runs in the Space, not on the Computer the card
+        // names as the Run's Home. Pausing that Local Computer or revoking a
+        // grant must not stop an approved management tool: a paused Primary
+        // Bot has to be able to claim another Computer or move itself off it.
+        let space_management = approval.reason == ApprovalReason::SpaceManagement;
         // The answer was given for one Computer. A grant the owner revoked
         // while the card waited must not execute, so the target is checked
         // again under the decision that resumes the action.
-        if approval.server.is_none()
+        if !space_management
+            && approval.server.is_none()
             && approval.computer != home
             && crate::bot::computer_access::resolve_run_computer_use(
                 &state,
@@ -2395,7 +2401,8 @@ impl Recorder for RunRecorder<'_> {
         }
         // The owner may pause the machine while the card waits. The answer
         // must not run work the machine now refuses, whatever the card said.
-        if approval.server.is_none()
+        if !space_management
+            && approval.server.is_none()
             && let Some(computer) = state.computers.get(&approval.computer)
             && computer.kind == "local"
             && state.effective_local_execution_policy(computer)

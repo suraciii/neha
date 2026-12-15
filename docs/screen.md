@@ -22,11 +22,17 @@ The daemon releases held keys and buttons as it closes its viewers. If it stalls
 
 ## Watch a Hosted Computer's Screen
 
-Open the Bot's Chat and open the panel with **Screen**. The panel shows the Bot's Screen live: the page it has open, the windows it leaves, and what it does next. Watching changes nothing for the Bot — it keeps working, and the panel takes no input while you are not in control.
+Open the Bot's Chat and open the panel with **Screen**. The panel shows the Bot's Screen live: the page it has open, the windows it leaves, and what it does next. Watching changes nothing for the Bot — it keeps working, and the panel sends no keyboard or mouse input to the Screen while you are not in control.
+
+While you watch a live Screen and do not hold control, a one-line summary names the Bot's current Screen action, such as **Clicking…** or **Typing…**, and a brief monochrome ring marks the point of a click or other pointer action for up to 600 ms. The panel derives both on your client from the action's kind and, when it names one, its point: for a `screen_act` batch only its first action is named, and typed text, key chords, and Vault entry names or fields never appear. The line and any ring disappear when the action ends, and both signs are hidden while you hold control or open the workbench; a read-only Local watch shows neither.
 
 The first time you open a Screen, its display session starts, which takes a few seconds. The panel says it is starting; while a Hosted Computer is restoring its Workspace it says that instead. If the Screen cannot start, the panel says so and offers **Retry**.
 
 Close the panel whenever you like. The Screen may stay up for up to a minute after the last viewer leaves, so reopening it is usually immediate; a Screen no one watches stops on its own.
+
+## Screen workbench
+
+While you watch a live Screen, a compact button in the Screen header opens a workbench that switches between **Screen**, **Processes**, and **Files** on a phone and on a wide screen; it appears only when Processes or Files have content. The Screen stays live behind them. **Processes** shows the same read-only terminal snapshots and Stop authority as the Computer panel, and **Files** lists the Chat's Files, not the Computer's Workspace. A fresh panel shows the Screen, a tab whose content disappears returns to it, and Escape or the workbench button returns to the Screen before the next Escape closes the full-screen panel. The workbench button and its views are hidden while you hold control.
 
 ## Take control
 

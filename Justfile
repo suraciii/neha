@@ -167,10 +167,15 @@ check-windows-paths-tests:
 check-python:
     python3 -c 'import pathlib, subprocess; paths = subprocess.check_output(["git", "ls-files", "-z", "--", "*.py"]).split(b"\0"); [compile(pathlib.Path(path.decode()).read_bytes(), path.decode(), "exec") for path in paths if path]'
 
-# Enforce Rust crate dependency and neha-space 5-tier layering boundaries.
+# Enforce Rust workspace 3-layer boundaries and neha-space 5-tier layering.
 [group('check')]
 check-arch: check-arch-tests
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_arch.py
+
+# Verify transitive Cargo dependency purity with `cargo metadata` (no Rust compile).
+[group('check')]
+check-arch-metadata:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_arch.py --with-metadata
 
 [group('check')]
 check-arch-tests:
@@ -206,7 +211,7 @@ checks-docs: check-python-cache check-windows-paths check-python check-arch chec
 
 # Fast Rust formatting, architecture boundaries, dependency policy, and clippy lint checks.
 [group('check')]
-checks-rust-lint: fmt check-arch deny clippy
+checks-rust-lint: fmt check-arch check-arch-metadata deny clippy
 
 # Rust feature-matrix build check, wire type drift check, and rustdoc check.
 [group('check')]

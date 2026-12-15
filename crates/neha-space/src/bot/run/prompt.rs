@@ -2136,10 +2136,11 @@ mod tests {
 
     #[test]
     fn every_guide_body_fits_and_names_only_real_tools() {
-        // A bare backticked word in a guide is either a built-in tool or one
-        // of these product and argument terms. Anything else that looks like
-        // an identifier must be a real tool, so a renamed or misspelled tool
-        // cannot drift out of the manual unnoticed.
+        // A bare backticked word or the head of a backticked call in a guide
+        // is either a built-in tool or one of these product and argument
+        // terms. Anything else that looks like an identifier must be a real
+        // tool, so a renamed or misspelled tool cannot drift out of the
+        // manual unnoticed.
         const NON_TOOL_TERMS: &[&str] = &[
             "neha",
             "codex",
@@ -2172,36 +2173,121 @@ mod tests {
                 body.len()
             );
             for span in code_spans(body) {
-                // Command lines, paths, and punctuation carry words that are
-                // not tool names; only a bare lowercase identifier is checked.
-                if span.is_empty()
-                    || !span.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                    })
-                {
+                let Some(tool) = span_tool(span) else {
                     continue;
-                }
+                };
                 assert!(
-                    neha_loop::tools::NAMES.contains(&span) || NON_TOOL_TERMS.contains(&span),
-                    "{name} names {span:?}, which is neither a built-in tool nor an allowed term"
+                    neha_loop::tools::NAMES.contains(&tool) || NON_TOOL_TERMS.contains(&tool),
+                    "{name} names {tool:?}, which is neither a built-in tool nor an allowed term"
                 );
             }
         }
     }
 
-    /// The inline code spans of one Markdown text, in order.
+    #[test]
+    fn guide_code_spans_skip_fences_and_keep_call_heads() {
+        let body = "Use `space_list_bots` and `space_move_bot(bot, computer)`.\n\n```text\n`not_a_tool()`\n```\n\n~~~\n`also_not_a_tool`\n~~~\n\nCall `space_add_ssh_computer(name, credential)`.\n";
+        assert_eq!(
+            code_spans(body),
+            vec![
+                "space_list_bots",
+                "space_move_bot(bot, computer)",
+                "space_add_ssh_computer(name, credential)",
+            ]
+        );
+        assert_eq!(
+            span_tool("space_move_bot(bot, computer)"),
+            Some("space_move_bot")
+        );
+        assert_eq!(span_tool("space_list_bots"), Some("space_list_bots"));
+        assert_eq!(span_tool("neha computer pair --space <origin>"), None);
+        assert_eq!(span_tool("XXXX-XXXX"), None);
+    }
+
+    /// The tool a code span names: a bare lowercase identifier, or the head of
+    /// a call such as `space_add_ssh_computer(...)`.
+    fn span_tool(span: &str) -> Option<&str> {
+        let name = match span.split_once('(') {
+            Some((head, _)) => head.trim(),
+            None => span,
+        };
+        // Command lines, paths, and punctuation carry words that are not tool
+        // names; only a bare lowercase identifier is checked.
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        {
+            return None;
+        }
+        Some(name)
+    }
+
+    /// The inline code spans of one Markdown text, in order, skipping fenced
+    /// code blocks.
     fn code_spans(text: &str) -> Vec<&str> {
         let mut spans = Vec::new();
-        let mut rest = text;
-        while let Some(start) = rest.find('`') {
-            rest = &rest[start + 1..];
-            let Some(end) = rest.find('`') else {
-                break;
-            };
-            spans.push(&rest[..end]);
-            rest = &rest[end + 1..];
+        let mut fence: Option<(char, usize)> = None;
+        let mut open: Option<usize> = None;
+        let mut offset = 0;
+        for line in text.split_inclusive('\n') {
+            let line_start = offset;
+            offset += line.len();
+            let content = line.strip_suffix('\n').unwrap_or(line);
+            if let Some((marker, length)) = fence {
+                if closes_fence(content, marker, length) {
+                    fence = None;
+                }
+                continue;
+            }
+            if open.is_none()
+                && let Some((marker, length)) = opens_fence(content)
+            {
+                fence = Some((marker, length));
+                continue;
+            }
+            for (index, byte) in content.bytes().enumerate() {
+                if byte != b'`' {
+                    continue;
+                }
+                match open.take() {
+                    Some(start) => spans.push(&text[start..line_start + index]),
+                    None => open = Some(line_start + index + 1),
+                }
+            }
         }
         spans
+    }
+
+    fn opens_fence(line: &str) -> Option<(char, usize)> {
+        let trimmed = line.trim_start_matches(' ');
+        if line.len() - trimmed.len() > 3 {
+            return None;
+        }
+        let marker = trimmed.chars().next()?;
+        if marker != '`' && marker != '~' {
+            return None;
+        }
+        let length = trimmed
+            .chars()
+            .take_while(|character| *character == marker)
+            .count();
+        if length < 3 || (marker == '`' && trimmed[length..].contains('`')) {
+            return None;
+        }
+        Some((marker, length))
+    }
+
+    fn closes_fence(line: &str, marker: char, length: usize) -> bool {
+        let trimmed = line.trim_start_matches(' ');
+        if line.len() - trimmed.len() > 3 {
+            return false;
+        }
+        let found = trimmed
+            .chars()
+            .take_while(|character| *character == marker)
+            .count();
+        found >= length && trimmed[found..].trim().is_empty()
     }
 
     /// Applies one event to a fresh State the way the projection does.

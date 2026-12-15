@@ -660,6 +660,39 @@ export interface RunProgress {
 // How one tool action of a Run is doing.
 export type ToolStatus = "running" | "succeeded" | "failed" | "unknown";
 
+// The screen action kind a viewer names while a Bot works a screen. It is
+// narrower than the tool's arguments: only the kind and a pointer's point
+// travel, never typed text, key chords, Vault entry names, or field keys.
+// `unknown` is reserved for a panel's generic fallback; the parser reports
+// `null` for a kind it does not know.
+export type ScreenIntentKind =
+  | "click"
+  | "double_click"
+  | "triple_click"
+  | "right_click"
+  | "move"
+  | "drag"
+  | "mouse_down"
+  | "mouse_up"
+  | "type"
+  | "secret"
+  | "key"
+  | "scroll"
+  | "cursor"
+  | "wait"
+  | "screenshot"
+  | "unknown";
+
+// What a screen action is doing, derived on the client from
+// `neha.action.started` arguments so a viewer can show the Bot's current
+// gesture and mark the point it names. It is never sent by Space.
+export interface ScreenIntent {
+  kind: ScreenIntentKind;
+  // Where the action lands, when it names a pointer point. Only finite,
+  // non-negative numbers become a point; the panel maps it into its view.
+  point?: { x: number; y: number };
+}
+
 // One tool action the record reported for the Run the page follows.
 export interface ToolAction {
   // The action's identifier.
@@ -680,6 +713,12 @@ export interface ToolAction {
   // The picture the action made, as the digest of its Blob; null when it made
   // none.
   image: string | null;
+  // What the action is doing on a screen, derived from `ActionStarted.arguments`
+  // on the client and never sent by Space. A page keeps it on the action so a
+  // viewer can show the Bot's current gesture while the action runs; an action
+  // that is not a built-in screen action, or an older or malformed one, carries
+  // none.
+  screen?: ScreenIntent;
 }
 
 // The Run the page follows: its steps, its tool actions, its plan, and the
@@ -700,6 +739,10 @@ export interface RunActivity {
   files: string[];
   // Why the Run failed, when it did.
   error: string | null;
+  // Whether the Run failed. A failed Run can carry no error text, and its
+  // kept action rows may still say "running"; this client-only marker lets
+  // the Screen stop naming a gesture once the Run is over.
+  failed?: boolean;
   // The Space's whole-Run token total. The client only displays this value;
   // step and reply counters never contribute to it in the browser.
   usage: Usage | null;

@@ -66,18 +66,21 @@ ANDROID_SCRIPTS = {
 }
 
 DOCS_SCRIPTS = {
-    "scripts/check_arch.py",
     "scripts/check_python_cache.py",
     "scripts/check_specs.py",
     "scripts/check_windows_paths.py",
     "scripts/ci_changed.py",
     "scripts/doctor.py",
     "scripts/install.py",
-    "scripts/test_check_arch.py",
     "scripts/test_check_specs.py",
     "scripts/test_check_windows_paths.py",
     "scripts/test_local_dx.py",
     "scripts/update_models_dev.py",
+}
+
+ARCH_SCRIPTS = {
+    "scripts/check_arch.py",
+    "scripts/test_check_arch.py",
 }
 
 RUST_ROOT_FILES = {
@@ -243,6 +246,11 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["rust"] = True
             domains["desktop"] = True
             domains["platform"] = True
+            continue
+
+        if path in ARCH_SCRIPTS:
+            domains["docs"] = True
+            domains["rust"] = True
             continue
 
         if path in DOCS_SCRIPTS:

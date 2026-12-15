@@ -38,10 +38,10 @@ def test_pure_docs_skips_code_builds() -> None:
         ".agents/skills/verify-neha/SKILL.md",
         ".agents/skills/verify-neha/features/onboarding-chat.md",
         ".agents/skills/verify-formal-neha/SKILL.md",
-        "scripts/check_arch.py",
-        "scripts/test_check_arch.py",
     ]
     assert active(classify_paths(paths)) == {"docs"}
+    for arch_script in ("scripts/check_arch.py", "scripts/test_check_arch.py"):
+        assert active(classify_paths([arch_script])) == {"docs", "rust"}, arch_script
 
 
 def test_ui_only_skips_rust_and_shells() -> None:

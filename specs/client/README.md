@@ -24,10 +24,6 @@ Neha serves one web client over HTTP and WebSocket from Control Plane and Space 
 - **Content-free push notifications**: Web Push is opt-in and sends content-free notices that open the destination without exposing work content on lock screens.
 - **Background surfaces stay read-only**: A background terminal is a read-only snapshot, never a second command surface. Its read visibility and stop authority belong to [Computer](../computer/README.md).
 
-## Gaps
-
-- Remote keyboard/mouse control is available only on worker-backed Hosted Computers; composed IME text input does not yet reach controlled Screens.
-
 ## User stories
 
 - [S1 · Tell the Bot, and it gets done](../USER-STORIES.md#s1--tell-the-bot-and-it-gets-done)

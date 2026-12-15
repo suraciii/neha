@@ -91,15 +91,34 @@ deploy/                    Dockerfiles, Compose, and Kubernetes manifests
 docs/  eng/  scripts/  specs/
 ```
 
+### Three-layer workspace architecture
+
+Every Rust crate declares its architectural layer in `[package.metadata.arch]` (`layer = "domain" | "infra" | "app"`). Two optional flags narrow special roles: `base = true` on shared `infra` capability primitives and `api = true` on zero-I/O `app` wire contracts (`*-api`).
+
+```text
+app (composition root, delivery shells, wire contracts *-api, binaries)
+ ├── orchestrates ──► domain (shared kernel, pure state/ports, peer domain engines)
+ └── wires ─────────► infra  (heavy I/O & protocol adapters; implement domain ports)
+```
+
+Four rules govern layer boundaries and crate dependencies:
+
+1. **`domain` stays free of heavy I/O and upper layers**: `domain` crates (such as `neha` and `neha-loop`) must not depend directly or transitively on `infra`, `app`, `*-api`, or heavy I/O crates (such as `sqlx`, `opendal`, `russh`, `axum`, `reqwest`, `opentelemetry`, or `kube`; [`scripts/check_arch.py`](../scripts/check_arch.py) holds the authoritative list). Peer domains within `domain` follow the one-way relationships in [CONTEXT.md](../CONTEXT.md#relationships).
+2. **`infra` inverts toward `domain` and stays parallel**: `infra` adapters implement coarse-grained `domain` port traits and must not depend on `app` or sibling `infra` adapters. Shared technical primitives live in concrete capability crates marked `base = true` (such as `neha-net`, `neha-telemetry`, or `neha-crypto`), which `infra` adapters and `app` shells may share while `domain` stays decoupled.
+3. **`app` is the sole composition root**: `app` wires concrete `infra` implementations into `domain` ports (preferring coarse-grained `Arc<dyn Port>` over generic contagion) and owns transport delivery and process lifecycles. Wire contract crates (`layer = "app"`, `api = true`) depend only on `domain` so `neha-wire` and clients compile without server or I/O dependencies.
+4. **Space is a boundary, not a domain parent**: Space / Record is a supporting ledger boundary ([Space](../specs/space/README.md)); Bot, Computer, Messaging, Board, Vault, Plugin, and Billing are peer domains. New parallel domain crates must not carry a `neha-space-` prefix.
+
 ### Enforced boundaries
 
-- **Rust workspace and `neha-space` 5-tier FSD (`just check-arch`)**: [`scripts/check_arch.py`](../scripts/check_arch.py) enforces crate dependency rules (`neha` zero sibling deps; `neha-space` never depends on `neha-host`, `neha-gateway`, `webauthn-rs`, `argon2`, or `kube`; `neha-computer` and Supervisors never depend on Space/Host), `neha-host::control_plane` isolation from Space runtime handles, `board` Tier-5-only access, `vault` isolation from Tier 1 / Computer / SSH / Billing / Board, and a shrinking ratchet over legacy upward edges across the 5 tiers (`// Tier 1` … `// Tier 5` in `crates/neha-space/src/lib.rs`).
+- **Rust 3-layer workspace matrix, transitive purity, and `neha-space` 5-tier FSD (`just check-arch`, `just check-arch-metadata`)**: [`scripts/check_arch.py`](../scripts/check_arch.py) validates `[package.metadata.arch]` on every workspace member, enforces the `domain` / `infra` / `app` dependency rules with a shrinking ratchet for legacy edges, and checks transitive layer and heavy-I/O purity through `cargo metadata --all-features`. It also bans catch-all crate suffixes and new `neha-space-*` prefixes, enforces explicit forbidden crate dependencies (`neha` zero sibling deps; `neha-space` below Control Plane, Gateway, and Kubernetes RBAC; `neha-computer` and Supervisors decoupled from Space/Host), isolates `neha-host::control_plane` from Space runtime handles, restricts `board` to Tier 5 and `vault` from Tier 1 / Computer / SSH / Billing / Board, and maintains the shrinking ratchet over legacy upward edges across the 5 tiers in `crates/neha-space/src/lib.rs`.
+- **Single-wrapper external dependency bans (`just deny`)**: [`deny.toml`](../deny.toml) restricts heavy external libraries (such as `kube`, `webauthn-rs`, `opendal`, and `russh`) to a single designated wrapper crate via `[bans]` `wrappers`.
 - **Control Plane layering (`neha-host`)**: `control_plane` owns Accounts, Sessions, directory, Providers, and credits without touching Space runtimes; `runtime` implements `neha_space::seam` and drives Space lifecycles.
 - **Browser client FSD (`just ui-check`)**: `ui/src` enforces `app -> pages -> shared` with Steiger (`ui/steiger.config.js`). See [ui/README.md](../ui/README.md).
 
 ## Adding a crate and toolchain
 
-- Add a crate only when a capability needs an independent dependency set, failure domain, or build target (never for line count). Inherit `[workspace.package]` and `[lints] workspace = true`; share repeated deps in root `[workspace.dependencies]`.
+- Add a crate only when a capability needs an independent dependency set, failure domain, build target, or compile-time domain boundary (never for line count). Declare `[package.metadata.arch]`, inherit `[workspace.package]` and `[lints] workspace = true`, and share repeated deps in root `[workspace.dependencies]`.
+- Name shared `infra` crates after a concrete capability (such as `neha-net`, `neha-telemetry`, or `neha-crypto`) with `base = true`, never a catch-all bucket (banned suffixes live in [`scripts/check_arch.py`](../scripts/check_arch.py)). When extracting a heavy external library into its own `infra` wrapper crate, update the matching `wrappers` entry in [`deny.toml`](../deny.toml) in the same change.
 - Rust toolchain is pinned in [`rust-toolchain.toml`](../rust-toolchain.toml) (see [docs/building.md](../docs/building.md)); dependencies must be GPL-3.0-only compatible (`cargo deny check`). Configs owned by Neha use TOML.
 - Long-lived connections carry application heartbeats; diagnostics emit JSON to stderr ([diagnostics](diagnostics.md)); Standalone upgrades support N-1 in-place migrations while Cluster uses expand-and-contract rolling upgrades.
 
@@ -107,4 +126,11 @@ docs/  eng/  scripts/  specs/
 
 One module owns each rule. An adapter may translate between models, but a second copy of a rule is a defect.
 
-This page records engineering shape; [specs/](../specs/AGENTS.md#topic-index) records behavior and boundaries. When the two disagree, the specification is authoritative and this page must be corrected in the same change.
+Documentation ownership follows the same boundary:
+
+- [CONTEXT.md](../CONTEXT.md) owns the domain model, subdomain classification, context relationships, and ubiquitous language (no crate or implementation details).
+- [specs/](../specs/AGENTS.md#topic-index) owns human-ratified, slow-variable product boundaries, trade-offs, and principles (no crate layering or code structure).
+- `eng/architecture.md` owns engineering shape, the 3-layer workspace model, and crate dependency norms; [CODING_STANDARDS.md](../CODING_STANDARDS.md) owns reviewer judgment rules.
+- [`scripts/check_arch.py`](../scripts/check_arch.py) and [`deny.toml`](../deny.toml) enforce repeatable workspace and layering rules deterministically in CI.
+
+When engineering docs and specifications disagree, the specification is authoritative and this page must be corrected in the same change.

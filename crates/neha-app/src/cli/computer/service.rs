@@ -83,7 +83,7 @@ mod linux {
     use std::fs;
     use std::io::ErrorKind;
     use std::io::Write as _;
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -170,6 +170,53 @@ mod linux {
         login_user: Option<String>,
         /// The account's home directory, when it is known.
         home: Option<PathBuf>,
+        /// The account's numeric uid, when it is known.
+        uid: Option<u32>,
+        /// The account's numeric gid, when it is known.
+        gid: Option<u32>,
+    }
+
+    /// The account fields service installation needs from the passwd database.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct PasswdEntry {
+        uid: u32,
+        gid: u32,
+        home: PathBuf,
+    }
+
+    /// The process environment values account and configuration resolution use.
+    ///
+    /// Building this once keeps resolution testable without mutating the
+    /// process-global environment.
+    #[derive(Clone, Debug, Default)]
+    struct ServiceEnvironment {
+        sudo_user: Option<String>,
+        user: Option<String>,
+        logname: Option<String>,
+        home: Option<PathBuf>,
+        xdg_config_home: Option<PathBuf>,
+        neha_computer_home: Option<PathBuf>,
+    }
+
+    impl ServiceEnvironment {
+        fn process() -> Self {
+            let non_empty = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+            let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
+            Self {
+                sudo_user: non_empty("SUDO_USER"),
+                user: non_empty("USER"),
+                logname: non_empty("LOGNAME"),
+                home: path("HOME"),
+                xdg_config_home: path("XDG_CONFIG_HOME"),
+                neha_computer_home: path("NEHA_COMPUTER_HOME"),
+            }
+        }
+
+        fn home(&self) -> Option<PathBuf> {
+            self.home
+                .clone()
+                .filter(|value| !value.as_os_str().is_empty())
+        }
     }
 
     /// Everything one rendered unit pins.
@@ -271,9 +318,10 @@ mod linux {
         workspace: Option<&Path>,
         runner: &dyn Runner,
     ) -> Result<()> {
+        let environment = ServiceEnvironment::process();
         let unit_path = resolve_unit_path(scope)?;
-        let account = target_account(scope)?;
-        let config_directory = config_directory_for(scope, &account)?;
+        let account = target_account_from(scope, &environment, runner)?;
+        let config_directory = config_directory_for_from(scope, &account, &environment)?;
         let canonical_workspace = crate::computer::validate_service_pairing(
             &config_directory,
             account.home.as_deref(),
@@ -302,6 +350,18 @@ mod linux {
             config_directory: &config_directory,
             account: account.unit_account.as_deref(),
         })?;
+        if let Some(workspace) = canonical_workspace.as_deref() {
+            prepare_service_workspace(
+                workspace,
+                scope,
+                running_as_root(),
+                account
+                    .unit_account
+                    .as_deref()
+                    .or(account.login_user.as_deref()),
+                account.uid.zip(account.gid),
+            )?;
+        }
         install(&unit_path, &unit, scope, runner)?;
         println!("Installed {UNIT_NAME} at {}.", unit_path.display());
         if scope == Scope::User {
@@ -322,23 +382,26 @@ mod linux {
     /// unit must name the account that owns the pairing, never root: running
     /// Bots' native actions as root is outside the product's boundary, and
     /// `sudo` supplies `SUDO_USER` so the common system install works.
-    fn target_account(scope: Scope) -> Result<Account> {
+    fn target_account_from(
+        scope: Scope,
+        environment: &ServiceEnvironment,
+        runner: &dyn Runner,
+    ) -> Result<Account> {
         match scope {
-            Scope::User => {
-                let home = std::env::var_os("HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(PathBuf::from);
-                Ok(Account {
-                    unit_account: None,
-                    login_user: current_user(),
-                    home,
-                })
-            }
+            Scope::User => Ok(Account {
+                unit_account: None,
+                login_user: current_user_from(environment),
+                home: environment.home(),
+                uid: current_euid(),
+                gid: current_egid(),
+            }),
             Scope::System => {
-                let name = std::env::var("SUDO_USER")
-                    .ok()
+                let name = environment
+                    .sudo_user
+                    .as_deref()
                     .filter(|value| !value.is_empty())
-                    .or_else(current_user)
+                    .map(str::to_owned)
+                    .or_else(|| current_user_from(environment))
                     .context("cannot determine the account a system unit should run as")?;
                 validate_account(&name)?;
                 if name == "root" {
@@ -347,32 +410,47 @@ mod linux {
                          not root; run this command from that account (sudo preserves SUDO_USER)"
                     );
                 }
-                let home = passwd_home(&name).with_context(|| {
-                    format!("cannot find the home directory of the account {name:?}")
-                })?;
+                let entry = passwd_entry_for(runner, &name)?;
+                if entry.uid == 0 {
+                    bail!(
+                        "the account {name:?} has uid 0 and would run the service as root; choose \
+                         the account that owns the Computer pairing instead"
+                    );
+                }
                 Ok(Account {
                     unit_account: Some(name),
                     login_user: None,
-                    home: Some(home),
+                    home: Some(entry.home),
+                    uid: Some(entry.uid),
+                    gid: Some(entry.gid),
                 })
             }
         }
     }
 
     /// Returns the configuration directory the unit will read.
-    fn config_directory_for(scope: Scope, account: &Account) -> Result<PathBuf> {
+    fn config_directory_for_from(
+        scope: Scope,
+        account: &Account,
+        environment: &ServiceEnvironment,
+    ) -> Result<PathBuf> {
         match scope {
             Scope::User => {
-                let directory = neha_computer::daemon::config_directory()
-                    .context("cannot locate the Local Computer configuration directory")?;
+                let directory = neha_computer::daemon::config_directory_from(
+                    environment.neha_computer_home.clone(),
+                    environment.xdg_config_home.clone(),
+                    environment.home.clone(),
+                )
+                .context("cannot locate the Local Computer configuration directory")?;
                 absolute(&directory)
             }
             Scope::System => {
-                if let Some(directory) = std::env::var_os("NEHA_COMPUTER_HOME")
-                    .filter(|value| !value.is_empty())
-                    .map(PathBuf::from)
+                if let Some(directory) = environment
+                    .neha_computer_home
+                    .as_deref()
+                    .filter(|directory| !directory.as_os_str().is_empty())
                 {
-                    return absolute(&directory);
+                    return absolute(directory);
                 }
                 let home = account
                     .home
@@ -431,7 +509,14 @@ mod linux {
         }
         let exec_start = argv
             .iter()
-            .map(|argument| systemd_quote(argument))
+            .enumerate()
+            .map(|(index, argument)| {
+                if index == 0 {
+                    systemd_quote_executable(argument)
+                } else {
+                    systemd_quote(argument)
+                }
+            })
             .collect::<Result<Vec<_>>>()?
             .join(" ");
         let environment = systemd_environment("NEHA_COMPUTER_HOME", &config_directory)?;
@@ -462,6 +547,19 @@ mod linux {
     /// Quotes one systemd command-line token so no character can inject a new
     /// token, unit line, environment expression, or specifier expansion.
     fn systemd_quote(value: &str) -> Result<String> {
+        systemd_quote_with(value, true)
+    }
+
+    /// Quotes the executable (`argv[0]`) for `ExecStart=`.
+    ///
+    /// systemd expands `$` variables only in `argv[1..]`, so a `$` in the
+    /// executable path is literal and must not be doubled.
+    fn systemd_quote_executable(value: &str) -> Result<String> {
+        systemd_quote_with(value, false)
+    }
+
+    /// Quotes one command-line token, optionally protecting literal `$`.
+    fn systemd_quote_with(value: &str, expand_dollars: bool) -> Result<String> {
         validate_text(value, "the systemd command argument")?;
         let mut quoted = String::with_capacity(value.len() + 2);
         quoted.push('"');
@@ -470,7 +568,7 @@ mod linux {
                 '\\' => quoted.push_str("\\\\"),
                 '"' => quoted.push_str("\\\""),
                 '%' => quoted.push_str("%%"),
-                '$' => quoted.push_str("$$"),
+                '$' if expand_dollars => quoted.push_str("$$"),
                 _ => quoted.push(character),
             }
         }
@@ -534,7 +632,10 @@ mod linux {
         if !(first.is_ascii_alphabetic() || first == '_')
             || name.len() > 32
             || !characters.all(|character| {
-                character.is_ascii_alphanumeric() || character == '_' || character == '-'
+                character.is_ascii_alphanumeric()
+                    || character == '_'
+                    || character == '-'
+                    || character == '.'
             })
         {
             bail!("not a valid Linux account name: {name:?}");
@@ -554,25 +655,126 @@ mod linux {
         }
     }
 
+    /// Creates a user Workspace after validation, or verifies a system or
+    /// elevated Workspace already exists and is writable by the service user.
+    ///
+    /// A system unit runs under its `User=` account, so a directory created as
+    /// root would leave the service unable to write its Bots' files. Only a
+    /// non-elevated user install creates the directory, and only after every
+    /// validation passed.
+    fn prepare_service_workspace(
+        workspace: &Path,
+        scope: Scope,
+        running_as_root: bool,
+        account: Option<&str>,
+        account_ids: Option<(u32, u32)>,
+    ) -> Result<()> {
+        if scope == Scope::User && !running_as_root {
+            return fs::create_dir_all(workspace)
+                .with_context(|| format!("cannot create {}", workspace.display()));
+        }
+        let metadata = match fs::metadata(workspace) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let account = account.unwrap_or("the service account");
+                bail!(
+                    "the Workspace {} does not exist; create it as {account} before installing \
+                     the service (an elevated install does not create Workspaces as root)",
+                    workspace.display()
+                );
+            }
+            Err(error) => {
+                return Err(anyhow!(
+                    "cannot inspect the Workspace {}: {error}",
+                    workspace.display()
+                ));
+            }
+        };
+        if !metadata.is_dir() {
+            bail!("the Workspace {} is not a directory", workspace.display());
+        }
+        if let Some((uid, gid)) = account_ids
+            && !writable_by(&metadata, uid, gid)
+        {
+            let account = account.unwrap_or("the service account");
+            bail!(
+                "the Workspace {} is not writable by {account}; create it as that account or make \
+                 it writable by it, then run the install again",
+                workspace.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns whether an account with `uid` and primary `gid` may write to a
+    /// directory, judged by its owner, group, and write+search mode bits.
+    fn writable_by(metadata: &fs::Metadata, uid: u32, gid: u32) -> bool {
+        if uid == 0 {
+            return true;
+        }
+        let mode = metadata.mode();
+        let required = if metadata.uid() == uid {
+            0o300
+        } else if metadata.gid() == gid {
+            0o030
+        } else {
+            0o003
+        };
+        mode & required == required
+    }
+
+    /// Returns whether this process runs with effective root rights.
+    fn running_as_root() -> bool {
+        elevated_euid(current_euid())
+    }
+
+    /// Treats an unreadable effective uid as elevated so a preflight check
+    /// never fails open and creates a root-owned Workspace.
+    fn elevated_euid(euid: Option<u32>) -> bool {
+        euid.is_none_or(|uid| uid == 0)
+    }
+
     /// Returns the invoking account's name, if it can be determined.
     fn current_user() -> Option<String> {
-        ["USER", "LOGNAME"]
-            .iter()
-            .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        current_user_from(&ServiceEnvironment::process())
+    }
+
+    /// Returns the invoking account's name from known environment values.
+    fn current_user_from(environment: &ServiceEnvironment) -> Option<String> {
+        [environment.user.as_deref(), environment.logname.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|value| !value.is_empty())
+            .map(str::to_owned)
             .or_else(|| {
                 let uid = current_uid()?;
                 passwd_name(uid)
             })
     }
 
-    /// Reads the real uid from `/proc/self/status`.
-    fn current_uid() -> Option<u32> {
+    /// Reads one numeric uid or gid field from `/proc/self/status`.
+    fn process_id_field(prefix: &str, index: usize) -> Option<u32> {
         let status = fs::read_to_string("/proc/self/status").ok()?;
         status
             .lines()
-            .find_map(|line| line.strip_prefix("Uid:"))
-            .and_then(|values| values.split_whitespace().next())
-            .and_then(|uid| uid.parse().ok())
+            .find_map(|line| line.strip_prefix(prefix))
+            .and_then(|values| values.split_whitespace().nth(index))
+            .and_then(|value| value.parse().ok())
+    }
+
+    /// Reads the real uid from `/proc/self/status`.
+    fn current_uid() -> Option<u32> {
+        process_id_field("Uid:", 0)
+    }
+
+    /// Reads the effective uid from `/proc/self/status`.
+    fn current_euid() -> Option<u32> {
+        process_id_field("Uid:", 1)
+    }
+
+    /// Reads the effective gid from `/proc/self/status`.
+    fn current_egid() -> Option<u32> {
+        process_id_field("Gid:", 1)
     }
 
     /// Finds a login name in `/etc/passwd` by uid.
@@ -587,30 +789,68 @@ mod linux {
         })
     }
 
-    /// Finds a login account's home directory in `/etc/passwd`.
-    fn passwd_home(name: &str) -> Result<PathBuf> {
-        let passwd = fs::read_to_string("/etc/passwd")
-            .context("cannot read /etc/passwd to locate the account's home")?;
-        let home = passwd.lines().find_map(|line| {
+    /// Parses one account entry by name from passwd-format text.
+    fn parse_passwd_entry(name: &str, passwd: &str) -> Option<PasswdEntry> {
+        passwd.lines().find_map(|line| {
             let mut fields = line.split(':');
             let entry_name = fields.next()?;
             if entry_name != name {
                 return None;
             }
             let _password = fields.next()?;
-            let _uid = fields.next()?;
-            let _gid = fields.next()?;
+            let uid = fields.next()?.parse().ok()?;
+            let gid = fields.next()?.parse().ok()?;
             let _gecos = fields.next()?;
-            fields.next().filter(|home| !home.is_empty())
-        });
-        let Some(home) = home else {
-            bail!("the account {name:?} has no home directory");
-        };
-        let home = PathBuf::from(home);
-        if !home.is_absolute() {
+            let home = fields.next().filter(|home| !home.is_empty())?;
+            Some(PasswdEntry {
+                uid,
+                gid,
+                home: PathBuf::from(home),
+            })
+        })
+    }
+
+    /// Looks up one account through `getent passwd`, which sees LDAP, SSSD,
+    /// and `systemd-homed` accounts that `/etc/passwd` does not.
+    fn getent_passwd_entry(runner: &dyn Runner, name: &str) -> Option<PasswdEntry> {
+        let arguments = ["passwd".to_owned(), name.to_owned()];
+        let result = runner.run("getent", &arguments).ok()?;
+        if !result.success {
+            return None;
+        }
+        parse_passwd_entry(name, &result.stdout)
+    }
+
+    /// Rejects a passwd entry whose home cannot pin the unit's configuration.
+    fn validate_passwd_home(name: &str, entry: PasswdEntry) -> Result<PasswdEntry> {
+        if !entry.home.is_absolute() {
             bail!("the account {name:?} has a non-absolute home directory");
         }
-        Ok(home)
+        Ok(entry)
+    }
+
+    /// Resolves one account entry from `getent` with an `/etc/passwd` fallback.
+    fn passwd_entry_with(
+        runner: &dyn Runner,
+        name: &str,
+        etc_passwd: impl FnOnce() -> Result<String>,
+    ) -> Result<PasswdEntry> {
+        if let Some(entry) = getent_passwd_entry(runner, name) {
+            return validate_passwd_home(name, entry);
+        }
+        let passwd = etc_passwd()?;
+        let entry = parse_passwd_entry(name, &passwd)
+            .with_context(|| format!("the account {name:?} has no home directory"))?;
+        validate_passwd_home(name, entry)
+    }
+
+    /// Finds a login account's passwd entry.
+    fn passwd_entry_for(runner: &dyn Runner, name: &str) -> Result<PasswdEntry> {
+        passwd_entry_with(runner, name, || {
+            fs::read_to_string("/etc/passwd").map_err(|error| {
+                anyhow!("cannot read /etc/passwd to locate the account's home: {error}")
+            })
+        })
     }
 
     /// Writes the unit and starts or restarts the service.
@@ -624,7 +864,14 @@ mod linux {
 
     /// Stops, disables, and removes the unit.
     fn uninstall(unit_path: &Path, scope: Scope, runner: &dyn Runner) -> Result<()> {
-        systemctl(scope, &["disable", "--now", UNIT_NAME], runner)?;
+        let disabled = invoke_systemctl(scope, &["disable", "--now", UNIT_NAME], runner)?;
+        if !disabled.success && !unit_is_absent(&disabled) {
+            return Err(systemctl_failure(
+                scope,
+                &["disable", "--now", UNIT_NAME],
+                &disabled,
+            ));
+        }
         match fs::remove_file(unit_path) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -632,12 +879,25 @@ mod linux {
                 return Err(anyhow!(
                     "cannot remove {}: {error}{}",
                     unit_path.display(),
-                    scope.privilege_hint()
+                    privilege_hint_for(scope, &error)
                 ));
             }
         }
         systemctl(scope, &["daemon-reload"], runner)?;
         Ok(())
+    }
+
+    /// Returns whether a failed `systemctl disable --now` only says the unit
+    /// is already absent, so an orphaned unit file can still be removed.
+    fn unit_is_absent(result: &CommandResult) -> bool {
+        let output = format!("{}\n{}", result.stderr, result.stdout).to_ascii_lowercase();
+        if looks_like_permission_failure(&output) {
+            return false;
+        }
+        output.contains("not loaded")
+            || output.contains("does not exist")
+            || output.contains("not found")
+            || output.contains("could not be found")
     }
 
     /// Starts, stops, or restarts an installed unit.
@@ -663,7 +923,7 @@ mod linux {
             anyhow!(
                 "cannot create {}: {error}{}",
                 parent.display(),
-                scope.privilege_hint()
+                privilege_hint_for(scope, &error)
             )
         })?;
         let stamp = std::time::SystemTime::now()
@@ -692,7 +952,7 @@ mod linux {
             return Err(anyhow!(
                 "cannot write {}: {error}{}",
                 unit_path.display(),
-                scope.privilege_hint()
+                privilege_hint_for(scope, &error)
             ));
         }
         Ok(())
@@ -700,23 +960,59 @@ mod linux {
 
     /// Runs one `systemctl` action against the selected manager.
     fn systemctl(scope: Scope, arguments: &[&str], runner: &dyn Runner) -> Result<CommandResult> {
+        let result = invoke_systemctl(scope, arguments, runner)?;
+        if !result.success {
+            return Err(systemctl_failure(scope, arguments, &result));
+        }
+        Ok(result)
+    }
+
+    /// Runs one `systemctl` action and returns its failure result for callers
+    /// that can continue after a specific systemd error.
+    fn invoke_systemctl(
+        scope: Scope,
+        arguments: &[&str],
+        runner: &dyn Runner,
+    ) -> Result<CommandResult> {
+        runner.run("systemctl", &systemctl_arguments(scope, arguments))
+    }
+
+    /// Builds the full `systemctl` argument list for one manager scope.
+    fn systemctl_arguments(scope: Scope, arguments: &[&str]) -> Vec<String> {
         let mut full = Vec::with_capacity(arguments.len() + 1);
         if scope == Scope::User {
             full.push("--user".to_owned());
         }
         full.extend(arguments.iter().map(|argument| (*argument).to_owned()));
-        let result = runner.run("systemctl", &full)?;
-        if !result.success {
-            let detail = command_detail(&result);
-            let hint = if scope.is_system() && looks_like_permission_failure(&result.stderr) {
-                "; run with sudo or omit --system"
-            } else {
-                ""
-            };
-            let command = format!("systemctl {}", arguments.join(" "));
-            bail!("{command} failed: {detail}{hint}");
+        full
+    }
+
+    /// Builds the detailed error for one failed `systemctl` call.
+    fn systemctl_failure(
+        scope: Scope,
+        arguments: &[&str],
+        result: &CommandResult,
+    ) -> anyhow::Error {
+        let detail = command_detail(result);
+        let hint = if scope.is_system() && looks_like_permission_failure(&result.stderr) {
+            "; run with sudo or omit --system"
+        } else {
+            ""
+        };
+        let command = format!(
+            "systemctl {}",
+            systemctl_arguments(scope, arguments).join(" ")
+        );
+        anyhow!("{command} failed: {detail}{hint}")
+    }
+
+    /// Appends a scope-aware privilege hint only for permission failures.
+    fn privilege_hint_for(scope: Scope, error: &std::io::Error) -> &'static str {
+        if error.kind() == ErrorKind::PermissionDenied {
+            scope.privilege_hint()
+        } else {
+            ""
         }
-        Ok(result)
     }
 
     /// Returns the most useful lines of a failed command.
@@ -739,6 +1035,7 @@ mod linux {
             || lower.contains("access denied")
             || lower.contains("interactive authentication required")
             || lower.contains("must be root")
+            || lower.contains("operation not permitted")
     }
 
     /// Queries and summarizes the unit.
@@ -983,11 +1280,15 @@ mod linux {
         #[derive(Default)]
         struct FakeRunner {
             calls: Mutex<Vec<(String, Vec<String>)>>,
-            results: Mutex<VecDeque<CommandResult>>,
+            results: Mutex<VecDeque<Result<CommandResult>>>,
         }
 
         impl FakeRunner {
             fn with(results: impl IntoIterator<Item = CommandResult>) -> Self {
+                Self::with_outcomes(results.into_iter().map(Ok))
+            }
+
+            fn with_outcomes(results: impl IntoIterator<Item = Result<CommandResult>>) -> Self {
                 Self {
                     calls: Mutex::new(Vec::new()),
                     results: Mutex::new(results.into_iter().collect()),
@@ -1005,12 +1306,11 @@ mod linux {
                     .lock()
                     .unwrap()
                     .push((program.to_owned(), arguments.to_vec()));
-                Ok(self
-                    .results
+                self.results
                     .lock()
                     .unwrap()
                     .pop_front()
-                    .unwrap_or(CommandResult {
+                    .unwrap_or(Ok(CommandResult {
                         success: true,
                         stdout: String::new(),
                         stderr: String::new(),
@@ -1032,6 +1332,29 @@ mod linux {
                 stdout: String::new(),
                 stderr: stderr.to_owned(),
             }
+        }
+
+        /// Writes a version 2 pairing table for the given Space URLs and Workspaces.
+        fn write_pairings(config: &Path, spaces: &[(&str, &Path)]) {
+            fs::create_dir_all(config).unwrap();
+            let entries: Vec<serde_json::Value> = spaces
+                .iter()
+                .enumerate()
+                .map(|(index, (url, workspace))| {
+                    serde_json::json!({
+                        "space_key": url,
+                        "space_url": url,
+                        "computer": format!("01890a5d-ac96-774b-bcce-b302099a805{}", index + 7),
+                        "token": format!("machine-token-{index}"),
+                        "workspace": workspace,
+                    })
+                })
+                .collect();
+            fs::write(
+                config.join("computer.json"),
+                serde_json::json!({ "version": 2, "spaces": entries }).to_string(),
+            )
+            .unwrap();
         }
 
         #[test]
@@ -1061,6 +1384,10 @@ mod linux {
             assert_eq!(
                 systemd_quote(r#"a b "q" \c %h $HOME"#).unwrap(),
                 r#""a b \"q\" \\c %%h $$HOME""#
+            );
+            assert_eq!(
+                systemd_quote_executable(r#"a b "q" \c %h $HOME"#).unwrap(),
+                r#""a b \"q\" \\c %%h $HOME""#
             );
             assert!(systemd_quote("line\nbreak").is_err());
             assert_eq!(
@@ -1124,7 +1451,7 @@ mod linux {
                 unit.contains(r#"Environment="NEHA_COMPUTER_HOME=/home/ada/.config $HOME %%h""#)
             );
             assert!(unit.contains(
-                r#"ExecStart="/opt/neha $$HOME %%h/neha" "computer" "run" "--space" "https://neha.example.com" "--workspace" "/srv/work space \"quoted\" $$HOME %%h""#
+                r#"ExecStart="/opt/neha $HOME %%h/neha" "computer" "run" "--space" "https://neha.example.com" "--workspace" "/srv/work space \"quoted\" $$HOME %%h""#
             ));
         }
 
@@ -1222,19 +1549,149 @@ mod linux {
         }
 
         #[test]
+        fn uninstall_removes_an_orphan_unit_systemd_says_is_not_loaded() {
+            for stderr in [
+                "Failed to stop neha-computer.service: Unit neha-computer.service not loaded.\n",
+                "Failed to disable unit: Unit file neha-computer.service does not exist.\n",
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let unit_path = directory.path().join(UNIT_NAME);
+                fs::write(&unit_path, "unit\n").unwrap();
+                let runner = FakeRunner::with([failed(stderr)]);
+                uninstall(&unit_path, Scope::System, &runner).unwrap();
+                assert!(!unit_path.exists());
+                assert_eq!(
+                    runner.calls(),
+                    vec![
+                        (
+                            "systemctl".to_owned(),
+                            vec![
+                                "disable".to_owned(),
+                                "--now".to_owned(),
+                                UNIT_NAME.to_owned()
+                            ]
+                        ),
+                        ("systemctl".to_owned(), vec!["daemon-reload".to_owned()]),
+                    ]
+                );
+            }
+        }
+
+        #[test]
+        fn uninstall_stops_on_a_permission_failure() {
+            for stderr in [
+                "Failed to disable unit: Access denied",
+                "Unit neha-computer.service not loaded.\nFailed to disable unit: Access denied",
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let unit_path = directory.path().join(UNIT_NAME);
+                fs::write(&unit_path, "unit\n").unwrap();
+                let runner = FakeRunner::with([failed(stderr)]);
+                let error = uninstall(&unit_path, Scope::System, &runner)
+                    .unwrap_err()
+                    .to_string();
+                assert!(error.contains("Access denied"), "{error}");
+                assert!(error.contains("sudo"), "{error}");
+                assert!(unit_path.exists());
+                assert_eq!(runner.calls().len(), 1);
+            }
+        }
+
+        #[test]
+        fn a_failed_user_systemctl_names_the_user_manager() {
+            let runner = FakeRunner::with([failed("Failed to connect to bus")]);
+            let error = systemctl(Scope::User, &["start", UNIT_NAME], &runner)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.starts_with("systemctl --user start neha-computer.service failed:"),
+                "{error}"
+            );
+        }
+
+        #[test]
+        fn status_json_serializes_the_documented_fields() {
+            let directory = tempfile::tempdir().unwrap();
+            let unit_path = directory.path().join(UNIT_NAME);
+            fs::write(&unit_path, "unit\n").unwrap();
+            let runner = FakeRunner::with([
+                ok(
+                    "LoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nResult=success\nExecMainStatus=0\nExecMainCode=1\nNRestarts=2\nMainPID=4321\n",
+                ),
+                ok("Linger=yes\n"),
+            ]);
+            let running = status(Scope::User, &unit_path, Some("ada"), &runner).unwrap();
+            let json = serde_json::to_value(&running).unwrap();
+            assert_eq!(
+                json,
+                serde_json::json!({
+                    "version": 1,
+                    "unit": UNIT_NAME,
+                    "scope": "user",
+                    "unit_path": unit_path.to_str().unwrap(),
+                    "installed": true,
+                    "load_state": "loaded",
+                    "active_state": "active",
+                    "sub_state": "running",
+                    "unit_file_state": "enabled",
+                    "enabled": true,
+                    "result": "success",
+                    "exec_main_status": 0,
+                    "exec_main_code": "1",
+                    "n_restarts": 2,
+                    "main_pid": 4321,
+                    "linger": true,
+                    "summary": "active (running); enabled; result success; 2 restarts",
+                })
+            );
+
+            let missing = status(
+                Scope::System,
+                &directory.path().join("missing.service"),
+                None,
+                &FakeRunner::default(),
+            )
+            .unwrap();
+            let json = serde_json::to_value(&missing).unwrap();
+            assert_eq!(
+                json,
+                serde_json::json!({
+                    "version": 1,
+                    "unit": UNIT_NAME,
+                    "scope": "system",
+                    "unit_path": directory.path().join("missing.service").to_str().unwrap(),
+                    "installed": false,
+                    "load_state": null,
+                    "active_state": null,
+                    "sub_state": null,
+                    "unit_file_state": null,
+                    "enabled": null,
+                    "result": null,
+                    "exec_main_status": null,
+                    "exec_main_code": null,
+                    "n_restarts": null,
+                    "main_pid": null,
+                    "linger": null,
+                    "summary": "not installed",
+                })
+            );
+        }
+
+        #[test]
         fn status_parses_properties_in_any_order_and_reports_failure() {
             let directory = tempfile::tempdir().unwrap();
             let unit_path = directory.path().join(UNIT_NAME);
             fs::write(&unit_path, "unit\n").unwrap();
             let runner = FakeRunner::with([
                 ok(
-                    "SubState=running\nActiveState=active\nLoadState=loaded\nUnitFileState=enabled\nResult=success\nExecMainStatus=0\nExecMainCode=exited\nNRestarts=2\nMainPID=4321\n",
+                    "SubState=running\nActiveState=active\nLoadState=loaded\nUnitFileState=enabled\nResult=success\nExecMainStatus=0\nExecMainCode=0\nNRestarts=2\nMainPID=4321\n",
                 ),
                 ok("Linger=no\n"),
             ]);
             let running = status(Scope::User, &unit_path, Some("ada"), &runner).unwrap();
             assert_eq!(running.active_state.as_deref(), Some("active"));
             assert_eq!(running.sub_state.as_deref(), Some("running"));
+            assert_eq!(running.exec_main_code.as_deref(), Some("0"));
             assert_eq!(running.enabled, Some(true));
             assert_eq!(running.n_restarts, Some(2));
             assert_eq!(running.main_pid, Some(4321));
@@ -1243,11 +1700,12 @@ mod linux {
             assert_eq!(running.version, 1);
 
             let failed_runner = FakeRunner::with([ok(
-                "LoadState=loaded\nActiveState=failed\nSubState=failed\nUnitFileState=disabled\nResult=exit-code\nExecMainStatus=1\nExecMainCode=exited\nNRestarts=0\nMainPID=0\n",
+                "LoadState=loaded\nActiveState=failed\nSubState=failed\nUnitFileState=disabled\nResult=exit-code\nExecMainStatus=1\nExecMainCode=1\nNRestarts=0\nMainPID=0\n",
             )]);
             let failed = status(Scope::User, &unit_path, None, &failed_runner).unwrap();
             assert_eq!(failed.active_state.as_deref(), Some("failed"));
             assert_eq!(failed.exec_main_status, Some(1));
+            assert_eq!(failed.exec_main_code.as_deref(), Some("1"));
             assert_eq!(failed.result.as_deref(), Some("exit-code"));
             assert_eq!(failed.enabled, Some(false));
 
@@ -1328,6 +1786,12 @@ mod linux {
         }
 
         #[test]
+        fn linger_is_unknown_when_loginctl_cannot_run() {
+            let runner = FakeRunner::with_outcomes([Err(anyhow::anyhow!("cannot run loginctl"))]);
+            assert_eq!(linger_of(&runner, Some("ada")), None);
+        }
+
+        #[test]
         fn install_refuses_a_missing_or_unmatched_saved_pairing() {
             let directory = tempfile::tempdir().unwrap();
             let config = directory.path().join("config");
@@ -1388,9 +1852,381 @@ mod linux {
         fn account_names_and_control_characters_are_refused() {
             assert!(validate_account("ada").is_ok());
             assert!(validate_account("_build-1").is_ok());
+            assert!(validate_account("first.last").is_ok());
+            assert!(validate_account(".ada").is_err());
             assert!(validate_account("root\n").is_err());
             assert!(validate_account("1ada").is_err());
             assert!(systemd_quote("bad\u{7f}").is_err());
+        }
+
+        #[test]
+        fn failed_validation_does_not_create_the_workspace() {
+            let directory = tempfile::tempdir().unwrap();
+            let config = directory.path().join("config");
+            let home = directory.path().join("home");
+            let saved = directory.path().join("saved");
+            fs::create_dir_all(&home).unwrap();
+            write_pairings(&config, &[("https://a.example.com", &saved)]);
+
+            let unmatched = directory.path().join("unmatched");
+            let error = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://b.example.com"),
+                Some(&unmatched),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("no Local Computer pairing matches"),
+                "{error}"
+            );
+            assert!(!unmatched.exists());
+
+            let nested = config.join("nested");
+            let error = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://a.example.com"),
+                Some(&nested),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("inside the Computer's configuration directory"),
+                "{error}"
+            );
+            assert!(!nested.exists());
+        }
+
+        #[test]
+        fn validate_service_pairing_refuses_several_spaces_without_a_space() {
+            let directory = tempfile::tempdir().unwrap();
+            let config = directory.path().join("config");
+            let home = directory.path().join("home");
+            let first = directory.path().join("first");
+            let second = directory.path().join("second");
+            fs::create_dir_all(&home).unwrap();
+            write_pairings(
+                &config,
+                &[
+                    ("https://a.example.com", &first),
+                    ("https://b.example.com", &second),
+                ],
+            );
+            let requested = directory.path().join("requested");
+            let error = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                None,
+                Some(&requested),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("pass --space with --workspace"), "{error}");
+            assert!(!requested.exists());
+        }
+
+        #[test]
+        fn validate_service_pairing_refuses_workspace_overlap() {
+            let directory = tempfile::tempdir().unwrap();
+            let config = directory.path().join("config");
+            let home = directory.path().join("home");
+            let first = directory.path().join("first");
+            let second = directory.path().join("second");
+            fs::create_dir_all(&home).unwrap();
+            write_pairings(
+                &config,
+                &[
+                    ("https://a.example.com", &first),
+                    ("https://b.example.com", &second),
+                ],
+            );
+
+            let nested = second.join("nested");
+            let error = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://a.example.com"),
+                Some(&nested),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("inside another Space's workspace"),
+                "{error}"
+            );
+            assert!(!nested.exists());
+
+            let error = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://a.example.com"),
+                Some(&second),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("used by more than one Space"), "{error}");
+        }
+
+        #[test]
+        fn system_install_refuses_to_create_a_missing_workspace() {
+            let directory = tempfile::tempdir().unwrap();
+            let config = directory.path().join("config");
+            let home = directory.path().join("home");
+            let saved = directory.path().join("saved");
+            fs::create_dir_all(&home).unwrap();
+            write_pairings(&config, &[("https://a.example.com", &saved)]);
+            let requested = directory.path().join("workspace");
+            let validated = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://a.example.com"),
+                Some(&requested),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(!validated.exists());
+
+            let error = prepare_service_workspace(
+                &validated,
+                Scope::System,
+                false,
+                Some("ada"),
+                Some((1000, 1000)),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("does not exist"), "{error}");
+            assert!(error.contains("ada"), "{error}");
+            assert!(!validated.exists());
+            assert!(!requested.exists());
+        }
+
+        #[test]
+        fn user_install_creates_the_workspace_after_validation() {
+            let directory = tempfile::tempdir().unwrap();
+            let config = directory.path().join("config");
+            let home = directory.path().join("home");
+            let saved = directory.path().join("saved");
+            fs::create_dir_all(&home).unwrap();
+            write_pairings(&config, &[("https://a.example.com", &saved)]);
+            let requested = directory.path().join("fresh").join("workspace");
+            let validated = crate::computer::validate_service_pairing(
+                &config,
+                Some(&home),
+                Some("https://a.example.com"),
+                Some(&requested),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(!validated.exists());
+
+            prepare_service_workspace(
+                &validated,
+                Scope::User,
+                false,
+                Some("ada"),
+                Some((1000, 1000)),
+            )
+            .unwrap();
+            assert!(validated.is_dir());
+            assert_eq!(validated, fs::canonicalize(&requested).unwrap());
+        }
+
+        #[test]
+        fn system_install_requires_a_workspace_writable_by_its_account() {
+            let directory = tempfile::tempdir().unwrap();
+            let workspace = directory.path().join("workspace");
+            fs::create_dir(&workspace).unwrap();
+            fs::set_permissions(&workspace, fs::Permissions::from_mode(0o700)).unwrap();
+            let metadata = fs::metadata(&workspace).unwrap();
+            let uid = metadata.uid();
+            let gid = metadata.gid();
+            prepare_service_workspace(
+                &workspace,
+                Scope::System,
+                false,
+                Some("ada"),
+                Some((uid, gid)),
+            )
+            .unwrap();
+
+            let error = prepare_service_workspace(
+                &workspace,
+                Scope::System,
+                false,
+                Some("ada"),
+                Some((uid + 1, gid + 1)),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("not writable"), "{error}");
+            assert!(workspace.is_dir());
+
+            fs::set_permissions(&workspace, fs::Permissions::from_mode(0o600)).unwrap();
+            let error = prepare_service_workspace(
+                &workspace,
+                Scope::System,
+                false,
+                Some("ada"),
+                Some((uid, gid)),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("not writable"), "{error}");
+        }
+
+        #[test]
+        fn elevated_installs_never_create_a_missing_workspace() {
+            let directory = tempfile::tempdir().unwrap();
+            let workspace = directory.path().join("fresh");
+            let error = prepare_service_workspace(
+                &workspace,
+                Scope::User,
+                true,
+                Some("ada"),
+                Some((1000, 1000)),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("does not exist"), "{error}");
+            assert!(error.contains("ada"), "{error}");
+            assert!(!workspace.exists());
+
+            assert!(elevated_euid(None));
+            assert!(elevated_euid(Some(0)));
+            assert!(!elevated_euid(Some(1000)));
+        }
+
+        #[test]
+        fn system_account_rejects_root_and_parses_sudo_user() {
+            let runner = FakeRunner::with([ok(
+                "first.last:x:1001:1001:First Last:/home/first.last:/bin/bash\n",
+            )]);
+            let environment = ServiceEnvironment {
+                sudo_user: Some("root".to_owned()),
+                ..ServiceEnvironment::default()
+            };
+            let error = target_account_from(Scope::System, &environment, &runner)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("not root"), "{error}");
+            assert!(runner.calls().is_empty());
+
+            let root_alias = FakeRunner::with([ok("toor:x:0:0:Root:/root:/bin/bash\n")]);
+            let environment = ServiceEnvironment {
+                sudo_user: Some("toor".to_owned()),
+                ..ServiceEnvironment::default()
+            };
+            let error = target_account_from(Scope::System, &environment, &root_alias)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("uid 0"), "{error}");
+            assert!(error.contains("root"), "{error}");
+
+            let environment = ServiceEnvironment {
+                sudo_user: Some("first.last".to_owned()),
+                ..ServiceEnvironment::default()
+            };
+            let account = target_account_from(Scope::System, &environment, &runner).unwrap();
+            assert_eq!(account.unit_account.as_deref(), Some("first.last"));
+            assert_eq!(account.home, Some(PathBuf::from("/home/first.last")));
+            assert_eq!(account.uid, Some(1001));
+            assert_eq!(account.gid, Some(1001));
+            assert_eq!(
+                runner.calls(),
+                vec![(
+                    "getent".to_owned(),
+                    vec!["passwd".to_owned(), "first.last".to_owned()]
+                )]
+            );
+        }
+
+        #[test]
+        fn system_account_falls_back_to_etc_passwd_when_getent_fails() {
+            let runner = FakeRunner::with_outcomes([Err(anyhow::anyhow!("cannot run getent"))]);
+            let entry = passwd_entry_with(&runner, "ada", || {
+                Ok("ada:x:1000:1000:Ada:/home/ada:/bin/bash\n".to_owned())
+            })
+            .unwrap();
+            assert_eq!(
+                entry,
+                PasswdEntry {
+                    uid: 1000,
+                    gid: 1000,
+                    home: PathBuf::from("/home/ada"),
+                }
+            );
+            assert_eq!(
+                runner.calls(),
+                vec![(
+                    "getent".to_owned(),
+                    vec!["passwd".to_owned(), "ada".to_owned()]
+                )]
+            );
+
+            let error =
+                passwd_entry_with(&FakeRunner::with([failed("not found")]), "missing", || {
+                    Ok("ada:x:1000:1000:Ada:/home/ada:/bin/bash\n".to_owned())
+                })
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("has no home directory"), "{error}");
+        }
+
+        #[test]
+        fn system_config_directory_prefers_neha_computer_home() {
+            let account = Account {
+                unit_account: Some("ada".to_owned()),
+                login_user: None,
+                home: Some(PathBuf::from("/home/ada")),
+                uid: Some(1000),
+                gid: Some(1000),
+            };
+            let environment = ServiceEnvironment {
+                neha_computer_home: Some(PathBuf::from("/var/lib/neha-computer")),
+                ..ServiceEnvironment::default()
+            };
+            assert_eq!(
+                config_directory_for_from(Scope::System, &account, &environment).unwrap(),
+                PathBuf::from("/var/lib/neha-computer")
+            );
+
+            let environment = ServiceEnvironment::default();
+            assert_eq!(
+                config_directory_for_from(Scope::System, &account, &environment).unwrap(),
+                PathBuf::from("/home/ada/.config/neha")
+            );
+
+            let empty = ServiceEnvironment {
+                neha_computer_home: Some(PathBuf::new()),
+                ..ServiceEnvironment::default()
+            };
+            assert_eq!(
+                config_directory_for_from(Scope::System, &account, &empty).unwrap(),
+                PathBuf::from("/home/ada/.config/neha")
+            );
+        }
+
+        #[test]
+        fn the_sudo_hint_is_reserved_for_permission_failures() {
+            let denied = std::io::Error::from(ErrorKind::PermissionDenied);
+            let missing = std::io::Error::from(ErrorKind::NotFound);
+            assert_eq!(
+                privilege_hint_for(Scope::System, &denied),
+                "; run with sudo or omit --system"
+            );
+            assert_eq!(privilege_hint_for(Scope::System, &missing), "");
+            assert_eq!(privilege_hint_for(Scope::User, &denied), "");
+
+            let directory = tempfile::tempdir().unwrap();
+            let parent = directory.path().join("not-a-directory");
+            fs::write(&parent, "x").unwrap();
+            let error = write_unit_file(&parent.join(UNIT_NAME), "unit\n", Scope::System)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("sudo"), "{error}");
         }
     }
 }
@@ -1449,6 +2285,18 @@ mod parse_tests {
         match parsed(&["neha", "computer", "service", "uninstall", "--system"]) {
             ServiceCommand::Uninstall { system } => assert!(system),
             _ => panic!("expected service uninstall"),
+        }
+        match parsed(&["neha", "computer", "service", "start", "--system"]) {
+            ServiceCommand::Start { system } => assert!(system),
+            _ => panic!("expected service start"),
+        }
+        match parsed(&["neha", "computer", "service", "stop"]) {
+            ServiceCommand::Stop { system } => assert!(!system),
+            _ => panic!("expected service stop"),
+        }
+        match parsed(&["neha", "computer", "service", "restart", "--system"]) {
+            ServiceCommand::Restart { system } => assert!(system),
+            _ => panic!("expected service restart"),
         }
     }
 }

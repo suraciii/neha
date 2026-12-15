@@ -2404,7 +2404,6 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
                 "description": bot.description,
                 "owner": bot.owner,
                 "is_primary": primary == Some(bot.id),
-                "manage_bots": bot.manage_bots,
                 "computer": bot.computer,
                 "computer_online": online,
                 "model": bot.model.or_else(|| state.default_model().map(|model| model.id)),

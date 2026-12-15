@@ -2,17 +2,33 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   onCleanup,
   onSettled,
   Show,
   untrack,
 } from "solid-js";
-import { type Commands, type Computer, computerOffersScreen, type VaultEntry } from "@/shared/api";
+import {
+  type Commands,
+  type Computer,
+  computerOffersScreen,
+  type FileSummary,
+  type RunActivity,
+  type ScreenIntent,
+  type VaultEntry,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
+import {
+  createProcessList,
+  listedProcesses,
+  type ProcessSessionItem,
+} from "@/shared/lib/processes";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { type VaultFillField, vaultFillEntries } from "@/shared/lib/vault";
-import Icon from "@/shared/ui/Icon";
+import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
+import Icon, { type IconName } from "@/shared/ui/Icon";
+import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import { attachInput, type ControlEvent, KEYSYMS, keysymFor } from "../model/input";
 import {
@@ -22,6 +38,7 @@ import {
   type ScreenPhase,
   type ScreenState,
 } from "../model/screen";
+import { latestScreenIntent } from "../model/screenIntent";
 import {
   actualSizeScale,
   clampScale,
@@ -46,6 +63,7 @@ import {
   stepInertia,
   type TouchMode,
 } from "../model/trackpad";
+import ComputerFiles, { computerFileRows } from "./ComputerFiles";
 import ScreenVaultPicker from "./ScreenVaultPicker";
 import "./ScreenPanel.css";
 
@@ -85,9 +103,21 @@ function prefersReducedMotion(): boolean {
 // a click's ripple ring survives. Both are local timers, cleared on teardown.
 const TAKEOVER_NOTICE_MS = 2500;
 const RIPPLE_MS = 600;
+const INTENT_RING_MS = 600;
+// The longest edge of the picture a Bot's screenshot carries. A pointer
+// coordinate in a screen action names that picture, not the live display.
+const PICTURE_MAX_EDGE = 1280;
 const WHEEL_STEP = 40;
 const LONG_PRESS_RADIUS = 16;
 const LONG_PRESS_CIRCUMFERENCE = 2 * Math.PI * LONG_PRESS_RADIUS;
+
+type WorkbenchView = "screen" | "processes" | "files";
+
+interface WorkbenchTab {
+  value: WorkbenchView;
+  label: string;
+  icon: IconName;
+}
 
 // The keys the extended row taps. KEYSYMS is a plain table, so a missing name
 // is a programming error rather than a silent no-op.
@@ -142,6 +172,96 @@ function errorText(message: string, code?: string): string {
   }
 }
 
+// The one-line name of the Bot's current screen gesture. Any kind the panel
+// does not know keeps a generic sentence rather than leaking tool wording.
+function intentLabel(kind: ScreenIntent["kind"]): string {
+  switch (kind) {
+    case "click":
+      return t("screen.intent.click");
+    case "double_click":
+      return t("screen.intent.doubleClick");
+    case "triple_click":
+      return t("screen.intent.tripleClick");
+    case "right_click":
+      return t("screen.intent.rightClick");
+    case "move":
+      return t("screen.intent.move");
+    case "drag":
+      return t("screen.intent.drag");
+    case "mouse_down":
+      return t("screen.intent.mouseDown");
+    case "mouse_up":
+      return t("screen.intent.mouseUp");
+    case "type":
+      return t("screen.intent.type");
+    case "secret":
+      return t("screen.intent.secret");
+    case "key":
+      return t("screen.intent.key");
+    case "scroll":
+      return t("screen.intent.scroll");
+    case "cursor":
+      return t("screen.intent.cursor");
+    case "wait":
+      return t("screen.intent.wait");
+    case "screenshot":
+      return t("screen.intent.screenshot");
+    default:
+      return t("screen.intent.unknown");
+  }
+}
+
+// The display pixel a picture coordinate names. The Bot's picture is fit to
+// `PICTURE_MAX_EDGE` on its longest side, so a larger display scales the point
+// back from that picture; both axes round and clamp to the display's last
+// pixel, as the Computer's own input mapping does.
+function displayPointFor(
+  point: { x: number; y: number },
+  size: ScreenSize,
+): { x: number; y: number } | null {
+  if (size.width <= 0 || size.height <= 0) return null;
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+  const longest = Math.max(size.width, size.height);
+  const scale = longest > PICTURE_MAX_EDGE ? PICTURE_MAX_EDGE / longest : 1;
+  const pictureWidth = Math.max(1, Math.round(size.width * scale));
+  const pictureHeight = Math.max(1, Math.round(size.height * scale));
+  const x = Math.round((Math.max(0, point.x) * size.width) / pictureWidth);
+  const y = Math.round((Math.max(0, point.y) * size.height) / pictureHeight);
+  return {
+    x: Math.min(x, size.width - 1),
+    y: Math.min(y, size.height - 1),
+  };
+}
+
+// The Screen workbench's process rows. createProcessList already owns the one
+// watchProcessChanges subscription for this Commands object, so the panel only
+// hands it the Computer and mirrors the rows for the Processes tab.
+function ScreenProcessList(props: {
+  commands: Commands;
+  computer: string;
+  onItems: (items: ProcessSessionItem[]) => void;
+  onRefresh: (refresh: (() => void) | null) => void;
+}) {
+  const list = createProcessList(props.commands, () => ({ computer: props.computer }));
+  createEffect(
+    () => list.items(),
+    (items) => {
+      props.onItems(items);
+    },
+  );
+  createEffect(
+    () => list.refresh,
+    (refresh) => {
+      props.onRefresh(refresh);
+    },
+  );
+  onCleanup(() => {
+    props.onRefresh(null);
+    props.onItems([]);
+  });
+  return null;
+}
+
 export interface ScreenPanelProps {
   // The Bot whose screen this panel shows.
   bot: string;
@@ -173,6 +293,13 @@ export interface ScreenPanelProps {
   // The command transport used to read the user's Vault logins when the Chat
   // page has not loaded them yet. Only entry labels and field titles are read.
   commands?: Commands;
+  // The Chat's Files, so a live watched screen can switch to the workbench's
+  // file list without leaving the Screen.
+  files?: Record<string, FileSummary>;
+  // The followed Run's activity and every Run the Chat shows, so a watching
+  // panel can name the Bot's current screen action and mark its point.
+  activity?: RunActivity | null;
+  activities?: RunActivity[];
 }
 
 // One Bot's screen: a live picture of its desktop, the keyboard and mouse while
@@ -251,6 +378,20 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // above the footer; at most one is open.
   const [vaultOpen, setVaultOpen] = createSignal(false);
   const [keysOpen, setKeysOpen] = createSignal(false);
+  // The Screen workbench: the picture on every mount, with the shown
+  // Computer's processes and the Chat's files as overlays over it. The
+  // process rows are mirrored here so the header knows whether a Processes
+  // tab has anything to offer.
+  const [workbenchView, setWorkbenchView] = createSignal<WorkbenchView>("screen");
+  const [processItems, setProcessItems] = createSignal<ProcessSessionItem[]>([]);
+  const workbenchId = createUniqueId();
+  // The Bot's pointer point while watching, drawn by its own signal and timer
+  // so a touch ripple can never clear it and a view change clears it alone.
+  const [intentRing, setIntentRing] = createSignal<{
+    x: number;
+    y: number;
+    token: number;
+  } | null>(null);
   // A short landscape phone gives the picture the viewport: the head and foot
   // float as pills and can collapse to an edge handle.
   const [landscape, setLandscape] = createSignal(initialLandscape());
@@ -266,6 +407,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let host: HTMLDivElement | undefined;
   let backButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
+  let workbenchTrigger: HTMLButtonElement | undefined;
+  let processRefresh: (() => void) | null = null;
   let screen: Screen | null = null;
   let input: ReturnType<typeof attachInput> | null = null;
   let textInput: TextInput | null = null;
@@ -314,6 +457,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // teardown, mode change, or a lost connection.
   let rippleTimer: ReturnType<typeof setTimeout> | null = null;
   let rippleToken = 0;
+  let intentRingTimer: ReturnType<typeof setTimeout> | null = null;
+  let intentRingToken = 0;
+  // The action whose point already left its ring, so a resolution change does
+  // not ring the same action twice.
+  let lastIntentRing: ScreenIntent | null = null;
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let inertia: Inertia | null = null;
   let inertiaFrame: number | null = null;
@@ -416,6 +564,57 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       `${keyboardOpen() ? 1 : 0}:${inputMode() === "touch" ? 1 : 0}:${frame().width}x${frame().height}`,
   );
   const overlayKey = createMemo(() => (props.immersive === true ? 1 : 0) | (expanded() ? 2 : 0));
+  // The workbench and the Bot's intent are read-only views of a watched
+  // screen: they disappear the moment the User takes control, and the
+  // workbench resets to the picture whenever the picture stops or its tab
+  // loses its content.
+  const workbenchAllowed = () => state() === "live" && !controlled();
+  const fileRows = createMemo(() => computerFileRows(props.files));
+  const filesAvailable = () => fileRows().length > 0;
+  const processesAvailable = () => listedProcesses(processItems()).length > 0;
+  const hasWorkbench = () => workbenchAllowed() && (filesAvailable() || processesAvailable());
+  const workbenchOpen = () =>
+    workbenchAllowed() &&
+    workbenchView() !== "screen" &&
+    (workbenchView() === "processes" ? processesAvailable() : filesAvailable());
+  const workbenchItems = createMemo((): WorkbenchTab[] => {
+    const items: WorkbenchTab[] = [
+      { value: "screen", label: t("screen.workbench.screen"), icon: "monitor" },
+    ];
+    if (processesAvailable()) {
+      items.push({
+        value: "processes",
+        label: t("screen.workbench.processes"),
+        icon: "terminal",
+      });
+    }
+    if (filesAvailable()) {
+      items.push({ value: "files", label: t("screen.workbench.files"), icon: "folder" });
+    }
+    return items;
+  });
+  // The shown Computer's process list, read while the picture is live. It
+  // stays mounted through a takeover so releasing control returns the
+  // Processes tab with its rows already in place.
+  const processFilter = createMemo(() => {
+    const computer = props.computer?.id;
+    if (!computer || !props.commands || state() !== "live") return null;
+    return computer;
+  });
+  const watchingIntent = createMemo(() => {
+    if (state() !== "live" || controlled() || readOnly()) return null;
+    const runs = props.activities?.length
+      ? props.activities
+      : props.activity
+        ? [props.activity]
+        : [];
+    return latestScreenIntent(runs, props.computer?.id ?? null);
+  });
+  const visibleIntent = () => {
+    const current = watchingIntent();
+    if (!current || workbenchView() !== "screen") return null;
+    return current;
+  };
   const modifierState = (keysym: number) =>
     modifiers().find((modifier) => modifier.keysym === keysym);
 
@@ -449,6 +648,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (state() === "live") classes.push("screen__viewport--live");
     if (state() === "live" && controlled() && !readOnly()) classes.push("screen__viewport--active");
     if (!controlled() && !atFit()) classes.push("screen__viewport--grab");
+    if (workbenchOpen()) classes.push("screen__viewport--workbench");
     return classes.join(" ");
   };
 
@@ -593,6 +793,28 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (rippleTimer !== null) clearTimeout(rippleTimer);
     rippleTimer = null;
     setRipple(null);
+  }
+
+  // The Bot's pointer ring has its own timer and token: a touch ripple that
+  // clears or restarts never touches it, and a view change clears only this
+  // ring without disturbing the reader's own feedback.
+  function showIntentRing(point: { x: number; y: number }) {
+    if (typeof setTimeout !== "function") return;
+    if (intentRingTimer !== null) clearTimeout(intentRingTimer);
+    intentRingToken += 1;
+    const token = intentRingToken;
+    setIntentRing({ ...point, token });
+    intentRingTimer = setTimeout(() => {
+      intentRingTimer = null;
+      if (intentRingToken === token) setIntentRing(null);
+    }, INTENT_RING_MS);
+  }
+
+  function clearIntentRing() {
+    if (intentRingTimer !== null) clearTimeout(intentRingTimer);
+    intentRingTimer = null;
+    intentRingToken += 1;
+    setIntentRing(null);
   }
 
   function clearTouchOverlays() {
@@ -1005,6 +1227,70 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     }
   }
 
+  function registerProcessRefresh(refresh: (() => void) | null) {
+    processRefresh = refresh;
+  }
+
+  function refreshProcesses() {
+    processRefresh?.();
+  }
+
+  // Opening the workbench leaves the picture's controls and typing target
+  // behind: the tabs in the overlay are the controls now, and the hidden text
+  // bridge gives up focus so a soft keyboard cannot cover the list.
+  function openWorkbench() {
+    if (!untrack(workbenchAllowed)) return;
+    const next: WorkbenchView = untrack(processesAvailable)
+      ? "processes"
+      : untrack(filesAvailable)
+        ? "files"
+        : "screen";
+    if (next === "screen") return;
+    closeVaultPicker();
+    closeDesktopKeys();
+    hideKeyboard();
+    bridgeElement()?.blur();
+    stopInertia();
+    stopEdgePan();
+    setWorkbenchView(next);
+    if (typeof queueMicrotask === "function") {
+      queueMicrotask(() =>
+        root
+          ?.querySelector<HTMLElement>(
+            ".screen__workbench-tabs .segmented__item[aria-pressed='true']",
+          )
+          ?.focus({ preventScroll: true }),
+      );
+    }
+  }
+
+  function closeWorkbench(focus = false) {
+    if (untrack(workbenchView) === "screen") return;
+    setWorkbenchView("screen");
+    if (!focus || typeof queueMicrotask !== "function") return;
+    queueMicrotask(() => {
+      if (workbenchTrigger?.isConnected) workbenchTrigger.focus({ preventScroll: true });
+    });
+  }
+
+  function toggleWorkbench() {
+    if (untrack(workbenchOpen)) {
+      closeWorkbench(true);
+      return;
+    }
+    openWorkbench();
+  }
+
+  function selectWorkbenchView(view: WorkbenchView) {
+    if (view === "screen") {
+      closeWorkbench(true);
+      return;
+    }
+    if (view === "processes" && !untrack(processesAvailable)) return;
+    if (view === "files" && !untrack(filesAvailable)) return;
+    setWorkbenchView(view);
+  }
+
   // The direct-touch right-edge strip: vertical drags turn into wheel turns
   // with a 40px accumulator, so a slow drag still moves the remote page.
   function edgeScrollDown(event: PointerEvent) {
@@ -1221,9 +1507,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     stopInertia();
     stopEdgePan();
     clearTouchOverlays();
+    clearIntentRing();
+    lastIntentRing = null;
     stopTakeoverNotice();
     setVaultOpen(false);
     setKeysOpen(false);
+    setWorkbenchView("screen");
+    processRefresh = null;
     setStageAnimate(false);
     lastFocusPoint = null;
     if (holdsScreen) screen?.release();
@@ -1300,6 +1590,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setModifiers([]);
     setScrollMode(false);
     setChromeCollapsed(false);
+    setWorkbenchView("screen");
     screen = openScreen(
       element,
       bot,
@@ -1317,8 +1608,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             closeVaultPicker();
             closeDesktopKeys();
             clearTouchOverlays();
+            clearIntentRing();
             stopInertia();
             stopEdgePan();
+            setWorkbenchView("screen");
             setStageAnimate(false);
             input?.flush();
           }
@@ -1335,6 +1628,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
               takeoverAnnounced = true;
               showTakeoverNotice();
             }
+            // Taking the screen returns to the picture and hides the Bot's
+            // intent: the workbench and intent belong to watching.
+            setWorkbenchView("screen");
+            clearIntentRing();
             props.onClaimed?.();
           } else {
             stopTakeoverNotice();
@@ -1453,7 +1750,72 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     () => {
       untrack(() => {
         clearRipple();
+        clearIntentRing();
         setLongPress(null);
+      });
+    },
+  );
+
+  // The workbench belongs to a watched, live picture. Taking control, losing
+  // the picture, or losing the selected tab's content returns to the picture;
+  // a fresh panel starts on the picture too.
+  createEffect(
+    () =>
+      [
+        workbenchView(),
+        workbenchAllowed(),
+        workbenchView() === "processes" ? processesAvailable() : false,
+        workbenchView() === "files" ? filesAvailable() : false,
+      ] as const,
+    ([view, allowed, processes, files]) => {
+      if (!allowed) {
+        if (view !== "screen") setWorkbenchView("screen");
+        return;
+      }
+      if (view === "processes" && !processes) setWorkbenchView("screen");
+      else if (view === "files" && !files) setWorkbenchView("screen");
+    },
+  );
+
+  // The Bot's ring belongs to the picture, not to the workbench or a chrome
+  // overlay: opening a tab clears it so a stale point never waits underneath.
+  createEffect(
+    () => workbenchView(),
+    (view) => {
+      if (view !== "screen") untrack(clearIntentRing);
+    },
+  );
+
+  // A finished, failed, stopped, or no-longer-watched action has no gesture:
+  // its caption and its ring both leave at once instead of letting the ring
+  // outlive the action for the rest of its 600 ms.
+  createEffect(
+    () => watchingIntent(),
+    (intent) => {
+      if (!intent) untrack(clearIntentRing);
+    },
+  );
+
+  // A new screen action that names a point leaves one soft ring where the Bot
+  // points. Its own timer clears it, and an action that leaves watching clears
+  // both signs at once. A display that arrives after the action started still
+  // rings it once.
+  createEffect(
+    () => ({ intent: watchingIntent(), size: display() }),
+    (current) => {
+      untrack(() => {
+        const intent = current.intent;
+        if (!intent || intent === lastIntentRing) return;
+        if (workbenchView() !== "screen" || !current.size) return;
+        const anchor = intent.point;
+        if (!anchor) {
+          lastIntentRing = intent;
+          return;
+        }
+        const spot = displayPointFor(anchor, current.size);
+        if (!spot) return;
+        lastIntentRing = intent;
+        showIntentRing(spot);
       });
     },
   );
@@ -1575,13 +1937,32 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     });
   });
 
+  // Escape leaves Processes or Files for the picture first; the screen's own
+  // layer stays beneath it, so the next Escape closes the room or card as it
+  // always did. The key includes the overlay mode so a mode change re-registers
+  // this layer on top of the screen's refreshed layer.
+  createEffect(
+    () => `${workbenchOpen() ? 1 : 0}:${overlayKey()}`,
+    (key) => {
+      if (!key.startsWith("1")) return;
+      return openShortcutLayer({
+        id: "screen-workbench",
+        close: () => closeWorkbench(true),
+      });
+    },
+  );
+
   // The room is the only surface in view: a wheel over its head or foot must
   // not scroll the Chat underneath it.
   createEffect(overlayKey, (mode) => {
     const element = root;
     if (!element || mode === 0) return;
     const hold = (event: WheelEvent) => {
-      if (event.cancelable) event.preventDefault();
+      if (!event.cancelable) return;
+      // The workbench scrolls its own body; its overscroll containment keeps
+      // the wheel from chaining to the Chat underneath.
+      if (event.target instanceof Element && event.target.closest(".screen__workbench")) return;
+      event.preventDefault();
     };
     element.addEventListener("wheel", hold, { passive: false });
     return () => element.removeEventListener("wheel", hold);
@@ -2079,6 +2460,24 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             </button>
           </Show>
         </Show>
+        <Show when={hasWorkbench()}>
+          <button
+            class={
+              workbenchOpen()
+                ? "icon-btn screen__workbench-toggle screen__workbench-toggle--on"
+                : "icon-btn screen__workbench-toggle"
+            }
+            type="button"
+            ref={workbenchTrigger}
+            aria-label={workbenchOpen() ? t("screen.workbench.close") : t("screen.workbench.open")}
+            title={workbenchOpen() ? t("screen.workbench.close") : t("screen.workbench.open")}
+            aria-expanded={workbenchOpen() ? "true" : "false"}
+            aria-controls={workbenchId}
+            onClick={toggleWorkbench}
+          >
+            <Icon name="columns" size="sm" />
+          </button>
+        </Show>
         <Show when={landscape()}>
           <button
             class="icon-btn screen__chrome-toggle"
@@ -2189,6 +2588,61 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             onKeyDown={edgeScrollKeyDown}
           />
         </Show>
+        <Show when={visibleIntent()}>
+          {(intent) => (
+            <div class="screen__intent" role="status">
+              {intentLabel(intent().kind)}
+            </div>
+          )}
+        </Show>
+        <Show when={intentRing()}>
+          {(spot) => (
+            <span
+              class="screen__intent-spot"
+              aria-hidden="true"
+              style={{ transform: overlayPoint(spot()) }}
+            >
+              <span class="screen__intent-ring" />
+            </span>
+          )}
+        </Show>
+        <Show when={workbenchOpen()}>
+          <section
+            class="screen__workbench"
+            id={workbenchId}
+            aria-label={t("screen.workbench.title")}
+          >
+            <div class="screen__workbench-head">
+              <SegmentedControl<WorkbenchView>
+                class="screen__workbench-tabs"
+                label={t("screen.workbench.title")}
+                value={workbenchView()}
+                items={workbenchItems()}
+                onChange={selectWorkbenchView}
+              />
+            </div>
+            <div class="screen__workbench-body">
+              <Show
+                when={
+                  workbenchView() === "processes" && processesAvailable()
+                    ? props.commands
+                    : undefined
+                }
+              >
+                {(commands) => (
+                  <BackgroundProcessSection
+                    items={processItems()}
+                    commands={commands()}
+                    onChanged={refreshProcesses}
+                  />
+                )}
+              </Show>
+              <Show when={workbenchView() === "files" && filesAvailable()}>
+                <ComputerFiles files={props.files} />
+              </Show>
+            </div>
+          </section>
+        </Show>
         <Show when={state() !== "live"}>
           <div class="screen__overlay">
             <p class="screen__note" role="status">
@@ -2232,7 +2686,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           <span>{error()}</span>
         </p>
       </Show>
-      <Show when={state() === "live"}>
+      <Show when={state() === "live" && !workbenchOpen()}>
         <div class="screen__chrome">
           <Show
             when={showKeys()}
@@ -2324,6 +2778,20 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             </div>
           </Show>
         </div>
+      </Show>
+      <Show when={processFilter()}>
+        {(computer) => (
+          <Show when={props.commands} keyed>
+            {(commands) => (
+              <ScreenProcessList
+                commands={commands}
+                computer={computer()}
+                onItems={setProcessItems}
+                onRefresh={registerProcessRefresh}
+              />
+            )}
+          </Show>
+        )}
       </Show>
     </section>
   );

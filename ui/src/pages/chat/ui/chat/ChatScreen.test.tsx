@@ -35,6 +35,8 @@ function screen(retiring: boolean) {
       mobile
       conversationId="h1"
       retiring={retiring}
+      activity={null}
+      files={{}}
     />
   );
 }
@@ -55,6 +57,8 @@ function chat(
       mobile={false}
       conversationId="h1"
       retiring={false}
+      activity={null}
+      files={{}}
     />
   );
 }
