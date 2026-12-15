@@ -102,6 +102,14 @@ pub(crate) struct ControlPlane {
     pub(crate) key: [u8; 32],
     /// Sign-in budget, email-code, and WebAuthn state.
     pub(crate) auth_state: Arc<dyn AuthStateBackend>,
+    /// Whether this process reads the direct-invitation capability a Host Pod
+    /// publishes to shared auth state.
+    ///
+    /// Only a Cluster `Role::Space` Pod, which never holds mail or
+    /// identity-provider secrets, reads the shared value. A Host or All
+    /// process owns the authoritative configuration and answers from its own
+    /// answer, so a stale shared value can never turn its capability on.
+    pub(crate) reads_shared_direct_invitations: bool,
     /// The sign-in methods this deployment offers, from `[auth]`.
     pub(crate) auth: AuthConfig,
     /// The transport external sign-in uses, present only when `auth` names a
@@ -352,11 +360,12 @@ impl ControlPlane {
     ///
     /// A Local deployment or a deployment that verifies no email address relies
     /// on invitation links only. A process that holds a mailer or an external
-    /// identity provider answers from its own configuration. The remaining case
-    /// is a Cluster Space Pod, which never receives mail or identity-provider
-    /// secrets: it reads the capability a Host Pod published to shared auth
-    /// state, and fails closed when the row is absent, unreadable, or anything
-    /// other than `1`.
+    /// identity provider answers from its own configuration. A Host or All
+    /// process without either answers `false` and never reads shared auth
+    /// state. Only a Cluster Space Pod, which never receives mail or
+    /// identity-provider secrets, reads the capability a Host Pod published to
+    /// shared auth state, and fails closed when the row is absent, unreadable,
+    /// or anything other than `1`.
     #[must_use]
     pub async fn direct_space_invitations_enabled(&self) -> bool {
         if self.proxy.deployment() == neha_space::config::DeploymentMode::Local
@@ -367,12 +376,10 @@ impl ControlPlane {
         if self.local_direct_space_invitations_enabled() {
             return true;
         }
-        matches!(
-            self.auth_state
-                .get("deployment_capability", "direct_space_invitations")
-                .await,
-            Ok(Some(value)) if value == b"1"
-        )
+        if !self.reads_shared_direct_invitations {
+            return false;
+        }
+        read_shared_direct_space_invitations(self.auth_state.as_ref()).await
     }
 
     /// Returns the configured Account email gateway, if any.
@@ -475,6 +482,19 @@ impl ControlPlane {
         }
         Ok(())
     }
+}
+
+/// Reads the Host-published direct-invitation capability from shared auth
+/// state, failing closed on a missing, unreadable, or unrecognized value.
+pub(crate) async fn read_shared_direct_space_invitations(
+    auth_state: &dyn AuthStateBackend,
+) -> bool {
+    matches!(
+        auth_state
+            .get("deployment_capability", "direct_space_invitations")
+            .await,
+        Ok(Some(value)) if value == b"1"
+    )
 }
 
 /// A transaction-scoped cross-Pod lifecycle lock.

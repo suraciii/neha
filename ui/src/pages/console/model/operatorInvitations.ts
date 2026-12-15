@@ -34,9 +34,12 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
 
   async function loadInvitations() {
     const generation = ++invitationsGeneration;
-    const value = await call<InvitationsResponse>("GET", "/api/host/invitations");
-    if (generation !== invitationsGeneration) return;
-    setInvitations(value.invitations);
+    try {
+      const value = await call<InvitationsResponse>("GET", "/api/host/invitations");
+      if (generation === invitationsGeneration) setInvitations(value.invitations);
+    } catch (reason) {
+      if (generation === invitationsGeneration) throw reason;
+    }
   }
 
   function resetInvitations() {

@@ -728,7 +728,10 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       const savedEntry = ctx.model.remotes.find(
         (remote) => selection.originKey(remote.url) === key,
       );
-      if (savedEntry && !savedEntry.addressMode) {
+      // Re-verify a saved SingleOrigin tag as well: earlier builds could save
+      // a Local deployment as Hosted SingleOrigin, and only the bootstrap can
+      // both confirm Hosted metadata and clear that stale label.
+      if (savedEntry && savedEntry.addressMode !== "subdomain") {
         const bootstrap = await ctx.fetchSpaceBootstrap(key);
         if (selection.addressOf(ctx.model, key) === null) {
           throw new Error("that Space is not in the saved list");

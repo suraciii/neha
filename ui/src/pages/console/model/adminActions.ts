@@ -45,16 +45,24 @@ export function createAdminActions(deps: AdminActionsDeps) {
 
   async function loadAdminAccounts() {
     const generation = ++accountsGeneration;
-    const value = await call<AdminAccountsResponse>("GET", "/api/host/admin/accounts");
-    if (generation !== accountsGeneration) return;
-    setAdminAccounts(value.accounts);
+    try {
+      const value = await call<AdminAccountsResponse>("GET", "/api/host/admin/accounts");
+      if (generation === accountsGeneration) setAdminAccounts(value.accounts);
+    } catch (reason) {
+      // A failure from a superseded read (for example after sign-out) must not
+      // surface on the next session's page.
+      if (generation === accountsGeneration) throw reason;
+    }
   }
 
   async function loadAdminSpaces() {
     const generation = ++spacesGeneration;
-    const value = await call<AdminSpacesResponse>("GET", "/api/host/admin/spaces");
-    if (generation !== spacesGeneration) return;
-    setAdminSpaces(value.spaces);
+    try {
+      const value = await call<AdminSpacesResponse>("GET", "/api/host/admin/spaces");
+      if (generation === spacesGeneration) setAdminSpaces(value.spaces);
+    } catch (reason) {
+      if (generation === spacesGeneration) throw reason;
+    }
   }
 
   async function loadAdminSystem() {

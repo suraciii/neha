@@ -69,21 +69,39 @@ function jsonAnswer(body: unknown, status = 200): Response {
   });
 }
 
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function mockLifecycle(options: {
   current: HostAccount | null;
   initialized?: boolean;
   emailDelivery?: boolean;
   pending?: (account: HostAccount) => number;
   redeemAccount?: HostAccount;
+  /** Delays the nth config read, or resolves at once when it returns undefined. */
+  configGate?: (read: number) => Promise<void> | undefined;
+  /** Overrides the Account the nth config read answers with (null models expiry). */
+  configAccount?: (read: number, current: HostAccount | null) => HostAccount | null | undefined;
 }) {
   let current = options.current;
   let initialized = options.initialized ?? true;
   const pending = options.pending ?? (() => 0);
+  let configReads = 0;
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
     if (path === "/api/host/config" && method === "GET") {
-      return jsonAnswer({
+      configReads += 1;
+      const read = configReads;
+      const snapshot = current;
+      const override = options.configAccount?.(read, snapshot);
+      const answerAccount = override === undefined ? snapshot : override;
+      const body = {
         initialized,
         ux_mode: "multi",
         address_mode: "subdomain",
@@ -99,9 +117,11 @@ function mockLifecycle(options: {
         domain: "example.test",
         password_login: true,
         external_providers: [],
-        account: current,
-        console: capabilitiesFor(current, current ? pending(current) : 0),
-      });
+        account: answerAccount,
+        console: capabilitiesFor(answerAccount, answerAccount ? pending(answerAccount) : 0),
+      };
+      await options.configGate?.(read);
+      return jsonAnswer(body);
     }
     if (path === "/api/host/login" && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { identifier: string };
@@ -175,6 +195,14 @@ async function signIn(view: ReturnType<typeof render>, email: string): Promise<v
     }),
   );
   flush(() => fireEvent.submit(view.baseElement.querySelector("form") as HTMLFormElement));
+}
+
+async function verifyEmailOnAccountPage(view: ReturnType<typeof render>): Promise<void> {
+  await waitFor(() => expect(view.getByRole("button", { name: "Send code" })).toBeTruthy());
+  flush(() => fireEvent.click(view.getByRole("button", { name: "Send code" })));
+  const codeInput = await waitFor(() => view.getByLabelText("Verification code"));
+  flush(() => fireEvent.input(codeInput, { target: { value: "123456" } }));
+  flush(() => fireEvent.click(view.getByRole("button", { name: "Verify" })));
 }
 
 beforeEach(() => {
@@ -320,6 +348,119 @@ describe("ConsoleApp account lifecycle", () => {
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("discards an email-verification config refresh that answers after sign-out", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    const { fetchSpy } = mockLifecycle({
+      current: { ...operator, email_verified: false },
+      emailDelivery: true,
+      pending: (account) => (account.email_verified ? 2 : 0),
+      configGate: (read) => (read === 2 ? gate.promise : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await verifyEmailOnAccountPage(view);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config"),
+      ).toHaveLength(2),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out" })));
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+
+    gate.resolve();
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+
+    expect(view.getByLabelText("Email")).toBeTruthy();
+    expect(view.baseElement.querySelector('nav a[href^="/console/admin"]')).toBeNull();
+    expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/received"),
+    ).toBe(false);
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/accounts")).toBe(
+      false,
+    );
+  });
+
+  it("does not let an Operator's late refresh overwrite a newly signed-in Account", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    const { fetchSpy } = mockLifecycle({
+      current: { ...operator, email_verified: false },
+      emailDelivery: true,
+      pending: (account) => (account.email_verified ? (account.is_operator ? 2 : 4) : 0),
+      configGate: (read) => (read === 2 ? gate.promise : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await verifyEmailOnAccountPage(view);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config"),
+      ).toHaveLength(2),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out" })));
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    await signIn(view, member.email ?? "");
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Account & security" })).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("4"),
+    );
+    expect(view.queryByRole("link", { name: "Administration" })).toBeNull();
+
+    gate.resolve();
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+
+    expect(view.queryByRole("link", { name: "Administration" })).toBeNull();
+    expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("4");
+    expect(view.baseElement.textContent).toContain("member@example.test");
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/accounts")).toBe(
+      false,
+    );
+  });
+
+  it("returns to sign-in when a config refresh answers with an expired session", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    const { fetchSpy } = mockLifecycle({
+      current: { ...operator, email_verified: false },
+      emailDelivery: true,
+      pending: (account) => (account.email_verified ? 2 : 0),
+      configGate: (read) => (read === 2 ? gate.promise : undefined),
+      configAccount: (read) => (read === 2 ? null : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await verifyEmailOnAccountPage(view);
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config"),
+      ).toHaveLength(2),
+    );
+    expect(view.getByRole("link", { name: "Administration" })).toBeTruthy();
+
+    gate.resolve();
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    expect(window.location.pathname).toBe("/login");
+    expect(view.baseElement.querySelector('nav a[href^="/console/admin"]')).toBeNull();
+    expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
+    expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/accounts")).toBe(
+      false,
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/space-invitations/received"),
+    ).toBe(false);
   });
 
   it("refreshes Console capabilities after redeeming an invitation while signed out", async () => {

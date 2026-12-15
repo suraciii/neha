@@ -74,4 +74,39 @@ describe("admin loaders", () => {
     expect(errors).toEqual([t("error.emailUnverified")]);
     expect(admin.loadingSystem()).toBe(false);
   });
+
+  it("does not let late Accounts or Spaces failures reach the next session", async () => {
+    let releaseAccounts!: (response: Response) => void;
+    let releaseSpaces!: (response: Response) => void;
+    const accountsGate = new Promise<Response>((resolve) => {
+      releaseAccounts = resolve;
+    });
+    const spacesGate = new Promise<Response>((resolve) => {
+      releaseSpaces = resolve;
+    });
+    vi.spyOn(globalThis, "fetch")
+      .mockImplementationOnce(() => accountsGate)
+      .mockImplementationOnce(() => spacesGate);
+    const errors: (string | null)[] = [];
+    const admin = controller({ setError: (message) => errors.push(message) });
+
+    const accounts = admin.loadAdminAccounts();
+    const spaces = admin.loadAdminSpaces();
+    admin.resetAdminActions();
+    releaseAccounts(jsonAnswer({ code: "email_unverified", message: "verify first" }, 403));
+    releaseSpaces(jsonAnswer({ code: "email_unverified", message: "verify first" }, 403));
+
+    await expect(accounts).resolves.toBeUndefined();
+    await expect(spaces).resolves.toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  it("still rejects a current Accounts failure to its caller", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonAnswer({ code: "email_unverified", message: "verify your email first" }, 403),
+    );
+    const admin = controller();
+
+    await expect(admin.loadAdminAccounts()).rejects.toThrow();
+  });
 });

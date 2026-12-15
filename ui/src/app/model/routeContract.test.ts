@@ -9,6 +9,7 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pushConsoleHistory, seedConsoleHistory } from "@/pages/console/model/consoleRoute";
+import { clearFragment, clearOAuthError, clearOAuthPending } from "@/shared/authentication";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import { element, mobile, openSettingsSurface, renderApp, rosterRow, useView } from "@/test/view";
@@ -363,5 +364,63 @@ describe("the host shell's root handoff to the Console", () => {
     });
 
     await waitFor(() => expect(assign).toHaveBeenCalledWith(handoff));
+  });
+});
+
+describe("shared auth address cleanup with Console history state", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("keeps the Console's history state while clearing oauth params and the fragment", () => {
+    history.replaceState(
+      { surface: "console", step: 2, entry: false },
+      "",
+      "/console/account?oauth_pending=wait-1&oauth_error=cancelled&keep=1#fragment",
+    );
+
+    clearOAuthError();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(new URLSearchParams(location.search).has("oauth_error")).toBe(false);
+    expect(new URLSearchParams(location.search).get("oauth_pending")).toBe("wait-1");
+    expect(new URLSearchParams(location.search).get("keep")).toBe("1");
+
+    clearOAuthPending();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(new URLSearchParams(location.search).has("oauth_pending")).toBe(false);
+    expect(location.hash).toBe("#fragment");
+
+    clearFragment();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(location.hash).toBe("");
+    expect(location.pathname).toBe("/console/account");
+    expect(new URLSearchParams(location.search).get("keep")).toBe("1");
+  });
+
+  it("continues from the kept step and steps back from it after cleanup", async () => {
+    history.replaceState({ surface: "console", step: 0, entry: false }, "", "/console/spaces");
+    pushConsoleHistory("/console/admin");
+    pushConsoleHistory("/console/account?oauth_error=cancelled#fragment");
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+
+    clearOAuthError();
+    clearFragment();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+
+    pushConsoleHistory("/console/invitations");
+    expect(history.state).toEqual({ surface: "console", step: 3, entry: false });
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(history.state?.step).toBe(2));
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(location.pathname).toBe("/console/account");
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(history.state?.step).toBe(1));
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(history.state?.step).toBe(0));
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(false);
   });
 });

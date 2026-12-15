@@ -26,8 +26,10 @@ export interface JoinFlowDeps {
   onJoined: () => void;
   resetEmailVerification: () => void;
   loadAccountData: () => Promise<void>;
+  /** Starts the signed-in Account's session so earlier config reads are stale. */
+  beginConfigSession: (accountId: string | null) => void;
   /** Re-reads the signed-in Account's config so the Console's capabilities follow. */
-  refreshConfig: () => Promise<Config>;
+  refreshConfig: (expectedAccountId?: string | null) => Promise<Config | null>;
   refs: JoinRefs;
 }
 
@@ -45,15 +47,18 @@ export function createJoinFlow(deps: JoinFlowDeps) {
   // loaded names no Console capabilities. A fresh config is the only source of
   // the signed-in counts and sections; if that read fails, drop the stale
   // Console block instead of presenting it as current.
-  async function refreshJoinedConfig(): Promise<void> {
+  async function refreshJoinedConfig(accountId: string): Promise<void> {
     try {
-      await deps.refreshConfig();
+      await deps.refreshConfig(accountId);
     } catch {
-      deps.setConfig((current) => (current ? { ...current, console: undefined } : current));
+      deps.setConfig((current) =>
+        current && current.account?.id === accountId ? { ...current, console: undefined } : current,
+      );
     }
   }
 
   async function finishInvite(account: Account) {
+    deps.beginConfigSession(account.id);
     deps.setConfig((current) => ({
       ...(current ?? {
         initialized: true,
@@ -85,7 +90,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     deps.resetEmailVerification();
     deps.setJoining(false);
     deps.onJoined();
-    await refreshJoinedConfig();
+    await refreshJoinedConfig(account.id);
   }
 
   function switchInviteMode(login: boolean) {
@@ -144,11 +149,12 @@ export function createJoinFlow(deps: JoinFlowDeps) {
   }
 
   async function resumeAfterLogin(value: Account): Promise<void> {
+    deps.beginConfigSession(value.id);
     deps.setConfig((current) => (current ? { ...current, account: value } : current));
     setPassword("");
     deps.resetEmailVerification();
     setInviteLogin(false);
-    await refreshJoinedConfig();
+    await refreshJoinedConfig(value.id);
   }
 
   function redeemInvitation(event: SubmitEvent) {

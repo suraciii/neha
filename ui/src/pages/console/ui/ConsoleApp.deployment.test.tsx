@@ -345,7 +345,9 @@ function mockHostApi(options: {
       return answer({ verification_required: options.emailVerification ?? false });
     }
     if (path === "/api/host/invitations/redeem") {
-      return answer(options.redeemAccount ?? options.loginAccount ?? account);
+      const redeemed = options.redeemAccount ?? options.loginAccount ?? account;
+      if (redeemed) account = redeemed;
+      return answer(redeemed);
     }
     if (path === "/api/host/password/request") {
       if (options.passwordRequestStatus === 503) {
@@ -365,12 +367,11 @@ function mockHostApi(options: {
     }
     if (path === "/api/host/invitations/accept") {
       const accepted = options.loginAccount ?? account;
-      return answer({
-        account: accepted
-          ? { ...accepted, space_quota: Math.max(accepted.space_quota, options.quota) }
-          : null,
-        consumed: options.consumed ?? true,
-      });
+      const updated = accepted
+        ? { ...accepted, space_quota: Math.max(accepted.space_quota, options.quota) }
+        : null;
+      if (updated) account = updated;
+      return answer({ account: updated, consumed: options.consumed ?? true });
     }
     if (path === "/api/host/spaces" && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { name: string; address?: string };

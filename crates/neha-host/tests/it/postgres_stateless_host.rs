@@ -2418,6 +2418,48 @@ async fn split_role_space_pod_shares_direct_invitation_capability_through_postgr
         json!(0)
     );
 
+    // A stale shared "1" cannot turn the Host's own capability back on; the
+    // Space Pod's shared reader still sees it.
+    let updated = sqlx::query(
+        "UPDATE auth_state SET value = $1 \
+         WHERE kind = 'deployment_capability' AND key = 'direct_space_invitations'",
+    )
+    .bind(b"1".to_vec())
+    .execute(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    let host_config: Value = host
+        .root_get_authed("/api/host/config", &root_cookie)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        host_config["direct_invitations"],
+        json!(false),
+        "the Host ignores a stale shared capability: {host_config}"
+    );
+    assert_eq!(
+        host_config["console"]["invitations"]["received"],
+        json!(false)
+    );
+    assert_eq!(
+        host_config["console"]["invitations"]["pending_count"],
+        json!(0)
+    );
+    let bootstrap: Value = space
+        .space_get("/api/space/bootstrap", &target_host)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bootstrap["direct_invitations"],
+        json!(true),
+        "the Space Pod reads the shared capability: {bootstrap}"
+    );
+
     space.running.shutdown().await;
     host.running.shutdown().await;
 }

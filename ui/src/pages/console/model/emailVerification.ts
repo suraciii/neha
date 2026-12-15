@@ -16,7 +16,7 @@ export interface EmailVerificationDeps {
   setConfig: (update: (current: Config | null) => Config | null) => void;
   setAdminAccounts: (update: (current: Account[]) => Account[]) => void;
   /** Re-reads `GET /api/host/config` so capabilities and the pending badge stay true. */
-  refreshConfig: () => Promise<Config>;
+  refreshConfig: (expectedAccountId?: string | null) => Promise<Config | null>;
   /** Runs after the verified Account's config and inbox are refreshed. */
   onVerified?: () => void | Promise<void>;
   resetEmailVerification: () => void;
@@ -75,15 +75,24 @@ export function createEmailVerification(deps: EmailVerificationDeps) {
       try {
         const updated = await call<Account>("POST", "/api/host/email/verify", { code });
         let refreshed: Config | null = null;
+        let superseded = false;
         try {
-          refreshed = await deps.refreshConfig();
+          refreshed = await deps.refreshConfig(updated.id);
+          if (refreshed === null) superseded = true;
         } catch {
           // The verification itself succeeded; keep its Account when the
           // follow-up read fails so the page never claims it did not verify.
           refreshed = null;
         }
+        // A newer session or refresh superseded this read: the verified
+        // Account is no longer the page's, so leave its state alone.
+        if (superseded) return;
         if (refreshed === null) {
-          deps.setConfig((current) => (current ? { ...current, account: updated } : current));
+          deps.setConfig((current) =>
+            current && current.account?.id === updated.id
+              ? { ...current, account: updated }
+              : current,
+          );
         }
         deps.setAdminAccounts((current) =>
           current.map((entry) => (entry.id === updated.id ? { ...entry, ...updated } : entry)),

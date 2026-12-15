@@ -591,7 +591,8 @@ test("validates /api/space/bootstrap responses fail-closed against the Space ori
   }
 });
 
-test("a Local deployment bootstrap never stamps Hosted SingleOrigin metadata", () => {
+test("a Local deployment bootstrap never stamps or keeps Hosted SingleOrigin metadata", () => {
+  const local = "https://neha.example.com";
   const model = withRemote(emptyModel(), "https://neha.example.com/console/account", {
     addressMode: "single_origin",
     rootOrigin: null,
@@ -615,6 +616,43 @@ test("a Local deployment bootstrap never stamps Hosted SingleOrigin metadata", (
     deploymentMode: "standalone",
   });
   assert.equal(hosted.remotes[0].addressMode, "single_origin");
+
+  // A legacy save without deployment evidence keeps its tag until a probe or
+  // read proves the deployment is Local.
+  const stale = readModel({
+    version: 3,
+    remotes: [{ url: `${local}/`, addressMode: "single_origin" }],
+    last: local,
+  });
+  assert.equal(stale.remotes[0].addressMode, "single_origin");
+
+  // Reading a marked Local record drops the stale Hosted label.
+  for (const marker of [{ deploymentMode: "local" }, { deployment_mode: "local" }]) {
+    const healed = readModel({
+      version: 3,
+      remotes: [{ url: `${local}/`, addressMode: "single_origin", ...marker }],
+      last: local,
+    });
+    assert.equal(healed.remotes[0].addressMode, undefined);
+    assert.equal(healed.remotes[0].rootOrigin, undefined);
+  }
+
+  // A Local bootstrap clears a stale label on update and on probe.
+  const updated = withRemote(stale, `${local}/`, {
+    addressMode: "single_origin",
+    deploymentMode: "local",
+  });
+  assert.equal(updated.remotes[0].addressMode, undefined);
+  assert.equal(updated.remotes[0].rootOrigin, undefined);
+
+  const probed = setRemoteBootstrap(stale, local, {
+    addressMode: "single_origin",
+    rootOrigin: null,
+    deploymentMode: "local",
+  });
+  assert.equal(probed.remotes[0].addressMode, undefined);
+  assert.equal(probed.remotes[0].rootOrigin, undefined);
+  assert.equal(JSON.stringify(serialize(probed)).includes("addressMode"), false);
 });
 
 test("allows only the root login page for a Space's verified deployment root", () => {

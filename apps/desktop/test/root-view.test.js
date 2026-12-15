@@ -1553,6 +1553,81 @@ test("a Local deployment bootstrap never proves a Hosted SingleOrigin Console wh
   );
 });
 
+test("a stale Local SingleOrigin save heals from its bootstrap and never opens a Hosted Console", async (t) => {
+  const localOrigin = "https://neha.example.com";
+  const consoleUrl = `${localOrigin}/console/account`;
+  const shell = await bootShell(t, {
+    savedModel: {
+      version: 3,
+      remotes: [{ url: `${localOrigin}/`, addressMode: "single_origin" }],
+      last: localOrigin,
+    },
+    onRequest: async (origin, options) => {
+      if (origin !== localOrigin) return { status: 404, body: "" };
+      if (options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "single_origin",
+            deployment_mode: "local",
+            root_origin: localOrigin,
+          }),
+        };
+      }
+      return { status: 404, body: "" };
+    },
+  });
+  await flush();
+  await flush();
+  await flush();
+
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(spaceView);
+  assert.equal(spaceView.webContents.url, `${localOrigin}/`);
+  assert.equal(
+    shell.views.some((view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-root"),
+    ),
+    false,
+    "a Local deployment opens in its Space view, not a Hosted root view",
+  );
+  const healed = shell.readSaved();
+  assert.equal(healed.remotes[0].addressMode, undefined, "the stale SingleOrigin tag is gone");
+  assert.equal(healed.remotes[0].rootOrigin, undefined);
+  assert.equal(healed.roots, undefined);
+
+  let prevented = false;
+  spaceView.webContents.emit(
+    "will-navigate",
+    { preventDefault: () => (prevented = true) },
+    consoleUrl,
+  );
+  assert.equal(prevented, true);
+  await flush();
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(spaceView.webContents.url, `${localOrigin}/`);
+  assert.equal(
+    spaceView.webContents.loads.includes(consoleUrl),
+    false,
+    "a healed Local deployment is never loaded as a bridged Console",
+  );
+  assert.equal(
+    shell.views.some((view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-root"),
+    ),
+    false,
+    "the healed Local deployment does not open a Hosted root view",
+  );
+  assert.equal(shell.readSaved().remotes[0].addressMode, undefined);
+  assert.ok(
+    shell.logLines.some((line) => line.includes("blocked a navigation to https://neha.example.com")),
+  );
+});
+
 test("a Local Space Console-looking path stays in its bridged view", async (t) => {
   const localOrigin = "http://neha-local.localhost:7337";
   const shell = await bootShell(t, {

@@ -147,4 +147,65 @@ describe("admin Deployment usage", () => {
     expect(errors).toEqual([t("error.emailUnverified")]);
     expect(billing.loadingCredits()).toBe(false);
   });
+
+  it("clears Operator A's rows before Operator B's Models and Credits load", async () => {
+    let phase: "a" | "b" = "a";
+    let releaseProviders!: (response: Response) => void;
+    const pendingProviders = new Promise<Response>((resolve) => {
+      releaseProviders = resolve;
+    });
+    const overviewConfig = {
+      managed_models_paused: false,
+      hosted_compute_rate_micro_usd_per_hour: 0,
+      hosted_compute_paused: false,
+      default_initial_credit_micro_usd: 0,
+      default_model_id: null,
+      updated_at: 0,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/admin/providers") {
+        if (phase === "b") return pendingProviders;
+        return answer({ providers: [{ id: "hp-a", name: "Operator A" }], config: null });
+      }
+      if (path === "/api/host/admin/models") {
+        return answer({ models: [{ id: "hm-a" }], config: null });
+      }
+      if (path === "/api/host/admin/catalog") return answer({ vendors: [{ id: "openai" }] });
+      if (path === "/api/host/admin/credits") {
+        return answer({ config: overviewConfig, spaces: [] });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const billing = controller();
+
+    await billing.loadAdminModels();
+    await billing.loadAdminCredits();
+    expect(billing.adminProviders().map((provider) => provider.id)).toEqual(["hp-a"]);
+    expect(billing.adminModels().map((model) => model.id)).toEqual(["hm-a"]);
+    expect(billing.creditsOverview()).not.toBeNull();
+    expect(billing.deploymentConfig()).not.toBeNull();
+
+    billing.resetAdminBilling();
+    flush();
+    expect(billing.deploymentConfig()).toBeNull();
+    expect(billing.catalogVendors()).toEqual([]);
+    expect(billing.adminProviders()).toEqual([]);
+    expect(billing.adminModels()).toEqual([]);
+    expect(billing.creditsOverview()).toBeNull();
+    expect(billing.creditDetails()).toEqual({});
+    expect(billing.expandedCreditSpace()).toBeNull();
+    expect(billing.loadingModels()).toBe(false);
+    expect(billing.loadingCredits()).toBe(false);
+
+    phase = "b";
+    const pending = billing.loadAdminModels();
+    expect(billing.adminProviders()).toEqual([]);
+    expect(billing.adminModels()).toEqual([]);
+    expect(billing.creditsOverview()).toBeNull();
+    releaseProviders(answer({ providers: [{ id: "hp-b", name: "Operator B" }], config: null }));
+    await pending;
+    flush();
+    expect(billing.adminProviders().map((provider) => provider.id)).toEqual(["hp-b"]);
+  });
 });

@@ -1,5 +1,8 @@
 use super::*;
 
+use futures_util::future::BoxFuture;
+
+use crate::auth::state::{AuthStateBackend, AuthStateError, RateLimitPermit, StoredAuthState};
 use crate::control_plane::handoff::HANDOFF_KIND;
 
 #[tokio::test]
@@ -2833,6 +2836,140 @@ async fn an_unverified_account_cannot_hijack_a_direct_invitation_by_changing_its
         .expect("the Account config");
     assert_eq!(config["console"]["invitations"]["received"], json!(false));
     assert_eq!(config["console"]["invitations"]["pending_count"], json!(0));
+}
+
+#[tokio::test]
+async fn a_host_without_a_verification_mechanism_ignores_a_stale_shared_capability() {
+    let fixture = Fixture::start_multi().await;
+    let cp = &fixture._running.hosting.cp;
+    cp.auth_state
+        .put(
+            "deployment_capability",
+            "direct_space_invitations",
+            b"1".to_vec(),
+            i64::MAX,
+        )
+        .await
+        .expect("a stale shared capability");
+    assert!(
+        !cp.direct_space_invitations_enabled().await,
+        "a Hosted process without a mailer or external provider must not read a stale shared capability"
+    );
+    assert!(
+        crate::control_plane::read_shared_direct_space_invitations(cp.auth_state.as_ref()).await,
+        "the shared reader a Cluster Space Pod uses still sees the published value"
+    );
+}
+
+/// An auth state backend that refuses every read and write.
+struct FailingAuthState;
+
+impl AuthStateBackend for FailingAuthState {
+    fn get<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn put<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+        _value: Vec<u8>,
+        _expires_at: i64,
+    ) -> BoxFuture<'a, Result<(), AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn consume<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<bool, AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn entries<'a>(
+        &'a self,
+        _kind: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<(String, StoredAuthState)>, AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn update<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+        _expected: &'a [u8],
+        _value: Vec<u8>,
+        _expires_at: i64,
+    ) -> BoxFuture<'a, Result<bool, AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn reserve_rate<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+        _window_seconds: i64,
+        _limit: u32,
+        _max_keys: usize,
+        _now_micros: i64,
+    ) -> BoxFuture<'a, Result<RateLimitPermit, AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn refund_rate<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+        _window_start: i64,
+    ) -> BoxFuture<'a, Result<(), AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn clear_rate<'a>(
+        &'a self,
+        _kind: &'a str,
+        _key: &'a str,
+    ) -> BoxFuture<'a, Result<(), AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+
+    fn sweep<'a>(&'a self) -> BoxFuture<'a, Result<(), AuthStateError>> {
+        Box::pin(async { Err(AuthStateError::new("the auth state store is unavailable")) })
+    }
+}
+
+#[tokio::test]
+async fn publishing_the_direct_invitation_capability_surfaces_a_store_failure() {
+    let backend = FailingAuthState;
+    let error = crate::runtime::publish_direct_space_invitations_capability(&backend, false)
+        .await
+        .expect_err("a failed publish is an error, not a warning");
+    assert!(error.to_string().contains("unavailable"), "{error}");
+
+    let local = crate::auth::state::local();
+    crate::runtime::publish_direct_space_invitations_capability(local.as_ref(), true)
+        .await
+        .expect("a working publish");
+    assert_eq!(
+        local
+            .get("deployment_capability", "direct_space_invitations")
+            .await
+            .expect("the published capability"),
+        Some(b"1".to_vec())
+    );
 }
 
 #[tokio::test]

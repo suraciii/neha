@@ -516,22 +516,59 @@ function validateSpaceBootstrap(spaceOrigin, body) {
   return null;
 }
 
-/** Reads and validates optional bootstrap metadata stored on one remote entry. */
-function readBootstrapFields(url, entry) {
-  if (typeof entry !== "object" || entry === null) return {};
-  // A Local deployment serves its Console inside its Space, never as a Hosted
-  // SingleOrigin Console, so its bootstrap never stamps that topology. Older
-  // bootstraps without a deploymentMode keep the prior Hosted behavior.
-  if (entry.addressMode === "single_origin" && entry.deploymentMode !== "local") {
+/**
+ * Validates the deployment topology named by a saved entry or a bootstrap.
+ *
+ * `{ clear: true }` means the metadata names a Local deployment, so callers
+ * drop any stale Hosted SingleOrigin label saved before Local deployments were
+ * distinguished. Hosted metadata is returned only after checking the root
+ * against `url`; anything else proves nothing.
+ *
+ * @param {string} url
+ * @param {unknown} entry
+ * @returns {{ clear?: true, addressMode?: "single_origin" | "subdomain", rootOrigin?: string } | null}
+ */
+function readBootstrapTopology(url, entry) {
+  if (typeof entry !== "object" || entry === null) return null;
+  const payload = /** @type {Record<string, any>} */ (entry);
+  if (payload.deploymentMode === "local" || payload.deployment_mode === "local") {
+    // A Local deployment serves its Console inside its Space, never as a
+    // Hosted SingleOrigin Console.
+    return { clear: true };
+  }
+  if (payload.addressMode === "single_origin") {
     return { addressMode: "single_origin" };
   }
-  if (entry.addressMode === "subdomain" && typeof entry.rootOrigin === "string") {
-    const root = normalizedRoot(entry.rootOrigin);
+  if (payload.addressMode === "subdomain" && typeof payload.rootOrigin === "string") {
+    const root = normalizedRoot(payload.rootOrigin);
     if (root !== null && isDirectSubdomainOf(url, root)) {
       return { addressMode: "subdomain", rootOrigin: root };
     }
   }
+  return null;
+}
+
+/**
+ * Describes the Hosted metadata one topology carries, or `{}` when it carries
+ * none (including a Local deployment's clear signal).
+ *
+ * @param {ReturnType<typeof readBootstrapTopology>} topology
+ * @returns {{ addressMode?: "single_origin" | "subdomain", rootOrigin?: string }}
+ */
+function hostedBootstrapFields(topology) {
+  if (topology === null || topology.clear === true || topology.addressMode === undefined) {
+    return {};
+  }
+  if (topology.addressMode === "subdomain" && typeof topology.rootOrigin === "string") {
+    return { addressMode: "subdomain", rootOrigin: topology.rootOrigin };
+  }
+  if (topology.addressMode === "single_origin") return { addressMode: "single_origin" };
   return {};
+}
+
+/** Reads and validates optional bootstrap metadata stored on one remote entry. */
+function readBootstrapFields(url, entry) {
+  return hostedBootstrapFields(readBootstrapTopology(url, entry));
 }
 
 /** The verified deployment root a saved Space belongs to, or null. */
@@ -931,7 +968,8 @@ function readV2(body) {
       if (key === null) return null;
       const label = typeof entry.label === "string" ? entry.label.trim() : "";
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
-      const bootstrap = readBootstrapFields(url, entry);
+      const topology = readBootstrapTopology(url, entry);
+      const bootstrap = hostedBootstrapFields(topology);
       // A Console address saved by an earlier build is not a Space page. A
       // SingleOrigin Hosted Space shares its Console's origin, so the saved
       // Space is that origin; the Console opens only in the bridge-less root
@@ -944,7 +982,10 @@ function readV2(body) {
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
         if (entry.localComputer === true) known.localComputer = true;
-        if (bootstrap.addressMode) {
+        if (topology?.clear === true) {
+          delete known.addressMode;
+          delete known.rootOrigin;
+        } else if (bootstrap.addressMode) {
           known.addressMode = bootstrap.addressMode;
           if (bootstrap.rootOrigin) known.rootOrigin = bootstrap.rootOrigin;
           else delete known.rootOrigin;
@@ -1086,12 +1127,19 @@ function withRemote(model, url, labelOrOptions, bootstrap) {
   const metadata = bootstrap ?? (isObjectArg ? labelOrOptions : null);
   let appliedBootstrap = false;
   if (metadata && typeof metadata === "object") {
-    const validated = readBootstrapFields(remembered, metadata);
-    if (validated.addressMode) {
-      entry.addressMode = validated.addressMode;
-      if (validated.rootOrigin) entry.rootOrigin = validated.rootOrigin;
-      else delete entry.rootOrigin;
+    const topology = readBootstrapTopology(remembered, metadata);
+    if (topology?.clear === true) {
+      delete entry.addressMode;
+      delete entry.rootOrigin;
       appliedBootstrap = true;
+    } else {
+      const validated = hostedBootstrapFields(topology);
+      if (validated.addressMode) {
+        entry.addressMode = validated.addressMode;
+        if (validated.rootOrigin) entry.rootOrigin = validated.rootOrigin;
+        else delete entry.rootOrigin;
+        appliedBootstrap = true;
+      }
     }
   }
   if (
@@ -1118,7 +1166,16 @@ function setRemoteBootstrap(model, key, bootstrap) {
   let changed = false;
   const remotes = model.remotes.map((entry) => {
     if (originKey(entry.url) !== normalizedKey) return entry;
-    const validated = readBootstrapFields(entry.url, bootstrap);
+    const topology = readBootstrapTopology(entry.url, bootstrap);
+    if (topology?.clear === true) {
+      if (entry.addressMode === undefined && entry.rootOrigin === undefined) return entry;
+      changed = true;
+      const next = { ...entry };
+      delete next.addressMode;
+      delete next.rootOrigin;
+      return next;
+    }
+    const validated = hostedBootstrapFields(topology);
     if (!validated.addressMode) return entry;
     if (
       entry.addressMode === validated.addressMode &&
