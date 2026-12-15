@@ -57,7 +57,7 @@ const BASELINE_V36_TABLE_NAMES: [&str; 16] = [
 /// The live core tables an issued PostgreSQL baseline already contains
 /// (excluding the transitional `space_snapshots` table and the 7 Space-local
 /// identity tables retired by schema 39 contract).
-pub(crate) const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
+pub const BASELINE_V36_TABLES: &[&str] = &BASELINE_V36_TABLE_NAMES;
 
 const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V37_TABLES.len()
@@ -123,8 +123,8 @@ pub const SPACE_TABLES: &[&str] = &all_space_tables();
 
 const CREATE_SPACE_MASTER_KEYS: &str = "CREATE TABLE IF NOT EXISTS space_master_keys (space_id UUID PRIMARY KEY, ciphertext BYTEA NOT NULL, created_at BIGINT NOT NULL, kek_version BIGINT NOT NULL DEFAULT 1 CHECK(kek_version = 1))";
 
-pub(crate) const MIGRATE_READER_ROLE: &str = "neha_migrate_reader";
-pub(crate) const MIGRATE_READER_TABLES: [&str; 4] = [
+pub const MIGRATE_READER_ROLE: &str = "neha_migrate_reader";
+pub const MIGRATE_READER_TABLES: [&str; 4] = [
     "space_cursors",
     "space_leases",
     "space_master_keys",
@@ -450,7 +450,7 @@ pub async fn table_exists(connection: &mut PgConnection, table: &str) -> Result<
 
 /// Returns which tables in `tables` exist and are visible to `current_user` in
 /// `current_schema()`, matching `information_schema.tables` privilege rules.
-pub(crate) async fn existing_tables(
+pub async fn existing_tables(
     connection: &mut PgConnection,
     tables: &[&str],
 ) -> Result<Vec<String>, SchemaError> {

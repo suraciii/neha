@@ -20,18 +20,18 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool};
 use tokio::sync::{Mutex, Semaphore};
 
-use crate::commit::CommitPlan;
-use crate::config::WorkspaceArchivePolicy;
 use crate::db::{DbExec, ScopedPgTx, begin_fenced, set_space_config};
-use crate::ownership::OwnershipGuard;
 use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
 use crate::postgres::{SPACE_TABLES, space_semaphore, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
 use crate::schema::{BACKGROUND_PROCESSES_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION};
+use neha_record::commit::CommitPlan;
+use neha_record::config::WorkspaceArchivePolicy;
+use neha_record::ownership::OwnershipGuard;
 #[cfg(test)]
-use crate::state::wakeup::event_affects_wakeup;
-use crate::state::{State, WakeupState};
+use neha_record::state::wakeup::event_affects_wakeup;
+use neha_record::state::{State, WakeupState};
 
 use super::archive::WorkspaceArchiveRow;
 use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
@@ -126,7 +126,7 @@ const PG_SEARCH_CHAT_CHUNK: usize = PG_MAX_BIND_PARAMETERS - PG_SEARCH_FIXED_PAR
 /// Record writes take `write_lock` before the Space semaphore. Identity writes
 /// and cold-Space purge use the semaphore independently and never wait for this
 /// lock, so they do not invert that order.
-pub(crate) struct PostgresStore {
+pub struct PostgresStore {
     pool: PgPool,
     space_id: Id,
     space_scope: String,
@@ -156,7 +156,7 @@ pub(crate) struct PostgresStore {
     refused_appends: std::sync::Mutex<Vec<String>>,
     #[cfg(feature = "test-support")]
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     refused_push_saves: AtomicU32,
     /// Raw fixtures bypass the production marker gate unless a test explicitly
     /// enforces it. Production builds have no such bypass.
@@ -165,7 +165,7 @@ pub(crate) struct PostgresStore {
 }
 
 /// A reader that survives the writer and never releases its lease.
-pub(crate) struct PostgresReader {
+pub struct PostgresReader {
     pool: PgPool,
     space_id: Id,
 }
@@ -281,7 +281,7 @@ impl ReadBackend for PostgresStore {
 impl PostgresStore {
     /// Opens a Space and takes its PostgreSQL lease.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) async fn open(pool: PgPool, space_id: Id) -> Result<Self, SqlError> {
+    pub async fn open(pool: PgPool, space_id: Id) -> Result<Self, SqlError> {
         let control_pool = crate::postgres::control_pool_from(&pool)
             .await
             .map_err(|error| SqlError::Corrupt(error.to_string()))?;
@@ -304,7 +304,7 @@ impl PostgresStore {
         let node = if let Some(node) = node {
             node
         } else {
-            let compute_pool = crate::config::compute_pool_from_env()
+            let compute_pool = neha::compute_pool::compute_pool_from_env()
                 .map_err(|error| SqlError::Corrupt(error.to_string()))?;
             ClusterNode::start(
                 control_pool.clone(),
@@ -336,7 +336,7 @@ impl PostgresStore {
                 refused_appends: std::sync::Mutex::new(Vec::new()),
                 #[cfg(feature = "test-support")]
                 refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 refused_push_saves: AtomicU32::new(0),
                 #[cfg(feature = "test-support")]
                 marker_guard_bypass: AtomicBool::new(true),
@@ -369,7 +369,7 @@ impl PostgresStore {
 
     /// Returns how many `cluster::write_next_wakeup` writes committed via `append_planned`.
     #[cfg(test)]
-    pub(crate) fn wakeup_write_count(&self) -> u64 {
+    pub fn wakeup_write_count(&self) -> u64 {
         self.wakeup_write_count.load(Ordering::Relaxed)
     }
 
@@ -434,7 +434,7 @@ impl PostgresStore {
     /// Test-support entry point over [`auxiliary::invalidate_restored_credentials_in`];
     /// the caller owns the transaction and its fencing assertion.
     #[cfg(feature = "test-support")]
-    pub(crate) async fn invalidate_restored_credentials_in(
+    pub async fn invalidate_restored_credentials_in(
         transaction: &mut PgConnection,
         space_id: Id,
     ) -> Result<(), SqlError> {
@@ -453,7 +453,7 @@ impl PostgresStore {
     /// still going away, so the next owner must not wait for the lease expiry
     /// or miss the wake. The projection continuity check is skipped because it
     /// is exactly what failed; a new owner rebuilds the projection.
-    pub(crate) async fn settle_handoff(&self, now: Timestamp) -> Result<(), SqlError> {
+    pub async fn settle_handoff(&self, now: Timestamp) -> Result<(), SqlError> {
         let _write = self.write_lock.lock().await;
         if self.lease.node().is_fenced() {
             return Err(SqlError::AlreadyOwned);
@@ -755,7 +755,7 @@ impl PostgresStore {
                 .lock()
                 .expect("wakeup cache lock") = None;
         }
-        crate::metrics::observe_recorded_events(&planned.result.events);
+        neha_telemetry::metrics::observe_recorded_events(&planned.result.events);
         Ok(planned)
     }
 
@@ -918,6 +918,20 @@ impl PostgresStore {
         self.lease.release().await?;
         self.closed.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Sets the Workspace archive idle-days policy.
+    pub fn set_workspace_archive_idle_days(&self, idle_days: u32) {
+        let mut policy = <Self as RecordBackend>::workspace_archive_policy(self);
+        policy.idle_days = idle_days;
+        <Self as RecordBackend>::set_workspace_archive_policy(self, policy);
+    }
+
+    /// Enables or disables Workspace archiving.
+    pub fn set_workspace_archive_enabled(&self, enabled: bool) {
+        let mut policy = <Self as RecordBackend>::workspace_archive_policy(self);
+        policy.enabled = enabled;
+        <Self as RecordBackend>::set_workspace_archive_policy(self, policy);
     }
 }
 
@@ -2538,9 +2552,9 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             (async move {
                 let _write = self.write_lock.lock().await;
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 let refuse_before_commit = self.refused_push_saves.swap(0, Ordering::SeqCst) != 0;
-                #[cfg(not(feature = "test-support"))]
+                #[cfg(not(any(test, feature = "test-support")))]
                 let refuse_before_commit = false;
                 let (mut tx, _) = self.begin_fenced_write().await?;
                 auxiliary::save_push_subscriptions(&mut tx.exec(), &subscriptions).await?;
@@ -2557,7 +2571,7 @@ impl RecordBackend for PostgresStore {
         })
     }
 
-    #[cfg(all(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn fail_next_push_subscription_save_for_test(&self) {
         self.refused_push_saves.fetch_add(1, Ordering::SeqCst);
     }
@@ -3210,7 +3224,7 @@ impl RecordBackend for PostgresStore {
         self.marker_guard_bypass.store(false, Ordering::SeqCst);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
@@ -3376,8 +3390,8 @@ async fn initialize_metadata(
 
 /// Loads a leased Space projection with startup's strict physical-continuity
 /// proof by replaying committed events from sequence zero.
-#[cfg(test)]
-pub(crate) async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(State, Seq), SqlError> {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(State, Seq), SqlError> {
     let mut tx = ScopedPgTx::begin_repeatable_read(pool, space_id).await?;
     let last = auxiliary::read_last_seq(&mut tx.exec()).await?;
     let shape = sqlx::query(
@@ -3420,7 +3434,7 @@ pub(crate) async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(Stat
 /// Reads a cold Space projection from one consistent PostgreSQL snapshot.
 /// Concurrent appends may commit after this snapshot; they are observed on the
 /// next cold read rather than being misclassified as record corruption.
-pub(crate) async fn read_projection_with_cursor(
+pub async fn read_projection_with_cursor(
     pool: &PgPool,
     space_id: Id,
 ) -> Result<(State, Seq), SqlError> {
@@ -3443,14 +3457,14 @@ pub(crate) async fn read_projection_with_cursor(
 }
 
 /// Reads a cold Space projection without taking its writer lease.
-pub(crate) async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State, SqlError> {
+pub async fn read_projection(pool: &PgPool, space_id: Id) -> Result<State, SqlError> {
     read_projection_with_cursor(pool, space_id)
         .await
         .map(|(state, _)| state)
 }
 
 /// Removes every persistent row for one cold Space.
-pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), SqlError> {
+pub async fn purge(pool: &PgPool, space_id: Id) -> Result<(), SqlError> {
     let mut tx = ScopedPgTx::begin_space_tx(pool, space_id).await?;
     let space_uuid = *space_id.as_uuid();
     let lease = sqlx::query("SELECT owner_pod_id FROM space_leases WHERE space_id = $1 FOR UPDATE")
@@ -3519,7 +3533,7 @@ pub(crate) async fn purge(pool: &PgPool, space_id: Id) -> Result<(), SqlError> {
     Ok(())
 }
 
-pub(crate) fn purge_tables() -> impl Iterator<Item = &'static str> {
+pub fn purge_tables() -> impl Iterator<Item = &'static str> {
     // The fencing tombstone is written before the purge and must survive it.
     SPACE_TABLES
         .iter()
@@ -3586,7 +3600,7 @@ async fn read_preload(
 /// Reads every physical record row, retaining unknown presentation kinds as
 /// `None` so rebuild and migration can validate sequence continuity before
 /// skipping them.
-pub(crate) async fn read_raw_events_from(
+pub async fn read_raw_events_from(
     connection: &mut PgConnection,
     space_id: Id,
     cursor: Seq,
@@ -3604,7 +3618,7 @@ pub(crate) async fn read_raw_events_from(
 /// Rebuilds the target read models inside the offline migration's single
 /// transaction. The normal entity/projection writers and CommitPlan pipeline
 /// are the only source of cache rows; no source cache is copied.
-pub(crate) async fn rebuild_projections_in_transaction(
+pub async fn rebuild_projections_in_transaction(
     transaction: &mut PgConnection,
     space_id: Id,
 ) -> Result<(), SqlError> {
@@ -3659,6 +3673,10 @@ mod tests {
     };
     use crate::postgres::{test_admin_pool, test_pool, test_pool_shared_space};
 
+    async fn open_record(pool: PgPool, space: Id) -> Arc<PostgresStore> {
+        Arc::new(PostgresStore::open(pool, space).await.unwrap())
+    }
+
     async fn persisted_wakeup(pool: &PgPool, space: Id) -> Option<Timestamp> {
         crate::postgres::cluster::next_wakeup(pool, space)
             .await
@@ -3667,7 +3685,7 @@ mod tests {
 
     /// Appends a minimal valid Space with one far-future Standing Work.
     async fn append_standing_setup(
-        record: &crate::store::Store,
+        record: &dyn crate::store::RecordBackend,
         owner: Id,
         computer: Id,
         bot: Id,
@@ -3995,10 +4013,7 @@ mod tests {
 
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let store = Arc::new(crate::store::Store::from_backend(
-            Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap()),
-            None,
-        ));
+        let store = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
         let projected = ProjectedStore::open(store).await.unwrap();
         let (events, fixture) = history_fixture_events();
         projected
@@ -4429,11 +4444,7 @@ mod tests {
         }
 
         let space = Id::new();
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         let store = crate::store::ProjectedStore::open(record.clone())
             .await
             .unwrap();
@@ -4469,9 +4480,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = crate::store::Store::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let record = open_record((*pool).clone(), space).await;
         let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
 
         record
@@ -4519,9 +4528,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = crate::store::Store::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let record = open_record((*pool).clone(), space).await;
         // Steal the lease so the release check fails inside the checkpoint
         // transaction, after the wakeup write.
         {
@@ -4566,9 +4573,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = crate::store::Store::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let record = open_record((*pool).clone(), space).await;
         let due = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
         // A cursor that does not match the record fails the projection check.
         let mismatched = Seq::from_i64(99).unwrap();
@@ -4625,9 +4630,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = crate::store::Store::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let record = open_record((*pool).clone(), space).await;
         // An ordinary checkpoint closes the store and releases the lease. A
         // drain failure discovered afterwards must still publish the wakeup:
         // the settle cannot treat the already-released lease as "nothing to do".
@@ -5087,7 +5090,7 @@ mod tests {
         let mut state = State::default();
         state.users.insert(
             user,
-            crate::state::UserView {
+            neha_record::state::UserView {
                 id: user,
                 display_name: "Ada".to_owned(),
                 role: neha::role::Role::Member,
@@ -5096,7 +5099,7 @@ mod tests {
         );
         state.bots.insert(
             bot,
-            crate::state::BotView {
+            neha_record::state::BotView {
                 working_dir: None,
                 description: None,
                 id: bot,
@@ -5126,23 +5129,19 @@ mod tests {
         );
         state.chats.insert(
             chat,
-            crate::state::ChatView {
+            neha_record::state::ChatView {
                 id: chat,
                 owner: user,
                 bot,
-                status: crate::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_run: None,
                 plan: None,
                 waiting: None,
                 background: None,
             },
         );
-        let store = crate::store::ProjectedStore::from_state(
-            Arc::new(crate::store::Store::from_backend(Arc::new(record), None)),
-            state,
-            Seq::ZERO,
-        )
-        .unwrap();
+        let store =
+            crate::store::ProjectedStore::from_state(Arc::new(record), state, Seq::ZERO).unwrap();
         let now = Timestamp::now();
         let day = 86_400_000_000;
         let due = Timestamp::from_microseconds(now.as_microseconds() + 2 * day).unwrap();
@@ -5638,9 +5637,7 @@ mod tests {
             .execute(&*pool)
             .await
             .unwrap();
-        let record = crate::store::Store::open_postgres((*pool).clone(), space)
-            .await
-            .unwrap();
+        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         assert!(
             !record.workspace_archives_ready().await.unwrap(),
@@ -5718,11 +5715,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
 
         let owner = Id::new();
@@ -5875,11 +5868,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         let computer = Id::new();
         let due =
@@ -5925,11 +5914,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let day = 86_400_000_000_i64;
@@ -6188,11 +6173,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
@@ -6247,11 +6228,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
@@ -6323,11 +6300,7 @@ mod tests {
         };
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         // Archiving is disabled to open with no archive deadline, as after a
         // migration into a target older than schema 45.
         record.set_workspace_archive_idle_days(0);
@@ -6337,7 +6310,16 @@ mod tests {
         let chat = Id::new();
         let work = Id::new();
         let standing_due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
-        append_standing_setup(&record, owner, computer, bot, chat, work, standing_due).await;
+        append_standing_setup(
+            record.as_ref(),
+            owner,
+            computer,
+            bot,
+            chat,
+            work,
+            standing_due,
+        )
+        .await;
         let projected = ProjectedStore::open(record.clone()).await.unwrap();
         assert_eq!(
             persisted_wakeup(&pool, space).await,
@@ -6379,11 +6361,7 @@ mod tests {
         // With archiving enabled, a new owner opens the same trusted
         // projection; the one-time open refresh installs the ledger's archive
         // deadline without waiting for an event.
-        let record = Arc::new(
-            crate::store::Store::open_postgres((*pool).clone(), space)
-                .await
-                .unwrap(),
-        );
+        let record = open_record((*pool).clone(), space).await;
         record.set_workspace_archive_idle_days(7);
         let _projected = ProjectedStore::open(record.clone()).await.unwrap();
         assert_eq!(
@@ -6412,11 +6390,7 @@ mod tests {
             for restore in [false, true] {
                 let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
                 let space = Id::new();
-                let record = Arc::new(
-                    crate::store::Store::open_postgres((*pool).clone(), space)
-                        .await
-                        .unwrap(),
-                );
+                let record = open_record((*pool).clone(), space).await;
                 record.set_workspace_archive_idle_days(idle_days);
                 record.set_workspace_archive_enabled(enabled);
                 let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -6509,11 +6483,7 @@ mod tests {
                 // A restarted owner re-derives the in-flight resume deadline at
                 // open even while archiving is disabled, then completion
                 // clears it so the transfer converges instead of sticking.
-                let record = Arc::new(
-                    crate::store::Store::open_postgres((*pool).clone(), space)
-                        .await
-                        .unwrap(),
-                );
+                let record = open_record((*pool).clone(), space).await;
                 record.set_workspace_archive_idle_days(idle_days);
                 record.set_workspace_archive_enabled(enabled);
                 let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -6614,92 +6584,6 @@ mod tests {
         set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION - 1).await;
         assert!(store.background_processes_ready().await.unwrap());
         store.close().await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn concurrent_first_owner_creates_have_one_winner() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL owner race test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres_fenced(
-            (*pool).clone(),
-            space,
-            store.space_lease(),
-        )
-        .await
-        .unwrap();
-        let (first, second) = tokio::join!(
-            identity.create_delegated_account(
-                "neha-host",
-                "test:first",
-                "First",
-                neha::role::Role::Owner
-            ),
-            identity.create_delegated_account(
-                "neha-host",
-                "test:second",
-                "Second",
-                neha::role::Role::Owner
-            )
-        );
-        assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
-        assert!(
-            matches!(
-                first,
-                Err(crate::identity::IdentityError::AlreadyInitialized)
-            ) || matches!(
-                second,
-                Err(crate::identity::IdentityError::AlreadyInitialized)
-            ),
-            "the losing Owner creation must report AlreadyInitialized"
-        );
-    }
-
-    #[tokio::test]
-    async fn concurrent_pairing_starts_obey_the_source_cap() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL pairing race test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let identity = crate::identity::Identity::open_postgres_fenced(
-            (*pool).clone(),
-            space,
-            store.space_lease(),
-        )
-        .await
-        .unwrap();
-        let start = |index: usize| {
-            let identity = &identity;
-            async move {
-                identity
-                    .begin_pairing_from(
-                        "same-source",
-                        "machine",
-                        "/workspace",
-                        &format!("token-{index}"),
-                        &format!("poll-{index}"),
-                    )
-                    .await
-            }
-        };
-        let (first, second, third) = tokio::join!(start(1), start(2), start(3));
-        assert_eq!(
-            first.is_ok() as u8 + second.is_ok() as u8 + third.is_ok() as u8,
-            2
-        );
-        assert!(
-            [first, second, third].into_iter().any(|result| matches!(
-                result,
-                Err(crate::identity::IdentityError::TooManyPending)
-            ))
-        );
     }
 
     async fn insert_push_bot_row(
@@ -6951,7 +6835,7 @@ mod runtime_read_tests {
 
     use super::read_projection_snapshot;
     use crate::db::ScopedPgTx;
-    use crate::postgres::test_pool_shared_space;
+    use crate::postgres::{test_pool, test_pool_shared_space};
     use crate::store::read::{
         DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery, QueuePlaceQuery, ReadRequest,
     };
@@ -7328,7 +7212,9 @@ mod runtime_read_tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        // An isolated schema keeps the planner's index choice independent of
+        // rows other tests inserted into the shared schema.
+        let (pool, _schema) = test_pool(&url).await.unwrap();
         let (space, other_space) = (Id::new(), Id::new());
         let (chat, bot, acting, thread, other_thread) =
             (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
@@ -7998,7 +7884,7 @@ mod runtime_read_tests {
         use neha::time::Timestamp;
 
         use super::PostgresStore;
-        use crate::store::{AppendRequest, ProjectedStore, Store};
+        use crate::store::{AppendRequest, ProjectedStore};
 
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!("skipping PostgreSQL wakeup skip test: NEHA_TEST_DATABASE_URL is not set");
@@ -8007,11 +7893,7 @@ mod runtime_read_tests {
         let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
-        let store = Arc::new(Store::from_backend(
-            Arc::clone(&pg) as Arc<dyn crate::store::RecordBackend>,
-            None,
-        ));
-        let projected = ProjectedStore::open(store.clone()).await.unwrap();
+        let projected = ProjectedStore::open(pg.clone()).await.unwrap();
 
         let owner = Id::new();
         let computer = Id::new();
@@ -8203,7 +8085,6 @@ mod runtime_read_tests {
 
         projected.checkpoint().await.unwrap();
         drop(projected);
-        drop(store);
         pool.close().await;
     }
 }

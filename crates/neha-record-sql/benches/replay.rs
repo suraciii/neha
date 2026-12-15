@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 use neha::event::EventClass;
 use neha::id::Id;
 use neha::record::{Author, EventKind, KIND_VERSION};
-use neha_space::home::Home;
-use neha_space::state::State;
-use neha_space::store::{ProjectedStore, Store};
+use neha_record::state::State;
+use neha_record::store::{ProjectedStore, RecordBackend as _};
+use neha_record_sql::store::sqlite::SqliteStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
@@ -590,11 +590,13 @@ fn child_output(mode: &str, events: usize) -> Result<Value, Box<dyn Error>> {
 }
 
 async fn run_seed(events: usize) -> Result<SeedReport, Box<dyn Error>> {
-    let home = Home::open(home_path(events))?;
+    let dir = home_path(events);
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("neha.sqlite3");
     let started = Instant::now();
     // Open the store first: it creates and migrates the schema the raw rows use.
-    let store = Store::open(&home).await?;
-    let mut connection = SqliteConnection::connect_with(&seed_options(&home)).await?;
+    let store = SqliteStore::open(&db_path).await?;
+    let mut connection = SqliteConnection::connect_with(&seed_options(&db_path)).await?;
     let (written, sqlite) = seed(&mut connection, events).await?;
     // Best effort: a checkpoint keeps the database file self-contained so the
     // replay process starts from a plain file. A held reader only leaves the
@@ -604,7 +606,7 @@ async fn run_seed(events: usize) -> Result<SeedReport, Box<dyn Error>> {
         .await;
     drop(connection);
     drop(store);
-    let db_bytes = database_bytes(&home);
+    let db_bytes = database_bytes(&db_path);
     Ok(SeedReport {
         events: written,
         seed_millis: millis(started.elapsed()),
@@ -613,18 +615,17 @@ async fn run_seed(events: usize) -> Result<SeedReport, Box<dyn Error>> {
     })
 }
 
-fn seed_options(home: &Home) -> SqliteConnectOptions {
+fn seed_options(db_path: &Path) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
-        .filename(home.db_path())
+        .filename(db_path)
         .journal_mode(SqliteJournalMode::Wal)
         // Seeding is not measured, so it does not pay for durability.
         .synchronous(SqliteSynchronous::Off)
 }
 
-fn database_bytes(home: &Home) -> u64 {
-    let database = std::fs::metadata(home.db_path()).map_or(0, |file| file.len());
-    let wal = std::fs::metadata(home.db_path().with_extension("sqlite3-wal"))
-        .map_or(0, |file| file.len());
+fn database_bytes(db_path: &Path) -> u64 {
+    let database = std::fs::metadata(db_path).map_or(0, |file| file.len());
+    let wal = std::fs::metadata(db_path.with_extension("sqlite3-wal")).map_or(0, |file| file.len());
     database.saturating_add(wal)
 }
 
@@ -694,8 +695,10 @@ async fn insert_batch(
 }
 
 async fn run_replay(events: usize) -> Result<ReplayReport, Box<dyn Error>> {
-    let home = Home::open(home_path(events))?;
-    let store = Store::open(&home).await?;
+    let dir = home_path(events);
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("neha.sqlite3");
+    let store = SqliteStore::open(&db_path).await?;
     let mut state = State::default();
     let rss_before = resident_kib();
     let started = Instant::now();
@@ -729,23 +732,26 @@ async fn run_replay(events: usize) -> Result<ReplayReport, Box<dyn Error>> {
 }
 
 async fn run_certify(events: usize) -> Result<CertifyReport, Box<dyn Error>> {
-    let home = Home::open(home_path(events))?;
-    let store = Arc::new(Store::open(&home).await?);
+    let dir = home_path(events);
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("neha.sqlite3");
+    let store = Arc::new(SqliteStore::open(&db_path).await?);
     let started = Instant::now();
-    let projected = ProjectedStore::open(store.clone()).await?;
+    let projected = ProjectedStore::open(store).await?;
     let certify_millis = millis(started.elapsed());
     projected.checkpoint().await?;
     drop(projected);
-    drop(store);
     Ok(CertifyReport { certify_millis })
 }
 
 async fn run_cold_open(events: usize) -> Result<ColdOpenReport, Box<dyn Error>> {
-    let home = Home::open(home_path(events))?;
+    let dir = home_path(events);
+    std::fs::create_dir_all(&dir)?;
+    let db_path = dir.join("neha.sqlite3");
     let rss_before = resident_kib();
     let started = Instant::now();
-    let store = Arc::new(Store::open(&home).await?);
-    let projected = ProjectedStore::open(store.clone()).await?;
+    let store = Arc::new(SqliteStore::open(&db_path).await?);
+    let projected = ProjectedStore::open(store).await?;
     let open_micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let rss_after = resident_kib();
     let peak_kib = peak_resident_kib();
@@ -759,7 +765,6 @@ async fn run_cold_open(events: usize) -> Result<ColdOpenReport, Box<dyn Error>> 
     let passivate_micros =
         u64::try_from(passivate_started.elapsed().as_micros()).unwrap_or(u64::MAX);
     drop(projected);
-    drop(store);
     Ok(ColdOpenReport {
         open_micros,
         rss_kib: rss_after.saturating_sub(rss_before),

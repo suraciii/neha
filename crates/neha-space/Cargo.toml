@@ -74,6 +74,7 @@ p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
 [dev-dependencies]
 neha-record = { path = "../neha-record", features = ["test-support"] }
+neha-record-sql = { path = "../neha-record-sql", features = ["test-support"] }
 aes-gcm.workspace = true
 hkdf = "0.13"
 opentelemetry.workspace = true
@@ -100,14 +101,6 @@ tokio-tungstenite.workspace = true
 [[test]]
 name = "it"
 required-features = ["test-support"]
-
-# The replay benchmark. `test = false` keeps `cargo test` (and `just ci`) from
-# running it: a bench target is a test target by default, and with
-# `harness = false` that would execute the whole benchmark inside the gate.
-[[bench]]
-name = "replay"
-harness = false
-test = false
 
 [lints]
 workspace = true

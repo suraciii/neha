@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::deployment::DeploymentMode;
 use crate::id::Id;
 
 /// Where the bytes of Files are stored.
@@ -110,4 +111,165 @@ pub enum ConfigError {
     /// A value is not valid for the store it names.
     #[error("the configuration is invalid: {0}")]
     Invalid(String),
+}
+
+fn database_utf8_env(
+    lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<String>, ConfigError> {
+    let Some(value) = lookup(name) else {
+        return Ok(None);
+    };
+    value
+        .into_string()
+        .map(Some)
+        .map_err(|_| ConfigError::Invalid(format!("{name} is not UTF-8")))
+}
+
+/// The database backend and PostgreSQL pool parameters resolved once at startup.
+#[derive(Clone, PartialEq, Eq)]
+pub enum DatabasePlan {
+    /// Local per-Space SQLite databases.
+    Sqlite,
+    /// Shared PostgreSQL pools.
+    Postgres {
+        /// The runtime PostgreSQL connection URL (`NEHA_DATABASE_URL`).
+        url: String,
+        /// The optional owner-role PostgreSQL URL for schema setup (`NEHA_PG_INIT_DATABASE_URL`).
+        init_url: Option<String>,
+        /// Optional pool size override (`NEHA_PG_MAX_CONNECTIONS`, at least 2).
+        max_connections: Option<u32>,
+        /// Optional prepared-statement cache capacity (`NEHA_PG_STATEMENT_CACHE`).
+        statement_cache: Option<usize>,
+    },
+}
+
+impl fmt::Debug for DatabasePlan {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Database URLs carry role passwords; redact them from logs and panic output.
+        match self {
+            Self::Sqlite => formatter.write_str("DatabasePlan::Sqlite"),
+            Self::Postgres {
+                init_url,
+                max_connections,
+                statement_cache,
+                ..
+            } => formatter
+                .debug_struct("DatabasePlan::Postgres")
+                .field("url", &"<redacted>")
+                .field("init_url", &init_url.as_ref().map(|_| "<redacted>"))
+                .field("max_connections", max_connections)
+                .field("statement_cache", statement_cache)
+                .finish(),
+        }
+    }
+}
+
+impl DatabasePlan {
+    /// Parses and validates database environment variables once for `deployment`.
+    pub fn from_env(deployment: DeploymentMode) -> Result<Self, ConfigError> {
+        Self::from_env_lookup(deployment, |name| std::env::var_os(name))
+    }
+
+    /// Returns whether this plan selects PostgreSQL.
+    #[must_use]
+    pub fn is_postgres(&self) -> bool {
+        matches!(self, Self::Postgres { .. })
+    }
+
+    #[doc(hidden)]
+    pub fn from_env_lookup(
+        deployment: DeploymentMode,
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, ConfigError> {
+        let database = database_utf8_env(&mut lookup, "NEHA_DATABASE_URL")?;
+        let url = match database.as_deref().map(str::trim) {
+            None => {
+                if deployment.requires_postgres() {
+                    return Err(ConfigError::Invalid(format!(
+                        "a {} deployment requires NEHA_DATABASE_URL to name PostgreSQL; SQLite is only for Local mode",
+                        deployment.label()
+                    )));
+                }
+                return Ok(Self::Sqlite);
+            }
+            Some(value) if value.is_empty() || value.starts_with("sqlite:") => {
+                if deployment.requires_postgres() {
+                    return Err(ConfigError::Invalid(format!(
+                        "a {} deployment requires PostgreSQL, not SQLite; SQLite is only for Local mode",
+                        deployment.label()
+                    )));
+                }
+                return Ok(Self::Sqlite);
+            }
+            Some(value) => {
+                if deployment == DeploymentMode::Local {
+                    return Err(ConfigError::Invalid(
+                        "a Local deployment uses SQLite; PostgreSQL is for Standalone or Cluster"
+                            .to_owned(),
+                    ));
+                }
+                if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL".to_owned(),
+                    ));
+                }
+                value.to_owned()
+            }
+        };
+
+        let max_connections = match database_utf8_env(&mut lookup, "NEHA_PG_MAX_CONNECTIONS")? {
+            Some(value) => {
+                let max = value.trim().parse::<u32>().map_err(|_| {
+                    ConfigError::Invalid(
+                        "NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned(),
+                    )
+                })?;
+                if max < 2 {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
+                    ));
+                }
+                Some(max)
+            }
+            None => None,
+        };
+
+        let init_url = match database_utf8_env(&mut lookup, "NEHA_PG_INIT_DATABASE_URL")? {
+            Some(value) => {
+                let value = value.trim();
+                if value.is_empty() {
+                    None
+                } else if !(value.starts_with("postgres://") || value.starts_with("postgresql://"))
+                {
+                    return Err(ConfigError::Invalid(
+                        "NEHA_PG_INIT_DATABASE_URL must be a postgres:// or postgresql:// URL"
+                            .to_owned(),
+                    ));
+                } else {
+                    Some(value.to_owned())
+                }
+            }
+            None => None,
+        };
+
+        let statement_cache = match database_utf8_env(&mut lookup, "NEHA_PG_STATEMENT_CACHE")? {
+            Some(value) => {
+                let capacity = value.trim().parse::<usize>().map_err(|_| {
+                    ConfigError::Invalid(
+                        "NEHA_PG_STATEMENT_CACHE must be a non-negative integer".to_owned(),
+                    )
+                })?;
+                Some(capacity)
+            }
+            None => None,
+        };
+
+        Ok(Self::Postgres {
+            url,
+            init_url,
+            max_connections,
+            statement_cache,
+        })
+    }
 }

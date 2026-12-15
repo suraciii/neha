@@ -1,6 +1,6 @@
 //! The SQL-layer error conversion for Record backends.
 //!
-//! `neha-record`'s [`neha_record::StoreError`] stays free of `sqlx`; the SQL
+//! `neha-record`'s `StoreError` stays free of `sqlx`; the SQL
 //! implementation keeps its own error type that converts both `sqlx::Error`
 //! and domain failures, and maps to the domain error at the trait boundary.
 
@@ -64,12 +64,6 @@ pub enum SqlError {
 impl From<crate::schema::SchemaError> for SqlError {
     fn from(error: crate::schema::SchemaError) -> Self {
         Self::Schema(error.to_string())
-    }
-}
-
-impl From<crate::home::HomeError> for SqlError {
-    fn from(error: crate::home::HomeError) -> Self {
-        Self::Home(error.to_string())
     }
 }
 

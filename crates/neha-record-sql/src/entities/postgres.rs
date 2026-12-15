@@ -11,7 +11,7 @@ use crate::store::sql_error::SqlError as StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 65_535;
-pub(crate) const RUN_CHILDREN_DELETE_SQL: &str = "DELETE FROM space_entities WHERE space_id = $1 AND kind = $2 \
+pub const RUN_CHILDREN_DELETE_SQL: &str = "DELETE FROM space_entities WHERE space_id = $1 AND kind = $2 \
      AND (entity_id COLLATE \"C\") >= $3 AND (entity_id COLLATE \"C\") < $4";
 const RUN_SCOPE_PREFIX_DELETE_SQL: &str = "DELETE FROM space_entities \
      USING unnest($3::text[], $4::text[]) AS ranges(prefix, upper) \
@@ -19,7 +19,7 @@ const RUN_SCOPE_PREFIX_DELETE_SQL: &str = "DELETE FROM space_entities \
        AND (space_entities.entity_id COLLATE \"C\") >= ranges.prefix \
        AND (space_entities.entity_id COLLATE \"C\") < ranges.upper";
 
-pub(crate) async fn write_entities(
+pub async fn write_entities(
     transaction: &mut PgConnection,
     space_id: Id,
     mutations: &[EntityMutation],

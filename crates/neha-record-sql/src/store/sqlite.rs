@@ -4,6 +4,7 @@
 //! readers use a pool and resume from a cursor.
 
 use std::collections::HashMap;
+use std::path::Path;
 #[cfg(feature = "test-support")]
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,13 +19,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Connection, SqliteConnection, SqlitePool};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::commit::CommitPlan;
-use crate::config::WorkspaceArchivePolicy;
 use crate::db::{DbExec, DbRead};
-use crate::home::Home;
 use crate::projection::ProjectionMetadata;
 use crate::schema;
-use crate::state::{State, WakeupState};
+use neha_record::commit::CommitPlan;
+use neha_record::config::WorkspaceArchivePolicy;
+use neha_record::state::{State, WakeupState};
 
 #[cfg(feature = "postgres")]
 use super::RawEventPage;
@@ -33,8 +33,8 @@ use super::background::{self, BackgroundProcessRow};
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
 use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
-#[cfg(test)]
-use super::read::{HistoryRequest, HistorySnapshot, MessageSearch, StandingBaselineRequest};
+#[cfg(any(test, feature = "test-support"))]
+use super::read::{HistoryRequest, HistorySnapshot};
 use super::read::{ReadRequest, ReadResponse};
 use super::rows::{
     ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
@@ -136,7 +136,7 @@ impl SqliteWriter {
     }
 }
 
-pub(crate) struct SqliteStore {
+pub struct SqliteStore {
     writer: SqliteWriter,
     reader: SqlitePool,
     writer_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -157,7 +157,7 @@ pub(crate) struct SqliteStore {
     refused_appends: std::sync::Mutex<Vec<String>>,
     #[cfg(feature = "test-support")]
     refused_appends_before_commit: std::sync::Mutex<Vec<String>>,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     refused_push_saves: AtomicBool,
     /// Raw fixtures bypass the production marker gate unless a test explicitly
     /// enforces it. Production builds have no such bypass.
@@ -165,7 +165,7 @@ pub(crate) struct SqliteStore {
     marker_guard_bypass: AtomicBool,
 }
 
-pub(crate) struct SqliteReader {
+pub struct SqliteReader {
     pool: SqlitePool,
 }
 
@@ -247,14 +247,17 @@ impl ReadBackend for SqliteStore {
 
 impl SqliteStore {
     /// Opens the record in a home, creating or migrating it as needed.
-    pub async fn open(home: &Home) -> Result<Self, StoreError> {
-        Self::open_with_space(home, None).await
+    pub async fn open(db_path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_space(db_path, None).await
     }
 
     /// Opens the record, using a known hosted Space identity on first open.
-    pub async fn open_with_space(home: &Home, space_id: Option<&str>) -> Result<Self, StoreError> {
+    pub async fn open_with_space(
+        db_path: &Path,
+        space_id: Option<&str>,
+    ) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::new()
-            .filename(home.db_path())
+            .filename(db_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
@@ -283,12 +286,12 @@ impl SqliteStore {
             workspace_archive_idle_days: AtomicU64::new(0),
             workspace_archive_enabled: AtomicBool::new(true),
             #[cfg(feature = "test-support")]
-            database_path: home.db_path(),
+            database_path: db_path.to_path_buf(),
             #[cfg(feature = "test-support")]
             refused_appends: std::sync::Mutex::new(Vec::new()),
             #[cfg(feature = "test-support")]
             refused_appends_before_commit: std::sync::Mutex::new(Vec::new()),
-            #[cfg(feature = "test-support")]
+            #[cfg(any(test, feature = "test-support"))]
             refused_push_saves: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
             marker_guard_bypass: AtomicBool::new(true),
@@ -297,7 +300,7 @@ impl SqliteStore {
 
     /// Reads the cursor and trust markers first, loading required DTOs only
     /// when the marker is usable. Bad markers take the cheap rebuild path.
-    pub(crate) async fn read_projection_metadata(
+    pub async fn read_projection_metadata(
         connection: &mut SqliteConnection,
     ) -> Result<ProjectionMetadata, StoreError> {
         projection_metadata::read_projection_metadata(&mut DbExec::Sqlite(connection))
@@ -374,12 +377,26 @@ impl SqliteStore {
                     } else {
                         tx.commit().await?;
                     }
-                    crate::metrics::observe_recorded_events(&planned.result.events);
+                    neha_telemetry::metrics::observe_recorded_events(&planned.result.events);
                     Ok(planned)
                 })
             })
             .await
             .map_err(StoreError::from)
+    }
+
+    /// Sets the Workspace archive idle-days policy.
+    pub fn set_workspace_archive_idle_days(&self, idle_days: u32) {
+        let mut policy = <Self as RecordBackend>::workspace_archive_policy(self);
+        policy.idle_days = idle_days;
+        <Self as RecordBackend>::set_workspace_archive_policy(self, policy);
+    }
+
+    /// Enables or disables Workspace archiving.
+    pub fn set_workspace_archive_enabled(&self, enabled: bool) {
+        let mut policy = <Self as RecordBackend>::workspace_archive_policy(self);
+        policy.enabled = enabled;
+        <Self as RecordBackend>::set_workspace_archive_policy(self, policy);
     }
 }
 
@@ -1788,9 +1805,9 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                #[cfg(feature = "test-support")]
+                #[cfg(any(test, feature = "test-support"))]
                 let refuse_before_commit = self.refused_push_saves.swap(false, Ordering::SeqCst);
-                #[cfg(not(feature = "test-support"))]
+                #[cfg(not(any(test, feature = "test-support")))]
                 let refuse_before_commit = false;
                 self.writer
                     .run_tx(move |mut exec| {
@@ -1812,7 +1829,7 @@ impl RecordBackend for SqliteStore {
         })
     }
 
-    #[cfg(all(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support"))]
     fn fail_next_push_subscription_save_for_test(&self) {
         self.refused_push_saves.store(true, Ordering::SeqCst);
     }
@@ -2468,7 +2485,7 @@ impl RecordBackend for SqliteStore {
         self.marker_guard_bypass.store(false, Ordering::SeqCst);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
@@ -2666,8 +2683,8 @@ async fn read_preload(
     Ok(batch)
 }
 
-#[cfg(test)]
-async fn read_history_snapshot(
+#[cfg(any(test, feature = "test-support"))]
+pub async fn read_history_snapshot(
     connection: &mut SqliteConnection,
     request: HistoryRequest,
     after_messages: &mut (dyn FnMut() -> BoxFuture<'static, ()> + Send),
@@ -2681,7 +2698,7 @@ async fn read_history_snapshot(
 /// `None` so rebuild and migration can validate sequence continuity before
 /// skipping them.
 #[cfg(feature = "postgres")]
-pub(crate) async fn read_raw_events_from(
+pub async fn read_raw_events_from(
     connection: &mut SqliteConnection,
     cursor: Seq,
     limit: usize,
@@ -2803,12 +2820,7 @@ mod push_tests {
 
 #[cfg(test)]
 mod history_tests {
-    use neha::id::Id;
-    use neha::seq::Seq;
-
     use super::*;
-    use crate::store::ProjectedStore;
-    use crate::store::read::{history_fixture_events, history_update_events};
 
     #[tokio::test]
     async fn subagent_history_index_is_repaired_without_a_schema_bump() {
@@ -2864,177 +2876,6 @@ mod history_tests {
         drop(connection);
         pool.close().await;
     }
-
-    #[tokio::test]
-    async fn history_snapshot_is_consistent_across_every_projection_query() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let home = crate::home::Home::open(directory.path()).unwrap();
-        let store = SqliteStore::open(&home).await.unwrap();
-        let pool = store.reader.clone();
-        let projected = ProjectedStore::open(Arc::new(crate::store::Store::from_backend(
-            Arc::new(store),
-            None,
-        )))
-        .await
-        .unwrap();
-        let (events, fixture) = history_fixture_events();
-        projected
-            .append(AppendRequest::new(
-                Id::new(),
-                "history:fixture".to_owned(),
-                events,
-            ))
-            .await
-            .unwrap();
-        let request = {
-            let shared = projected.shared_state();
-            let state = shared.read().unwrap();
-            let mut request = HistoryRequest::for_run(
-                state.runs.get(&fixture.run).expect("the fixture Run"),
-                &state,
-            );
-            // Include the rows the hook is about to append. A correct snapshot
-            // still excludes them because its first read has already happened.
-            request.cutoff = Seq::from_i64(100).unwrap();
-            request.include_subagent_catalog = true;
-            request
-        };
-
-        let mut connection = pool.acquire().await.unwrap();
-        let mut transaction = connection.begin().await.unwrap();
-        let hook_store = Arc::clone(&projected);
-        let hook_fixture = fixture.clone();
-        let mut hook = move || -> BoxFuture<'static, ()> {
-            let store = Arc::clone(&hook_store);
-            let fixture = hook_fixture.clone();
-            Box::pin(async move {
-                let (content, subagent) = history_update_events(&fixture);
-                store
-                    .append(AppendRequest::new(
-                        Id::new(),
-                        "history:update:content".to_owned(),
-                        content,
-                    ))
-                    .await
-                    .unwrap();
-                store
-                    .append(AppendRequest::new(
-                        Id::new(),
-                        "history:update:subagent".to_owned(),
-                        subagent,
-                    ))
-                    .await
-                    .unwrap();
-            })
-        };
-        let snapshot = read_history_snapshot(&mut transaction, request.clone(), &mut hook)
-            .await
-            .unwrap();
-        transaction.commit().await.unwrap();
-        drop(connection);
-
-        assert_eq!(snapshot.messages.len(), 1);
-        assert_eq!(snapshot.messages[0].text, "before");
-        assert!(snapshot.files.is_empty());
-        assert!(snapshot.compactions.is_empty());
-        assert_eq!(snapshot.runs.len(), 1);
-        assert!(snapshot.run(fixture.child).is_none());
-
-        let fresh = projected
-            .record()
-            .reader()
-            .history_snapshot(request.clone())
-            .await
-            .unwrap();
-        assert_eq!(fresh.messages.len(), 2);
-        assert!(fresh.files.contains_key(&(fixture.file, fixture.chat)));
-        assert_eq!(fresh.compactions.len(), 1);
-        assert_eq!(fresh.compactions[0].summary, "after summary");
-        assert!(fresh.run(fixture.child).is_some());
-        assert!(
-            fresh
-                .model_text(fresh.message(fixture.update_message).unwrap())
-                .contains("[File id=")
-        );
-        assert!(
-            fresh
-                .model_text(fresh.message(fixture.update_message).unwrap())
-                .contains("name=\"after.txt\" type=text/plain size=5")
-        );
-
-        // Missing optional rows keep the established empty fallback; the Run
-        // itself is required so a deleted or wrong-Space Run fails closed.
-        sqlx::query("DELETE FROM proj_file_scopes WHERE chat_id = ? AND file_id = ?")
-            .bind(fixture.chat.to_string())
-            .bind(fixture.file.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-        let without_file = projected
-            .record()
-            .reader()
-            .history_snapshot(request.clone())
-            .await
-            .unwrap();
-        assert!(
-            !without_file
-                .files
-                .contains_key(&(fixture.file, fixture.chat))
-        );
-        assert_eq!(
-            without_file.model_text(
-                without_file
-                    .message(fixture.update_message)
-                    .expect("the update Message")
-            ),
-            "after"
-        );
-        sqlx::query("DELETE FROM proj_compactions WHERE chat_id = ?")
-            .bind(fixture.chat.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(
-            projected
-                .record()
-                .reader()
-                .history_snapshot(request.clone())
-                .await
-                .unwrap()
-                .compactions
-                .is_empty()
-        );
-        sqlx::query("DELETE FROM proj_messages WHERE message_id = ?")
-            .bind(fixture.update_message.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            projected
-                .record()
-                .reader()
-                .history_snapshot(request.clone())
-                .await
-                .unwrap()
-                .messages
-                .len(),
-            1
-        );
-        sqlx::query("DELETE FROM proj_runs WHERE run_id = ?")
-            .bind(fixture.run.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(
-            projected
-                .record()
-                .reader()
-                .history_snapshot(request)
-                .await
-                .is_err()
-        );
-        projected.record().close_without_checkpoint().await.unwrap();
-    }
 }
 
 #[cfg(test)]
@@ -3043,6 +2884,7 @@ mod standing_tests {
 
     use super::{ReadRequest, read_projection};
     use crate::schema;
+    use crate::store::read::StandingBaselineRequest;
     use crate::store::read::standing_baseline_fixture::{self, Fixture, Seed};
     use sqlx::sqlite::SqlitePoolOptions;
 
@@ -3134,10 +2976,7 @@ mod standing_tests {
         }
     }
 
-    async fn baseline(
-        pool: &sqlx::SqlitePool,
-        request: super::StandingBaselineRequest,
-    ) -> Option<String> {
+    async fn baseline(pool: &sqlx::SqlitePool, request: StandingBaselineRequest) -> Option<String> {
         let response = read_projection(pool, ReadRequest::StandingBaseline(request))
             .await
             .unwrap();
@@ -3225,8 +3064,9 @@ mod search_tests {
     use neha::id::Id;
     use serde_json::json;
 
-    use super::{MessageSearch, ReadRequest, SqliteReader, read_projection};
+    use super::{ReadRequest, SqliteReader, read_projection};
     use crate::schema;
+    use crate::store::read::MessageSearch;
     use sqlx::sqlite::SqlitePoolOptions;
     use sqlx::{Acquire as _, Row as _};
 
@@ -3552,8 +3392,8 @@ mod preload_tests {
     use super::{ReadBackend, SqliteReader};
     use crate::projection::RunScope;
     use crate::schema;
-    use crate::state::ReadSet;
     use crate::store::preload::{PRELOAD_CHUNK, PreloadError, PreloadRequest};
+    use neha_record::state::ReadSet;
     use std::collections::BTreeSet;
 
     const _: () = assert!(
@@ -5795,9 +5635,27 @@ mod runtime_read_tests {
         assert!(snapshot.message(catalog_anchor_msg).is_some());
         assert_eq!(snapshot.consumed_messages.len(), 1005);
         assert!(!snapshot.consumed_messages.contains(&anchor_msg));
-        let cursors = crate::bot::run::history_cursors_from_snapshot(&snapshot, Some(anchor_msg));
+        let thread = snapshot
+            .message(anchor_msg)
+            .and_then(|message| message.thread_id);
+        let summary = snapshot.compactions.iter().find(|view| {
+            view.bot == snapshot.bot && view.thread == thread && view.up_to_seq < snapshot.cutoff
+        });
+        let after = summary.map_or(Seq::ZERO, |view| view.up_to_seq);
+        let cursors: Vec<Seq> = snapshot
+            .messages
+            .iter()
+            .filter(|message| {
+                message.chat == snapshot.chat
+                    && message.seq > after
+                    && message.seq <= snapshot.cutoff
+            })
+            .filter(|message| !snapshot.group || message.thread_id == thread)
+            .filter(|message| neha_record::state::speaks_to_the_model(message))
+            .map(|message| message.seq)
+            .collect();
         assert_eq!(
-            cursors.iter().map(|c| c.seq.as_i64()).collect::<Vec<_>>(),
+            cursors.iter().map(|seq| seq.as_i64()).collect::<Vec<_>>(),
             vec![51, 52, 53, 54, 55]
         );
         pool.close().await;

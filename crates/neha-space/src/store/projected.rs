@@ -1221,7 +1221,7 @@ mod tests {
             let upper = format!("[\"{run}\"-");
             let prepare_sql = format!(
                 "PREPARE entity_child_delete_test(uuid, text, text, text) AS {}",
-                crate::entities::RUN_CHILDREN_DELETE_SQL
+                neha_record_sql::entities::RUN_CHILDREN_DELETE_SQL
             );
             sqlx::query(sqlx::AssertSqlSafe(prepare_sql.as_str()))
                 .execute(tx.conn_mut())

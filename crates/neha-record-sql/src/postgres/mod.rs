@@ -1,0 +1,745 @@
+//! Optional PostgreSQL support.
+//!
+//! One process shares a business pool and an isolated control pool for a
+//! database URL. Space queries carry an
+//! explicit `space_id` predicate and set a transaction-local GUC for the
+//! forced row-level-security policy. Neither mechanism uses session state, so
+//! PgBouncer transaction pooling can reuse any connection.
+//!
+//! The generic pool, role, RLS, and advisory-lock primitives live in
+//! `neha-sql`; this module re-exports them under their historical
+//! `neha_space::postgres` paths and keeps the Space-specific database startup,
+//! schema admission, and test fixtures.
+
+#[doc(hidden)]
+pub mod cluster;
+#[doc(hidden)]
+pub mod lease;
+#[doc(hidden)]
+pub mod schema;
+
+use std::sync::Arc;
+
+use neha::deployment::DeploymentMode;
+#[cfg(any(test, feature = "test-support"))]
+use sqlx::Connection;
+use sqlx::postgres::{PgConnectOptions, PgPool};
+use thiserror::Error;
+
+use neha_sql::postgres::{DEFAULT_POOL_MAX_CONNECTIONS, build_pool_with, shared_pools_with};
+
+#[doc(hidden)]
+pub use schema::initialize;
+pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
+pub use schema::{
+    v37_tables_present, v38_tables_present, v40_tables_present, v42_tables_present,
+    v44_tables_present, v45_tables_present, v46_schema_present,
+};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use neha_sql::postgres::test_database_url;
+pub use neha_sql::postgres::{Database, space_semaphore};
+#[doc(hidden)]
+pub use neha_sql::postgres::{PgPools, pool_max_connections};
+
+/// PostgreSQL startup or configuration failed.
+#[derive(Debug, Error)]
+pub enum PostgresError {
+    /// The pool or a query failed.
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    /// An environment value is invalid.
+    #[error("{0}")]
+    Config(String),
+    /// A filesystem operation failed.
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    /// The baseline schema is incompatible.
+    #[error("{0}")]
+    Schema(#[from] crate::schema::SchemaError),
+}
+
+impl From<neha_sql::postgres::PgError> for PostgresError {
+    fn from(error: neha_sql::postgres::PgError) -> Self {
+        match error {
+            neha_sql::postgres::PgError::Database(error) => Self::Database(error),
+            neha_sql::postgres::PgError::Config(message) => Self::Config(message),
+        }
+    }
+}
+
+/// Opens the database described by a pre-parsed [`neha::config::DatabasePlan`],
+/// running `init_owner` when an owner-role initialization URL is configured.
+///
+/// This never reads process environment variables.
+#[doc(hidden)]
+pub async fn open_database_with_init<F, Fut>(
+    plan: &neha::config::DatabasePlan,
+    init_owner: F,
+) -> Result<Database, PostgresError>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = Result<(), crate::schema::SchemaError>>,
+{
+    let neha::config::DatabasePlan::Postgres {
+        url,
+        init_url,
+        max_connections,
+        statement_cache,
+    } = plan
+    else {
+        return Ok(Database::Sqlite);
+    };
+    let max_connections = max_connections.unwrap_or(DEFAULT_POOL_MAX_CONNECTIONS);
+    let statement_cache = statement_cache.unwrap_or(0);
+    let pools = shared_pools_with(url, max_connections, statement_cache).await?;
+    if let Some(init_url) = init_url {
+        let owner = build_pool_with(init_url, None, max_connections, statement_cache).await?;
+        let init_result = init_owner(owner.clone()).await;
+        owner.close().await;
+        init_result?;
+    }
+    verify_runtime_role(&pools.business).await?;
+    Ok(Database::Postgres(pools))
+}
+
+/// Opens the database described by a pre-parsed [`neha::config::DatabasePlan`]
+/// for a standalone Space server.
+pub async fn open_database(plan: &neha::config::DatabasePlan) -> Result<Database, PostgresError> {
+    open_database_with_init(plan, |owner| async move { initialize(&owner).await }).await
+}
+
+/// Reads and validates `NEHA_DATABASE_URL` for the selected topology, running
+/// `init_owner` when `NEHA_PG_INIT_DATABASE_URL` is configured.
+#[doc(hidden)]
+pub async fn database_from_env_with_init<F, Fut>(
+    deployment: DeploymentMode,
+    init_owner: F,
+) -> Result<Database, PostgresError>
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = Result<(), crate::schema::SchemaError>>,
+{
+    let plan = neha::config::DatabasePlan::from_env(deployment).map_err(|error| match error {
+        neha::config::ConfigError::Invalid(message) => PostgresError::Config(message),
+        other => PostgresError::Config(other.to_string()),
+    })?;
+    open_database_with_init(&plan, init_owner).await
+}
+
+/// Opens and schema-checks the Space database from a pre-parsed [`neha::config::DatabasePlan`].
+pub async fn startup_database_from_plan(
+    plan: &neha::config::DatabasePlan,
+) -> Result<Database, PostgresError> {
+    let database = open_database(plan).await?;
+    verify_schema_versions(match &database {
+        Database::Postgres(pools) => &pools.business,
+        Database::Sqlite => return Ok(database),
+    })
+    .await?;
+    Ok(database)
+}
+
+/// Verifies one baseline schema version table and its `min_reader_version` gate.
+#[doc(hidden)]
+pub async fn verify_version_table(
+    connection: &mut sqlx::PgConnection,
+    table: &'static str,
+    supported: i64,
+    current: i64,
+    oldest_supported: i64,
+) -> Result<i64, PostgresError> {
+    let found: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
+            .fetch_one(&mut *connection)
+            .await?;
+    if found > current {
+        return Err(crate::schema::SchemaError::TooNew { found, supported }.into());
+    }
+    if found < oldest_supported {
+        return Err(PostgresError::Config(format!(
+            "{table} schema version {found} is older than {oldest_supported}; supported {table} versions are {oldest_supported} through {current}; restore a supported backup or migrate it offline"
+        )));
+    }
+    let has_minimum = schema::column_exists(connection, table, "min_reader_version").await?;
+    if has_minimum {
+        let minimum: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT min_reader_version FROM {table}"
+        )))
+        .fetch_one(&mut *connection)
+        .await?;
+        match minimum {
+            Some(minimum) if minimum <= supported => {}
+            Some(minimum) => {
+                return Err(crate::schema::SchemaError::ReaderTooNew {
+                    found: minimum,
+                    supported,
+                }
+                .into());
+            }
+            None => {
+                return Err(PostgresError::Config(format!(
+                    "{table} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
+                )));
+            }
+        }
+    } else if found < current {
+        return Err(PostgresError::Config(format!(
+            "{table} schema version {found} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
+        )));
+    }
+    Ok(found)
+}
+
+/// Reads the Space baseline version without performing owner DDL.
+pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
+    let mut connection = pool.acquire().await?;
+    let supported = crate::schema::build_schema_version();
+    let current = crate::schema::SCHEMA_VERSION;
+    verify_version_table(
+        &mut connection,
+        "neha_schema",
+        supported,
+        current,
+        schema::OLDEST_SUPPORTED_SPACE_VERSION,
+    )
+    .await?;
+    if supported == current {
+        if !schema::v37_tables_present(&mut connection).await?
+            || !schema::v38_tables_present(&mut connection).await?
+            || !schema::v40_tables_present(&mut connection).await?
+            || !schema::v42_tables_present(&mut connection).await?
+            || !schema::v44_tables_present(&mut connection).await?
+            || !schema::v45_tables_present(&mut connection).await?
+            || !schema::v46_schema_present(&mut connection).await?
+        {
+            return Err(PostgresError::Config(
+                "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, or 46 objects; run migrate-schema --expand before startup"
+                    .to_owned(),
+            ));
+        }
+        // Resolve the guard in the active schema, not through an
+        // unqualified search-path lookup that another schema could satisfy.
+        let guard: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT p.prosecdef, \
+                    pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE') \
+             FROM pg_catalog.pg_proc p \
+             WHERE p.oid = pg_catalog.to_regprocedure( \
+                 pg_catalog.quote_ident(current_schema()) \
+                 || '.neha_purge_space_events(uuid)')",
+        )
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some((security_definer, executable)) = guard else {
+            return Err(PostgresError::Config(
+                "the active PostgreSQL schema has no event-delete guard; run owner-side schema setup or migrate-schema --expand"
+                    .to_owned(),
+            ));
+        };
+        if !security_definer {
+            return Err(PostgresError::Config(
+                "the PostgreSQL event-delete guard is not SECURITY DEFINER; run owner-side schema setup or migrate-schema --expand"
+                    .to_owned(),
+            ));
+        }
+        if !executable {
+            return Err(PostgresError::Config(
+                "the PostgreSQL runtime role cannot execute the event-delete guard; run owner-side schema setup or migrate-schema --expand"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses roles that can bypass the Space isolation boundary.
+pub async fn verify_runtime_role(pool: &PgPool) -> Result<(), PostgresError> {
+    Ok(neha_sql::postgres::verify_runtime_role(pool).await?)
+}
+
+/// Returns the one pool used by every backend for this URL.
+pub async fn shared_pool(url: &str) -> Result<Arc<PgPool>, PostgresError> {
+    Ok(neha_sql::postgres::shared_pool(url).await?)
+}
+
+/// Builds a two-connection pool with the same endpoint and session options.
+pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
+    Ok(neha_sql::postgres::control_pool_from(pool).await?)
+}
+
+/// Builds a PostgreSQL pool from the process environment settings.
+#[doc(hidden)]
+pub async fn build_pool(
+    url: &str,
+    options: Option<PgConnectOptions>,
+) -> Result<PgPool, PostgresError> {
+    Ok(neha_sql::postgres::build_pool(url, options).await?)
+}
+
+/// Creates an isolated schema and pool using a caller-supplied owner initializer.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_with<F>(url: &str, init: F) -> Result<(Arc<PgPool>, String), PostgresError>
+where
+    F: for<'a> FnOnce(
+        &'a mut sqlx::PgConnection,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<(), crate::schema::SchemaError>,
+    >,
+{
+    neha_sql::postgres::test_pool_with::<_, PostgresError>(
+        url,
+        &["neha_schema"],
+        &["events"],
+        |connection| {
+            let future = init(connection);
+            Box::pin(async move { future.await.map_err(PostgresError::from) })
+        },
+    )
+    .await
+}
+
+/// Opens a runtime pool pointed at a pre-initialized Space-only schema shared
+/// across read-only-schema tests in the same test database.
+///
+/// The schema name is deterministic per `SCHEMA_VERSION` so separate
+/// `cargo nextest` processes share one initialized schema without repeating
+/// 160+ DDL statements per test. Callers must isolate rows with fresh random
+/// `space_id` values (enforced by RLS) and must never mutate schema DDL,
+/// triggers, roles, or schema-global tables. Unlike `test_pool_shared_with`,
+/// this helper never runs `ALTER DATABASE`.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_shared_space(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    let schema = format!("neha_test_space_shared_v{}", crate::schema::SCHEMA_VERSION);
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let runtime_options = parsed
+        .clone()
+        .username("neha_runtime")
+        .password("neha_runtime")
+        .options([("search_path", format!("{schema},public"))])
+        .statement_cache_capacity(0);
+
+    // Fast path: once another test process has initialized the shared schema,
+    // skip the admin connection, advisory lock, and all DDL completely.
+    if let Ok(pool) = build_pool(url, Some(runtime_options.clone())).await {
+        if shared_space_schema_ready_on_runtime(&pool, &schema).await {
+            return Ok((Arc::new(pool), schema));
+        }
+        pool.close().await;
+    }
+
+    let admin_options = parsed.statement_cache_capacity(0);
+    let mut connection = sqlx::postgres::PgConnection::connect_with(&admin_options).await?;
+    neha_sql::postgres::ensure_test_runtime_role(url, &mut connection).await?;
+    sqlx::query("SELECT pg_advisory_lock(734_220_006)")
+        .execute(&mut connection)
+        .await?;
+    let init_result: Result<(), PostgresError> = async {
+        if !shared_space_schema_ready_on_admin(&mut connection, &schema).await? {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE;\n\
+                 CREATE SCHEMA {schema};\n\
+                 SET search_path TO {schema}, public;\n"
+            )))
+            .execute(&mut connection)
+            .await?;
+            schema::initialize_connection(&mut connection).await?;
+            neha_sql::postgres::grant_test_runtime_privileges(
+                &mut connection,
+                &schema,
+                &["events"],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock(734_220_006)")
+        .execute(&mut connection)
+        .await;
+    let close_result = connection.close().await;
+    init_result?;
+    close_result?;
+
+    let pool = Arc::new(build_pool(url, Some(runtime_options)).await?);
+    let search_path: String = sqlx::query_scalar("SHOW search_path")
+        .fetch_one(&*pool)
+        .await?;
+    assert_eq!(search_path, format!("{schema},public"));
+    Ok((pool, schema))
+}
+
+/// Creates an isolated Space-only schema and pool for contract tests.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    test_pool_with(url, |connection| {
+        Box::pin(schema::initialize_connection(connection))
+    })
+    .await
+}
+
+/// Opens an owner-role pool for failure-injection tests in one fixture schema.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, PostgresError> {
+    Ok(neha_sql::postgres::test_admin_pool(url, schema).await?)
+}
+
+/// Creates one shared contract schema using a caller-supplied owner initializer.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_shared_with<F>(
+    url: &str,
+    init: F,
+) -> Result<(Arc<PgPool>, String), PostgresError>
+where
+    F: for<'a> FnOnce(
+        &'a mut sqlx::PgConnection,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<(), crate::schema::SchemaError>,
+    >,
+{
+    neha_sql::postgres::test_pool_shared_with::<_, PostgresError>(
+        url,
+        "neha_contract",
+        &["events"],
+        |connection| {
+            let future = init(connection);
+            Box::pin(async move { future.await.map_err(PostgresError::from) })
+        },
+    )
+    .await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    test_pool_shared_with(url, |connection| {
+        Box::pin(schema::initialize_connection(connection))
+    })
+    .await
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn shared_space_schema_ready_on_runtime(pool: &PgPool, expected_schema: &str) -> bool {
+    let row: Result<(String, i64, Option<i64>), sqlx::Error> = sqlx::query_as(
+        "SELECT current_schema()::text, version, min_reader_version FROM neha_schema LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await;
+    matches!(
+        row,
+        Ok((schema, version, Some(min_reader)))
+            if schema == expected_schema
+                && version == crate::schema::SCHEMA_VERSION
+                && min_reader == crate::schema::SCHEMA_VERSION
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn shared_space_schema_ready_on_admin(
+    connection: &mut sqlx::PgConnection,
+    schema: &str,
+) -> Result<bool, PostgresError> {
+    let table_exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(format!("{schema}.neha_schema"))
+        .fetch_one(&mut *connection)
+        .await?;
+    if !table_exists {
+        return Ok(false);
+    }
+    let granted: bool =
+        sqlx::query_scalar("SELECT has_table_privilege('neha_runtime', $1, 'SELECT')")
+            .bind(format!("{schema}.neha_schema"))
+            .fetch_one(&mut *connection)
+            .await?;
+    if !granted {
+        return Ok(false);
+    }
+    let row: Option<(i64, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT version, min_reader_version FROM {schema}.neha_schema LIMIT 1"
+    )))
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(matches!(
+        row,
+        Some((version, Some(min_reader)))
+            if version == crate::schema::SCHEMA_VERSION
+                && min_reader == crate::schema::SCHEMA_VERSION
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PgConnectOptions, build_pool, schema, test_pool};
+    use neha::id::Id;
+
+    #[tokio::test]
+    async fn postgres_fresh_and_expanded_baselines_keep_their_version_matrix() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL version matrix test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = super::test_admin_pool(&url, &schema).await.unwrap();
+        let space: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            space,
+            (crate::schema::SCHEMA_VERSION, crate::schema::SCHEMA_VERSION)
+        );
+
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(crate::schema::SCHEMA_VERSION - 1)
+            .execute(&admin)
+            .await
+            .unwrap();
+        super::schema::initialize(&admin).await.unwrap();
+        let expanded: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            expanded,
+            (
+                crate::schema::SCHEMA_VERSION - 1,
+                crate::schema::SCHEMA_VERSION - 1
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_refuses_a_baseline_older_than_the_supported_rollout() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL upgrade: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        // The runtime pool owns none of the objects, so the older baseline
+        // is rebuilt through the owner's pool.
+        let pool = super::test_admin_pool(&url, &schema).await.unwrap();
+
+        // Take the record back to a baseline older than the supported rollout
+        // window, the way a Space that started on an unsupported build still is.
+        for statement in [
+            "DROP TABLE IF EXISTS space_worker_cleanups",
+            "UPDATE neha_schema SET version = 34",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let error = super::schema::initialize(&pool).await.unwrap_err();
+        let oldest = schema::OLDEST_SUPPORTED_SPACE_VERSION;
+        assert!(
+            error.to_string().contains(&format!(
+                "supported Space versions are {oldest} through {}",
+                crate::schema::SCHEMA_VERSION
+            )),
+            "{error}"
+        );
+        let error = super::verify_schema_versions(&_runtime).await.unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("older than {oldest}")),
+            "{error}"
+        );
+        let version: i64 = sqlx::query_scalar("SELECT version FROM neha_schema")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 34, "startup rebased an unsupported database");
+        let cleanup_table: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = 'space_worker_cleanups')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !cleanup_table,
+            "startup added objects to an unsupported baseline"
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_verifies_the_guard_in_the_active_schema() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL guard verification test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        const CHILD_ENV: &str = "NEHA_TEST_GUARD_VERIFY_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            // The owner repair grants EXECUTE only with the production runtime
+            // role configured; run it in a child so the environment is not
+            // process-global.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "startup_verifies_the_guard_in_the_active_schema",
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_PG_RUNTIME_ROLE", "neha_runtime")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "guard verification child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = super::test_admin_pool(&url, &schema).await.unwrap();
+        super::verify_schema_versions(&pool).await.unwrap();
+
+        // A same-named function in another schema on the search path must not
+        // satisfy the check: the guard must live in the active schema.
+        let decoy = format!("neha_decoy_{}", uuid::Uuid::new_v4().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA {decoy};\n\
+             GRANT USAGE ON SCHEMA {decoy} TO neha_runtime;\n\
+             CREATE FUNCTION {decoy}.neha_purge_space_events(target_space UUID) \
+             RETURNS BIGINT LANGUAGE sql SECURITY DEFINER AS 'SELECT 0';\n\
+             GRANT EXECUTE ON FUNCTION {decoy}.neha_purge_space_events(UUID) TO neha_runtime;"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let options = url
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .username("neha_runtime")
+            .password("neha_runtime")
+            .options([("search_path", format!("{schema},{decoy},public"))])
+            .statement_cache_capacity(0);
+        let decoy_pool = build_pool(&url, Some(options)).await.unwrap();
+        let error = super::verify_schema_versions(&decoy_pool)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("no event-delete guard"),
+            "{error}"
+        );
+        decoy_pool.close().await;
+        super::initialize(&admin).await.unwrap();
+        super::verify_schema_versions(&pool).await.unwrap();
+
+        // The guard must be SECURITY DEFINER.
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION neha_purge_space_events(target_space UUID) \
+             RETURNS BIGINT LANGUAGE sql AS 'SELECT 0'",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+        let error = super::verify_schema_versions(&pool).await.unwrap_err();
+        assert!(error.to_string().contains("SECURITY DEFINER"), "{error}");
+        super::initialize(&admin).await.unwrap();
+
+        // The configured runtime role must be able to execute the guard.
+        sqlx::query("REVOKE EXECUTE ON FUNCTION neha_purge_space_events(UUID) FROM neha_runtime")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let error = super::verify_schema_versions(&pool).await.unwrap_err();
+        assert!(error.to_string().contains("cannot execute"), "{error}");
+        super::initialize(&admin).await.unwrap();
+        super::verify_schema_versions(&pool).await.unwrap();
+
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {decoy} CASCADE")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn space_permits_reserve_capacity_for_other_spaces_and_heartbeats() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL fairness test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let max = std::env::var("NEHA_PG_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(10);
+        let hot = Id::new();
+        let other = Id::new();
+        let semaphore = super::space_semaphore(hot);
+        assert_eq!(semaphore.available_permits(), max.saturating_sub(2).max(1));
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let control_pool = super::control_pool_from(&pool).await.unwrap();
+        let node =
+            super::cluster::ClusterNode::start(control_pool.clone(), "test".to_owned(), "default")
+                .await
+                .unwrap();
+        let lease = super::lease::SpaceLease::acquire(control_pool.clone(), hot, node)
+            .await
+            .unwrap();
+        let mut held = Vec::new();
+        for _ in 0..max.saturating_sub(2).max(1) {
+            let permit = semaphore.clone().acquire_owned().await.unwrap();
+            let connection = pool.acquire().await.unwrap();
+            held.push((permit, connection));
+        }
+        let mut other_tx = crate::db::ScopedPgTx::begin_read(&pool, other)
+            .await
+            .unwrap();
+        let value: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(other_tx.conn_mut())
+            .await
+            .unwrap();
+        other_tx.commit().await.unwrap();
+        assert_eq!(value, 1);
+        assert!(super::lease::renew_for_test(&lease).await.unwrap());
+        lease.release().await.unwrap();
+        let heartbeat: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(&control_pool)
+            .await
+            .unwrap();
+        assert_eq!(heartbeat, 1);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn shared_space_test_pool_reuses_one_schema_and_keeps_append_only_events() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL shared-space test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let ((first_pool, first_schema), (second_pool, second_schema)) = tokio::try_join!(
+            super::test_pool_shared_space(&url),
+            super::test_pool_shared_space(&url)
+        )
+        .unwrap();
+        assert_eq!(first_schema, second_schema);
+        assert_eq!(
+            first_schema,
+            format!("neha_test_space_shared_v{}", crate::schema::SCHEMA_VERSION)
+        );
+        let can_delete: bool =
+            sqlx::query_scalar("SELECT has_table_privilege('neha_runtime', $1, 'DELETE')")
+                .bind(format!("{first_schema}.events"))
+                .fetch_one(&*first_pool)
+                .await
+                .unwrap();
+        assert!(!can_delete, "shared schema keeps events append-only");
+        first_pool.close().await;
+        second_pool.close().await;
+    }
+}

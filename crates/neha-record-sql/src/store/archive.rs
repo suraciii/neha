@@ -4,11 +4,11 @@
 use neha::id::Id;
 use neha::time::Timestamp;
 
-use crate::config::WorkspaceArchivePolicy;
 use crate::db::{DbExec, DbRow};
+use neha_record::config::WorkspaceArchivePolicy;
 
 use super::sql_error::SqlError as StoreError;
-pub(crate) use neha_record::store::archive::*;
+pub use neha_record::store::archive::*;
 
 /// The portable column list of `computer_workspace_archives`.
 const COLUMNS: &str = "computer_id, state, last_awake_at, unassigned_since, \
@@ -42,7 +42,7 @@ fn workspace_archive_from_row(row: &DbRow) -> Result<WorkspaceArchiveRow, StoreE
 /// `computer_id` alone is the key on SQLite. The caller owns the archive
 /// invariants; the conditional state transitions below are the preferred path
 /// for the archive and restore state machines.
-pub(crate) async fn upsert_workspace_archive(
+pub async fn upsert_workspace_archive(
     exec: &mut DbExec<'_>,
     row: &WorkspaceArchiveRow,
 ) -> Result<(), StoreError> {
@@ -75,7 +75,7 @@ pub(crate) async fn upsert_workspace_archive(
 }
 
 /// Returns one Hosted Computer's archive row, when this Space records one.
-pub(crate) async fn computer_workspace_archive(
+pub async fn computer_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
 ) -> Result<Option<WorkspaceArchiveRow>, StoreError> {
@@ -91,7 +91,7 @@ pub(crate) async fn computer_workspace_archive(
 }
 
 /// Returns every Workspace archive row this Space records.
-pub(crate) async fn computer_workspace_archives(
+pub async fn computer_workspace_archives(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<WorkspaceArchiveRow>, StoreError> {
     let mut q = exec.sql();
@@ -111,7 +111,7 @@ pub(crate) async fn computer_workspace_archives(
 /// without changing the archive state or the archived object metadata. A
 /// caller that wakes an `archived` Computer must transition that row through
 /// the restore methods as well.
-pub(crate) async fn record_workspace_awake(
+pub async fn record_workspace_awake(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -141,7 +141,7 @@ pub(crate) async fn record_workspace_awake(
 /// earliest instant. The insert path covers a Computer that never woke, whose
 /// idle deadline then starts at the removal instant. The caller applies this
 /// only to non-default Hosted Computers.
-pub(crate) async fn record_computer_unassigned(
+pub async fn record_computer_unassigned(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -165,7 +165,7 @@ pub(crate) async fn record_computer_unassigned(
 }
 
 /// Clears `unassigned_since` when a Bot is assigned to one Hosted Computer.
-pub(crate) async fn clear_computer_unassigned(
+pub async fn clear_computer_unassigned(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -189,7 +189,7 @@ pub(crate) async fn clear_computer_unassigned(
 /// removal (`record_computer_unassigned`): a stop can never overwrite a newer
 /// `unassigned_since` with a stale full-row snapshot. Returns `false` when the
 /// Computer has no row; unlike the tracking writers this never creates one.
-pub(crate) async fn record_workspace_activity(
+pub async fn record_workspace_activity(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -218,7 +218,7 @@ pub(crate) async fn record_workspace_activity(
 /// crash leaves the exact key the transfer was writing to and the sweep can
 /// treat it as referenced. Returns `None` when the Computer has no active
 /// row, so two archive attempts can never share a generation or an object key.
-pub(crate) async fn begin_workspace_archive(
+pub async fn begin_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -252,7 +252,7 @@ pub(crate) async fn begin_workspace_archive(
 /// not in `archiving` at that generation with the same pending key. Callers
 /// must pass the key persisted by [`begin_workspace_archive`]; the verified
 /// `sha256` and `bytes` are recorded only for that exact object.
-pub(crate) async fn complete_workspace_archive(
+pub async fn complete_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
     generation: i64,
@@ -292,7 +292,7 @@ pub(crate) async fn complete_workspace_archive(
 /// no-op (`false`). This is the durable backoff for an archive failure that
 /// returns the row to `active`: the next attempt is due at `now + idle_days`
 /// even after the Space passivates or restarts.
-pub(crate) async fn defer_workspace_archive(
+pub async fn defer_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -322,7 +322,7 @@ pub(crate) async fn defer_workspace_archive(
 /// awake; the durable clock is the floor once the Space passivates or
 /// restarts. Returns `false` when the row was not in `archiving` at that
 /// generation.
-pub(crate) async fn fail_workspace_archive(
+pub async fn fail_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
     generation: i64,
@@ -352,7 +352,7 @@ pub(crate) async fn fail_workspace_archive(
 ///
 /// Returns `false` when the row is not `archived`, so two restore attempts
 /// cannot race. The archived object metadata stays as the restore source.
-pub(crate) async fn begin_workspace_restore(
+pub async fn begin_workspace_restore(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -373,7 +373,7 @@ pub(crate) async fn begin_workspace_restore(
 
 /// Completes a restore: `restoring -> active`, awake now, with no archive
 /// object metadata left for the previous generation.
-pub(crate) async fn complete_workspace_restore(
+pub async fn complete_workspace_restore(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
@@ -407,7 +407,7 @@ pub(crate) async fn complete_workspace_restore(
 /// retires a failed generation persists the rollback and the next generation
 /// together instead of racing a second write. The archive object metadata is
 /// left intact as the next restore source.
-pub(crate) async fn fail_workspace_restore(
+pub async fn fail_workspace_restore(
     exec: &mut DbExec<'_>,
     computer: Id,
     bump_generation: bool,
@@ -433,7 +433,7 @@ pub(crate) async fn fail_workspace_restore(
 
 /// Removes one Computer's archive row after its archive object was deleted or
 /// its Workspace was reset into a fresh volume.
-pub(crate) async fn delete_computer_workspace_archive(
+pub async fn delete_computer_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
 ) -> Result<bool, StoreError> {
@@ -457,7 +457,7 @@ pub(crate) async fn delete_computer_workspace_archive(
 /// active candidates but must not abandon a transfer already in flight. An
 /// `archived` row contributes nothing: it waits for a user action or wake, and
 /// scheduling it would create a needless scan loop.
-pub(crate) async fn earliest_archive_due(
+pub async fn earliest_archive_due(
     exec: &mut DbExec<'_>,
     policy: WorkspaceArchivePolicy,
     now: Timestamp,

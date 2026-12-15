@@ -1096,7 +1096,7 @@ impl RecordBackend for ProjectedStore {
         self.inner.record.space_scope()
     }
     fn as_any(&self) -> &dyn std::any::Any {
-        self.inner.record.as_any()
+        self
     }
     fn ownership_guard(&self) -> Option<Arc<dyn OwnershipGuard>> {
         self.inner.record.ownership_guard()

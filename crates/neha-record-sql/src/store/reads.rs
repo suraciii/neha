@@ -18,7 +18,7 @@ use crate::entities::ApprovalCardDto;
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, RunScope, TaskRow, ThreadRow,
 };
-use crate::state::{
+use neha_record::state::{
     ApprovalView, CompactionView, FileView, HistoryCollection, MessageView, PageRecord,
     QuestionView, RunView, StandingWorkFireView, ThreadView,
 };
@@ -137,7 +137,7 @@ fn id_strings(ids: &[Id]) -> Vec<String> {
 
 /// Executes one typed projection read against an active SQLite or PostgreSQL
 /// read transaction/connection.
-pub(crate) async fn read_projection_snapshot(
+pub async fn read_projection_snapshot(
     exec: &mut DbExec<'_>,
     request: ReadRequest,
 ) -> Result<ReadResponse, StoreError> {
@@ -569,10 +569,7 @@ pub(crate) async fn read_projection_snapshot(
 }
 
 /// Reads only the projection rows needed to route one record page.
-pub(crate) async fn read_routing(
-    exec: &mut DbExec<'_>,
-    ids: &RoutingIds,
-) -> Result<Routing, StoreError> {
+pub async fn read_routing(exec: &mut DbExec<'_>, ids: &RoutingIds) -> Result<Routing, StoreError> {
     let mut routing = Routing::default();
 
     for chunk in batch_chunks(exec.dialect(), &ids.runs) {
@@ -674,7 +671,7 @@ pub(crate) async fn read_routing(
 }
 
 /// Returns the current prompt and its author for one Standing Work.
-pub(crate) async fn read_standing_prompt_source(
+pub async fn read_standing_prompt_source(
     exec: &mut DbExec<'_>,
     work: Id,
 ) -> Result<Option<(String, Id)>, StoreError> {
@@ -713,7 +710,7 @@ pub(crate) async fn read_standing_prompt_source(
 }
 
 /// Reads one event page, filtering out unknown presentation-class rows.
-pub(crate) async fn read_events_from(
+pub async fn read_events_from(
     exec: &mut DbExec<'_>,
     cursor: Seq,
     limit: usize,
@@ -731,7 +728,7 @@ pub(crate) async fn read_events_from(
 
 /// Reads every physical record row, retaining unknown presentation kinds as
 /// `None` so rebuild can validate sequence continuity before skipping them.
-pub(crate) async fn read_raw_events_from(
+pub async fn read_raw_events_from(
     exec: &mut DbExec<'_>,
     cursor: Seq,
     limit: usize,
@@ -761,7 +758,7 @@ pub(crate) async fn read_raw_events_from(
 
 /// Reads one commit batch's preloaded historical rows, cascade Run scopes, and
 /// watermark inside the caller's repeatable-read snapshot transaction.
-pub(crate) async fn read_preload(
+pub async fn read_preload(
     exec: &mut DbExec<'_>,
     request: PreloadRequest,
 ) -> Result<PreloadBatch, PreloadError> {
@@ -1218,7 +1215,7 @@ async fn read_preload_inner(
 
 /// Reads every projected row one prompt or recovery history needs inside one
 /// repeatable-read snapshot, with an optional test hook after the Message read.
-pub(crate) async fn read_history_snapshot(
+pub async fn read_history_snapshot(
     exec: &mut DbExec<'_>,
     request: HistoryRequest,
     after_messages: &mut (dyn FnMut() -> BoxFuture<'static, ()> + Send),

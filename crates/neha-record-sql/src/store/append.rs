@@ -28,7 +28,7 @@ fn corrupt(reason: impl Into<String>) -> StoreError {
 /// The caller owns transaction begin/commit, PostgreSQL writer fencing and
 /// `space_next_wakeups` updates, `CommitUnknown` mapping, and post-commit
 /// event metrics (`observe_recorded_events`).
-pub(crate) async fn append_in_tx(
+pub async fn append_in_tx(
     exec: &mut DbExec<'_>,
     request: AppendRequest,
     planner: Option<AppendPlanner>,
@@ -264,7 +264,7 @@ async fn insert_event(
 }
 
 /// Loads all decodable events in the inclusive `[first, last]` sequence range.
-pub(crate) async fn load_range(
+pub async fn load_range(
     exec: &mut DbExec<'_>,
     first: i64,
     last: i64,

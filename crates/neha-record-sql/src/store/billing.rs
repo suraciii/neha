@@ -58,10 +58,7 @@ fn parse_member_quota_mode(value: &str) -> MemberQuotaMode {
 }
 
 /// Persists one immutable usage billing row idempotently.
-pub(crate) async fn record_usage(
-    exec: &mut DbExec<'_>,
-    row: &UsageRecordRow,
-) -> Result<(), StoreError> {
+pub async fn record_usage(exec: &mut DbExec<'_>, row: &UsageRecordRow) -> Result<(), StoreError> {
     let mut q = exec.sql();
     q.insert("usage_records")
         .col("id", row.id)
@@ -101,7 +98,7 @@ pub(crate) async fn record_usage(
 }
 
 /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
-pub(crate) async fn usage_records(
+pub async fn usage_records(
     exec: &mut DbExec<'_>,
     acting_user: Option<Id>,
     since_micros: Option<i64>,
@@ -128,7 +125,7 @@ pub(crate) async fn usage_records(
 }
 
 /// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
-pub(crate) async fn member_month_space_spend(
+pub async fn member_month_space_spend(
     exec: &mut DbExec<'_>,
     user: Id,
     month_key: &str,
@@ -155,7 +152,7 @@ pub(crate) async fn member_month_space_spend(
 }
 
 /// Sums every Member's Space-provided spend in `month_key`.
-pub(crate) async fn all_members_month_space_spend(
+pub async fn all_members_month_space_spend(
     exec: &mut DbExec<'_>,
     month_key: &str,
 ) -> Result<HashMap<Id, u64>, StoreError> {
@@ -200,7 +197,7 @@ pub(crate) async fn all_members_month_space_spend(
 }
 
 /// Sums recorded ledger cost and scope for each requested Run id.
-pub(crate) async fn run_costs(
+pub async fn run_costs(
     exec: &mut DbExec<'_>,
     runs: &[Id],
 ) -> Result<HashMap<Id, RunCostTotals>, StoreError> {
@@ -247,7 +244,7 @@ pub(crate) async fn run_costs(
 }
 
 /// Reads the Space's monthly Member quota policy and optional Deployment default.
-pub(crate) async fn quota_policy(exec: &mut DbExec<'_>) -> Result<StoredQuotaPolicy, StoreError> {
+pub async fn quota_policy(exec: &mut DbExec<'_>) -> Result<StoredQuotaPolicy, StoreError> {
     let mut q = exec.sql();
     q.push(
         "SELECT default_monthly_limit_micro_usd, default_deployment_model, updated_at, updated_by \
@@ -278,7 +275,7 @@ pub(crate) async fn quota_policy(exec: &mut DbExec<'_>) -> Result<StoredQuotaPol
 
 /// Saves the Space's monthly Member quota policy and optional Deployment default.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn set_quota_policy(
+pub async fn set_quota_policy(
     exec: &mut DbExec<'_>,
     policy: &StoredQuotaPolicy,
 ) -> Result<(), StoreError> {
@@ -307,7 +304,7 @@ pub(crate) async fn set_quota_policy(
 
 /// Applies one targeted `space_quota_policy` mutation inside an open write
 /// transaction. Shared by command appends and standalone quota-policy updates.
-pub(crate) async fn apply_quota_policy_write_in_tx(
+pub async fn apply_quota_policy_write_in_tx(
     exec: &mut DbExec<'_>,
     write: &QuotaPolicyWrite,
 ) -> Result<(), StoreError> {
@@ -385,7 +382,7 @@ pub(crate) async fn apply_quota_policy_write_in_tx(
 ///
 /// Returns `Ok(Some(record))` when `command` was already recorded with a
 /// matching fingerprint, leaving `space_quota_policy` untouched.
-pub(crate) async fn set_quota_policy_with_command(
+pub async fn set_quota_policy_with_command(
     exec: &mut DbExec<'_>,
     write: &QuotaPolicyWrite,
     command: Id,
@@ -404,9 +401,7 @@ pub(crate) async fn set_quota_policy_with_command(
 }
 
 /// Lists all per-Member monthly quota overrides.
-pub(crate) async fn member_quotas(
-    exec: &mut DbExec<'_>,
-) -> Result<Vec<StoredMemberQuota>, StoreError> {
+pub async fn member_quotas(exec: &mut DbExec<'_>) -> Result<Vec<StoredMemberQuota>, StoreError> {
     let mut q = exec.sql();
     q.push(
         "SELECT user_id, mode, monthly_limit_micro_usd, updated_at, updated_by \
@@ -475,7 +470,7 @@ async fn delete_member_quota_row(exec: &mut DbExec<'_>, user: Id) -> Result<(), 
 }
 
 /// Applies one per-Member quota mutation inside an open write transaction.
-pub(crate) async fn apply_member_quota_write_in_tx(
+pub async fn apply_member_quota_write_in_tx(
     exec: &mut DbExec<'_>,
     write: &MemberQuotaWrite,
 ) -> Result<(), StoreError> {
@@ -487,7 +482,7 @@ pub(crate) async fn apply_member_quota_write_in_tx(
 
 /// Upserts one Member's monthly quota override.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn set_member_quota(
+pub async fn set_member_quota(
     exec: &mut DbExec<'_>,
     quota: &StoredMemberQuota,
 ) -> Result<(), StoreError> {
@@ -496,7 +491,7 @@ pub(crate) async fn set_member_quota(
 
 /// Removes one Member's override so they inherit the Space default.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn delete_member_quota(exec: &mut DbExec<'_>, user: Id) -> Result<(), StoreError> {
+pub async fn delete_member_quota(exec: &mut DbExec<'_>, user: Id) -> Result<(), StoreError> {
     delete_member_quota_row(exec, user).await
 }
 
@@ -505,7 +500,7 @@ pub(crate) async fn delete_member_quota(exec: &mut DbExec<'_>, user: Id) -> Resu
 ///
 /// Returns `Ok(Some(record))` when `command` was already recorded with a
 /// matching fingerprint, leaving `space_member_quotas` untouched.
-pub(crate) async fn set_member_quota_with_command(
+pub async fn set_member_quota_with_command(
     exec: &mut DbExec<'_>,
     write: &MemberQuotaWrite,
     command: Id,
@@ -524,7 +519,7 @@ pub(crate) async fn set_member_quota_with_command(
 }
 
 /// Lists Deployment ledger rows whose Control Plane debit has not yet confirmed.
-pub(crate) async fn unsynced_deployment_usage(
+pub async fn unsynced_deployment_usage(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<UsageRecordRow>, StoreError> {
     let mut q = exec.sql();
@@ -541,7 +536,7 @@ pub(crate) async fn unsynced_deployment_usage(
 
 /// Returns whether any Model or Hosted Compute ledger row still awaits its
 /// Control Plane debit.
-pub(crate) async fn unsynced_deployment_pending(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+pub async fn unsynced_deployment_pending(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT EXISTS(SELECT 1 FROM usage_records")
         .indexed_by("usage_records_unsynced_deployment")
@@ -559,9 +554,7 @@ pub(crate) async fn unsynced_deployment_pending(exec: &mut DbExec<'_>) -> Result
 }
 
 /// Sums local Deployment ledger costs whose Control Plane debit has not yet confirmed.
-pub(crate) async fn unsynced_deployment_spend_micro_usd(
-    exec: &mut DbExec<'_>,
-) -> Result<u64, StoreError> {
+pub async fn unsynced_deployment_spend_micro_usd(exec: &mut DbExec<'_>) -> Result<u64, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT CAST(COALESCE((SELECT SUM(cost_micro_usd) FROM usage_records")
         .indexed_by("usage_records_unsynced_deployment")
@@ -580,10 +573,7 @@ pub(crate) async fn unsynced_deployment_spend_micro_usd(
 }
 
 /// Marks one Deployment ledger row synced after the Control Plane confirms its debit.
-pub(crate) async fn mark_deployment_usage_synced(
-    exec: &mut DbExec<'_>,
-    id: Id,
-) -> Result<(), StoreError> {
+pub async fn mark_deployment_usage_synced(exec: &mut DbExec<'_>, id: Id) -> Result<(), StoreError> {
     let mut q = exec.sql();
     q.push("UPDATE usage_records SET deployment_synced = 1 WHERE ")
         .where_space()
@@ -594,7 +584,7 @@ pub(crate) async fn mark_deployment_usage_synced(
 }
 
 /// Records one immutable Hosted Compute ledger row idempotently.
-pub(crate) async fn record_compute_usage(
+pub async fn record_compute_usage(
     exec: &mut DbExec<'_>,
     row: &ComputeUsageRecordRow,
 ) -> Result<(), StoreError> {
@@ -630,7 +620,7 @@ pub(crate) async fn record_compute_usage(
 }
 
 /// Lists Hosted Compute ledger rows since a bound, optionally for one owner.
-pub(crate) async fn compute_usage_records(
+pub async fn compute_usage_records(
     exec: &mut DbExec<'_>,
     since: Option<i64>,
     owner: Option<Id>,
@@ -653,7 +643,7 @@ pub(crate) async fn compute_usage_records(
 }
 
 /// Lists Hosted Compute ledger rows whose Control Plane debit has not yet confirmed.
-pub(crate) async fn unsynced_compute_usage(
+pub async fn unsynced_compute_usage(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<ComputeUsageRecordRow>, StoreError> {
     let mut q = exec.sql();
@@ -669,10 +659,7 @@ pub(crate) async fn unsynced_compute_usage(
 }
 
 /// Marks one Hosted Compute ledger row synced after the Control Plane confirms its debit.
-pub(crate) async fn mark_compute_usage_synced(
-    exec: &mut DbExec<'_>,
-    id: Id,
-) -> Result<(), StoreError> {
+pub async fn mark_compute_usage_synced(exec: &mut DbExec<'_>, id: Id) -> Result<(), StoreError> {
     let mut q = exec.sql();
     q.push("UPDATE compute_usage_records SET deployment_synced = 1 WHERE ")
         .where_space()

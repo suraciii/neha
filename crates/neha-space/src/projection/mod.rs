@@ -7,4 +7,5 @@ pub use neha_record::projection::*;
 
 #[cfg(test)]
 mod tests;
-pub(crate) mod writer;
+#[cfg(any(test, feature = "postgres"))]
+pub(crate) use neha_record_sql::projection::writer;

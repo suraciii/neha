@@ -7,7 +7,7 @@ use neha::time::Timestamp;
 use crate::db::{DbExec, DbRow};
 
 use super::sql_error::SqlError as StoreError;
-pub(crate) use neha_record::store::background::*;
+pub use neha_record::store::background::*;
 
 /// The portable column list of `background_processes`.
 const COLUMNS: &str = "computer_id, session_id, bot_id, chat_id, thread_id, \
@@ -29,7 +29,7 @@ fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
 }
 
 /// Decodes one `background_processes` row from either backend.
-pub(crate) fn background_process_from_row(row: &DbRow) -> Result<BackgroundProcessRow, StoreError> {
+pub fn background_process_from_row(row: &DbRow) -> Result<BackgroundProcessRow, StoreError> {
     Ok(BackgroundProcessRow {
         computer_id: required_id(row.get_str("computer_id")?)?,
         session_id: row.get_str("session_id")?,
@@ -97,7 +97,7 @@ fn now_millis() -> i64 {
 /// newest insert wins: keeping a stale row would strand a session that the
 /// Computer still holds. The update never touches another row because the pair
 /// is the whole key.
-pub(crate) async fn insert_background_process(
+pub async fn insert_background_process(
     exec: &mut DbExec<'_>,
     row: &BackgroundProcessRow,
 ) -> Result<(), StoreError> {
@@ -167,7 +167,7 @@ pub(crate) async fn insert_background_process(
 }
 
 /// Returns one background process, when this Space records it.
-pub(crate) async fn background_process(
+pub async fn background_process(
     exec: &mut DbExec<'_>,
     computer: Id,
     session: &str,
@@ -186,7 +186,7 @@ pub(crate) async fn background_process(
 }
 
 /// Returns every background process an owner holds in one Bot.
-pub(crate) async fn background_processes_for_owner(
+pub async fn background_processes_for_owner(
     exec: &mut DbExec<'_>,
     bot: Id,
     owner_key: &str,
@@ -206,7 +206,7 @@ pub(crate) async fn background_processes_for_owner(
 }
 
 /// Returns every background process one Bot started.
-pub(crate) async fn background_processes_for_bot(
+pub async fn background_processes_for_bot(
     exec: &mut DbExec<'_>,
     bot: Id,
 ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
@@ -223,7 +223,7 @@ pub(crate) async fn background_processes_for_bot(
 }
 
 /// Returns every background process one Computer holds.
-pub(crate) async fn background_processes_for_computer(
+pub async fn background_processes_for_computer(
     exec: &mut DbExec<'_>,
     computer: Id,
 ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
@@ -243,7 +243,7 @@ pub(crate) async fn background_processes_for_computer(
 ///
 /// Startup reconciliation and the Hosted Computer accounting scan read the
 /// whole table; it holds at most the documented per-User and per-Bot quotas.
-pub(crate) async fn background_processes_all(
+pub async fn background_processes_all(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
     let mut q = exec.sql();
@@ -261,7 +261,7 @@ pub(crate) async fn background_processes_all(
 /// A repeated report keeps the first observed exit instant, so a reconnect
 /// replay cannot move the tombstone later; a report without a code keeps the
 /// previously recorded one instead of erasing it.
-pub(crate) async fn mark_background_process_exited(
+pub async fn mark_background_process_exited(
     exec: &mut DbExec<'_>,
     computer: Id,
     session: &str,
@@ -292,7 +292,7 @@ pub(crate) async fn mark_background_process_exited(
 ///
 /// Passing `None` for the watch disarms it; the caller re-arms with the
 /// generation the Computer assigned and the bounds the session allows.
-pub(crate) async fn update_background_process_watch(
+pub async fn update_background_process_watch(
     exec: &mut DbExec<'_>,
     computer: Id,
     session: &str,
@@ -329,7 +329,7 @@ pub(crate) async fn update_background_process_watch(
 ///
 /// The increment is one statement so two wake workers cannot read the same
 /// count and both admit the wake past the budget.
-pub(crate) async fn bump_background_process_auto_wakes(
+pub async fn bump_background_process_auto_wakes(
     exec: &mut DbExec<'_>,
     computer: Id,
     session: &str,
@@ -359,7 +359,7 @@ pub(crate) async fn bump_background_process_auto_wakes(
 /// A fired frame can arrive after the Run re-armed the session; clearing by
 /// session alone would silently disarm the new watch. The `watch_id` predicate
 /// makes the late frame a no-op (zero rows) and keeps the newer generation.
-pub(crate) async fn clear_background_process_watch(
+pub async fn clear_background_process_watch(
     exec: &mut DbExec<'_>,
     computer: Id,
     session: &str,
@@ -393,7 +393,7 @@ pub(crate) async fn clear_background_process_watch(
 /// The ownership key already names the Conversation, its Thread, and the
 /// acting User, so every Bot's processes in that domain reset together: one
 /// human Message answers them whether or not its Group named the Bot.
-pub(crate) async fn reset_background_process_auto_wakes(
+pub async fn reset_background_process_auto_wakes(
     exec: &mut DbExec<'_>,
     owner_key: &str,
 ) -> Result<u64, StoreError> {
@@ -412,7 +412,7 @@ pub(crate) async fn reset_background_process_auto_wakes(
 }
 
 /// Removes one background process.
-pub(crate) async fn delete_background_process(
+pub async fn delete_background_process(
     exec: &mut DbExec<'_>,
     computer: Id,
     session: &str,

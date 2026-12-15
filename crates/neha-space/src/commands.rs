@@ -3143,7 +3143,14 @@ pub mod test_support {
             drafts,
         );
         let appended = store.append(request).await.map_err(super::store_error)?;
-        if !appended.existing {
+        // A ProjectedStore already applies the committed batch to its shared
+        // Hot state; applying it again in the fixture would double-apply it.
+        if !appended.existing
+            && store
+                .as_any()
+                .downcast_ref::<crate::store::ProjectedStore>()
+                .is_none()
+        {
             super::apply(state, &appended.events)?;
         }
         Ok(())

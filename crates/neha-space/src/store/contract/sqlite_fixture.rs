@@ -15,7 +15,8 @@ impl ContractFixture for SqliteFixture {
     async fn open() -> ContractStores {
         let directory = tempdir().unwrap();
         let home = Home::open(directory.path().join("space")).unwrap();
-        let record: Arc<dyn RecordBackend> = Arc::new(SqliteStore::open(&home).await.unwrap());
+        let record: Arc<dyn RecordBackend> =
+            Arc::new(SqliteStore::open(&home.db_path()).await.unwrap());
         let store = Arc::new(Store::from_backend(record, Some(home.db_path())));
         let identity = Arc::new(Identity::open(&home).await.unwrap());
         ContractStores {

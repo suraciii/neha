@@ -13,30 +13,30 @@ use crate::entities::{ENTITY_DTO_VERSION, EntityKindName};
 use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use neha::record::{Author, EventDraft, EventKind, StandingOutcome};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use neha::seq::Seq;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use neha::time::Timestamp;
-pub(crate) use neha_record::store::read::*;
+pub use neha_record::store::read::*;
 
 /// Decodes a SQL row into a projection or record type.
-pub(crate) trait FromDbRow: Sized {
+pub trait FromDbRow: Sized {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError>;
 }
 
-pub(crate) const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json";
-pub(crate) const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
-pub(crate) const FILE_COLUMNS: &str =
+pub const MESSAGE_COLUMNS: &str = "message_id, chat_id, thread_id, run_id, author, acting_id, text, text_folded, file_id, card_json, at, seq, reply_to_id, handoff_json, runs_json, mentions_json, all_bots, compacted, compacted_summary, automation_json";
+pub const THREAD_COLUMNS: &str = "thread_id, group_id, author, preview, card_kind, file_id, created, created_seq, reply_count, latest_json, participants_json, last_activity, last_activity_seq, last_run_status";
+pub const FILE_COLUMNS: &str =
     "file_id, chat_id, name, name_folded, media_type, sha256, size, author, acting_id, at, seq";
-pub(crate) const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json";
-pub(crate) const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, tainted";
-pub(crate) const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
-pub(crate) const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
-pub(crate) const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
-pub(crate) const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
-pub(crate) const MESSAGE_CURSOR_COLUMNS: &str = "chat_id, message_id, seq, at, thread_id, author, reply_to_id, handoff_json, text, file_id, card_json";
+pub const TASK_COLUMNS: &str = "task_id, group_id, root_message_id, thread_id, owner_id, assignee_id, state, active_run_id, claimed_by_id, created, changed_seq, tags_json, needs_json";
+pub const RUN_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, origin, quiet, standing_work_id, standing_scheduled_at, standing_command, standing_interval, standing_generation, standing_manual, status, started_at, started_seq, seq, usage_seq, reply_id, error, approval_id, vault_request_id, question_id, cwd, cwd_writable, computer_id, access_json, usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, usage_reasoning, steps_json, actions_json, plan_json, waiting_json, subagent, subagent_title, subagent_parent, input, result, delivered, tainted";
+pub const ACTION_COLUMNS: &str = "action_id, run_id, step, seq, tool, arguments_json, server_id, computer_id, skill_id, script, script_sha256, finished, status, output, shell_json, truncated, omitted_bytes, error, image_sha256";
+pub const PAGE_COLUMNS: &str = "page_id, chat_id, owner_id, bot_id, title, access, read_only, current_version, media_type, size, sha256, created, updated, seq";
+pub const PAGE_VERSION_COLUMNS: &str = "page_id, version, media_type, size, sha256, at, seq";
+pub const QUESTION_COLUMNS: &str = "question_id, message_id, run_id, chat_id, bot_id, acting_id, step, call, input_json, decision_json, answer_id, expired, closed, expires_at, seq";
+pub const MESSAGE_CURSOR_COLUMNS: &str = "chat_id, message_id, seq, at, thread_id, author, reply_to_id, handoff_json, text, file_id, card_json";
 
 impl FromDbRow for ActionImageRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
@@ -101,8 +101,8 @@ impl FromDbRow for SubagentReadRow {
     }
 }
 
-pub(crate) const ACTIVE_RUN_STATUSES: &str = "'queued', 'running', 'waiting'";
-pub(crate) const TERMINAL_RUN_STATUSES: &str = "'succeeded', 'failed', 'cancelled'";
+pub const ACTIVE_RUN_STATUSES: &str = "'queued', 'running', 'waiting'";
+pub const TERMINAL_RUN_STATUSES: &str = "'succeeded', 'failed', 'cancelled'";
 
 impl FromDbRow for MessageRow {
     fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
@@ -418,7 +418,7 @@ impl FromDbRow for PushMessage {
     }
 }
 
-pub(crate) fn push_bot_name_from_row(row: &DbRow) -> Result<(Id, String), StoreError> {
+pub fn push_bot_name_from_row(row: &DbRow) -> Result<(Id, String), StoreError> {
     // Push needs only the display name. Validate the authoritative DTO version
     // and row identity without decoding or returning instructions and the rest
     // of the Bot configuration.
@@ -464,7 +464,7 @@ impl FromDbRow for ProjectionRecentRun {
     }
 }
 
-pub(crate) fn run_status_count_from_row(row: &DbRow) -> Result<(RunStatus, u64), StoreError> {
+pub fn run_status_count_from_row(row: &DbRow) -> Result<(RunStatus, u64), StoreError> {
     let status = scalar(row.get_str("status")?)?;
     let count = u64::try_from(row.get_i64("count")?)
         .map_err(|_| corrupt("projected Run count is negative"))?;
@@ -486,25 +486,25 @@ impl FromDbRow for StandingBaselineCandidateRow {
 
 /// Selects a projected baseline without allowing an older complete row to hide
 /// a newer legacy row whose Watcher identity cannot be compared.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
-pub(crate) struct HistoryFixture {
-    pub(crate) user: Id,
-    pub(crate) computer: Id,
-    pub(crate) bot: Id,
-    pub(crate) chat: Id,
-    pub(crate) message: Id,
-    pub(crate) run: Id,
-    pub(crate) command: Id,
-    pub(crate) initial_message_seq: Seq,
-    pub(crate) file: Id,
-    pub(crate) update_message: Id,
-    pub(crate) child: Id,
-    pub(crate) subagent: Id,
+pub struct HistoryFixture {
+    pub user: Id,
+    pub computer: Id,
+    pub bot: Id,
+    pub chat: Id,
+    pub message: Id,
+    pub run: Id,
+    pub command: Id,
+    pub initial_message_seq: Seq,
+    pub file: Id,
+    pub update_message: Id,
+    pub child: Id,
+    pub subagent: Id,
 }
 
-#[cfg(test)]
-pub(crate) fn history_fixture_events() -> (Vec<EventDraft>, HistoryFixture) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn history_fixture_events() -> (Vec<EventDraft>, HistoryFixture) {
     let fixture = HistoryFixture {
         user: Id::new(),
         computer: Id::new(),
@@ -600,10 +600,8 @@ pub(crate) fn history_fixture_events() -> (Vec<EventDraft>, HistoryFixture) {
     (events, fixture)
 }
 
-#[cfg(test)]
-pub(crate) fn history_update_events(
-    fixture: &HistoryFixture,
-) -> (Vec<EventDraft>, Vec<EventDraft>) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn history_update_events(fixture: &HistoryFixture) -> (Vec<EventDraft>, Vec<EventDraft>) {
     let draft = |kind, author, acting: Option<Id>, data| {
         let draft = EventDraft::new(kind, author, data);
         match acting {
@@ -671,26 +669,26 @@ pub(crate) fn history_update_events(
     (content, subagent)
 }
 
-#[cfg(test)]
-pub(crate) mod standing_baseline_fixture {
+#[cfg(any(test, feature = "test-support"))]
+pub mod standing_baseline_fixture {
     use super::*;
     use serde_json::json;
 
     #[derive(Clone, Debug)]
-    pub(crate) struct Seed {
-        pub(crate) run: Id,
-        pub(crate) scheduled_at: i64,
-        pub(crate) firing_scheduled_at: i64,
-        pub(crate) seq: i64,
-        pub(crate) command: Option<&'static str>,
-        pub(crate) interval: Option<i64>,
-        pub(crate) generation: Option<i64>,
-        pub(crate) manual: i64,
-        pub(crate) quiet: i64,
-        pub(crate) status: &'static str,
-        pub(crate) outcome_json: Option<String>,
-        pub(crate) actions_json: String,
-        pub(crate) legacy: bool,
+    pub struct Seed {
+        pub run: Id,
+        pub scheduled_at: i64,
+        pub firing_scheduled_at: i64,
+        pub seq: i64,
+        pub command: Option<&'static str>,
+        pub interval: Option<i64>,
+        pub generation: Option<i64>,
+        pub manual: i64,
+        pub quiet: i64,
+        pub status: &'static str,
+        pub outcome_json: Option<String>,
+        pub actions_json: String,
+        pub legacy: bool,
     }
 
     impl Seed {
@@ -734,14 +732,14 @@ pub(crate) mod standing_baseline_fixture {
         }
     }
 
-    pub(crate) struct Fixture {
-        pub(crate) work: Id,
-        pub(crate) current_run: Id,
-        pub(crate) seeds: Vec<Seed>,
+    pub struct Fixture {
+        pub work: Id,
+        pub current_run: Id,
+        pub seeds: Vec<Seed>,
     }
 
     impl Fixture {
-        pub(crate) fn request(&self, seq: i64, manual: bool) -> StandingBaselineRequest {
+        pub fn request(&self, seq: i64, manual: bool) -> StandingBaselineRequest {
             StandingBaselineRequest {
                 work: self.work,
                 current_run: self.current_run,
@@ -755,7 +753,7 @@ pub(crate) mod standing_baseline_fixture {
         }
     }
 
-    pub(crate) fn contract_fixture() -> Fixture {
+    pub fn contract_fixture() -> Fixture {
         let same_time = Id::new();
         let started = Id::new();
         let tie = Id::new();
@@ -846,7 +844,7 @@ pub(crate) mod standing_baseline_fixture {
         }
     }
 
-    pub(crate) fn legacy_fixture() -> Fixture {
+    pub fn legacy_fixture() -> Fixture {
         let run = Id::new();
         let mut seed = Seed::new(
             run,
@@ -863,7 +861,7 @@ pub(crate) mod standing_baseline_fixture {
         }
     }
 
-    pub(crate) fn mixed_legacy_fixture() -> Fixture {
+    pub fn mixed_legacy_fixture() -> Fixture {
         let older = Id::new();
         let newer = Id::new();
         let mut legacy = Seed::new(
@@ -890,7 +888,7 @@ pub(crate) mod standing_baseline_fixture {
         }
     }
 
-    pub(crate) fn manual_fixture() -> Fixture {
+    pub fn manual_fixture() -> Fixture {
         let run = Id::new();
         let mut seed = Seed::new(
             run,
@@ -907,7 +905,7 @@ pub(crate) mod standing_baseline_fixture {
         }
     }
 
-    pub(crate) fn malformed_fixture(actions: bool) -> Fixture {
+    pub fn malformed_fixture(actions: bool) -> Fixture {
         let older = Id::new();
         let broken = Id::new();
         let mut seed = Seed::new(

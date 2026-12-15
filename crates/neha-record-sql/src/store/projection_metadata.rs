@@ -10,16 +10,16 @@ use neha::seq::Seq;
 #[cfg(feature = "postgres")]
 use neha::time::Timestamp;
 
-use crate::commit::CommitPlan;
 use crate::db::DbExec;
 use crate::entities::{EntityMaterializer, write_entities};
 use crate::projection::{
     HotProjectionRows, ProjectionMetadata, ProjectionTable, StoredActiveRunChildrenRow,
     StoredApprovalRow, StoredEntityRow, StoredPageAclRow, StoredTaskRow, writer,
 };
-use crate::state::State;
+use neha_record::commit::CommitPlan;
+use neha_record::state::State;
 #[cfg(feature = "postgres")]
-use crate::state::WakeupState;
+use neha_record::state::WakeupState;
 
 use super::auxiliary;
 #[cfg(feature = "postgres")]
@@ -27,7 +27,7 @@ use super::reads;
 use super::sql_error::SqlError as StoreError;
 
 /// Number of raw record events replayed per projection rebuild batch.
-pub(crate) const REBUILD_PAGE_SIZE: usize = 256;
+pub const REBUILD_PAGE_SIZE: usize = 256;
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
@@ -35,7 +35,7 @@ fn corrupt(reason: impl Into<String>) -> StoreError {
 
 /// Verifies that the physical `events` table forms a contiguous `1..=last_seq`
 /// sequence (or is empty when `last_seq == 0`).
-pub(crate) fn verify_event_continuity(
+pub fn verify_event_continuity(
     last_seq: Seq,
     count: i64,
     min_seq: Option<i64>,
@@ -63,7 +63,7 @@ pub(crate) fn verify_event_continuity(
 ///
 /// Bad markers take the cheap rebuild path without loading entity or Hot
 /// projection tables.
-pub(crate) async fn read_projection_metadata(
+pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
     let last_seq = auxiliary::read_last_seq(exec).await?;
@@ -308,7 +308,7 @@ pub(crate) async fn read_projection_metadata(
 
 /// Writes one replayed rebuild batch's entity and projection mutations inside
 /// the active write transaction.
-pub(crate) async fn write_rebuild_batch(
+pub async fn write_rebuild_batch(
     exec: &mut DbExec<'_>,
     plan: &CommitPlan,
 ) -> Result<(), StoreError> {
@@ -319,7 +319,7 @@ pub(crate) async fn write_rebuild_batch(
 
 /// Writes the initial `space_settings` entity when no events were applied and
 /// stamps the projection trust marker at `last_seq`.
-pub(crate) async fn finalize_rebuild_in_tx(
+pub async fn finalize_rebuild_in_tx(
     exec: &mut DbExec<'_>,
     state: &State,
     applied_seq: Seq,
@@ -338,9 +338,7 @@ pub(crate) async fn finalize_rebuild_in_tx(
 /// single active write transaction (used by offline migration and single-tx
 /// rebuild paths).
 #[cfg(feature = "postgres")]
-pub(crate) async fn rebuild_projections_in_tx(
-    exec: &mut DbExec<'_>,
-) -> Result<(State, Seq), StoreError> {
+pub async fn rebuild_projections_in_tx(exec: &mut DbExec<'_>) -> Result<(State, Seq), StoreError> {
     writer::reset_projections(exec).await?;
     let last = auxiliary::read_last_seq_for_update(exec).await?;
     let mut state = State::default();

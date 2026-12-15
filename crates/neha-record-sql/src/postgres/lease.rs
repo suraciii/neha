@@ -72,7 +72,7 @@ impl SpaceLease {
             return Err(StoreError::AlreadyOwned);
         };
         tx.commit().await?;
-        crate::metrics::install().cluster_lease_acquired();
+        neha_telemetry::metrics::install().cluster_lease_acquired();
         Ok(Self {
             inner: Arc::new(LeaseInner {
                 control_pool,
@@ -139,7 +139,7 @@ impl SpaceLease {
         .await?;
         if owned.is_none() {
             self.inner.lost.store(true, Ordering::SeqCst);
-            crate::metrics::install().cluster_lease_fenced();
+            neha_telemetry::metrics::install().cluster_lease_fenced();
             return Err(StoreError::AlreadyOwned);
         }
         Ok(())
@@ -164,7 +164,7 @@ impl SpaceLease {
     /// The caller commits this release and its checkpoint in one transaction,
     /// so a crash leaves both or neither. It must call [`Self::mark_released`]
     /// only after that commit.
-    pub(crate) async fn release_in_transaction(
+    pub async fn release_in_transaction(
         &self,
         transaction: &mut PgConnection,
     ) -> Result<(), StoreError> {
@@ -179,9 +179,9 @@ impl SpaceLease {
     }
 
     /// Records that a transaction released this lease and committed.
-    pub(crate) fn mark_released(&self) {
+    pub fn mark_released(&self) {
         self.inner.released.store(true, Ordering::SeqCst);
-        crate::metrics::install().cluster_lease_released();
+        neha_telemetry::metrics::install().cluster_lease_released();
     }
 
     /// Suppresses the Drop safety net when a test simulates process death.

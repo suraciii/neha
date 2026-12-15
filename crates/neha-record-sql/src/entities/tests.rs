@@ -10,15 +10,15 @@ use neha::vault::{VaultBots, VaultKind};
 use serde_json::{Value, json};
 use sqlx::{Connection as _, Row};
 
-use crate::commit::CommitPlan;
 use crate::projection::{HotProjectionRows, RunScope, StoredEntityRow};
-use crate::state::WakeupState;
-use crate::state::{
+use crate::store::Projection as _;
+use neha_record::commit::CommitPlan;
+use neha_record::state::WakeupState;
+use neha_record::state::{
     AccessView, ActionView, ApprovalView, BotView, ChatStatus, ComputerView, GroupView,
     McpServerView, OverlayState, ReadSet, RuleView, RunView, StandingWorkView, State, StateAccess,
     StateCollections, StepView, TaskView, UserView, required,
 };
-use crate::store::Projection as _;
 
 use super::dto::*;
 use super::{EntityChange, EntityKindName, EntityMaterializer, EntityMutation};
@@ -80,8 +80,8 @@ fn mcp(id: Id) -> McpServerView {
     }
 }
 
-fn skill(id: Id, name: &str) -> crate::state::SkillView {
-    crate::state::SkillView {
+fn skill(id: Id, name: &str) -> neha_record::state::SkillView {
+    neha_record::state::SkillView {
         id,
         library: neha::record::SkillLibrary::Space,
         bot: None,
@@ -187,7 +187,7 @@ fn run(id: Id) -> RunView {
             computer: None,
         }],
         plan: Vec::new(),
-        waiting: Some(crate::state::RunWaitView {
+        waiting: Some(neha_record::state::RunWaitView {
             reason: RunWaitReason::Takeover,
             text: Some("screen".to_owned()),
             answer: None,
@@ -1235,7 +1235,7 @@ fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
     for replaced_position in [0, 1] {
         let owner = Id::new();
         let entries = (0..3)
-            .map(|index| crate::state::VaultView {
+            .map(|index| neha_record::state::VaultView {
                 entry: Id::new(),
                 owner,
                 kind: VaultKind::Secret,
@@ -1254,7 +1254,7 @@ fn vault_saved_replacement_ordinals_match_a_full_rebuild() {
         let mut base = State::default();
         base.vault = entries.clone();
         let replaced = entries[replaced_position].entry;
-        let replacement = crate::state::VaultView {
+        let replacement = neha_record::state::VaultView {
             entry: Id::new(),
             seq: seq(8),
             ..entries[replaced_position].clone()
@@ -1840,7 +1840,7 @@ fn subagent_answers_reuse_the_unique_run_answer_identity() {
 fn materializer_retains_only_pending_or_active_referenced_cards() {
     let run = run(Id::new());
     let question_id = Id::new();
-    let card = crate::state::QuestionView {
+    let card = neha_record::state::QuestionView {
         question: question_id,
         message: Id::new(),
         run: run.id,
@@ -1873,7 +1873,7 @@ fn materializer_retains_only_pending_or_active_referenced_cards() {
     overlay.begin_event(seq(10));
     run_mut(&mut overlay, run.id).status = RunStatus::Succeeded;
     run_mut(&mut overlay, run.id).question = None;
-    let crate::state::Lookup::Loaded(question) = overlay.question_mut(&question_id) else {
+    let neha_record::state::Lookup::Loaded(question) = overlay.question_mut(&question_id) else {
         panic!("question must be loaded");
     };
     question.expires_at = Some(Timestamp::UNIX_EPOCH);
@@ -1894,7 +1894,7 @@ fn materializer_retains_only_pending_or_active_referenced_cards() {
     overlay.begin_event(seq(11));
     run_mut(&mut overlay, run.id).status = RunStatus::Succeeded;
     run_mut(&mut overlay, run.id).question = None;
-    let crate::state::Lookup::Loaded(question) = overlay.question_mut(&question_id) else {
+    let neha_record::state::Lookup::Loaded(question) = overlay.question_mut(&question_id) else {
         panic!("question must be loaded");
     };
     question.closed = true;

@@ -10,7 +10,7 @@ use super::sql_error::SqlError as StoreError;
 use crate::db::{DbExec, DbRow};
 
 /// The portable column list of `channel_connections`.
-pub(crate) const CONNECTION_COLUMNS: &str = "id, user_id, channel_kind, target_bot_id, \
+pub const CONNECTION_COLUMNS: &str = "id, user_id, channel_kind, target_bot_id, \
     external_bot_id, external_user_id, base_url, sync_cursor, last_context_token, \
     last_inbound_at, sync_mode, status, token_generation, paused_until, last_error, \
     poller_pod_id, poller_lease_until, created_at, updated_at";
@@ -28,9 +28,7 @@ fn parse_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
 }
 
 /// Decodes one `channel_connections` row from either SQLite or PostgreSQL.
-pub(crate) fn channel_connection_from_row(
-    row: &DbRow,
-) -> Result<StoredChannelConnection, StoreError> {
+pub fn channel_connection_from_row(row: &DbRow) -> Result<StoredChannelConnection, StoreError> {
     Ok(StoredChannelConnection {
         id: required_id(row.get_str("id")?)?,
         user_id: required_id(row.get_str("user_id")?)?,
@@ -105,7 +103,7 @@ async fn clear_other_connections_for_key(
 }
 
 /// Returns every external channel connection of this Space.
-pub(crate) async fn channel_connections(
+pub async fn channel_connections(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<StoredChannelConnection>, StoreError> {
     let mut q = exec.sql();
@@ -119,7 +117,7 @@ pub(crate) async fn channel_connections(
 }
 
 /// Returns one external channel connection.
-pub(crate) async fn channel_connection(
+pub async fn channel_connection(
     exec: &mut DbExec<'_>,
     id: Id,
 ) -> Result<Option<StoredChannelConnection>, StoreError> {
@@ -135,7 +133,7 @@ pub(crate) async fn channel_connection(
 }
 
 /// Inserts or replaces one external channel connection.
-pub(crate) async fn save_channel_connection(
+pub async fn save_channel_connection(
     exec: &mut DbExec<'_>,
     row: &StoredChannelConnection,
 ) -> Result<(), StoreError> {
@@ -192,10 +190,7 @@ pub(crate) async fn save_channel_connection(
 }
 
 /// Removes one connection and every auxiliary row that points at it.
-pub(crate) async fn delete_channel_connection(
-    exec: &mut DbExec<'_>,
-    id: Id,
-) -> Result<(), StoreError> {
+pub async fn delete_channel_connection(exec: &mut DbExec<'_>, id: Id) -> Result<(), StoreError> {
     delete_channel_connection_aux_rows(exec, id).await?;
     let mut q = exec.sql();
     q.push("DELETE FROM channel_connections WHERE ")
@@ -210,7 +205,7 @@ pub(crate) async fn delete_channel_connection(
 ///
 /// PostgreSQL decides expiry with the database clock and fences live leases
 /// held by another Pod; a single-process SQLite Space owns all its active rows.
-pub(crate) async fn claim_channel_connection(
+pub async fn claim_channel_connection(
     exec: &mut DbExec<'_>,
     id: Id,
     generation: i64,
@@ -259,7 +254,7 @@ pub(crate) async fn claim_channel_connection(
 
 /// Writes one connection's poll cursor only while its token generation and
 /// poller lease owner are current.
-pub(crate) async fn update_channel_cursor(
+pub async fn update_channel_cursor(
     exec: &mut DbExec<'_>,
     id: Id,
     generation: i64,
@@ -287,7 +282,7 @@ pub(crate) async fn update_channel_cursor(
 ///
 /// A draining Pod calls this so the next elected Pod claims the connection at
 /// once instead of waiting for the lease to lapse.
-pub(crate) async fn release_channel_poll(
+pub async fn release_channel_poll(
     exec: &mut DbExec<'_>,
     id: Id,
     pod_id: &str,
@@ -311,7 +306,7 @@ pub(crate) async fn release_channel_poll(
 }
 
 /// Resumes one connection only when its pause has expired.
-pub(crate) async fn resume_channel_inbound(
+pub async fn resume_channel_inbound(
     exec: &mut DbExec<'_>,
     id: Id,
     generation: i64,
@@ -336,7 +331,7 @@ pub(crate) async fn resume_channel_inbound(
 }
 
 /// Writes one connection's status only while its token generation is current.
-pub(crate) async fn update_channel_status(
+pub async fn update_channel_status(
     exec: &mut DbExec<'_>,
     id: Id,
     generation: i64,
@@ -364,7 +359,7 @@ pub(crate) async fn update_channel_status(
 
 /// Changes one connection's target and/or sync mode without touching poll
 /// state.
-pub(crate) async fn update_channel_settings(
+pub async fn update_channel_settings(
     exec: &mut DbExec<'_>,
     id: Id,
     target: Option<Option<Id>>,
@@ -388,7 +383,7 @@ pub(crate) async fn update_channel_settings(
 }
 
 /// Records one inbound message's reply context without touching the cursor.
-pub(crate) async fn record_channel_inbound(
+pub async fn record_channel_inbound(
     exec: &mut DbExec<'_>,
     id: Id,
     context_token: &str,
@@ -410,7 +405,7 @@ pub(crate) async fn record_channel_inbound(
 }
 
 /// Reports whether one external message was already routed.
-pub(crate) async fn channel_inbound_seen(
+pub async fn channel_inbound_seen(
     exec: &mut DbExec<'_>,
     connection: Id,
     message_id: &str,
@@ -426,7 +421,7 @@ pub(crate) async fn channel_inbound_seen(
 }
 
 /// Claims one external message for delivery; false means it was already claimed.
-pub(crate) async fn begin_channel_inbound(
+pub async fn begin_channel_inbound(
     exec: &mut DbExec<'_>,
     connection: Id,
     message_id: &str,
@@ -445,7 +440,7 @@ pub(crate) async fn begin_channel_inbound(
 }
 
 /// Records that one external message was routed.
-pub(crate) async fn mark_channel_inbound(
+pub async fn mark_channel_inbound(
     exec: &mut DbExec<'_>,
     connection: Id,
     message_id: &str,
@@ -466,7 +461,7 @@ pub(crate) async fn mark_channel_inbound(
 }
 
 /// Forgets one routed-message receipt so a failed delivery retries.
-pub(crate) async fn unmark_channel_inbound(
+pub async fn unmark_channel_inbound(
     exec: &mut DbExec<'_>,
     connection: Id,
     message_id: &str,
@@ -483,7 +478,7 @@ pub(crate) async fn unmark_channel_inbound(
 }
 
 /// Removes the routed-message records of one connection.
-pub(crate) async fn delete_channel_inbound(
+pub async fn delete_channel_inbound(
     exec: &mut DbExec<'_>,
     connection: Id,
 ) -> Result<(), StoreError> {
@@ -497,7 +492,7 @@ pub(crate) async fn delete_channel_inbound(
 }
 
 /// Stores one connection and its sealed token in the caller's open transaction.
-pub(crate) async fn save_channel_connection_with_secret(
+pub async fn save_channel_connection_with_secret(
     exec: &mut DbExec<'_>,
     row: &StoredChannelConnection,
     secret_name: &str,
@@ -521,7 +516,7 @@ pub(crate) async fn save_channel_connection_with_secret(
 
 /// Removes one connection, its origins, markers, approval tags, and sealed
 /// token together inside the caller's open transaction.
-pub(crate) async fn delete_channel_connection_with_secret(
+pub async fn delete_channel_connection_with_secret(
     exec: &mut DbExec<'_>,
     id: Id,
     secret_name: &str,
@@ -537,7 +532,7 @@ pub(crate) async fn delete_channel_connection_with_secret(
 }
 
 /// Returns the persisted short tag of one Approval.
-pub(crate) async fn channel_approval_tag(
+pub async fn channel_approval_tag(
     exec: &mut DbExec<'_>,
     connection: Id,
     approval: Id,
@@ -553,7 +548,7 @@ pub(crate) async fn channel_approval_tag(
 }
 
 /// Persists one Approval's final short tag; an existing row or colliding tag wins.
-pub(crate) async fn record_channel_approval_tag(
+pub async fn record_channel_approval_tag(
     exec: &mut DbExec<'_>,
     connection: Id,
     approval: Id,
@@ -573,7 +568,7 @@ pub(crate) async fn record_channel_approval_tag(
 }
 
 /// Resolves one persisted short tag to its Approval.
-pub(crate) async fn channel_approval_for_tag(
+pub async fn channel_approval_for_tag(
     exec: &mut DbExec<'_>,
     connection: Id,
     tag: &str,
@@ -590,10 +585,7 @@ pub(crate) async fn channel_approval_for_tag(
 }
 
 /// Returns the connection that started one Run, when a channel did.
-pub(crate) async fn channel_run_origin(
-    exec: &mut DbExec<'_>,
-    run: Id,
-) -> Result<Option<Id>, StoreError> {
+pub async fn channel_run_origin(exec: &mut DbExec<'_>, run: Id) -> Result<Option<Id>, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT connection_id FROM channel_run_origins WHERE ")
         .where_space()
@@ -604,7 +596,7 @@ pub(crate) async fn channel_run_origin(
 }
 
 /// Records the connection that started one Run, idempotently.
-pub(crate) async fn record_channel_run_origin(
+pub async fn record_channel_run_origin(
     exec: &mut DbExec<'_>,
     run: Id,
     connection: Id,
@@ -622,7 +614,7 @@ pub(crate) async fn record_channel_run_origin(
 }
 
 /// Removes every Run origin of one connection.
-pub(crate) async fn delete_channel_run_origins(
+pub async fn delete_channel_run_origins(
     exec: &mut DbExec<'_>,
     connection: Id,
 ) -> Result<u64, StoreError> {
@@ -635,10 +627,7 @@ pub(crate) async fn delete_channel_run_origins(
 }
 
 /// Removes the Run origin of one terminal Run.
-pub(crate) async fn delete_channel_run_origin(
-    exec: &mut DbExec<'_>,
-    run: Id,
-) -> Result<(), StoreError> {
+pub async fn delete_channel_run_origin(exec: &mut DbExec<'_>, run: Id) -> Result<(), StoreError> {
     let mut q = exec.sql();
     q.push("DELETE FROM channel_run_origins WHERE ")
         .where_space()
@@ -650,7 +639,7 @@ pub(crate) async fn delete_channel_run_origin(
 
 /// Removes every connection of one User with its token and auxiliary rows,
 /// returning the identifiers it removed.
-pub(crate) async fn delete_channel_connections_for_user(
+pub async fn delete_channel_connections_for_user(
     exec: &mut DbExec<'_>,
     user: Id,
 ) -> Result<Vec<Id>, StoreError> {

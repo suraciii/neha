@@ -18,7 +18,13 @@ use neha::id::Id;
 use neha::seq::Seq;
 
 pub use neha_record::store::*;
-pub use sql_error::SqlError;
+pub use neha_record_sql::store::SqlError;
+#[cfg(feature = "postgres")]
+pub use neha_record_sql::store::postgres;
+pub use neha_record_sql::store::{
+    append, archive, auxiliary, background, billing, channel, projection_metadata, read, reads,
+    rows, sql_error, sqlite,
+};
 
 use neha_record::store::archive::WorkspaceArchiveRow;
 use neha_record::store::background::BackgroundProcessRow;
@@ -37,23 +43,10 @@ use crate::home::Home;
 #[cfg(feature = "postgres")]
 use crate::postgres::lease::SpaceLease;
 
-mod append;
-pub(crate) mod append_rules;
-pub(crate) mod archive;
-pub(crate) mod auxiliary;
-pub(crate) mod background;
-pub(crate) mod billing;
-pub(crate) mod channel;
-#[cfg(feature = "postgres")]
-pub(crate) mod postgres;
-mod preload;
+pub(crate) mod preload;
 pub(crate) mod projected;
-mod projection_metadata;
-pub(crate) mod read;
-mod reads;
-pub(crate) mod rows;
-pub(crate) mod sql_error;
-pub(crate) mod sqlite;
+#[cfg(test)]
+mod sqlite_history_test;
 
 /// A Space's record.
 #[derive(Clone)]
@@ -90,16 +83,6 @@ impl ProjectedStorePostgresExt for ProjectedStore {
     }
 }
 
-#[cfg(feature = "test-support")]
-static FAIL_LEGACY_MARKER: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<PathBuf>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-
-#[cfg(feature = "test-support")]
-pub(crate) fn legacy_marker_fails_for_test(path: &std::path::Path) -> bool {
-    FAIL_LEGACY_MARKER.lock().unwrap().contains(path)
-}
-
 /// Set by a test to make the next background-row write fail.
 #[cfg(any(test, feature = "test-support"))]
 static REFUSE_BACKGROUND_INSERT: std::sync::atomic::AtomicBool =
@@ -119,7 +102,7 @@ impl Store {
     /// Opens the record in a home, creating or migrating it as needed.
     pub async fn open(home: &Home) -> Result<Self, StoreError> {
         Ok(Self::from_backend(
-            Arc::new(sqlite::SqliteStore::open(home).await?),
+            Arc::new(sqlite::SqliteStore::open(&home.db_path()).await?),
             Some(home.db_path()),
         ))
     }
@@ -127,7 +110,7 @@ impl Store {
     /// Opens the record, using a known hosted Space identity on first open.
     pub async fn open_with_space(home: &Home, space_id: Option<&str>) -> Result<Self, StoreError> {
         Ok(Self::from_backend(
-            Arc::new(sqlite::SqliteStore::open_with_space(home, space_id).await?),
+            Arc::new(sqlite::SqliteStore::open_with_space(&home.db_path(), space_id).await?),
             Some(home.db_path()),
         ))
     }
@@ -1307,16 +1290,13 @@ impl Store {
     /// Makes the legacy import marker read fail for one test database.
     #[cfg(feature = "test-support")]
     pub fn fail_legacy_import_done_for_test(path: &std::path::Path) {
-        FAIL_LEGACY_MARKER
-            .lock()
-            .unwrap()
-            .insert(path.to_path_buf());
+        neha_record_sql::store::fail_legacy_import_done_for_test(path);
     }
 
     /// Restores legacy import marker reads after a test failure injection.
     #[cfg(feature = "test-support")]
     pub fn reset_legacy_import_done_for_test(path: &std::path::Path) {
-        FAIL_LEGACY_MARKER.lock().unwrap().remove(path);
+        neha_record_sql::store::reset_legacy_import_done_for_test(path);
     }
 
     /// Stops the writer and closes the record.

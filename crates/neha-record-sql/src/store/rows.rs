@@ -11,7 +11,7 @@ use neha::usage::{PricingStatus, ProviderScope, Usage, UsageCallKind};
 use crate::db::DbRow;
 
 use super::sql_error::SqlError as StoreError;
-pub(crate) use neha_record::store::rows::*;
+pub use neha_record::store::rows::*;
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
@@ -24,7 +24,7 @@ fn parse_id(text: Option<String>) -> Result<Option<neha::id::Id>, StoreError> {
 
 /// Decodes one `events` row into a domain [`Event`], returning `Ok(None)` for
 /// unknown presentation-class events that an older reader may safely skip.
-pub(crate) fn event_from_row(row: &DbRow) -> Result<Option<Event>, StoreError> {
+pub fn event_from_row(row: &DbRow) -> Result<Option<Event>, StoreError> {
     let kind_text = row.get_str("kind")?;
     let class = row.get_str("class")?;
     let kind: EventKind = match kind_text.parse() {
@@ -70,7 +70,7 @@ pub(crate) fn event_from_row(row: &DbRow) -> Result<Option<Event>, StoreError> {
 }
 
 /// Decodes one `usage_records` ledger row from either backend.
-pub(crate) fn usage_record_from_row(row: &DbRow) -> Result<UsageRecordRow, StoreError> {
+pub fn usage_record_from_row(row: &DbRow) -> Result<UsageRecordRow, StoreError> {
     let id = row.get_str("id")?;
     let acting = row.get_str("acting_user_id")?;
     let bot = row.get_opt_str("bot_id")?;
@@ -120,9 +120,7 @@ pub(crate) fn usage_record_from_row(row: &DbRow) -> Result<UsageRecordRow, Store
 }
 
 /// Decodes one `compute_usage_records` ledger row from either backend.
-pub(crate) fn compute_usage_record_from_row(
-    row: &DbRow,
-) -> Result<ComputeUsageRecordRow, StoreError> {
+pub fn compute_usage_record_from_row(row: &DbRow) -> Result<ComputeUsageRecordRow, StoreError> {
     let unsigned = |value: i64, what: &'static str| {
         u64::try_from(value).map_err(|_| corrupt(format!("compute usage {what} is negative")))
     };

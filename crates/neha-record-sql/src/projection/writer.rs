@@ -31,7 +31,7 @@ fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(crate) async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
     let seq_text = seq.as_i64().to_string();
     let authority_text = MAX_AUTHORITY_KIND_VERSION.to_string();
@@ -57,7 +57,7 @@ pub(crate) async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), 
     Ok(())
 }
 
-pub(crate) async fn invalidate_marker(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
+pub async fn invalidate_marker(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
     let mut q = exec.sql();
     q.push("DELETE FROM meta WHERE ").where_space().push(
@@ -67,7 +67,7 @@ pub(crate) async fn invalidate_marker(exec: &mut DbExec<'_>) -> Result<(), Store
     Ok(())
 }
 
-pub(crate) async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
+pub async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
     // The invalidation is committed before any rebuild batch. Once this
     // transaction commits, no previous or partially rebuilt cache is trusted.
     invalidate_marker(exec).await?;
@@ -94,7 +94,7 @@ pub(crate) async fn reset_projections(exec: &mut DbExec<'_>) -> Result<(), Store
     Ok(())
 }
 
-pub(crate) async fn write_projections(
+pub async fn write_projections(
     exec: &mut DbExec<'_>,
     mutations: &[ProjectionMutation],
 ) -> Result<(), StoreError> {
@@ -244,7 +244,7 @@ fn chunk_width(row: Option<&ProjectionRowData<'_>>) -> usize {
     row.map_or(1, |row| row.values.len().max(1))
 }
 
-pub(super) fn chunk_row_limit(dialect: Dialect, table: ProjectionTable, width: usize) -> usize {
+pub fn chunk_row_limit(dialect: Dialect, table: ProjectionTable, width: usize) -> usize {
     let max_binds = if dialect.is_postgres() {
         POSTGRES_MAX_BINDS
     } else {

@@ -94,7 +94,7 @@ async fn existing_tables(
 
 /// Reads the Space's committed event cursor (`meta.last_seq` on SQLite,
 /// `space_cursors.last_seq` on PostgreSQL).
-pub(crate) async fn read_last_seq(exec: &mut DbExec<'_>) -> Result<Seq, StoreError> {
+pub async fn read_last_seq(exec: &mut DbExec<'_>) -> Result<Seq, StoreError> {
     if exec.dialect().is_postgres() {
         let mut q = exec.sql();
         q.push("SELECT last_seq FROM space_cursors")
@@ -114,7 +114,7 @@ pub(crate) async fn read_last_seq(exec: &mut DbExec<'_>) -> Result<Seq, StoreErr
 
 /// Reads and locks the Space's committed event cursor inside an active write
 /// transaction (`FOR UPDATE` on PostgreSQL; SQLite serializes via `BEGIN IMMEDIATE`).
-pub(crate) async fn read_last_seq_for_update(exec: &mut DbExec<'_>) -> Result<Seq, StoreError> {
+pub async fn read_last_seq_for_update(exec: &mut DbExec<'_>) -> Result<Seq, StoreError> {
     if exec.dialect().is_postgres() {
         let mut q = exec.sql();
         q.push("SELECT last_seq FROM space_cursors")
@@ -128,7 +128,7 @@ pub(crate) async fn read_last_seq_for_update(exec: &mut DbExec<'_>) -> Result<Se
 }
 
 /// Updates the Space's event cursor inside an active write transaction.
-pub(crate) async fn write_last_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+pub async fn write_last_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
     let mut q = exec.sql();
     if exec.dialect().is_postgres() {
         q.push("UPDATE space_cursors SET last_seq = ")
@@ -148,7 +148,7 @@ pub(crate) async fn write_last_seq(exec: &mut DbExec<'_>, seq: Seq) -> Result<()
 // ---------------------------------------------------------------------------
 
 /// Stores or replaces one sealed auxiliary secret with an explicit timestamp.
-pub(crate) async fn put_secret_at(
+pub async fn put_secret_at(
     exec: &mut DbExec<'_>,
     name: &str,
     ciphertext: &[u8],
@@ -167,7 +167,7 @@ pub(crate) async fn put_secret_at(
 }
 
 /// Replaces one sealed secret only while it still holds `expected`.
-pub(crate) async fn replace_secret(
+pub async fn replace_secret(
     exec: &mut DbExec<'_>,
     name: &str,
     expected: &[u8],
@@ -189,10 +189,7 @@ pub(crate) async fn replace_secret(
 }
 
 /// Returns the stored ciphertext for one auxiliary secret.
-pub(crate) async fn secret(
-    exec: &mut DbExec<'_>,
-    name: &str,
-) -> Result<Option<Vec<u8>>, StoreError> {
+pub async fn secret(exec: &mut DbExec<'_>, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT ciphertext FROM space_secrets WHERE ")
         .where_space()
@@ -202,7 +199,7 @@ pub(crate) async fn secret(
 }
 
 /// Returns the stored ciphertexts for a batch of auxiliary secret names.
-pub(crate) async fn secrets_for(
+pub async fn secrets_for(
     exec: &mut DbExec<'_>,
     names: &[String],
 ) -> Result<HashMap<String, Vec<u8>>, StoreError> {
@@ -224,7 +221,7 @@ pub(crate) async fn secrets_for(
 
 /// Inserts a sealed secret only when its name is absent, then returns the
 /// winning ciphertext.
-pub(crate) async fn get_or_create_secret(
+pub async fn get_or_create_secret(
     exec: &mut DbExec<'_>,
     name: &str,
     ciphertext: &[u8],
@@ -250,7 +247,7 @@ pub(crate) async fn get_or_create_secret(
 }
 
 /// Removes one auxiliary secret; an absent row is already clean.
-pub(crate) async fn delete_secret(exec: &mut DbExec<'_>, name: &str) -> Result<(), StoreError> {
+pub async fn delete_secret(exec: &mut DbExec<'_>, name: &str) -> Result<(), StoreError> {
     let mut q = exec.sql();
     q.push("DELETE FROM space_secrets WHERE ")
         .where_space()
@@ -261,7 +258,7 @@ pub(crate) async fn delete_secret(exec: &mut DbExec<'_>, name: &str) -> Result<(
 }
 
 /// Removes every auxiliary secret whose name starts with `prefix`.
-pub(crate) async fn delete_secrets(exec: &mut DbExec<'_>, prefix: &str) -> Result<(), StoreError> {
+pub async fn delete_secrets(exec: &mut DbExec<'_>, prefix: &str) -> Result<(), StoreError> {
     // PostgreSQL `substr(text, int4, int4)` requires an INT4 length binding.
     let prefix_chars = i32::try_from(prefix.chars().count())
         .map_err(|_| corrupt("secret prefix exceeds database range"))?;
@@ -277,7 +274,7 @@ pub(crate) async fn delete_secrets(exec: &mut DbExec<'_>, prefix: &str) -> Resul
 }
 
 /// Returns whether any master-key-encrypted table holds a row.
-pub(crate) async fn has_encrypted_rows(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+pub async fn has_encrypted_rows(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
     const ENCRYPTED_TABLES: [(&str, &str); 2] = [
         ("space_secrets", "SELECT EXISTS(SELECT 1 FROM space_secrets"),
         ("vault_values", "SELECT EXISTS(SELECT 1 FROM vault_values"),
@@ -308,7 +305,7 @@ pub(crate) async fn has_encrypted_rows(exec: &mut DbExec<'_>) -> Result<bool, St
 /// SQLite keys `space_master_keys` by explicit `space_id TEXT` bound to
 /// `space_scope`; PostgreSQL keys it by scoped `space_id UUID` via
 /// [`Sql::where_space_only`].
-pub(crate) async fn master_key(
+pub async fn master_key(
     exec: &mut DbExec<'_>,
     space_scope: &str,
 ) -> Result<Option<Vec<u8>>, StoreError> {
@@ -325,7 +322,7 @@ pub(crate) async fn master_key(
 
 /// Inserts a sealed master key only when this Space has none, then returns the
 /// winning ciphertext.
-pub(crate) async fn get_or_create_master_key(
+pub async fn get_or_create_master_key(
     exec: &mut DbExec<'_>,
     space_scope: &str,
     ciphertext: &[u8],
@@ -372,7 +369,7 @@ pub(crate) async fn get_or_create_master_key(
 // ---------------------------------------------------------------------------
 
 /// Returns whether the one-time legacy auxiliary import committed.
-pub(crate) async fn legacy_import_done(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+pub async fn legacy_import_done(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT EXISTS(SELECT 1 FROM meta WHERE ")
         .where_space()
@@ -382,7 +379,7 @@ pub(crate) async fn legacy_import_done(exec: &mut DbExec<'_>) -> Result<bool, St
 
 /// Imports legacy secret and Push subscription rows without replacing rows the
 /// database already owns, then marks `legacy_import_done`.
-pub(crate) async fn import_legacy_state(
+pub async fn import_legacy_state(
     exec: &mut DbExec<'_>,
     secrets: &[StoredSecret],
     subscriptions: &[StoredPushSubscription],
@@ -422,7 +419,7 @@ pub(crate) async fn import_legacy_state(
 }
 
 /// Returns every stored Web Push subscription ordered by `(created_at, endpoint)`.
-pub(crate) async fn push_subscriptions(
+pub async fn push_subscriptions(
     exec: &mut DbExec<'_>,
 ) -> Result<Vec<StoredPushSubscription>, StoreError> {
     let mut q = exec.sql();
@@ -451,7 +448,7 @@ pub(crate) async fn push_subscriptions(
 /// Replaces the complete Web Push subscription set inside the caller's active
 /// write transaction, preserving original `created_at` timestamps for retained
 /// endpoints.
-pub(crate) async fn save_push_subscriptions(
+pub async fn save_push_subscriptions(
     exec: &mut DbExec<'_>,
     subscriptions: &[StoredPushSubscription],
 ) -> Result<(), StoreError> {
@@ -510,7 +507,7 @@ pub(crate) async fn save_push_subscriptions(
 // ---------------------------------------------------------------------------
 
 /// Returns a recorded command, if the record holds it.
-pub(crate) async fn command(
+pub async fn command(
     exec: &mut DbExec<'_>,
     command_id: Id,
 ) -> Result<Option<CommandRecord>, StoreError> {
@@ -537,7 +534,7 @@ pub(crate) async fn command(
 }
 
 /// Records a command's result without appending events.
-pub(crate) async fn record_command_result(
+pub async fn record_command_result(
     exec: &mut DbExec<'_>,
     command_id: Id,
     fingerprint: &str,
@@ -566,7 +563,7 @@ pub(crate) async fn record_command_result(
 ///
 /// Returns `Ok(None)` when this call inserted the claim, or `Ok(Some(record))`
 /// when the command was already recorded with a matching fingerprint.
-pub(crate) async fn claim_command(
+pub async fn claim_command(
     exec: &mut DbExec<'_>,
     command_id: Id,
     fingerprint: &str,
@@ -590,7 +587,7 @@ pub(crate) async fn claim_command(
 }
 
 /// Settles a command claimed before its effect ran.
-pub(crate) async fn settle_command(
+pub async fn settle_command(
     exec: &mut DbExec<'_>,
     command_id: Id,
     result: &serde_json::Value,
@@ -621,7 +618,7 @@ pub(crate) async fn settle_command(
 }
 
 /// Reads the current sealed values of the named Vault entries.
-pub(crate) async fn vault_values_for(
+pub async fn vault_values_for(
     exec: &mut DbExec<'_>,
     entries: &[Id],
 ) -> Result<HashMap<Id, StoredVaultValue>, StoreError> {
@@ -667,7 +664,7 @@ pub(crate) async fn vault_values_for(
 }
 
 /// Returns the provider-native continuation state recorded for one Run step.
-pub(crate) async fn continuation(
+pub async fn continuation(
     exec: &mut DbExec<'_>,
     run: Id,
     step: u32,
@@ -697,7 +694,7 @@ pub(crate) async fn continuation(
 }
 
 /// Upserts or deletes one Run step's continuation state.
-pub(crate) async fn write_continuation(
+pub async fn write_continuation(
     exec: &mut DbExec<'_>,
     write: &ContinuationWrite,
 ) -> Result<(), StoreError> {
@@ -727,7 +724,7 @@ pub(crate) async fn write_continuation(
 }
 
 /// Deletes one Run step's continuation state.
-pub(crate) async fn delete_continuation(
+pub async fn delete_continuation(
     exec: &mut DbExec<'_>,
     run: Id,
     step: u32,
@@ -744,7 +741,7 @@ pub(crate) async fn delete_continuation(
 }
 
 /// Deletes every continuation row belonging to a finished Run.
-pub(crate) async fn delete_continuations_for_run(
+pub async fn delete_continuations_for_run(
     exec: &mut DbExec<'_>,
     run: &str,
 ) -> Result<(), StoreError> {
@@ -807,7 +804,7 @@ fn push_bounded_text_bytes_expr(q: &mut Sql<'_>) {
 
 /// Returns one Run step's stored reasoning text, enforcing byte and preview
 /// limits in SQL before decoding.
-pub(crate) async fn reasoning(
+pub async fn reasoning(
     exec: &mut DbExec<'_>,
     run: Id,
     step: u32,
@@ -846,7 +843,7 @@ pub(crate) async fn reasoning(
 
 /// Returns reasoning display metadata for the requested steps without selecting
 /// the full text column.
-pub(crate) async fn reasoning_summaries(
+pub async fn reasoning_summaries(
     exec: &mut DbExec<'_>,
     run: Id,
     steps: &[u32],
@@ -886,7 +883,7 @@ pub(crate) async fn reasoning_summaries(
 }
 
 /// Returns bounded reasoning text for the requested steps in batches.
-pub(crate) async fn reasoning_texts(
+pub async fn reasoning_texts(
     exec: &mut DbExec<'_>,
     run: Id,
     steps: &[u32],
@@ -918,7 +915,7 @@ pub(crate) async fn reasoning_texts(
 }
 
 /// Returns Model metadata and reasoning presence for the requested Runs.
-pub(crate) async fn run_metadata(
+pub async fn run_metadata(
     exec: &mut DbExec<'_>,
     runs: &[Id],
 ) -> Result<HashMap<Id, StoredRunMetadata>, StoreError> {
@@ -958,7 +955,7 @@ pub(crate) async fn run_metadata(
 }
 
 /// Inserts or replaces one Run step's reasoning row.
-pub(crate) async fn upsert_reasoning(
+pub async fn upsert_reasoning(
     exec: &mut DbExec<'_>,
     run: Id,
     step: u32,
@@ -989,11 +986,7 @@ pub(crate) async fn upsert_reasoning(
 }
 
 /// Deletes one Run step's reasoning row.
-pub(crate) async fn delete_reasoning(
-    exec: &mut DbExec<'_>,
-    run: Id,
-    step: u32,
-) -> Result<(), StoreError> {
+pub async fn delete_reasoning(exec: &mut DbExec<'_>, run: Id, step: u32) -> Result<(), StoreError> {
     let Ok(step_db) = i32::try_from(step) else {
         return Ok(());
     };
@@ -1009,7 +1002,7 @@ pub(crate) async fn delete_reasoning(
 }
 
 /// Inserts or replaces one Run's Model metadata row.
-pub(crate) async fn upsert_run_metadata(
+pub async fn upsert_run_metadata(
     exec: &mut DbExec<'_>,
     metadata: &RunMetadataWrite,
 ) -> Result<(), StoreError> {
@@ -1036,11 +1029,8 @@ pub(crate) async fn upsert_run_metadata(
 // ---------------------------------------------------------------------------
 
 /// Records the oldest reader version the writer declares in `meta`.
-#[cfg(test)]
-pub(crate) async fn set_min_reader_version(
-    exec: &mut DbExec<'_>,
-    version: i64,
-) -> Result<(), StoreError> {
+#[cfg(any(test, feature = "test-support"))]
+pub async fn set_min_reader_version(exec: &mut DbExec<'_>, version: i64) -> Result<(), StoreError> {
     let mut q = exec.sql();
     q.insert("meta")
         .col("key", "min_reader_version")
@@ -1059,9 +1049,7 @@ pub(crate) async fn set_min_reader_version(
 /// `computer_codes`, `computer_tickets`), any of the 5 retired pre-v39
 /// identity tables still present in the database, and every `worker:` secret
 /// in `space_secrets`.
-pub(crate) async fn invalidate_restored_credentials_in(
-    exec: &mut DbExec<'_>,
-) -> Result<(), StoreError> {
+pub async fn invalidate_restored_credentials_in(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
     if exec.dialect().is_postgres() {
         for (_, delete_sql) in LIVE_CREDENTIAL_TABLES {
             let mut q = exec.sql();

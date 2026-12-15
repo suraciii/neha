@@ -583,6 +583,76 @@ def test_workspace_layer_ratchet_and_transitive_metadata_graph() -> None:
     assert "neha-loop -> sqlx" not in joined, joined
 
 
+def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-loop/Cargo.toml",
+            '[package]\nname = "neha-loop"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n',
+        )
+        write(
+            root,
+            "crates/neha-record/Cargo.toml",
+            '[package]\nname = "neha-record"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            '[dependencies]\n'
+            'sqlx = "1"\n'
+            'neha-space = { path = "../neha-space" }\n',
+        )
+        write(
+            root,
+            "crates/neha-record-sql/Cargo.toml",
+            '[package]\nname = "neha-record-sql"\n'
+            '[package.metadata.arch]\nlayer = "infra"\n'
+            '[dependencies]\n'
+            'neha-space = { path = "../neha-space" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space-api/Cargo.toml",
+            '[package]\nname = "neha-space-api"\n'
+            '[package.metadata.arch]\nlayer = "app"\napi = true\n'
+            '[dependencies]\n'
+            'neha-record = { path = "../neha-record" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'neha-record = { path = "../neha-record" }\n'
+            'neha-record-sql = { path = "../neha-record-sql" }\n',
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert (
+            "`domain` crate `neha-record` must not depend on heavy I/O crate `sqlx`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-record/Cargo.toml: forbidden dependency `neha-space`" in joined
+        ), joined
+        assert (
+            "crates/neha-record-sql/Cargo.toml: forbidden dependency `neha-space`"
+            in joined
+        ), joined
+        assert (
+            "`infra` crate `neha-record-sql` must not depend on `app` crate `neha-space`"
+            in joined
+        ), joined
+        assert "crates/neha-space-api/Cargo.toml: forbidden" not in joined, joined
+        assert "crates/neha-space/Cargo.toml: forbidden" not in joined, joined
+        assert (
+            "`app(api)` wire contract `neha-space-api` must depend only on `domain`"
+            not in joined
+        ), joined
+
+
 def test_cli_entry_passes_on_real_repo() -> None:
     result = subprocess.run(
         [sys.executable, str(CHECKER)],
@@ -607,6 +677,7 @@ def main() -> int:
         test_neha_forbids_any_sibling_workspace_crate_dependency,
         test_workspace_layer_metadata_naming_and_matrix,
         test_workspace_layer_ratchet_and_transitive_metadata_graph,
+        test_record_domain_and_sql_adapter_dependency_boundaries,
         test_cli_entry_passes_on_real_repo,
     )
     for test in tests:

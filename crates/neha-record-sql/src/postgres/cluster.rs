@@ -58,7 +58,7 @@ impl ClusterNode {
     }
 
     /// Registers an internal membership without reading `NEHA_POD_ADDR`.
-    pub(crate) async fn start_without_override(
+    pub async fn start_without_override(
         pool: PgPool,
         pod_addr: String,
         compute_pool: &str,
@@ -78,7 +78,7 @@ impl ClusterNode {
     where
         F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
     {
-        if !crate::config::valid_compute_pool(compute_pool) {
+        if !neha::compute_pool::valid_compute_pool(compute_pool) {
             return Err(StoreError::Corrupt(format!(
                 "invalid compute pool name {compute_pool:?}"
             )));
@@ -152,7 +152,7 @@ impl ClusterNode {
                 tokio::select! {
                     result = renewal(heartbeat_node.clone()) => {
                         if let Err(error) = result {
-                            crate::metrics::install().cluster_heartbeat_failed();
+                            neha_telemetry::metrics::install().cluster_heartbeat_failed();
                             tracing::warn!(
                                 target: "neha::cluster",
                                 event = "cluster.heartbeat_failed",
@@ -242,7 +242,7 @@ impl ClusterNode {
         let expired = now.duration_since(last_send) >= WATCHDOG
             || now.duration_since(last_success) >= WATCHDOG;
         if expired && !self.fenced.swap(true, Ordering::SeqCst) {
-            crate::metrics::install().cluster_watchdog_fenced();
+            neha_telemetry::metrics::install().cluster_watchdog_fenced();
             self.fenced_signal.notify_one();
         }
         self.is_fenced()
@@ -305,7 +305,7 @@ impl Drop for ClusterNode {
 }
 
 /// Writes the earliest Standing Work or Request expiry for one Space.
-pub(crate) async fn write_next_wakeup(
+pub async fn write_next_wakeup(
     transaction: &mut PgConnection,
     space_id: Id,
     next_due_at: Option<Timestamp>,
@@ -369,7 +369,7 @@ pub async fn bump_fencing_token_with_worker_cleanup(
 }
 
 /// Performs the lease bump inside a caller-owned transaction.
-pub(crate) async fn bump_fencing_token_in(
+pub async fn bump_fencing_token_in(
     transaction: &mut PgConnection,
     space_id: Id,
 ) -> Result<u64, StoreError> {
@@ -469,13 +469,13 @@ pub async fn try_wake_scanner_lock(
     pool: &PgPool,
     compute_pool: &str,
 ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, StoreError> {
-    if !crate::config::valid_compute_pool(compute_pool) {
+    if !neha::compute_pool::valid_compute_pool(compute_pool) {
         return Err(StoreError::Corrupt(format!(
             "invalid compute pool name {compute_pool:?}"
         )));
     }
     let mut transaction = pool.begin().await?;
-    let elected: bool = if compute_pool == crate::config::DEFAULT_COMPUTE_POOL {
+    let elected: bool = if compute_pool == neha::compute_pool::DEFAULT_COMPUTE_POOL {
         sqlx::query_scalar(
             "SELECT pg_try_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '')))",
         )
