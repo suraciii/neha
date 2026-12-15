@@ -447,6 +447,7 @@ export default function ConsoleApp() {
   let activeAccountId: string | null = null;
   let configGeneration = 0;
   let configEpoch = 0;
+  let spacesGeneration = 0;
 
   // A session transition (sign-in, sign-out, switch, initialization) makes
   // every config read already in flight stale.
@@ -524,7 +525,9 @@ export default function ConsoleApp() {
     }
     if (!configStillCurrent(accountId, epoch, generation)) return;
     const work: Promise<unknown>[] = [];
-    if (reloadInvitationsInbox !== undefined) work.push(reloadInvitationsInbox());
+    if (section() === "invitations" && reloadInvitationsInbox !== undefined) {
+      work.push(reloadInvitationsInbox());
+    }
     if (capabilitiesOf(fresh ?? config())?.administration?.accounts) work.push(loadAdminAccounts());
     await Promise.allSettled(work);
   }
@@ -549,6 +552,8 @@ export default function ConsoleApp() {
   }
 
   function clearConsoleData(): void {
+    reloadInvitationsInbox = undefined;
+    spacesGeneration += 1;
     resetEmailVerification();
     setSpaces([]);
     resetInvitations();
@@ -729,7 +734,22 @@ export default function ConsoleApp() {
   }
 
   async function loadSpaces() {
+    const generation = ++spacesGeneration;
+    const accountId = activeAccountId;
+    const epoch = configEpoch;
     const value = await call<SpacesResponse>("GET", "/api/host/spaces");
+    // A Spaces read that answers after a sign-out, Account switch, or a newer
+    // read belongs to an earlier session and must not publish rows into this
+    // one.
+    if (
+      generation !== spacesGeneration ||
+      accountId === null ||
+      activeAccountId !== accountId ||
+      epoch !== configEpoch ||
+      account()?.id !== accountId
+    ) {
+      return;
+    }
     setSpaces(value.spaces);
   }
 
@@ -957,9 +977,20 @@ export default function ConsoleApp() {
   // The inbox owns the true pending count while it is open; keeping the
   // Console's capability in step makes the nav badge follow every accept and
   // decline without another config read.
-  function setInvitationsPendingCount(count: number): void {
+  function setInvitationsPendingCount(count: number, accountId?: string): void {
+    // An inbox read that finishes after a sign-out or Account switch still
+    // holds the earlier callback; only the Account that owns the current
+    // session may move its pending badge.
+    if (
+      accountId === undefined ||
+      activeAccountId === null ||
+      accountId !== activeAccountId ||
+      account()?.id !== activeAccountId
+    ) {
+      return;
+    }
     setConfig((current) => {
-      if (!current?.console) return current;
+      if (!current?.console || current.account?.id !== activeAccountId) return current;
       if (current.console.invitations.pending_count === count) return current;
       return {
         ...current,
@@ -1376,11 +1407,12 @@ export default function ConsoleApp() {
                     <InvitationsView
                       capabilities={value()}
                       rootOrigin={known().root_origin}
+                      accountId={account()?.id ?? null}
                       onJoin={joinInvitation}
                       onOpenAccount={() => openSection("account")}
                       onPendingCount={setInvitationsPendingCount}
                       onReload={(reload) => {
-                        reloadInvitationsInbox = reload;
+                        reloadInvitationsInbox = reload ?? undefined;
                       }}
                     />
                   )}

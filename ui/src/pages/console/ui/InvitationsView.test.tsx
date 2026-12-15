@@ -60,14 +60,16 @@ function renderView(
     invitations?: Partial<ConsoleInvitationsCapability>;
     onJoin?: (url: string) => void;
     onOpenAccount?: () => void;
-    onPendingCount?: (count: number) => void;
-    onReload?: (reload: () => Promise<void>) => void;
+    onPendingCount?: (count: number, accountId?: string) => void;
+    onReload?: (reload: (() => Promise<void>) | null) => void;
+    accountId?: string | null;
   } = {},
 ) {
   return render(() => (
     <InvitationsView
       capabilities={capabilities(options.invitations)}
       rootOrigin={window.location.origin}
+      accountId={options.accountId}
       onJoin={options.onJoin ?? (() => {})}
       onOpenAccount={options.onOpenAccount}
       onPendingCount={options.onPendingCount}
@@ -82,6 +84,11 @@ function mockApi(route: Route) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     return await route(init?.method ?? "GET", String(input), init);
   });
+}
+
+async function settleAsync(): Promise<void> {
+  await new Promise((done) => setTimeout(done, 0));
+  flush();
 }
 
 beforeEach(() => {
@@ -340,7 +347,7 @@ describe("InvitationsView received inbox", () => {
       }
       throw new Error(`unexpected ${method} ${path}`);
     });
-    let reload: (() => Promise<void>) | undefined;
+    let reload: (() => Promise<void>) | null | undefined;
     const view = renderView({
       onReload: (callback) => {
         reload = callback;
@@ -537,7 +544,7 @@ describe("InvitationsView received inbox", () => {
       }
       throw new Error(`unexpected ${method} ${path}`);
     });
-    let reload: (() => Promise<void>) | undefined;
+    let reload: (() => Promise<void>) | null | undefined;
     const view = renderView({
       onReload: (callback) => {
         reload = callback;
@@ -549,5 +556,126 @@ describe("InvitationsView received inbox", () => {
     await reload?.();
     await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
     expect(reads).toBe(2);
+  });
+
+  it("reports the pending count with the Account that owns the inbox", async () => {
+    mockApi(() => jsonAnswer({ invitations: [invitation()] }));
+    const onPendingCount = vi.fn();
+    renderView({ accountId: "member-1", onPendingCount });
+
+    await waitFor(() => expect(onPendingCount).toHaveBeenLastCalledWith(1, "member-1"));
+  });
+
+  it("unregisters the inbox reload and ignores a late read after unmount", async () => {
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchSpy = mockApi(() => gate);
+    const onPendingCount = vi.fn();
+    const reloads: Array<(() => Promise<void>) | null> = [];
+    const view = renderView({
+      accountId: "member-1",
+      onPendingCount,
+      onReload: (reload) => reloads.push(reload),
+    });
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    expect(typeof reloads[0]).toBe("function");
+    const reload = reloads[0] ?? null;
+
+    view.unmount();
+    expect(reloads.at(-1)).toBeNull();
+
+    release(jsonAnswer({ invitations: [invitation()] }));
+    await settleAsync();
+    await reload?.();
+    expect(onPendingCount).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores an in-flight accept after unmount", async () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    let releaseAccept!: (response: Response) => void;
+    const acceptGate = new Promise<Response>((resolve) => {
+      releaseAccept = resolve;
+    });
+    const fetchSpy = mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path === "/api/host/space-invitations/received/inv-1/accept") {
+        return acceptGate;
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const onPendingCount = vi.fn();
+    const view = renderView({ accountId: "member-1", onPendingCount });
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some(([url]) =>
+          String(url).endsWith("/api/host/space-invitations/received/inv-1/accept"),
+        ),
+      ).toBe(true),
+    );
+    view.unmount();
+
+    releaseAccept(
+      jsonAnswer({
+        space: { id: "space-work", address: "work", name: "Work", role: "member" },
+        url: "https://work.example.test/__auth?code=handoff-code",
+      }),
+    );
+    await settleAsync();
+
+    expect(onPendingCount).toHaveBeenCalledTimes(1);
+    expect(onPendingCount).toHaveBeenLastCalledWith(1, "member-1");
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("keeps the newest inbox read when an earlier load answers late", async () => {
+    let releaseFirst!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let reads = 0;
+    mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        reads += 1;
+        return reads === 1
+          ? first
+          : jsonAnswer({ invitations: [invitation({ id: "inv-2", space_name: "Home" })] });
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const onPendingCount = vi.fn();
+    let reload: (() => Promise<void>) | null | undefined;
+    const view = renderView({
+      accountId: "member-1",
+      onPendingCount,
+      onReload: (callback) => {
+        reload = callback;
+      },
+    });
+
+    await waitFor(() => expect(reads).toBe(1));
+    await reload?.();
+    await waitFor(() => expect(view.getByText("Home")).toBeTruthy());
+    expect(onPendingCount).toHaveBeenLastCalledWith(1, "member-1");
+
+    releaseFirst(
+      jsonAnswer({
+        invitations: [invitation(), invitation({ id: "inv-2", space_name: "Home" })],
+      }),
+    );
+    await settleAsync();
+
+    expect(view.getByText("Home")).toBeTruthy();
+    expect(view.queryByText("Work")).toBeNull();
+    expect(onPendingCount).toHaveBeenCalledTimes(1);
+    expect(onPendingCount).toHaveBeenLastCalledWith(1, "member-1");
   });
 });

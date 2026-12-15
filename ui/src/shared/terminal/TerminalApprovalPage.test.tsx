@@ -40,6 +40,7 @@ beforeEach(() => setLocale("en-US"));
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  window.history.replaceState(null, "", "/");
 });
 
 describe("TerminalApprovalPage", () => {
@@ -198,5 +199,30 @@ describe("TerminalApprovalPage", () => {
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Join and sign in to desktop" })));
     await waitFor(() => expect(approve).toHaveBeenCalledWith("ABCD-EFGH"));
+  });
+
+  it("keeps the Console history state while the device address changes", async () => {
+    window.history.replaceState({ surface: "console", step: 2, entry: true }, "", "/device");
+    vi.spyOn(api, "devicePreview").mockResolvedValue({
+      client: "pluto",
+      expires_in: 900,
+      invitation: false,
+    });
+    vi.spyOn(api, "deviceApprove").mockResolvedValue(approval);
+    const view = renderPage(null);
+
+    const field = view.getByLabelText("Sign-in code");
+    flush(() => fireEvent.input(field, { target: { value: "ABCD-EFGH" } }));
+    flush(() => fireEvent.submit(field.closest("form") as HTMLFormElement));
+    await waitFor(() => expect(window.location.search).toBe("?code=ABCD-EFGH"));
+    expect(window.history.state).toEqual({ surface: "console", step: 2, entry: true });
+
+    const allow = view.getByRole<HTMLButtonElement>("button", { name: "Allow" });
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    flush(() => fireEvent.click(allow));
+    await waitFor(() => expect(view.getByText(/Return to your terminal/)).toBeTruthy());
+    expect(window.location.pathname).toBe("/device");
+    expect(window.location.search).toBe("");
+    expect(window.history.state).toEqual({ surface: "console", step: 2, entry: true });
   });
 });
