@@ -24,7 +24,7 @@ The daemon releases held keys and buttons as it closes its viewers. If it stalls
 
 Open the Bot's Chat and open the panel with **Screen**. The panel shows the Bot's Screen live: the page it has open, the windows it leaves, and what it does next. Watching changes nothing for the Bot — it keeps working, and the panel takes no input while you are not in control.
 
-The first time you open a Screen, its display session starts, which takes a few seconds. The panel says it is starting; if the Screen cannot start, the panel says so and offers **Retry**.
+The first time you open a Screen, its display session starts, which takes a few seconds. The panel says it is starting; while a Hosted Computer is restoring its Workspace it says that instead. If the Screen cannot start, the panel says so and offers **Retry**.
 
 Close the panel whenever you like. The Screen may stay up for up to a minute after the last viewer leaves, so reopening it is usually immediate; a Screen no one watches stops on its own.
 

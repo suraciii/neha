@@ -585,6 +585,31 @@ pub(crate) struct PlannedAppend {
 pub(crate) type AppendPlanner =
     Box<dyn FnOnce(Seq, &[Event], neha::time::Timestamp) -> Result<CommitPlan, StoreError> + Send>;
 
+/// Computes the projection's own next wakeup deadline at `now`.
+///
+/// `None` means no live projection is attached (a bare `Store` in tests or an
+/// offline migration); `Some(base)` is the authoritative answer, including
+/// `Some(None)` for a Space with no projection deadline. A ledger mutation
+/// uses this to refresh `space_next_wakeups` through the same
+/// `effective_wakeup` entry point as every event append.
+pub(crate) type WakeupBaseProvider =
+    Arc<dyn Fn(neha::time::Timestamp) -> Option<Option<neha::time::Timestamp>> + Send + Sync>;
+
+/// The live projection context a backend uses to refresh the wakeup index
+/// after a Workspace archive ledger mutation.
+///
+/// `write_lock` is the projection's commit lock. Ledger mutations take it
+/// before their own backend write lock, the same order an event append uses,
+/// so the provider observes the State after every committed event and cannot
+/// overwrite a newer append's deadline with a stale projection base.
+#[derive(Clone)]
+pub(crate) struct WakeupContext {
+    /// The projection's serialized write lock.
+    pub(crate) write_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Reads the projection's own wakeup deadline at one instant.
+    pub(crate) base: WakeupBaseProvider,
+}
+
 /// A recorded command.
 #[derive(Clone, Debug)]
 pub struct CommandRecord {
@@ -1369,6 +1394,14 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         _at: Option<neha::time::Timestamp>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Attaches or clears the live projection context used to refresh the
+    /// wakeup index after a Workspace archive ledger mutation.
+    fn set_wakeup_context(&self, _context: Option<WakeupContext>) {}
+    /// Recomputes `space_next_wakeups` from the live projection base and the
+    /// archive ledger through the one authoritative wakeup calculation.
+    fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
     }
     /// Simulates process death without running the Drop release safety net.
@@ -2684,32 +2717,52 @@ impl Store {
     }
 
     /// Records a wake or activity of one Hosted Computer.
+    ///
+    /// A deployment with archiving disabled (`idle_days == 0` or an
+    /// always-on Worker policy) skips this tracking write entirely: no ledger
+    /// row is created and no transaction runs. Once archiving is enabled, the
+    /// first wake or Bot removal creates the row that tracking would have
+    /// kept. State-machine transitions (`begin`/`complete`/`fail`/`delete`)
+    /// still operate on rows written before the switch was turned off.
     #[allow(dead_code)]
     pub(crate) async fn record_workspace_awake(
         &self,
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
+        if !self.backend.workspace_archive_policy().is_active() {
+            return Ok(());
+        }
         self.backend.record_workspace_awake(computer, now).await
     }
 
     /// Records that the last Bot was removed from one Hosted Computer.
+    ///
+    /// Skipped while archiving is disabled, like `record_workspace_awake`.
     #[allow(dead_code)]
     pub(crate) async fn record_computer_unassigned(
         &self,
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
+        if !self.backend.workspace_archive_policy().is_active() {
+            return Ok(());
+        }
         self.backend.record_computer_unassigned(computer, now).await
     }
 
     /// Clears `unassigned_since` when a Bot is assigned to one Computer.
+    ///
+    /// Skipped while archiving is disabled, like `record_workspace_awake`.
     #[allow(dead_code)]
     pub(crate) async fn clear_computer_unassigned(
         &self,
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
+        if !self.backend.workspace_archive_policy().is_active() {
+            return Ok(());
+        }
         self.backend.clear_computer_unassigned(computer, now).await
     }
 
@@ -2788,10 +2841,11 @@ impl Store {
     pub(crate) async fn delete_computer_workspace_archive(
         &self,
         computer: Id,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<(), StoreError> {
         self.backend
             .delete_computer_workspace_archive(computer)
-            .await
+            .await?;
+        Ok(())
     }
 
     /// Returns the earliest archive deadline across this Space's active rows.
@@ -2800,6 +2854,19 @@ impl Store {
         &self,
     ) -> Result<Option<neha::time::Timestamp>, StoreError> {
         self.backend.earliest_archive_due_at().await
+    }
+
+    /// Attaches or clears the live projection context used to refresh the
+    /// wakeup index after a Workspace archive ledger mutation.
+    pub(crate) fn set_wakeup_context(&self, context: Option<WakeupContext>) {
+        self.backend.set_wakeup_context(context);
+    }
+
+    /// Recomputes `space_next_wakeups` from the live projection base and the
+    /// archive ledger through the one authoritative wakeup calculation.
+    #[allow(dead_code)]
+    pub(crate) async fn refresh_wakeup(&self) -> Result<(), StoreError> {
+        self.backend.refresh_wakeup().await
     }
 
     /// Returns every stored Web Push subscription.

@@ -323,6 +323,40 @@ describe("the screen panel's starting note", () => {
     running.unmount();
   });
 
+  it("says the Workspace is restoring before the picture, whatever stage arrives", () => {
+    const restoring = {
+      kind: "hosted",
+      screen: true,
+      asleep: false,
+      starting: true,
+      restoring: true,
+    } as Computer;
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={restoring} />);
+    expect(note(view)).toBe("Restoring workspace…");
+    // The Space's ordinary wake and desktop stages do not replace the restore
+    // note while the record still says the Workspace is restoring.
+    flush(() => current().callbacks.onPhase?.("waking"));
+    expect(note(view)).toBe("Restoring workspace…");
+    flush(() => current().callbacks.onPhase?.("starting_desktop"));
+    expect(note(view)).toBe("Restoring workspace…");
+
+    flush(() => setLocale("zh-CN"));
+    expect(note(view)).toBe("正在恢复工作区…");
+    live();
+    expect(view.container.querySelector(".screen__note")).toBeNull();
+  });
+
+  it("keeps the ordinary waking note when restoring is absent", () => {
+    const starting = {
+      kind: "hosted",
+      screen: true,
+      asleep: false,
+      starting: true,
+    } as Computer;
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={starting} />);
+    expect(note(view)).toBe("Waking up the computer…");
+  });
+
   it("keeps the generic note for a Local Computer's own running display", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={local} />);
     // A controllable remote Local watch attaches to a display that is already

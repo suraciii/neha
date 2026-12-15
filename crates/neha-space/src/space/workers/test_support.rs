@@ -213,6 +213,8 @@ pub(crate) struct FakeSupervisorState {
     delete_conflicts: bool,
     /// When set, an archive POST answers with a transient 503 before accepting.
     archive_post_unavailable_once: bool,
+    /// When set, DELETE answers with this status without touching the PVC.
+    delete_failure: Option<u16>,
 }
 
 /// A scriptable fake Supervisor covering Worker lifecycle plus archive and
@@ -250,6 +252,10 @@ impl FakeSupervisor {
 
     pub(crate) fn set_delete_conflicts(&self, conflicts: bool) {
         self.state().delete_conflicts = conflicts;
+    }
+
+    pub(crate) fn set_delete_failure(&self, status: Option<u16>) {
+        self.state().delete_failure = status;
     }
 
     pub(crate) fn seed_archive(&self, computer: Id, generation: u64, state: &'static str) {
@@ -517,6 +523,11 @@ async fn fake_delete(
     use axum::response::IntoResponse as _;
     record_call(&supervisor, format!("delete {computer}"));
     let mut inner = supervisor.state();
+    if let Some(status) = inner.delete_failure {
+        let status = axum::http::StatusCode::from_u16(status)
+            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        return (status, Json(json!({"error": "delete refused"}))).into_response();
+    }
     let transfer_running = inner
         .archives
         .get(&computer)
@@ -799,7 +810,7 @@ pub(crate) async fn archive_space(
 ) {
     let directory = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(directory.path()).unwrap();
-    crate::blobs::set_test_s3_credentials("neha-test", "neha-test");
+    crate::blobs::set_test_s3_credentials_for_endpoint(s3_endpoint, "neha-test", "neha-test");
     let storage = crate::config::S3Storage {
         bucket: "neha".to_owned(),
         region: "us-east-1".to_owned(),
@@ -813,6 +824,7 @@ pub(crate) async fn archive_space(
         crate::server::SpaceServer::open_with_storage_for_test(
             home,
             crate::config::Storage::S3(storage),
+            crate::config::WorkerPlan::LocalOnly,
         )
         .await
         .unwrap(),

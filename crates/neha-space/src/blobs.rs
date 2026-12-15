@@ -33,11 +33,16 @@ pub(crate) const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// How long one Workspace archive presigned request stays valid.
 ///
-/// The Supervisor's transfer Job may run up to 30 minutes, while the presigned
-/// URL signs one object for 15 minutes, matching the architecture plan. A Job
-/// that outlives its URL fails its PUT/GET and the Space retries a fresh
-/// generation with a new signature.
-pub(crate) const WORKSPACE_ARCHIVE_PRESIGN_TTL: Duration = Duration::from_secs(15 * 60);
+/// The Supervisor's transfer Job may run up to 30 minutes, and the Worker
+/// compresses and hashes the whole Workspace before it PUTs anything, so a
+/// 15-minute URL would expire mid-transfer for large or cold Workspaces. The
+/// request signs one object for 45 minutes: the 30-minute Job deadline plus
+/// 15 minutes of scheduling, Pass 1, and upload margin. This is an explicit
+/// deviation from the architecture plan's 15 minutes; the credential remains
+/// single-object, single-method, and short-lived. The restore download uses
+/// the same TTL for the same reason while the waiting budget stays five
+/// minutes.
+pub(crate) const WORKSPACE_ARCHIVE_PRESIGN_TTL: Duration = Duration::from_secs(45 * 60);
 
 /// A single-object presigned request: the URL and the signed headers the
 /// transfer Job must replay.
@@ -56,6 +61,24 @@ pub(crate) struct PresignedTransfer {
 /// `<prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>.tar.gz`.
 pub(crate) fn workspace_archive_key(computer: Id, generation: u64) -> String {
     format!("workspaces/{computer}/gen-{generation}.tar.gz")
+}
+
+/// Parses one canonical Workspace archive key and returns its generation.
+///
+/// Only `workspaces/<uuid>/gen-<decimal>.tar.gz` is an archive object; any
+/// other path under the prefix is foreign and never swept.
+pub(crate) fn worker_archive_key_generation(key: &str) -> Option<u64> {
+    let rest = key.strip_prefix("workspaces/")?;
+    let (computer, file) = rest.split_once('/')?;
+    computer.parse::<Id>().ok()?;
+    let generation = file.strip_prefix("gen-")?.strip_suffix(".tar.gz")?;
+    if generation.is_empty()
+        || !generation.bytes().all(|byte| byte.is_ascii_digit())
+        || generation.starts_with('0') && generation.len() > 1
+    {
+        return None;
+    }
+    generation.parse::<u64>().ok()
 }
 
 #[cfg(feature = "test-support")]
@@ -373,6 +396,25 @@ impl Blobs {
         }
     }
 
+    /// Lists every Workspace archive object key under the Space's store root.
+    ///
+    /// Only complete file entries under `workspaces/` are returned; the
+    /// caller validates the archive key shape and compares against its ledger.
+    pub(crate) async fn list_workspace_archive_keys(&self) -> Result<Vec<String>, BlobsError> {
+        let entries = self
+            .operator
+            .list_with("workspaces/")
+            .recursive(true)
+            .await
+            .map_err(BlobsError::Backend)?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| entry.metadata().is_file())
+            .map(|entry| entry.path().trim_start_matches('/').to_owned())
+            .filter(|path| worker_archive_key_generation(path).is_some())
+            .collect())
+    }
+
     /// Reads one installed Plugin archive under its package digest.
     pub async fn get_plugin_archive(&self, digest: &str) -> Result<Vec<u8>, BlobsError> {
         let key = plugin_key(digest)?;
@@ -641,19 +683,30 @@ fn install_http_transport() {
     INSTALLED.call_once(opendal::install_default);
 }
 
-/// Test-only credentials that let a Space open the fake S3 used by archive
-/// tests without depending on the process environment.
+/// Test-only credentials keyed by exact S3 endpoint, so a fake store opened
+/// by one unit test never changes the credentials a real S3 test uses for its
+/// own (different) endpoint.
 #[cfg(test)]
-static TEST_S3_CREDENTIALS: std::sync::Mutex<Option<(String, String)>> =
-    std::sync::Mutex::new(None);
+static TEST_S3_CREDENTIALS: std::sync::Mutex<
+    Option<std::collections::HashMap<String, (String, String)>>,
+> = std::sync::Mutex::new(None);
 
-/// Installs process-wide credentials for test S3 stores.
+/// Installs credentials for the fake S3 at one exact endpoint.
 #[cfg(test)]
-pub(crate) fn set_test_s3_credentials(access_key: &str, secret_key: &str) {
-    *TEST_S3_CREDENTIALS
+pub(crate) fn set_test_s3_credentials_for_endpoint(
+    endpoint: &str,
+    access_key: &str,
+    secret_key: &str,
+) {
+    let mut guard = TEST_S3_CREDENTIALS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some((access_key.to_owned(), secret_key.to_owned()));
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(
+            endpoint.trim_end_matches('/').to_owned(),
+            (access_key.to_owned(), secret_key.to_owned()),
+        );
 }
 
 /// Opens the S3-compatible bucket and prefix that hold the bytes.
@@ -663,11 +716,13 @@ fn s3_operator(storage: &S3Storage) -> Result<Operator, BlobsError> {
     #[cfg(test)]
     let builder = {
         let mut builder = s3_builder(storage);
-        if let Some((access_key, secret_key)) = TEST_S3_CREDENTIALS
+        let credentials = TEST_S3_CREDENTIALS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        {
+            .as_ref()
+            .and_then(|map| map.get(storage.endpoint.trim_end_matches('/')))
+            .cloned();
+        if let Some((access_key, secret_key)) = credentials {
             builder = builder
                 .access_key_id(&access_key)
                 .secret_access_key(&secret_key);
@@ -1451,7 +1506,6 @@ mod tests {
 
         test_s3::block_on(async {
             let (endpoint, objects) = fake_s3().await;
-            crate::blobs::set_test_s3_credentials("test", "test");
             let storage = S3Storage {
                 bucket: "neha".to_owned(),
                 region: "us-east-1".to_owned(),
@@ -1471,7 +1525,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(write.uri.contains("gen-3.tar.gz"), "{}", write.uri);
-            assert!(write.uri.contains("X-Amz-Expires=900"), "{}", write.uri);
+            assert!(write.uri.contains("X-Amz-Expires=2700"), "{}", write.uri);
             assert!(write.uri.contains("X-Amz-Signature="), "{}", write.uri);
             assert_eq!(
                 write

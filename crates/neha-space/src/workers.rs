@@ -797,6 +797,8 @@ pub(crate) struct TransferRun {
     /// Whether an archived Worker's residual PVC still needs a Supervisor
     /// delete after a failed release.
     pub(crate) pending_cleanup: bool,
+    /// When `pending_cleanup` was first set, for the bounded passivation guard.
+    pub(crate) cleanup_pending_since: Option<i64>,
 }
 
 /// The in-memory mirror of the Workspace archive ledger and transfer runs.
@@ -806,6 +808,16 @@ pub(crate) struct ArchiveMemory {
     pub(crate) rows: HashMap<Id, WorkspaceArchiveRow>,
     /// Per-Computer archive and restore attempt bookkeeping.
     pub(crate) runs: HashMap<Id, TransferRun>,
+    /// Set when the durable archive ledger could not be read. Until a sync
+    /// succeeds no Computer may create, start, or restore from an unknown
+    /// ledger.
+    pub(crate) ledger_unknown: bool,
+    /// Archive object keys whose best-effort delete failed (or is pending
+    /// after a restore/archive failure) and is retried without blocking.
+    pub(crate) orphan_objects: Vec<String>,
+    /// Test-only switch that makes the next ledger syncs fail.
+    #[cfg(test)]
+    pub(crate) fail_sync: bool,
 }
 
 /// One recorded pull failure and when this Space observed it.
@@ -1417,14 +1429,116 @@ impl WorkerRuntime {
             .map_or(WorkspaceArchiveState::Active, |row| row.state)
     }
 
-    /// Returns whether one Computer is archived or restoring, so a lazy bind
-    /// must budget for a Workspace restore instead of the ordinary wake.
+    /// Returns whether one Computer is archived, restoring, or archiving, so a
+    /// lazy bind must budget for the Workspace transfer instead of the
+    /// ordinary wake.
     #[must_use]
     pub(crate) fn needs_workspace_restore(&self, computer: Id) -> bool {
         matches!(
             self.workspace_archive_state(computer),
-            WorkspaceArchiveState::Archived | WorkspaceArchiveState::Restoring
+            WorkspaceArchiveState::Archived
+                | WorkspaceArchiveState::Restoring
+                | WorkspaceArchiveState::Archiving
         )
+    }
+
+    /// Returns the separate wait budget for a Computer whose Workspace is in a
+    /// transfer state (`None` for an ordinary active wake).
+    ///
+    /// A restore waits at most `restore_timeout` (5 minutes). An archive may
+    /// wait for its Job and the restore or rollback that follows, so it gets
+    /// the archive timeout plus the restore budget; ordinary wakes keep the
+    /// caller's 60-second attach window.
+    #[must_use]
+    pub(crate) fn workspace_wake_timeout(&self, computer: Id) -> Option<Duration> {
+        match self.workspace_archive_state(computer) {
+            WorkspaceArchiveState::Archived | WorkspaceArchiveState::Restoring => {
+                Some(self.config.workspace_archive.restore_timeout)
+            }
+            WorkspaceArchiveState::Archiving => Some(
+                self.config
+                    .workspace_archive
+                    .archive_timeout
+                    .saturating_add(self.config.workspace_archive.restore_timeout),
+            ),
+            WorkspaceArchiveState::Active => None,
+        }
+    }
+
+    /// Test-only switch forcing archive-ledger syncs to fail.
+    #[cfg(test)]
+    pub(crate) fn set_archive_sync_failure_for_test(&self, fail: bool) {
+        self.archive_memory().fail_sync = fail;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn archive_sync_failing_for_test(&self) -> bool {
+        self.archive_memory().fail_sync
+    }
+
+    /// Returns whether the archive ledger read failed and has not recovered.
+    #[must_use]
+    pub(crate) fn archive_ledger_unknown(&self) -> bool {
+        self.archive_memory().ledger_unknown
+    }
+
+    /// Marks the archive ledger unknown after a failed read; returns whether
+    /// this was the first failure of the streak.
+    pub(crate) fn mark_archive_ledger_unknown(&self) -> bool {
+        let mut memory = self.archive_memory();
+        let was = memory.ledger_unknown;
+        memory.ledger_unknown = true;
+        !was
+    }
+
+    /// Queues an archive object key whose best-effort delete failed so the
+    /// archive tick retries it without blocking the caller.
+    pub(crate) fn queue_orphan_object(&self, key: &str) {
+        let mut memory = self.archive_memory();
+        if !memory.orphan_objects.iter().any(|existing| existing == key) {
+            memory.orphan_objects.push(key.to_owned());
+        }
+    }
+
+    /// Returns whether any mirrored archive row exists at all.
+    #[must_use]
+    pub(crate) fn has_any_workspace_archive_rows(&self) -> bool {
+        let memory = self.archive_memory();
+        !memory.rows.is_empty() || !memory.orphan_objects.is_empty()
+    }
+
+    /// Returns whether a Workspace transfer must keep the Space warm.
+    ///
+    /// The guard is bounded: an archiving row keeps the Space alive for the
+    /// archive timeout plus a five-minute margin, a restoring row for the
+    /// 30-minute Supervisor Job deadline plus the restore budget, and a pending
+    /// residual cleanup for five minutes. After those bounds an unreachable
+    /// Supervisor cannot pin a Space forever; the durable ledger and a cold
+    /// wake resume the work.
+    #[must_use]
+    pub(crate) fn workspace_transfer_blocks_passivation(&self) -> bool {
+        let timing = self.config.workspace_archive;
+        let now = Timestamp::now().as_microseconds();
+        let micros = |duration: Duration| i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
+        let archive_guard =
+            micros(timing.archive_timeout).saturating_add(micros(Duration::from_secs(5 * 60)));
+        let restore_guard =
+            micros(Duration::from_secs(30 * 60)).saturating_add(micros(timing.restore_timeout));
+        let cleanup_guard = micros(Duration::from_secs(5 * 60));
+        let memory = self.archive_memory();
+        if memory.rows.values().any(|row| match row.state {
+            WorkspaceArchiveState::Archiving => now < row.updated_at.saturating_add(archive_guard),
+            WorkspaceArchiveState::Restoring => now < row.updated_at.saturating_add(restore_guard),
+            WorkspaceArchiveState::Active | WorkspaceArchiveState::Archived => false,
+        }) {
+            return true;
+        }
+        memory.runs.values().any(|run| {
+            run.pending_cleanup
+                && run
+                    .cleanup_pending_since
+                    .is_some_and(|since| now < since.saturating_add(cleanup_guard))
+        })
     }
 
     /// Returns whether one Computer's Workspace restore is in flight.
@@ -1442,6 +1556,7 @@ impl WorkerRuntime {
         let mut changed = Vec::new();
         {
             let mut memory = self.archive_memory();
+            memory.ledger_unknown = false;
             let previous = std::mem::take(&mut memory.rows);
             let next: HashMap<Id, WorkspaceArchiveRow> =
                 rows.into_iter().map(|row| (row.computer_id, row)).collect();
@@ -1525,15 +1640,6 @@ impl WorkerRuntime {
             run.restore_timeout_reported = false;
             run.restore_unsupported = false;
         }
-    }
-
-    /// Returns whether any mirrored Computer has a non-active archive row.
-    #[must_use]
-    pub(crate) fn has_workspace_archive_rows(&self) -> bool {
-        self.archive_memory()
-            .rows
-            .values()
-            .any(|row| row.state != WorkspaceArchiveState::Active)
     }
 
     /// Sends one `POST /v1/workers/{computer}/archive`.
@@ -2292,7 +2398,9 @@ impl WorkerRuntime {
     /// triggered the restore must survive that cleanup so the Worker starts
     /// once the restore completes.
     pub(crate) async fn delete_supervisor_worker(&self, computer: Id) -> Result<(), String> {
-        self.client.delete(computer, self.epoch()).await
+        self.client
+            .delete_treating_gone(computer, self.epoch())
+            .await
     }
 
     /// Resolves a reset whose original command returned an unknown result.

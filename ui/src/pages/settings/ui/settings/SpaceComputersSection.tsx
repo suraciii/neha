@@ -1,6 +1,7 @@
 import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { computerComputeSupported } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import { hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { formatHourlyRate } from "@/shared/lib/usage";
 import DetailRow from "@/shared/ui/DetailRow";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -197,9 +198,10 @@ export default function SpaceComputersSection(props: {
   }
 
   function adminComputerState(computer: AdminComputer): string {
-    if (computer.starting) return t("computer.state.starting");
-    if (computer.asleep) return t("computer.state.asleep");
-    return t("computer.state.awake");
+    if (computer.restoring === true) return hostedWorkerStateLabel("restoring");
+    if (computer.starting) return hostedWorkerStateLabel("starting");
+    if (computer.asleep) return hostedWorkerStateLabel("asleep");
+    return hostedWorkerStateLabel("awake");
   }
 
   // The rate a Hosted Computer's running time is billed at. The device-count
@@ -415,7 +417,10 @@ export default function SpaceComputersSection(props: {
                     </span>
                     <div class="row__actions">
                       <Show
-                        when={!props.capability.always_on && (computer.online || computer.starting)}
+                        when={
+                          !props.capability.always_on &&
+                          (computer.restoring === true || computer.online || computer.starting)
+                        }
                       >
                         <InlineConfirm
                           armed={armedAdminStop() === computer.id}

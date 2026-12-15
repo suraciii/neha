@@ -35,6 +35,7 @@ export interface AdminComputer {
   screen: boolean;
   asleep: boolean;
   starting: boolean;
+  restoring?: boolean;
   start_failed?: boolean;
   bots: { id: string; name: string }[];
 }

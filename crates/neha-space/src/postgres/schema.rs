@@ -1623,11 +1623,14 @@ pub async fn v45_tables_present(connection: &mut PgConnection) -> Result<bool, S
             "last_awake_at",
             "unassigned_since",
             "archive_generation",
+            "object_key",
+            "sha256",
+            "bytes",
             "updated_at",
         ],
     )
     .await?
-        == 7)
+        == 10)
 }
 
 pub async fn check_version(
@@ -2544,6 +2547,35 @@ mod tests {
         assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
         drop(connection);
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_v45_archive_table_requires_every_column() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(super::v45_tables_present(&mut connection).await.unwrap());
+        sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN object_key")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v45_tables_present(&mut connection).await.unwrap(),
+            "a half-shaped archive ledger is not ready"
+        );
+        drop(connection);
+        let error = crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

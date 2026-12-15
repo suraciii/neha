@@ -263,8 +263,8 @@ Monitor these signals:
 - Reset Jobs and PVC reset annotations in `running` or `failed` state.
 - Pending Worker Pods and PVCs that cannot bind in the scheduled zone.
 - Active archive and restore transfer Jobs (`neha-archive-*`, `neha-restore-*`),
-  their one-shot `neha-xfer-tok-*` Secrets, and Jobs past their 30-minute
-  deadline.
+  their one-shot `neha-xfer-tok-*` Secrets, and Jobs past their archive
+  30-minute or restore 300-second deadline.
 - Archived Workspaces that cannot restore because the Supervisor is older than
   the Space build or the S3 endpoint is not allowed on TCP 443.
 - Apiserver accepted-write visibility and node clock skew against the bounds

@@ -11,9 +11,15 @@ use axum::Router;
 #[derive(Clone, Default)]
 pub(crate) struct FakeStore {
     pub(crate) objects: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    pub(crate) fail_delete: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FakeStore {
+    pub(crate) fn set_delete_failure(&self, fail: bool) {
+        self.fail_delete
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub(crate) fn len(&self, key: &str) -> Option<u64> {
         self.objects
             .lock()
@@ -50,11 +56,35 @@ async fn fake_s3_handler(
     };
     let object = store.objects.lock().unwrap().get(&key).cloned();
     if method == Method::GET && query.contains("list-type=2") {
-        let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        let prefix = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("prefix="))
+            .map(percent_decode)
+            .unwrap_or_default();
+        let mut entries: Vec<(String, usize)> = store
+            .objects
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, bytes)| (key.clone(), bytes.len()))
+            .collect();
+        entries.sort();
+        let mut contents = String::new();
+        for (key, size) in &entries {
+            contents.push_str(&format!(
+                "<Contents><Key>{key}</Key>\
+                 <LastModified>2015-10-21T07:28:00.000Z</LastModified>\
+                 <ETag>\"fake\"</ETag><Size>{size}</Size></Contents>"
+            ));
+        }
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
-             <Name>neha</Name><Prefix>test/</Prefix><KeyCount>0</KeyCount>\
-             <MaxKeys>1</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>"
-            .to_owned();
+             <Name>neha</Name><Prefix>{prefix}</Prefix><KeyCount>{}</KeyCount>\
+             <MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>",
+            entries.len()
+        );
         return response(
             StatusCode::OK,
             &[(header::CONTENT_TYPE.as_str(), "application/xml".to_owned())],
@@ -91,6 +121,13 @@ async fn fake_s3_handler(
         return response(StatusCode::OK, &headers, object);
     }
     if method == Method::DELETE {
+        if store.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
+            return response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &[],
+                b"s3 delete failed".to_vec(),
+            );
+        }
         store.objects.lock().unwrap().remove(&key);
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
     }
@@ -108,4 +145,23 @@ pub(crate) async fn fake_s3() -> (String, FakeStore) {
         let _ = axum::serve(listener, app).await;
     });
     (format!("http://{address}"), store)
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

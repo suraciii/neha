@@ -29,6 +29,21 @@ const COLUMNS: &str = "computer_id, state, last_awake_at, unassigned_since, \
 /// Microseconds in one day, the unit of the idle-days setting.
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 
+/// Seconds between a wake-scanner wake and the next look at an in-flight
+/// Workspace archive or restore.
+///
+/// An `archiving` or `restoring` row is not a normal archive candidate, but it
+/// must never leave a cold Space invisible to the wake scanner: if the Space
+/// passivates or crashes while a transfer Job is still running, the scanner
+/// wakes it again after this interval so the state machine can observe the
+/// Job's terminal state and converge. The delay is long enough that repeated
+/// wakes cannot form a hot scan loop: the next deadline is always computed
+/// from the wake moment, not from the previous deadline.
+pub(crate) const ARCHIVE_RESUME_SECONDS: i64 = 60;
+
+/// [`ARCHIVE_RESUME_SECONDS`] in Unix microseconds.
+pub(crate) const ARCHIVE_RESUME_MICROS: i64 = ARCHIVE_RESUME_SECONDS * 1_000_000;
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -147,6 +162,12 @@ pub(crate) fn archive_due_micros(
         Some(unassigned) => idle_due.min(unassigned),
         None => idle_due,
     })
+}
+
+/// Returns the in-flight archive/restore resume deadline for one wake.
+pub(crate) fn archive_resume_deadline(now: Timestamp) -> Timestamp {
+    Timestamp::from_microseconds(now.as_microseconds().saturating_add(ARCHIVE_RESUME_MICROS))
+        .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 fn workspace_archive_from_row(row: &DbRow) -> Result<WorkspaceArchiveRow, StoreError> {
@@ -375,8 +396,14 @@ pub(crate) async fn complete_workspace_archive(
 /// Rolls a failed archive attempt back from `archiving -> active`.
 ///
 /// The generation must still match, so a stale failure cannot undo a newer
-/// attempt. The object metadata is cleared; retry scheduling is the caller's
-/// decision. Returns `false` when the row was not in `archiving` at that
+/// attempt. The object metadata is cleared, and the failure also resets the
+/// Computer's archive clock: `last_awake_at = now` and `unassigned_since =
+/// NULL`. A failure therefore becomes due again only after `idle_days` from
+/// this attempt (or after the next wake/unassignment), so a cold Space never
+/// wakes straight into the same failing archive Job again. The Worker
+/// manager's in-memory backoff still governs fast retries while the Space is
+/// awake; the durable clock is the floor once the Space passivates or
+/// restarts. Returns `false` when the row was not in `archiving` at that
 /// generation.
 pub(crate) async fn fail_workspace_archive(
     exec: &mut DbExec<'_>,
@@ -387,7 +414,12 @@ pub(crate) async fn fail_workspace_archive(
     let mut q = exec.sql();
     q.push(
         "UPDATE computer_workspace_archives \
-         SET state = 'active', object_key = NULL, sha256 = NULL, bytes = NULL, updated_at = ",
+         SET state = 'active', last_awake_at = ",
+    )
+    .bind(now)
+    .push(
+        ", unassigned_since = NULL, object_key = NULL, sha256 = NULL, \
+            bytes = NULL, updated_at = ",
     )
     .bind(now)
     .push(" WHERE ")
@@ -483,28 +515,43 @@ pub(crate) async fn delete_computer_workspace_archive(
     Ok(exec.execute(q).await? == 1)
 }
 
-/// Returns the earliest archive deadline across this Space's active rows.
+/// Returns the earliest archive deadline across this Space's archive ledger.
 ///
-/// Only `state = 'active'` rows are candidates; an in-flight archive or
-/// restore is not re-triggered by the wake scanner. `idle_days == 0` disables
-/// archiving and always returns `None`.
-pub(crate) async fn earliest_active_archive_due(
+/// An `active` row contributes `min(last_awake_at + idle_days,
+/// unassigned_since)`; an `archiving` or `restoring` row contributes a short
+/// resume deadline at `now + ARCHIVE_RESUME_SECONDS` so a Space that
+/// passivated or crashed mid-transfer is woken again to observe the Job's
+/// terminal state instead of stalling. An `archived` row contributes nothing:
+/// it waits for a user action or wake, and scheduling it would create a
+/// needless scan loop. `idle_days == 0` disables archiving and always returns
+/// `None`.
+pub(crate) async fn earliest_archive_due(
     exec: &mut DbExec<'_>,
     idle_days: u32,
+    now: Timestamp,
 ) -> Result<Option<Timestamp>, StoreError> {
     if idle_days == 0 {
         return Ok(None);
     }
+    let resume_due = archive_resume_deadline(now).as_microseconds();
     let mut q = exec.sql();
-    q.push("SELECT last_awake_at, unassigned_since FROM computer_workspace_archives WHERE ")
+    q.push("SELECT state, last_awake_at, unassigned_since FROM computer_workspace_archives WHERE ")
         .where_space()
-        .push("state = 'active'");
+        .push("state IN ('active', 'archiving', 'restoring')");
     let rows = exec.fetch_all(q).await?;
     let mut earliest: Option<i64> = None;
     for row in rows {
-        let last_awake_at = row.get_i64("last_awake_at")?;
-        let unassigned_since = row.get_opt_i64("unassigned_since")?;
-        if let Some(due) = archive_due_micros(last_awake_at, unassigned_since, idle_days) {
+        let state: WorkspaceArchiveState = row.get_str("state")?.parse()?;
+        let due = match state {
+            WorkspaceArchiveState::Active => archive_due_micros(
+                row.get_i64("last_awake_at")?,
+                row.get_opt_i64("unassigned_since")?,
+                idle_days,
+            ),
+            WorkspaceArchiveState::Archiving | WorkspaceArchiveState::Restoring => Some(resume_due),
+            WorkspaceArchiveState::Archived => None,
+        };
+        if let Some(due) = due {
             earliest = Some(earliest.map_or(due, |current| current.min(due)));
         }
     }

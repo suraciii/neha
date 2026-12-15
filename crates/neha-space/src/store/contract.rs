@@ -25,7 +25,7 @@ use crate::identity::{
 };
 use crate::projection::{ProjectionTrust, RunScope};
 use crate::secrets::{Secrets, SecretsError};
-use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use crate::store::preload::PreloadRequest;
 use crate::store::read::{
@@ -6284,6 +6284,18 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     );
 }
 
+fn assert_resume_deadline(due: Option<Timestamp>, before: Timestamp, after: Timestamp) {
+    let due = due.expect("an in-flight archive or restore has a resume deadline");
+    assert!(
+        due.as_microseconds() >= before.as_microseconds() + ARCHIVE_RESUME_MICROS,
+        "resume deadline {due:?} must be at least the resume delay after {before:?}"
+    );
+    assert!(
+        due.as_microseconds() <= after.as_microseconds() + ARCHIVE_RESUME_MICROS,
+        "resume deadline {due:?} must be anchored to the wake instant, not the old deadline"
+    );
+}
+
 fn background_row(computer: Id, bot: Id, chat: Id, owner_key: &str) -> BackgroundProcessRow {
     BackgroundProcessRow {
         computer_id: computer,
@@ -6334,6 +6346,40 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     );
     // Archiving is off by default: an active row still yields no deadline.
     assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    // Tracking writes are also skipped while archiving is off, so a default
+    // deployment runs no extra transaction and writes no ledger row.
+    first
+        .store
+        .record_workspace_awake(computer, 900)
+        .await
+        .unwrap();
+    first
+        .store
+        .record_computer_unassigned(computer, 901)
+        .await
+        .unwrap();
+    first
+        .store
+        .clear_computer_unassigned(computer, 902)
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        None,
+        "archiving off leaves no ledger row for tracking writes"
+    );
+    assert!(
+        first
+            .store
+            .computer_workspace_archives()
+            .await
+            .unwrap()
+            .is_empty()
+    );
     first.store.set_workspace_archive_idle_days(7);
 
     first
@@ -6448,6 +6494,20 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     first.store.set_workspace_archive_idle_days(7);
     first.store.set_workspace_archive_enabled(false);
     assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    // Always-on keeps the existing row readable but skips new tracking writes.
+    first
+        .store
+        .record_workspace_awake(computer, 4_500)
+        .await
+        .unwrap();
+    let unchanged = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.last_awake_at, 1_000);
+    assert_eq!(unchanged.updated_at, 4_000);
     first.store.set_workspace_archive_enabled(true);
     assert_eq!(
         first.store.earliest_archive_due_at().await.unwrap(),
@@ -6472,11 +6532,10 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         None,
         "a second archive start cannot reuse the active row"
     );
-    assert_eq!(
-        first.store.earliest_archive_due_at().await.unwrap(),
-        None,
-        "an in-flight archive is not an active archive candidate"
-    );
+    let before = Timestamp::now();
+    let in_flight_due = first.store.earliest_archive_due_at().await.unwrap();
+    let after = Timestamp::now();
+    assert_resume_deadline(in_flight_due, before, after);
     assert!(
         !first
             .store
@@ -6537,12 +6596,21 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
             .await
             .unwrap()
     );
+    let before = Timestamp::now();
+    let restoring_due = first.store.earliest_archive_due_at().await.unwrap();
+    let after = Timestamp::now();
+    assert_resume_deadline(restoring_due, before, after);
     assert!(
         first
             .store
             .fail_workspace_restore(computer, 8_000)
             .await
             .unwrap()
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        None,
+        "an archived row schedules no wakeup"
     );
     let failed_restore = first
         .store
@@ -6595,8 +6663,22 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         Some(Timestamp::from_microseconds(9_000 + 7 * day).unwrap())
     );
 
+    // A failed archive resets the durable archive clock so a cold Space does
+    // not immediately retry the same failing Job.
+    first
+        .store
+        .record_computer_unassigned(computer, 9_500)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(9_500).unwrap()),
+        "unassigned accelerates an active row immediately"
+    );
+
     // A failed archive rolls active <- archiving and clears the partial
-    // object metadata while keeping the incremented generation.
+    // object metadata while keeping the incremented generation; it also
+    // clears the unassigned instant and restarts the idle clock at the failure.
     assert_eq!(
         first
             .store
@@ -6623,7 +6705,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         WorkspaceArchiveRow {
             computer_id: computer,
             state: WorkspaceArchiveState::Active,
-            last_awake_at: 9_000,
+            last_awake_at: 11_000,
             unassigned_since: None,
             archive_generation: 2,
             object_key: None,
@@ -6632,6 +6714,14 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
             updated_at: 11_000,
         }
     );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(11_000 + 7 * day).unwrap()),
+        "a failed archive becomes due again only after the idle window"
+    );
+    first.store.set_workspace_archive_idle_days(0);
+    assert_eq!(first.store.earliest_archive_due_at().await.unwrap(), None);
+    first.store.set_workspace_archive_idle_days(7);
 
     // The full upsert replaces every field of one row and leaves others alone.
     let other = Id::new();
@@ -6690,20 +6780,21 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         "the earliest active row wins across the ledger"
     );
 
-    assert!(
-        first
-            .store
-            .delete_computer_workspace_archive(other)
-            .await
-            .unwrap()
+    first
+        .store
+        .delete_computer_workspace_archive(other)
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.computer_workspace_archive(other).await.unwrap(),
+        None
     );
-    assert!(
-        !first
-            .store
-            .delete_computer_workspace_archive(other)
-            .await
-            .unwrap()
-    );
+    // Deleting an absent row is idempotent.
+    first
+        .store
+        .delete_computer_workspace_archive(other)
+        .await
+        .unwrap();
     assert_eq!(
         first
             .store

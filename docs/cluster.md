@@ -238,8 +238,8 @@ instead of `BestEffort`. Limits cap CPU, memory, and ephemeral storage. The
 memory-backed `/tmp` and `/dev/shm` emptyDir volumes (256Mi each) count inside
 the Worker memory limit. The reset Job gets its own lightweight quota so it
 does not reserve a Worker-sized scheduling slot. Archive and restore transfer
-Jobs get the middle quota above and an `activeDeadlineSeconds` of 1800; they do
-not reserve a Worker-sized slot either.
+Jobs get the middle quota above and their own `activeDeadlineSeconds`: 1800 for
+archive and 300 for restore. They do not reserve a Worker-sized slot either.
 
 `deploy/k8s/base/limit-range.yaml` installs the `neha-worker-limits` LimitRange
 in `neha-workers`. Its `Container` `default` (limits) matches the Worker table
@@ -391,12 +391,14 @@ spec:
               value: "7"
 ```
 
-The Space owns the S3 credentials and signs one short-lived, single-object
-request for each archive upload or restore download. The Supervisor holds no
-S3 or PostgreSQL credentials. It creates a one-shot Secret and a transfer Job
-that mounts the PVC and the Secret, and it reads the archive checksum and size
-from the Job's termination log. The request URL and headers never appear in
-Pod arguments, environment variables, PVC annotations, or logs.
+The Space owns the S3 credentials and signs one single-object request for each
+archive upload or restore download, valid for 45 minutes. That lifetime covers
+the archive Job's 30-minute deadline plus scheduling, compression, and upload
+margin. The Supervisor holds no S3 or PostgreSQL credentials. It creates a
+one-shot Secret and a transfer Job that mounts the PVC and the Secret, and it
+reads the archive checksum and size from the Job's termination log. The request
+URL and headers never appear in Pod arguments, environment variables, PVC
+annotations, or logs.
 
 ### Transfer Jobs and network policies
 
@@ -418,9 +420,14 @@ container has `automountServiceAccountToken: false`, runs as UID/GID 10001 with
 a read-only root filesystem and all capabilities dropped, uses the configured
 Worker RuntimeClass, requests cpu `100m`, memory `128Mi`, and
 ephemeral-storage `128Mi`, and limits cpu `1`, memory `1Gi`, and
-ephemeral-storage `1Gi`. Jobs use `backoffLimit: 0` and
-`activeDeadlineSeconds: 1800`; terminal Jobs are removed by the Space or the
-Supervisor reconcile pass, and their Secrets are deleted with them.
+ephemeral-storage `1Gi`. Jobs use `backoffLimit: 0`. Archive Jobs use
+`activeDeadlineSeconds: 1800`; restore Jobs use `activeDeadlineSeconds: 300`,
+matching the Space's five-minute `RESTORE_TIMEOUT`, so the Job is terminal when
+the Space gives up and cleans it up. Archive Jobs run the Supervisor's current
+`NEHA_WORKER_IMAGE` (never the stale image recorded on an old PVC, so a
+pre-upgrade silent Worker can still be archived); restore Jobs use the image
+the Space sends in the `/restore` request. Terminal Jobs are removed by the
+Space or the Supervisor reconcile pass, and their Secrets are deleted with them.
 
 The `neha-workers` egress policies select regular Workers and transfer Jobs
 separately:
@@ -431,7 +438,9 @@ separately:
   TCP 3128 replaces direct public egress.
 - Transfer Jobs (`neha.worker=1` with `neha.role=transfer`) get DNS and TCP 443
   only. The base `allow-transfer-https-ipv4` and `allow-transfer-https-ipv6`
-  policies exclude private, CGNAT, link-local, and metadata ranges.
+  policies exclude private, CGNAT, link-local, metadata, loopback, unspecified,
+  IPv4-mapped (`::ffff:0:0/96`), and NAT64 (`64:ff9b::/96` and `64:ff9b:1::/48`)
+  ranges, including `0.0.0.0/8`, `127.0.0.0/8`, `::/128`, and `::1/128`.
   Replace the documentation CIDR in `allow-cluster-transfer-object-store` with
   the S3 endpoint alongside `allow-cluster-object-store`; that rule carries a
   private endpoint on TCP 443.
@@ -443,46 +452,79 @@ separately:
 `deploy/k8s/tests/audit.py` renders the default Cluster overlay, the
 Cluster-single overlay, the other overlays, and the hardened egress composition.
 It asserts the exact role selectors, the transfer TCP 443 allowances, the
-denial of TCP 7337 and other ports, the private-range exclusions, and the
-`neha-system` ingress selector, and includes negative controls for each
-regression.
+denial of TCP 7337 and other ports, the private and special-range exclusions,
+and the `neha-system` ingress selector, with negative controls for each
+regression. `deploy/k8s/validate.sh` and the Kind smoke test check the same
+structural selectors and exclusions.
 
 The S3 credentials in `neha-storage` need read, write, list, and delete access
 under the Space prefix (`s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and
 `s3:DeleteObject`, or the service's equivalent), plus the KMS permissions when
-`sse_kms_key_id` is set. Presigned requests carry the same signed
-`x-amz-server-side-encryption*` headers as File writes, so a bucket that
-requires SSE-KMS works without a separate transfer credential.
+`sse_kms_key_id` is set. The presigned upload request carries the signed
+`x-amz-server-side-encryption*` headers as a File write does, so a bucket that
+requires SSE-KMS works without a separate transfer credential; the presigned
+download request needs no SSE-KMS header.
 
 ### Archive, restore, and failures
 
 A Hosted Computer with a Bot is eligible for archive after
 `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` days without a wake or demand. Removing its
-last Bot records the unassigned time and makes it eligible on the next archive
-scan. A running managed background process, active demand, a reset, or
-`NEHA_WORKER_ALWAYS_ON=1` blocks archiving. The Space records `archiving`,
-increments the archive generation, signs an upload request, and asks the
-Supervisor for an archive Job. When the Job completes, the Space checks the
-returned SHA-256 and size, confirms the object with an S3 `HEAD`, records
-`archived` with the object key, and only then asks the Supervisor to delete the
-Worker and release the PVC.
+last Bot records the unassigned time and makes the Computer eligible on the next
+archive scan, at the earlier of that time and the normal idle deadline. Only a
+real wake or start, or assigning a Bot, clears the unassigned shortcut; a
+Worker stop refreshes the Computer's activity time but keeps the shortcut, so
+an idle stop after the last Bot leaves does not postpone the archive. A running
+managed background process, active demand, a reset, or
+`NEHA_WORKER_ALWAYS_ON=1` blocks archiving. When archiving is disabled at `0`,
+the activity and unassignment writers record no archive row; once archiving is
+enabled, the first wake or Bot activity creates one.
+
+The Space records `archiving`, increments the archive generation, signs the
+45-minute upload request, and asks the Supervisor for an archive Job. When the
+Job completes, the Space checks the returned SHA-256 and size, confirms the
+object with an S3 `HEAD`, records `archived` with the object key, and only then
+asks the Supervisor to delete the Worker and release the PVC.
 
 Any failure before that `archived` record keeps the PVC. A failed upload, a
-failed S3 `HEAD`, a Job deadline over 30 minutes, or an archive larger than the
-4,800,000,000-byte single-PUT safety bound cleans up the Job and Secret and
-returns the Computer to `active` for a later retry. `DELETE /v1/workers/{id}`
-answers `409` while a transfer Job for that Computer is active, so a concurrent
-delete cannot remove the source volume mid-transfer.
+failed S3 `HEAD`, a Job deadline over 30 minutes, a Space archive attempt over
+40 minutes, or an archive larger than the 4,800,000,000-byte single-PUT safety
+bound cleans up the Job and Secret, deletes the failed generation's object
+best effort, and returns the Computer to `active`. A failure also resets the
+persisted archive clock to the failure time and clears the unassigned
+shortcut, so a passivated or restarted Space retries after
+`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS`; while the Space stays awake, an in-memory
+backoff retries after one hour, doubling up to 24 hours.
+`DELETE /v1/workers/{id}` answers `409` while a transfer Job for that Computer
+is active, so a concurrent delete cannot remove the source volume mid-transfer.
+
+While a row is `archiving` or `restoring`, the Space adds a 60-second resume
+deadline to `space_next_wakeups`, so a passivated or crashed Space wakes to
+observe the Job's terminal state. Each wake recomputes the deadline from the
+wake time, so repeated wakes do not form a hot loop. An `archived` row adds no
+wakeup and waits for a real wake or operation.
 
 Waking an archived Computer creates a fresh PVC with
 `volumeBindingMode: WaitForFirstConsumer`, so it can bind in any healthy
 availability zone, and starts a restore Job that downloads and unpacks the
 archive. The Space waits up to `RESTORE_TIMEOUT` (five minutes) for the restore,
-after the normal Billing admission check. Unpacking verifies the archive
-SHA-256 and refuses path traversal, escaping links, and special files, so an
-untrusted or damaged object fails closed instead of producing a half-restored
-Workspace. The Space records `active` and starts the Worker only after the
-restore completes.
+after the normal Billing admission check. The restore Job's 300-second deadline
+matches that timeout, so the Job is terminal when the Space gives up and cleans
+it up. Unpacking verifies the archive SHA-256 and refuses
+path traversal, escaping links, and special files, so an untrusted or damaged
+object fails closed instead of producing a half-restored Workspace. The Space
+records `active` and starts the Worker only after the restore completes, then
+deletes the obsolete archive object best effort. A failed restore returns the
+Computer to `archived`, deletes the partial PVC, and starts the next restore
+generation; after three consecutive failed restore attempts it pauses for five
+minutes. An older Supervisor that returns `404` pauses restore attempts for one
+hour. See [Storage](storage.md#archive-workspaces) for object cleanup and the
+orphan sweep.
+
+A wake demanded while the Workspace is `archiving` waits for the archive to
+reach a terminal state and for the restore or rollback that follows; that wake
+budget is the 40-minute Space archive timeout plus the 5-minute restore budget.
+A wake of an `archived` or `restoring` Computer uses the 5-minute restore
+budget, and an ordinary active Computer keeps the 60-second attach window.
 
 An older Supervisor does not implement the independent restore endpoint and
 answers `404`. The Space keeps the Computer `archived` and the wake fails
@@ -499,10 +541,12 @@ deletes the partial PVC and starts the next restore generation. An `archived`
 Computer with a residual old PVC deletes that PVC first and restores from the
 verified S3 object; it never trusts a half-deleted volume.
 
-Resetting or deleting an `archived` Computer creates no PVC. It deletes the S3
-object and the archive record and completes immediately. A Space Purge deletes
-`<prefix>/spaces/<space-id>/`, which includes every Workspace archive under
-`workspaces/<computer-id>/`.
+Resetting or deleting an `archived` Computer creates no PVC. It clears the
+ledger row first and deletes the S3 object best effort; a failed object delete
+is queued for retry and removed by the orphan sweep or Space Purge. A reset
+first clears any residual PVC and fails closed while the Supervisor cannot
+confirm it gone. A Space Purge deletes `<prefix>/spaces/<space-id>/`, which
+includes every Workspace archive under `workspaces/<computer-id>/`.
 
 ### Schema 44 to 45 rollout
 
@@ -527,7 +571,14 @@ the pre-expand backup.
 PostgreSQL target must be a schema 45/45 baseline or an expanded schema 44/44
 baseline with the schema 45 objects present. The migration copies
 `computer_workspace_archives` with the other rows and verifies its sorted
-SHA-256 checksum.
+SHA-256 checksum. While Workspace archiving is enabled
+(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and
+`NEHA_WORKER_ALWAYS_ON` not set to 1), `neha migrate-db` refuses an expanded
+schema 44/44 target and asks for `migrate-schema --contract` first, because an
+N-1 schema 44 Pod would overwrite the migrated archive deadline. With archiving
+disabled, an expanded 44/44 target remains accepted. The migration rebuilds
+`space_next_wakeups` from Automations, queued Automation Runs, pending
+expiries, and the archive ledger when archiving is enabled.
 
 ## Cold-start add-ons (optional)
 
@@ -896,12 +947,16 @@ start the new image before the expand Job commits.
    `deploy/k8s/overlays/cluster/jobs/contract/kustomization.yaml`.
 2. Apply the release's NetworkPolicies before the expand Job. An existing
    `default-deny` policy otherwise still omits the migration Job labels from
-   the previous release. The release's transfer-role policies and the
-   `neha-system` `allow-workers` role selector arrive in the same apply:
+   the previous release:
 
     ```bash
     kubectl apply -f deploy/k8s/overlays/cluster/network.yaml
     ```
+
+   That file holds the Cluster-only policies. The transfer-role policies in
+   `deploy/k8s/base/network-policies.yaml` and the `neha-system`
+   `allow-workers` role selector reach the cluster only when step 4 runs
+   `kubectl apply -k deploy/k8s/overlays/cluster`.
 
 3. Delete and recreate the expand Job, then wait for it:
 
@@ -1248,7 +1303,12 @@ A wake that fails with a missing restore route means the Supervisor is older
 than the Space build; roll the Supervisor to the release build. The Computer
 stays `archived` and can be woken again. A restore that fails its deadline or
 checksum leaves a partial PVC; the Space deletes it and starts the next restore
-generation on a later wake. A failed archive leaves the original PVC intact.
+generation on a later wake, pausing five minutes after three consecutive failed
+attempts; an older Supervisor's `404` pauses attempts for one hour. A failed
+archive leaves the original PVC intact and resets the persisted archive clock,
+so a passivated or restarted Space retries after the idle window. Every
+presigned upload or download URL is valid for 45 minutes; a failed or retried
+transfer signs a fresh request on its next attempt.
 Check the `neha-archive-*` and `neha-restore-*` Jobs, their one-shot Secrets,
 and the Space logs for S3 authorization or checksum errors. If a transfer Job
 cannot connect, confirm the S3 endpoint is allowed by `allow-transfer-https-*`
@@ -1289,7 +1349,10 @@ or an expanded Space 44/min44 baseline that already has the schema 37, schema
 13/min13 baseline, or an expanded Host 12/min12 baseline that already has the
 Host schema 12, 13, and 14 objects, is also accepted. Other version matrices are
 refused before any row moves. The per-Space `meta.min_reader_version` follows
-the target Space matrix.
+the target Space matrix. While Workspace archiving is enabled, the expanded
+44/44 target is refused until `migrate-schema --contract` advances it to 45/45;
+with archiving disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
+`NEHA_WORKER_ALWAYS_ON=1`) it remains accepted.
 
 A source Host with a confirmed Authenticator requires a fresh Host 14/14
 target. Dry-run, migration, and resume refuse expanded Host 12/12 or 13/13

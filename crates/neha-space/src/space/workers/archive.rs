@@ -20,14 +20,16 @@
 //! the Run binder, and commands can see the state without a database read;
 //! every transition here also writes the durable ledger first.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
 use neha::time::Timestamp;
 
-use crate::blobs::{WORKSPACE_ARCHIVE_PRESIGN_TTL, workspace_archive_key};
+use crate::blobs::{
+    WORKSPACE_ARCHIVE_PRESIGN_TTL, worker_archive_key_generation, workspace_archive_key,
+};
 use crate::server::SpaceServer;
 use crate::store::ProjectedStore;
 use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
@@ -39,20 +41,106 @@ use crate::workers::{
 use super::{ComputerTick, ComputerTickOutcome, compute_admission};
 use super::{demanded, refuse_compute_start, refused_outcome, supervised, token_for};
 
+/// Smallest byte size a verified Workspace archive may have.
+///
+/// A gzip stream alone carries a 10-byte header and an 8-byte trailer, and a
+/// tar stream ends with two 512-byte zero blocks; 32 bytes rejects the empty
+/// and truncated objects that a broken Job could report while leaving room for
+/// the smallest valid compressed tar.
+const MIN_WORKSPACE_ARCHIVE_BYTES: u64 = 32;
+
 /// Refreshes the in-memory mirror from the durable ledger.
 ///
 /// The manager calls this when it starts and on its interval pass while
 /// archiving is enabled, so a deadline recorded by a Wake, a Bot removal, or a
 /// command is observed without every Computer's tick reading the database.
-pub(crate) async fn sync(server: &SpaceServer, runtime: &WorkerRuntime) {
+pub(crate) async fn sync(server: &SpaceServer, runtime: &WorkerRuntime) -> bool {
+    #[cfg(test)]
+    if runtime.archive_sync_failing_for_test() {
+        let first = runtime.mark_archive_ledger_unknown();
+        if first {
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.archive.sync_failed",
+                "the Workspace archive ledger could not be read; Workers stop starting until it recovers"
+            );
+        }
+        return false;
+    }
     match server.store.computer_workspace_archives().await {
-        Ok(rows) => runtime.replace_workspace_archive_rows(rows),
-        Err(error) => tracing::warn!(
-            target: "neha::worker",
-            event = "worker.archive.sync_failed",
-            error_message = scrub_error(&error.to_string()).as_str(),
-            "the Workspace archive ledger could not be read"
-        ),
+        Ok(rows) => {
+            runtime.replace_workspace_archive_rows(rows);
+            true
+        }
+        Err(error) => {
+            let first = runtime.mark_archive_ledger_unknown();
+            if first {
+                tracing::warn!(
+                    target: "neha::worker",
+                    event = "worker.archive.sync_failed",
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "the Workspace archive ledger could not be read; Workers stop starting until it recovers"
+                );
+            }
+            false
+        }
+    }
+}
+
+/// How often the manager re-reads the archive ledger when it is known.
+pub(crate) const SYNC_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often the manager sweeps unreferenced Workspace archive objects.
+pub(crate) const ORPHAN_SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// The most unreferenced objects one sweep pass deletes.
+const ORPHAN_SWEEP_MAX: usize = 64;
+
+/// Queues one archive object key for a bounded best-effort retry.
+fn queue_orphan(runtime: &WorkerRuntime, key: &str) {
+    let mut memory = runtime.archive_memory();
+    if !memory.orphan_objects.iter().any(|existing| existing == key) {
+        memory.orphan_objects.push(key.to_owned());
+    }
+}
+
+/// Deletes one archive object best effort; a failure stays queued for retry
+/// and is fixed up by the periodic orphan sweep.
+async fn cleanup_archive_object(server: &SpaceServer, runtime: &WorkerRuntime, key: &str) {
+    match server.blobs.delete_workspace_archive(key).await {
+        Ok(()) => {}
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.archive.object_delete_failed",
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "an unreferenced Workspace archive object could not be deleted; it is retried"
+            );
+            queue_orphan(runtime, key);
+        }
+    }
+}
+
+/// Retries the queued unreferenced archive object deletes.
+pub(super) async fn retry_orphan_deletes(server: &SpaceServer, runtime: &WorkerRuntime) {
+    let keys = runtime.archive_memory().orphan_objects.clone();
+    for key in keys {
+        match server.blobs.delete_workspace_archive(&key).await {
+            Ok(()) => {
+                runtime
+                    .archive_memory()
+                    .orphan_objects
+                    .retain(|existing| existing != &key);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: "neha::worker",
+                    event = "worker.archive.object_delete_retry_failed",
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "an unreferenced Workspace archive object delete is retried later"
+                );
+            }
+        }
     }
 }
 
@@ -66,6 +154,11 @@ pub(crate) async fn record_workspace_awake(
     runtime: Option<&WorkerRuntime>,
     computer: Id,
 ) {
+    // Tracking writes are a no-op while archiving is disabled, matching the
+    // Store: a dormant feature must not create rows.
+    if !store.workspace_archive_policy().is_active() {
+        return;
+    }
     let now = Timestamp::now().as_microseconds();
     if let Err(error) = store.record_workspace_awake(computer, now).await {
         tracing::warn!(
@@ -105,6 +198,68 @@ pub(crate) async fn record_workspace_awake(
     }
 }
 
+/// Records that one Hosted Computer's Worker stopped (an idle stop, a drain
+/// stop, or an explicit stop).
+///
+/// A stop refreshes `last_awake_at` but keeps `unassigned_since`: removing the
+/// last Bot already accelerated the archive deadline, and the Worker's idle
+/// stop a few minutes later must not erase that earlier instant. The durable
+/// row is read and written through the existing full-row upsert because the
+/// Store API has no partial "activity only" update yet; the manager drives
+/// stops under the Computer's lifecycle lock and the Space is the single
+/// writer of its archive ledger.
+pub(crate) async fn record_workspace_stop(
+    store: &ProjectedStore,
+    runtime: Option<&WorkerRuntime>,
+    computer: Id,
+) {
+    if !store.workspace_archive_policy().is_active() {
+        return;
+    }
+    let now = Timestamp::now().as_microseconds();
+    let row = match store.computer_workspace_archive(computer).await {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.archive.stop_failed",
+                computer_id = %computer,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "a Worker stop could not read the archive row"
+            );
+            return;
+        }
+    };
+    let mut updated = row.unwrap_or(WorkspaceArchiveRow {
+        computer_id: computer,
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: now,
+        unassigned_since: None,
+        archive_generation: 0,
+        object_key: None,
+        sha256: None,
+        bytes: None,
+        updated_at: now,
+    });
+    updated.last_awake_at = now;
+    updated.updated_at = now;
+    if let Err(error) = store.upsert_workspace_archive(updated.clone()).await {
+        tracing::warn!(
+            target: "neha::worker",
+            event = "worker.archive.stop_failed",
+            computer_id = %computer,
+            error_message = scrub_error(&error.to_string()).as_str(),
+            "a Worker stop could not refresh the archive activity time"
+        );
+        return;
+    }
+    if let Some(runtime) = runtime {
+        // Preserve the pending `unassigned_since` the row carried; only the
+        // activity timestamp moves.
+        runtime.set_workspace_archive_row(updated);
+    }
+}
+
 /// Runs the archive lifecycle when it owns this tick, or returns `None` for an
 /// active Computer with no archive due so the normal Worker logic decides.
 pub(super) async fn tick(
@@ -112,6 +267,7 @@ pub(super) async fn tick(
     runtime: &WorkerRuntime,
     tick: &ComputerTick,
 ) -> Option<ComputerTickOutcome> {
+    retry_orphan_deletes(server, runtime).await;
     let row = runtime.workspace_archive_row(tick.computer)?;
     match row.state {
         WorkspaceArchiveState::Active => active_tick(server, runtime, tick, row).await,
@@ -236,6 +392,11 @@ async fn refresh_row(
 /// Records a wake when the manager observes the Worker come online.
 pub(super) async fn note_awake(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) {
     record_workspace_awake(&server.store, Some(runtime), computer).await;
+}
+
+/// Records a Worker stop without clearing a last-Bot `unassigned_since`.
+pub(super) async fn note_stop(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) {
+    record_workspace_stop(&server.store, Some(runtime), computer).await;
 }
 
 /// Decides whether one active Computer may start archiving now.
@@ -702,6 +863,19 @@ async fn advance_archive(
                         )
                         .await;
                     };
+                    if bytes < MIN_WORKSPACE_ARCHIVE_BYTES {
+                        return fail_archive(
+                            server,
+                            runtime,
+                            tick,
+                            &row,
+                            stopped,
+                            format!(
+                                "the archive job reported an impossibly small object of {bytes} bytes"
+                            ),
+                        )
+                        .await;
+                    }
                     if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                         return fail_archive(
                             server,
@@ -838,6 +1012,7 @@ async fn complete_verified_archive(
         run.restore_timeout_reported = false;
         run.restore_unsupported = false;
         run.pending_cleanup = false;
+        run.cleanup_pending_since = None;
     }
     // Delete only the Supervisor resources: a Wake hold or Run demand that
     // arrived while the archive Job ran must survive so the Computer is
@@ -845,7 +1020,11 @@ async fn complete_verified_archive(
     let released = runtime.delete_supervisor_worker(computer).await;
     if let Err(error) = &released {
         let mut memory = runtime.archive_memory();
-        memory.runs.entry(computer).or_default().pending_cleanup = true;
+        let run = memory.runs.entry(computer).or_default();
+        run.pending_cleanup = true;
+        if run.cleanup_pending_since.is_none() {
+            run.cleanup_pending_since = Some(now_micros());
+        }
         tracing::warn!(
             target: "neha::worker",
             event = "worker.archive.release_failed",
@@ -916,14 +1095,15 @@ async fn fail_archive(
             );
         }
     }
-    let mut memory = runtime.archive_memory();
-    let run = memory.runs.entry(computer).or_default();
-    run.archive_generation = None;
-    run.last_poll = None;
-    run.failures = run.failures.saturating_add(1);
-    run.retry_after = Some(retry_at(archive_backoff(runtime, run.failures)));
-    let failures = run.failures;
-    drop(memory);
+    let failures = {
+        let mut memory = runtime.archive_memory();
+        let run = memory.runs.entry(computer).or_default();
+        run.archive_generation = None;
+        run.last_poll = None;
+        run.failures = run.failures.saturating_add(1);
+        run.retry_after = Some(retry_at(archive_backoff(runtime, run.failures)));
+        run.failures
+    };
     let scrubbed = scrub_error(&reason);
     tracing::warn!(
         target: "neha::worker",
@@ -934,6 +1114,11 @@ async fn fail_archive(
         retry_after_seconds = timing.archive_retry_base.as_secs().max(1),
         "a Workspace archive failed; the PVC is kept and the archive is retried later"
     );
+    // The failed generation's object may exist (an upload that failed HEAD,
+    // or a Job that completed after a Space-side timeout). The ledger no longer
+    // references it, so delete it best effort and retry via the orphan queue.
+    let failed_key = workspace_archive_key(computer, row.archive_generation as u64);
+    cleanup_archive_object(server, runtime, &failed_key).await;
     outcome(
         computer,
         if demanded(server, runtime, computer) {
@@ -968,12 +1153,10 @@ async fn archived_tick(
         if pending_cleanup {
             match runtime.delete_supervisor_worker(computer).await {
                 Ok(()) => {
-                    runtime
-                        .archive_memory()
-                        .runs
-                        .entry(computer)
-                        .or_default()
-                        .pending_cleanup = false;
+                    let mut memory = runtime.archive_memory();
+                    let run = memory.runs.entry(computer).or_default();
+                    run.pending_cleanup = false;
+                    run.cleanup_pending_since = None;
                     return outcome(
                         computer,
                         WorkerPhase::Asleep,
@@ -1067,6 +1250,7 @@ async fn archived_tick(
         run.restore_generation = Some(restoring.archive_generation);
         run.restore_timeout_reported = false;
         run.pending_cleanup = false;
+        run.cleanup_pending_since = None;
     }
     runtime.clear_start_failure(computer);
     advance_restore(server, runtime, tick, restoring).await
@@ -1348,6 +1532,7 @@ async fn complete_restore(
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
     let now = now_micros();
+    let restored_archive_key = row.object_key.clone();
     match server.store.complete_workspace_restore(computer, now).await {
         Ok(true) => {}
         Ok(false) => {
@@ -1394,8 +1579,15 @@ async fn complete_restore(
         run.restore_timeout_reported = false;
         run.restore_unsupported = false;
         run.pending_cleanup = false;
+        run.cleanup_pending_since = None;
     }
     runtime.clear_wake_failures(computer);
+    // The Workspace is live in its PVC again; the archive object is obsolete.
+    // Delete it best effort so a failed S3 delete never blocks the restore;
+    // the retry queue and hourly orphan sweep clean it later.
+    if let Some(key) = restored_archive_key {
+        cleanup_archive_object(server, runtime, &key).await;
+    }
     outcome(
         computer,
         if demanded(server, runtime, computer) {
@@ -1505,4 +1697,153 @@ async fn abort_restore(
         tick.last_work_active,
         Some(scrubbed),
     )
+}
+
+/// Clears residual Supervisor volumes left by an archive release interrupted
+/// before its DELETE on a restart, once and bounded.
+///
+/// Only archived rows are touched, each under its Computer's lifecycle lock
+/// and re-read from the durable ledger; a demand restore or reset that raced
+/// this cleanup has already changed the row and takes over. A failure is
+/// recorded and leaves the in-process `pending_cleanup` flag for the manager's
+/// existing retry, without blocking startup.
+pub(crate) async fn cleanup_archived_on_startup(server: &SpaceServer, runtime: &WorkerRuntime) {
+    let computers: Vec<Id> = runtime
+        .archive_memory()
+        .rows
+        .values()
+        .filter(|row| row.state == WorkspaceArchiveState::Archived)
+        .map(|row| row.computer_id)
+        .collect();
+    for computer in computers {
+        if server.is_closed() {
+            return;
+        }
+        let _lifecycle = runtime.lock_lifecycle(computer).await;
+        let row = match server.store.computer_workspace_archive(computer).await {
+            Ok(Some(row)) => row,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::worker",
+                    event = "worker.archive.startup_cleanup_failed",
+                    computer_id = %computer,
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "an archived Computer's row could not be read for startup cleanup"
+                );
+                continue;
+            }
+        };
+        if row.state != WorkspaceArchiveState::Archived {
+            continue;
+        }
+        match runtime.delete_supervisor_worker(computer).await {
+            Ok(()) => tracing::debug!(
+                target: "neha::worker",
+                event = "worker.archive.startup_cleanup",
+                computer_id = %computer,
+                "cleared any residual Worker volume for an archived Computer"
+            ),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::worker",
+                    event = "worker.archive.startup_cleanup_failed",
+                    computer_id = %computer,
+                    error_message = scrub_error(&error).as_str(),
+                    "a residual Worker volume for an archived Computer could not be cleared yet"
+                );
+                let mut memory = runtime.archive_memory();
+                let run = memory.runs.entry(computer).or_default();
+                run.pending_cleanup = true;
+                if run.cleanup_pending_since.is_none() {
+                    run.cleanup_pending_since = Some(now_micros());
+                }
+            }
+        }
+    }
+}
+
+/// Deletes Workspace archive objects that no durable ledger row references.
+///
+/// Called at a low frequency by the manager (and by tests directly). It lists
+/// only this Space's `workspaces/` prefix, keeps every key referenced by an
+/// `archived` row's metadata and every current/in-flight `archiving` or
+/// `restoring` generation, and deletes at most [`ORPHAN_SWEEP_MAX`] keys per
+/// pass. A listing or deletion failure is logged and does not disturb the
+/// manager loop.
+pub(crate) async fn sweep_orphans(server: &SpaceServer, runtime: &WorkerRuntime) {
+    if !matches!(server.store.workspace_archives_ready().await, Ok(true)) {
+        return;
+    }
+    let policy = server.store.workspace_archive_policy();
+    // Every production ledger write refreshes the mirror immediately, and the
+    // startup preload plus the low-frequency sync recover it after a restart,
+    // so the sweep reads references from the mirror instead of issuing another
+    // full ledger query on its own timer.
+    let (rows, orphan_queue_empty) = {
+        let memory = runtime.archive_memory();
+        let rows: Vec<WorkspaceArchiveRow> = memory.rows.values().cloned().collect();
+        (rows, memory.orphan_objects.is_empty())
+    };
+    if !policy.is_active() && rows.is_empty() && orphan_queue_empty {
+        return;
+    }
+    let mut referenced: HashSet<String> = HashSet::new();
+    for row in &rows {
+        match row.state {
+            WorkspaceArchiveState::Archived | WorkspaceArchiveState::Restoring => {
+                if let Some(key) = &row.object_key {
+                    referenced.insert(key.clone());
+                }
+            }
+            WorkspaceArchiveState::Archiving => {
+                if let Some(key) = &row.object_key {
+                    referenced.insert(key.clone());
+                }
+                if row.archive_generation > 0 {
+                    referenced.insert(workspace_archive_key(
+                        row.computer_id,
+                        row.archive_generation as u64,
+                    ));
+                }
+            }
+            WorkspaceArchiveState::Active => {}
+        }
+    }
+    let keys = match server.blobs.list_workspace_archive_keys().await {
+        Ok(keys) => keys,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.archive.sweep_list_failed",
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "the Workspace archive prefix could not be listed for orphan cleanup"
+            );
+            return;
+        }
+    };
+    let mut deleted = 0_usize;
+    for key in keys {
+        if deleted >= ORPHAN_SWEEP_MAX {
+            break;
+        }
+        if referenced.contains(&key) || worker_archive_key_generation(&key).is_none() {
+            continue;
+        }
+        match server.blobs.delete_workspace_archive(&key).await {
+            Ok(()) => {
+                deleted += 1;
+                runtime
+                    .archive_memory()
+                    .orphan_objects
+                    .retain(|existing| existing != &key);
+            }
+            Err(error) => tracing::warn!(
+                target: "neha::worker",
+                event = "worker.archive.sweep_delete_failed",
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "an unreferenced Workspace archive object could not be deleted"
+            ),
+        }
+    }
 }

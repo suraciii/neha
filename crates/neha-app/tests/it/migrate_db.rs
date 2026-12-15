@@ -1436,6 +1436,77 @@ async fn an_expanded_v44_target_keeps_matching_minimum_reader_versions() {
     target.cleanup().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expanded_v44_target_is_refused_while_workspace_archiving_is_enabled() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+    initialize_target(&target, &directory.path().join("credential.json"));
+    sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+        .execute(&target.admin)
+        .await
+        .unwrap();
+
+    // An expanded pre-contract target must not receive an archive wakeup an
+    // N-1 Pod could overwrite; both dry-run and real migration refuse.
+    for dry_run in [true, false] {
+        let refused = migrate(
+            &target,
+            &seed.root,
+            dry_run,
+            false,
+            &[(
+                "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+                "7".to_owned(),
+            )],
+        );
+        assert!(
+            !refused.status.success(),
+            "expanded target accepted archiving dry_run={dry_run}"
+        );
+        assert!(
+            stderr(&refused).contains("migrate-schema --contract"),
+            "dry_run={dry_run}: {}",
+            stderr(&refused)
+        );
+    }
+    for table in ["events", "accounts", "space_cursors"] {
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "a refused target gate left rows in {table}");
+    }
+
+    // With archiving disabled no archive deadline exists to protect, so the
+    // expanded target remains usable.
+    assert_success(&migrate(
+        &target,
+        &seed.root,
+        false,
+        false,
+        &[(
+            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+            "0".to_owned(),
+        )],
+    ));
+    let version: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert_eq!(version, (44, 44));
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+    assert!(rows > 0, "the disabled-archiving migration copied events");
+    target.cleanup().await;
+}
+
 async fn assert_unsupported_target_matrix_refused(case: &str) {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");

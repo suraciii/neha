@@ -537,13 +537,16 @@ impl Metrics {
             .record(seconds, &[KeyValue::new("kind", kind)]);
     }
 
-    /// Records one failed Worker wake with a bounded reason.
+    /// Records one failed Worker wake with a bounded failure label.
     pub fn worker_wake_failure(&self, kind: &str, reason: &str) {
         let kind = wake_kind(kind);
         let reason = wake_failure_reason(reason);
         self.worker_wake_failures.add(
             1,
-            &[KeyValue::new("kind", kind), KeyValue::new("reason", reason)],
+            &[
+                KeyValue::new("kind", kind),
+                KeyValue::new("failure", reason),
+            ],
         );
     }
 
@@ -779,8 +782,8 @@ mod tests {
         let output = String::from_utf8(metrics.render().expect("the metrics registry")).unwrap();
         for expected in [
             "neha_worker_wake_duration_seconds",
-            "neha_worker_wake_failures_total{kind=\"restore\",reason=\"timeout\"}",
-            "neha_worker_wake_failures_total{kind=\"cold\",reason=\"other\"}",
+            "neha_worker_wake_failures_total{failure=\"timeout\",kind=\"restore\"}",
+            "neha_worker_wake_failures_total{failure=\"other\",kind=\"cold\"}",
             "neha_worker_provision_total{outcome=\"ok\"}",
             "neha_workspace_archive_bytes_total",
             "neha_worker_operations_total{operation=\"archive\",outcome=\"ok\"}",

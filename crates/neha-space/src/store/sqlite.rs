@@ -1403,7 +1403,8 @@ impl RecordBackend for SqliteStore {
                 return Ok(None);
             }
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            archive::earliest_active_archive_due(&mut read.exec(), policy.idle_days).await
+            archive::earliest_archive_due(&mut read.exec(), policy.idle_days, Timestamp::now())
+                .await
         })
     }
 

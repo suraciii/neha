@@ -123,7 +123,9 @@ def assert_worker_policies(documents):
             "allow-transfer-https-ipv4",
             "0.0.0.0/0",
             {
+                "0.0.0.0/8",
                 "10.0.0.0/8",
+                "127.0.0.0/8",
                 "172.16.0.0/12",
                 "192.168.0.0/16",
                 "100.64.0.0/10",
@@ -133,7 +135,16 @@ def assert_worker_policies(documents):
         (
             "allow-transfer-https-ipv6",
             "::/0",
-            {"fc00::/7", "fe80::/10", "fd00:ec2::254/128"},
+            {
+                "::/128",
+                "::1/128",
+                "::ffff:0:0/96",
+                "64:ff9b::/96",
+                "64:ff9b:1::/48",
+                "fc00::/7",
+                "fe80::/10",
+                "fd00:ec2::254/128",
+            },
         ),
     ):
         policy = one(documents, "NetworkPolicy", name, "neha-workers")

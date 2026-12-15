@@ -258,7 +258,11 @@ fn raw_archive(entries: &[RawEntry<'_>]) -> Vec<u8> {
     for (name, kind, link, data) in entries {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(*kind);
-        header.set_mode(0o644);
+        header.set_mode(if *kind == tar::EntryType::Directory {
+            0o755
+        } else {
+            0o644
+        });
         header.set_size(data.len() as u64);
         header.set_mtime(0);
         header.set_uid(0);
@@ -303,6 +307,17 @@ async fn pack_and_unpack_round_trip_through_the_worker_binary() {
     let _listener =
         std::os::unix::net::UnixListener::bind(source.path().join(".browser/SingletonSocket"))
             .unwrap();
+    std::fs::create_dir(source.path().join("a")).unwrap();
+    std::fs::create_dir(source.path().join("dir")).unwrap();
+    std::os::unix::fs::symlink("../a", source.path().join("dir/b")).unwrap();
+    std::os::unix::fs::symlink("dir/b/../..", source.path().join("escape_chain")).unwrap();
+    write_file(source.path(), "node_modules/pkg/tool.js", b"tool\n", 0o755);
+    std::fs::create_dir_all(source.path().join("node_modules/.bin")).unwrap();
+    std::os::unix::fs::symlink(
+        "../pkg/tool.js",
+        source.path().join("node_modules/.bin/tool"),
+    )
+    .unwrap();
     set_mode(&source.path().join("docs"), 0o750);
 
     let put = Stub::start(|_| Reply::ok(Vec::new())).await;
@@ -484,6 +499,19 @@ async fn pack_and_unpack_round_trip_through_the_worker_binary() {
     assert!(!target.path().join(".browser/SingletonLock").exists());
     assert!(!target.path().join(".browser/SingletonSocket").exists());
     assert!(!target.path().join("escape").exists());
+    assert!(!target.path().join("escape_chain").exists());
+    assert_eq!(
+        std::fs::read_link(target.path().join("dir/b")).unwrap(),
+        PathBuf::from("../a")
+    );
+    assert_eq!(
+        std::fs::read_link(target.path().join("node_modules/.bin/tool")).unwrap(),
+        PathBuf::from("../pkg/tool.js")
+    );
+    assert_eq!(
+        std::fs::read(target.path().join("node_modules/pkg/tool.js")).unwrap(),
+        b"tool\n"
+    );
 
     // SAFETY: `geteuid` and `getegid` are read-only syscalls.
     let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -645,6 +673,8 @@ async fn failures_never_follow_redirects_or_leak_transfer_credentials() {
 #[tokio::test]
 async fn unpack_fails_closed_and_clears_the_workspace_on_bad_digest_or_malicious_archives() {
     let payload: &[u8] = b"data";
+    let mut trailing = raw_archive(&[(b"keep.txt", tar::EntryType::Regular, None, payload)]);
+    trailing.extend_from_slice(b"trailing garbage after gzip");
     let cases: Vec<(&str, Vec<u8>)> = vec![
         (
             "partial then traversal",
@@ -666,6 +696,35 @@ async fn unpack_fails_closed_and_clears_the_workspace_on_bad_digest_or_malicious
                 b"",
             )]),
         ),
+        (
+            "order bypass escape first",
+            raw_archive(&[
+                (b"a", tar::EntryType::Directory, None, b""),
+                (b"dir", tar::EntryType::Directory, None, b""),
+                (
+                    b"escape",
+                    tar::EntryType::Symlink,
+                    Some(b"dir/b/../.."),
+                    b"",
+                ),
+                (b"dir/b", tar::EntryType::Symlink, Some(b"../a"), b""),
+            ]),
+        ),
+        (
+            "order bypass escape last",
+            raw_archive(&[
+                (b"a", tar::EntryType::Directory, None, b""),
+                (b"dir", tar::EntryType::Directory, None, b""),
+                (b"dir/b", tar::EntryType::Symlink, Some(b"../a"), b""),
+                (
+                    b"escape",
+                    tar::EntryType::Symlink,
+                    Some(b"dir/b/../.."),
+                    b"",
+                ),
+            ]),
+        ),
+        ("trailing data after gzip", trailing),
         (
             "out-of-volume hard link",
             raw_archive(&[(b"hard", tar::EntryType::Link, Some(b"../../outside"), b"")]),
@@ -751,6 +810,115 @@ async fn unpack_fails_closed_and_clears_the_workspace_on_bad_digest_or_malicious
     assert!(
         !text.contains("mismatch-secret") && !text.contains("http://"),
         "digest mismatch leaked transfer credentials: {text}"
+    );
+}
+
+#[tokio::test]
+async fn packing_refuses_sparse_files_and_reports_the_size_limit_with_exit_75() {
+    let put = Stub::start(|_| Reply::ok(Vec::new())).await;
+    let logs = tempfile::tempdir().unwrap();
+    let termination_log = logs.path().join("termination-log");
+
+    // A sparse file must fail instead of being silently filled with zeros.
+    let sparse_workspace = tempfile::tempdir().unwrap();
+    write_file(sparse_workspace.path(), "normal.txt", b"normal", 0o644);
+    let sparse_path = sparse_workspace.path().join("sparse.bin");
+    let sparse_file = std::fs::File::create(&sparse_path).unwrap();
+    sparse_file.set_len(16 * 1024 * 1024).unwrap();
+    drop(sparse_file);
+    let sparse_xfer = tempfile::tempdir().unwrap();
+    write_transfer(
+        sparse_xfer.path(),
+        &format!("{}/bucket/sparse?X-Amz-Signature=sparse-secret", put.url),
+        &json!({"authorization": "AWS4-HMAC-SHA256 sparse-secret"}),
+    );
+    let output = run_worker(
+        &["--internal-archive-pack"],
+        &[
+            ("NEHA_XFER_DIR", sparse_xfer.path().to_str().unwrap()),
+            (
+                "NEHA_XFER_TERMINATION_LOG",
+                termination_log.to_str().unwrap(),
+            ),
+            (
+                "NEHA_XFER_WORKSPACE",
+                sparse_workspace.path().to_str().unwrap(),
+            ),
+        ],
+    )
+    .await;
+    assert!(!output.status.success(), "a sparse file was packed");
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a sparse file uses the ordinary failure status: {}",
+        output_text(&output)
+    );
+    let text = output_text(&output);
+    assert!(text.contains("archive_sparse_unsupported"), "{text}");
+    assert!(
+        put.requests().is_empty(),
+        "the sparse pack must not open a connection"
+    );
+    assert!(!termination_log.exists());
+    assert_eq!(
+        std::fs::metadata(&sparse_path).unwrap().len(),
+        16 * 1024 * 1024
+    );
+    assert_eq!(
+        std::fs::read(sparse_workspace.path().join("normal.txt")).unwrap(),
+        b"normal"
+    );
+
+    // A tiny test-only limit drives the real binary to the archive_too_large status.
+    let limited_workspace = tempfile::tempdir().unwrap();
+    let mut bytes = vec![0_u8; 4096];
+    let mut state = 0x1234_5678_9abc_def0_u64;
+    for byte in &mut bytes {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *byte = (state >> 33) as u8;
+    }
+    write_file(limited_workspace.path(), "blob.bin", &bytes, 0o644);
+    let limit_xfer = tempfile::tempdir().unwrap();
+    write_transfer(
+        limit_xfer.path(),
+        &format!("{}/bucket/limited?X-Amz-Signature=limit-secret", put.url),
+        &json!({"authorization": "AWS4-HMAC-SHA256 limit-secret"}),
+    );
+    let output = run_worker(
+        &["--internal-archive-pack"],
+        &[
+            ("NEHA_XFER_DIR", limit_xfer.path().to_str().unwrap()),
+            (
+                "NEHA_XFER_TERMINATION_LOG",
+                termination_log.to_str().unwrap(),
+            ),
+            (
+                "NEHA_XFER_WORKSPACE",
+                limited_workspace.path().to_str().unwrap(),
+            ),
+            ("NEHA_XFER_MAX_BYTES", "64"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        output.status.code(),
+        Some(75),
+        "expected the archive_too_large status: {}",
+        output_text(&output)
+    );
+    let text = output_text(&output);
+    assert!(text.contains("archive_too_large"), "{text}");
+    assert!(
+        put.requests().is_empty(),
+        "the size limit must stop before any upload"
+    );
+    assert!(!termination_log.exists());
+    assert_eq!(
+        std::fs::read(limited_workspace.path().join("blob.bin")).unwrap(),
+        bytes
     );
 }
 

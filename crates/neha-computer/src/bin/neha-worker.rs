@@ -210,11 +210,22 @@ fn archive_pack() -> Result<ExitCode> {
             );
             Ok(ExitCode::SUCCESS)
         }
-        Err(error @ archive::PackError::TooLarge { .. }) => {
+        Err(error) => pack_failure(error).map(ExitCode::from),
+    }
+}
+
+/// Maps one pack failure to its process status.
+///
+/// `archive_too_large` prints its recognizable line and gets its own status;
+/// every other failure follows the usual error path (exit status 1).
+fn pack_failure(error: archive::PackError) -> Result<u8> {
+    match error {
+        error @ archive::PackError::TooLarge { .. } => {
             eprintln!("neha-worker: {error}");
-            Ok(ExitCode::from(archive::ARCHIVE_TOO_LARGE_EXIT_CODE))
+            Ok(archive::ARCHIVE_TOO_LARGE_EXIT_CODE)
         }
-        Err(archive::PackError::Failed(error)) => Err(error),
+        archive::PackError::Failed(error) => Err(error),
+        error @ archive::PackError::SparseFile { .. } => Err(anyhow::Error::new(error)),
     }
 }
 
@@ -960,7 +971,8 @@ fn print_help() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, guide_text, page_save, parse};
+    use super::{Command, guide_text, pack_failure, page_save, parse};
+    use neha_computer::archive;
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -1017,6 +1029,29 @@ mod tests {
             Command::Worker
         ));
         assert!(matches!(parse("neha", &[]).unwrap(), Command::Help));
+    }
+
+    #[test]
+    fn the_size_limit_has_its_own_status_and_other_pack_failures_stay_errors() {
+        assert_eq!(
+            pack_failure(archive::PackError::TooLarge {
+                bytes: 10,
+                limit: 9
+            })
+            .unwrap(),
+            archive::ARCHIVE_TOO_LARGE_EXIT_CODE
+        );
+        let sparse = pack_failure(archive::PackError::SparseFile {
+            path: std::path::PathBuf::from("blob.bin"),
+        })
+        .expect_err("a sparse-file failure");
+        assert!(
+            sparse.to_string().contains("archive_sparse_unsupported"),
+            "{sparse}"
+        );
+        let failed = pack_failure(archive::PackError::Failed(anyhow::anyhow!("boom")))
+            .expect_err("a generic failure");
+        assert_eq!(failed.to_string(), "boom");
     }
 
     #[test]

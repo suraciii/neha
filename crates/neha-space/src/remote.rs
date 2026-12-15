@@ -158,17 +158,12 @@ impl RemoteConnector {
             return Ok((link, Some(guard)));
         }
         let kind = if restore { "restore" } else { "cold" };
-        // A restoring Workspace gets the relaxed five-minute restore budget;
-        // every ordinary wake keeps the 60-second attach window.
-        let wake_timeout = if restore {
-            worker
-                .config
-                .workspace_archive
-                .restore_timeout
-                .max(self.wake_timeout)
-        } else {
-            self.wake_timeout
-        };
+        // A restoring Workspace gets the relaxed five-minute restore budget,
+        // an archiving one the archive timeout plus the restore budget; every
+        // ordinary wake keeps the 60-second attach window.
+        let wake_timeout = worker
+            .workspace_wake_timeout(self.computer)
+            .map_or(self.wake_timeout, |budget| budget.max(self.wake_timeout));
 
         let started = std::time::Instant::now();
         let mut stop = self.stop.clone();

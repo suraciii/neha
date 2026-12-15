@@ -61,7 +61,8 @@ anti-abuse policy:
 `neha-workers` egress rule fail-closed against the fixed allowlists. Regular
 Workers get DNS 53, Gateway TCP 7337, and the Egress Proxy on TCP 3128 (a proxy
 Pod selector, or a specific `ipBlock` on TCP 3128). Transfer Jobs get DNS and
-TCP 443 only, with private ranges excluded or a specific endpoint ipBlock. An
+TCP 443 only, with private, loopback, unspecified, IPv4-mapped, and NAT64 ranges
+excluded or a specific endpoint ipBlock. An
 empty or omitted `to`, an empty or omitted `ports` list, a wildcard selector, a
 non-TCP protocol other than DNS, a port range or `endPort`, any other port
 (including SMTP 25/465/587), and any other destination are rejected. It also

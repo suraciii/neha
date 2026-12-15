@@ -2118,8 +2118,9 @@ pub(crate) async fn computer_reset(
         let mut reset = reset;
         // `archived` means the Workspace is an S3 object and the Computer has
         // no PVC: a reset clears the object and the ledger directly, seconds
-        // and with no Supervisor call. A transfer in flight conflicts so a
-        // reset can never race the volume or the archive object.
+        // on the happy path. A transfer in flight conflicts so a reset can
+        // never race the volume or the archive object.
+        let mut stale_active_archive: Option<WorkspaceArchiveRow> = None;
         if let Some(row) = context
             .store
             .computer_workspace_archive(computer)
@@ -2128,30 +2129,47 @@ pub(crate) async fn computer_reset(
         {
             match row.state {
                 WorkspaceArchiveState::Archived => {
+                    // Order matters for crash consistency:
+                    // 1. clear a residual PVC first and fail closed (503) when
+                    //    the Supervisor cannot confirm it gone (404/422 mean
+                    //    there is none); no ledger or S3 state changes yet;
+                    // 2. delete the ledger row so no archived pointer can ever
+                    //    outlive the object;
+                    // 3. delete the S3 object best effort, queueing it for
+                    //    retry/purge; a failure is an orphan, never a dead
+                    //    Pointer.
                     let key = row.object_key.ok_or_else(|| {
                         ApiError::internal("the archived Workspace has no object record")
                     })?;
-                    context
-                        .blobs
-                        .delete_workspace_archive(&key)
-                        .await
-                        .map_err(|error| {
-                            if error.is_unavailable() {
-                                ApiError::unavailable(format!(
-                                    "the archived Workspace could not be removed: {error}"
-                                ))
-                            } else {
-                                ApiError::internal(format!(
-                                    "the archived Workspace could not be removed: {error}"
-                                ))
-                            }
-                        })?;
+                    if let Err(error) = worker.delete_supervisor_worker(computer).await {
+                        tracing::warn!(
+                            target: "neha::worker",
+                            event = "worker.reset.residual_cleanup_failed",
+                            computer_id = %computer,
+                            error_message = scrub_error(&error).as_str(),
+                            "an archived reset could not clear the residual Worker volume"
+                        );
+                        return Err(ApiError::unavailable(format!(
+                            "the archived Workspace's residual Worker volume could not be \
+                             cleared: {error}"
+                        )));
+                    }
                     context
                         .store
                         .delete_computer_workspace_archive(computer)
                         .await
                         .map_err(store_error)?;
                     worker.forget_workspace_archive(computer);
+                    if let Err(error) = context.blobs.delete_workspace_archive(&key).await {
+                        tracing::warn!(
+                            target: "neha::worker",
+                            event = "worker.reset.archive_delete_failed",
+                            computer_id = %computer,
+                            error_message = scrub_error(&error.to_string()).as_str(),
+                            "an archived reset removed the ledger row but not the archive object; it is retried and purged"
+                        );
+                        worker.queue_orphan_object(&key);
+                    }
                     if let Err(error) =
                         settle_reset_command(context.store, command_id, result.clone()).await
                     {
@@ -2172,7 +2190,14 @@ pub(crate) async fn computer_reset(
                          finishes",
                     ));
                 }
-                WorkspaceArchiveState::Active => {}
+                WorkspaceArchiveState::Active => {
+                    // Active rows never carry archive metadata through this
+                    // Space's transitions; keep the reset from silently
+                    // leaving an orphaned object if one ever appears.
+                    if row.object_key.is_some() || row.sha256.is_some() || row.bytes.is_some() {
+                        stale_active_archive = Some(row);
+                    }
+                }
             }
         }
         // Until the Supervisor registers its tracker, a cancelled caller owns
@@ -2215,6 +2240,46 @@ pub(crate) async fn computer_reset(
         }
         lease.complete();
         reset.settle();
+        // A defensive cleanup for an impossible-but-dangerous active row that
+        // still names an archive object: the reset already cleared the PVC,
+        // so the recorded object is stale and must not be left addressable.
+        if let Some(row) = stale_active_archive {
+            // Clear the ledger pointer before the object: a crash in between
+            // leaves an orphan object, never an archived row without bytes.
+            let cleared = match context
+                .store
+                .delete_computer_workspace_archive(computer)
+                .await
+            {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::worker",
+                        event = "worker.reset.stale_archive_forget_failed",
+                        computer_id = %computer,
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "a stale archive row could not be cleared after a reset"
+                    );
+                    false
+                }
+            };
+            worker.forget_workspace_archive(computer);
+            if cleared && let Some(key) = row.object_key.as_deref() {
+                match context.blobs.delete_workspace_archive(key).await {
+                    Ok(()) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::worker",
+                            event = "worker.reset.stale_archive_delete_failed",
+                            computer_id = %computer,
+                            error_message = scrub_error(&error.to_string()).as_str(),
+                            "a stale archived object could not be deleted after a reset"
+                        );
+                        worker.queue_orphan_object(key);
+                    }
+                }
+            }
+        }
         crate::space::workers::archive::record_workspace_awake(
             context.store,
             Some(worker),
@@ -2707,7 +2772,7 @@ pub(crate) async fn computer_stop(
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
-    crate::space::workers::archive::record_workspace_awake(context.store, Some(worker), computer)
+    crate::space::workers::archive::record_workspace_stop(context.store, Some(worker), computer)
         .await;
     context.links.notify_change(computer);
 
@@ -3049,7 +3114,7 @@ pub(crate) async fn computer_admin_stop(
         .stop(computer)
         .await
         .map_err(|error| ApiError::unavailable(format!("the Desktop could not stop: {error}")))?;
-    crate::space::workers::archive::record_workspace_awake(context.store, Some(worker), computer)
+    crate::space::workers::archive::record_workspace_stop(context.store, Some(worker), computer)
         .await;
     context.links.notify_change(computer);
 
@@ -3303,7 +3368,7 @@ async fn computer_delete_with_space(
             .computer_workspace_archive(computer)
             .await
             .map_err(store_error)?
-            .filter(|row| row.state == WorkspaceArchiveState::Archived);
+            .filter(|row| row.state == WorkspaceArchiveState::Archived || row.object_key.is_some());
     }
     let workspace = if kind == "hosted" {
         let workspace = hosted_workspace(context, computer)?;
@@ -3396,8 +3461,33 @@ async fn finish_hosted_delete(
     computer: Id,
     archived: Option<WorkspaceArchiveRow>,
 ) {
-    if let Some(row) = archived
-        && let Some(key) = row.object_key
+    // Order matters: clear the ledger row first, then delete the object best
+    // effort. A failed object delete becomes an orphan cleaned by the retry
+    // queue and Space purge, never an archived pointer to missing bytes. If
+    // the ledger delete itself fails, keep the object so the pair stays
+    // consistent for a later purge/retry.
+    let ledger_cleared = match context
+        .store
+        .delete_computer_workspace_archive(computer)
+        .await
+    {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.archive.forget_failed",
+                computer_id = %computer,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "a deleted Computer's archive row could not be removed"
+            );
+            false
+        }
+    };
+    if let Some(worker) = context.worker {
+        worker.forget_workspace_archive(computer);
+    }
+    if ledger_cleared
+        && let Some(key) = archived.and_then(|row| row.object_key)
         && let Err(error) = context.blobs.delete_workspace_archive(&key).await
     {
         tracing::warn!(
@@ -3407,22 +3497,9 @@ async fn finish_hosted_delete(
             error_message = scrub_error(&error.to_string()).as_str(),
             "a deleted Computer's archive object could not be removed; the Space purge clears it"
         );
-    }
-    if let Err(error) = context
-        .store
-        .delete_computer_workspace_archive(computer)
-        .await
-    {
-        tracing::warn!(
-            target: "neha::worker",
-            event = "worker.archive.forget_failed",
-            computer_id = %computer,
-            error_message = scrub_error(&error.to_string()).as_str(),
-            "a deleted Computer's archive row could not be removed"
-        );
-    }
-    if let Some(worker) = context.worker {
-        worker.forget_workspace_archive(computer);
+        if let Some(worker) = context.worker {
+            worker.queue_orphan_object(&key);
+        }
     }
 }
 
@@ -3888,11 +3965,15 @@ pub(crate) fn viewed_computer(
         let phase = worker
             .map(|worker| worker.phase(computer.id))
             .unwrap_or(WorkerPhase::Asleep);
-        computer.starting = !computer.online && phase == WorkerPhase::Starting;
-        computer.asleep = !computer.online && phase != WorkerPhase::Starting;
-        computer.restoring = worker
+        let restoring = worker
             .filter(|worker| worker.is_workspace_restoring(computer.id))
-            .map(|_| true);
+            .is_some();
+        computer.restoring = restoring.then_some(true);
+        // An older client only knows the starting flag, so a restoring
+        // Computer keeps it set while the optional restoring flag tells a
+        // newer client which kind of start is in progress.
+        computer.starting = !computer.online && (phase == WorkerPhase::Starting || restoring);
+        computer.asleep = !computer.online && !computer.starting;
         if !computer.online
             && !computer.starting
             && worker.is_some_and(|worker| worker.has_start_failure(computer.id))
@@ -5199,10 +5280,63 @@ mod tests {
         }
     }
 
+    async fn recording_delete_supervisor(
+        status: Arc<std::sync::Mutex<axum::http::StatusCode>>,
+    ) -> (
+        String,
+        Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use axum::http::{Method, StatusCode, Uri};
+        use axum::response::IntoResponse;
+        use axum::routing::delete;
+        use axum::{Json, Router};
+
+        let calls: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let delete_calls = Arc::clone(&calls);
+        let delete_status = Arc::clone(&status);
+        let fallback_calls = Arc::clone(&calls);
+        let app = Router::new()
+            .route(
+                "/v1/workers/{computer}",
+                delete(
+                    move |axum::extract::Path(computer): axum::extract::Path<String>| {
+                        let calls = Arc::clone(&delete_calls);
+                        let status = Arc::clone(&delete_status);
+                        async move {
+                            calls.lock().unwrap().push(format!("delete {computer}"));
+                            let status = *status.lock().unwrap();
+                            if status == StatusCode::NO_CONTENT {
+                                return StatusCode::NO_CONTENT.into_response();
+                            }
+                            (status, Json(json!({"error": "delete refused"}))).into_response()
+                        }
+                    },
+                ),
+            )
+            .fallback(move |method: Method, uri: Uri| {
+                let calls = Arc::clone(&fallback_calls);
+                async move {
+                    calls
+                        .lock()
+                        .unwrap()
+                        .push(format!("{method} {}", uri.path()));
+                    (StatusCode::NOT_FOUND, Json(json!({"error": "not found"}))).into_response()
+                }
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{address}"), calls, task)
+    }
+
     #[tokio::test]
     async fn an_archived_computer_resets_and_deletes_without_a_pvc() {
         use crate::store::archive::WorkspaceArchiveState;
         use crate::workers::{WorkerConfig, WorkerRuntime};
+        use axum::http::StatusCode;
 
         let (space, account) = computer_space().await;
         let computer = Id::new();
@@ -5213,15 +5347,16 @@ mod tests {
             .unwrap()
             .computers
             .insert(computer, archived_computer_view(computer, account.id));
+        let status = Arc::new(std::sync::Mutex::new(StatusCode::NO_CONTENT));
+        let (supervisor, calls, task) = recording_delete_supervisor(Arc::clone(&status)).await;
         let worker = WorkerRuntime::new(WorkerConfig::for_test(
-            "http://127.0.0.1:1",
+            supervisor,
             "secret",
             false,
             std::time::Duration::from_secs(3600),
         ))
         .unwrap();
         let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
-        crate::blobs::set_test_s3_credentials("test", "test");
         let storage = crate::config::S3Storage {
             bucket: "neha".to_owned(),
             region: "us-east-1".to_owned(),
@@ -5254,7 +5389,8 @@ mod tests {
         let mut context = space.context_with_worker(&worker);
         context.blobs = &blobs;
 
-        // An archived reset removes the S3 object and ledger row at once.
+        // An archived reset clears the residual Supervisor volume, then the
+        // ledger, then the object; no PVC is created and no restore/start runs.
         let outcome = computer_reset(
             &context,
             &account,
@@ -5265,7 +5401,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(outcome.result["computer"], json!(computer));
-        assert_eq!(outcome.result["kind"], json!("hosted"));
+        assert_eq!(*calls.lock().unwrap(), vec![format!("delete {computer}")]);
         assert!(
             space
                 .plane
@@ -5273,16 +5409,20 @@ mod tests {
                 .computer_workspace_archive(computer)
                 .await
                 .unwrap()
-                .is_none(),
-            "the archive ledger row is gone"
+                .is_none()
         );
+        assert!(objects.len(&object).is_none());
         assert!(
-            objects.len(&object).is_none(),
-            "the S3 archive object is gone"
+            space
+                .plane
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .contains_key(&computer)
         );
 
-        // A transfer in flight conflicts with reset and delete rather than
-        // racing the volume/object.
+        // A transfer in flight conflicts with reset and delete.
         space
             .plane
             .store
@@ -5321,8 +5461,8 @@ mod tests {
         };
         assert_eq!(error.code(), ErrorCode::Conflict);
 
-        // An archived delete removes the Computer, its S3 object, and row
-        // without requiring the Supervisor to be reachable.
+        // An archived delete removes the Computer and its row even when the
+        // Supervisor is unreachable; its object is removed best effort.
         objects
             .objects
             .lock()
@@ -5334,13 +5474,22 @@ mod tests {
             .upsert_workspace_archive(archived_row(
                 computer,
                 WorkspaceArchiveState::Archived,
-                Some(key),
+                Some(key.clone()),
                 now,
             ))
             .await
             .unwrap();
+        let unreachable = WorkerRuntime::new(WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        ))
+        .unwrap();
+        let mut delete_context = space.context_with_worker(&unreachable);
+        delete_context.blobs = &blobs;
         computer_delete(
-            &context,
+            &delete_context,
             &account,
             Id::new(),
             "delete-archived".to_owned(),
@@ -5367,6 +5516,207 @@ mod tests {
                 .is_none()
         );
         assert!(objects.len(&object).is_none());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_archived_reset_fails_closed_on_residual_pvc_cleanup_failure_and_retries() {
+        use crate::store::archive::WorkspaceArchiveState;
+        use crate::workers::{WorkerConfig, WorkerRuntime};
+        use axum::http::StatusCode;
+
+        let (space, account) = computer_space().await;
+        let computer = Id::new();
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .computers
+            .insert(computer, archived_computer_view(computer, account.id));
+        let status = Arc::new(std::sync::Mutex::new(StatusCode::CONFLICT));
+        let (supervisor, calls, task) = recording_delete_supervisor(Arc::clone(&status)).await;
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            supervisor,
+            "secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        ))
+        .unwrap();
+        let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
+        let storage = crate::config::S3Storage {
+            bucket: "neha".to_owned(),
+            region: "us-east-1".to_owned(),
+            prefix: "test".to_owned(),
+            endpoint,
+            profile: None,
+            virtual_host: false,
+            sse_kms_key_id: None,
+        };
+        let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+        let key = format!("workspaces/{computer}/gen-1.tar.gz");
+        let object = format!("test/{key}");
+        objects
+            .objects
+            .lock()
+            .unwrap()
+            .insert(object.clone(), b"archived-payload".to_vec());
+        let now = neha::time::Timestamp::now().as_microseconds();
+        space
+            .plane
+            .store
+            .upsert_workspace_archive(archived_row(
+                computer,
+                WorkspaceArchiveState::Archived,
+                Some(key.clone()),
+                now,
+            ))
+            .await
+            .unwrap();
+        let mut context = space.context_with_worker(&worker);
+        context.blobs = &blobs;
+        let command = Id::new();
+        let error = match computer_reset(
+            &context,
+            &account,
+            command,
+            "reset-archived-fail".to_owned(),
+            computer,
+        )
+        .await
+        {
+            Ok(_) => panic!("a failed residual cleanup must fail the reset"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::Unavailable);
+        assert_eq!(
+            space
+                .plane
+                .store
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            WorkspaceArchiveState::Archived
+        );
+        assert!(objects.len(&object).is_some());
+        assert_eq!(*calls.lock().unwrap(), vec![format!("delete {computer}")]);
+        assert!(
+            space
+                .plane
+                .store
+                .command(command)
+                .await
+                .unwrap()
+                .unwrap()
+                .result
+                .is_none()
+        );
+
+        *status.lock().unwrap() = StatusCode::NO_CONTENT;
+        let outcome = computer_reset(
+            &context,
+            &account,
+            command,
+            "reset-archived-fail".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result["computer"], json!(computer));
+        assert!(
+            space
+                .plane
+                .store
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(objects.len(&object).is_none());
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_archived_reset_removes_the_ledger_before_s3_and_succeeds_when_s3_delete_fails() {
+        use crate::store::archive::WorkspaceArchiveState;
+        use crate::workers::{WorkerConfig, WorkerRuntime};
+        use axum::http::StatusCode;
+
+        let (space, account) = computer_space().await;
+        let computer = Id::new();
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .computers
+            .insert(computer, archived_computer_view(computer, account.id));
+        let status = Arc::new(std::sync::Mutex::new(StatusCode::NO_CONTENT));
+        let (supervisor, calls, task) = recording_delete_supervisor(Arc::clone(&status)).await;
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            supervisor,
+            "secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        ))
+        .unwrap();
+        let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
+        objects.set_delete_failure(true);
+        let storage = crate::config::S3Storage {
+            bucket: "neha".to_owned(),
+            region: "us-east-1".to_owned(),
+            prefix: "test".to_owned(),
+            endpoint,
+            profile: None,
+            virtual_host: false,
+            sse_kms_key_id: None,
+        };
+        let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+        let key = format!("workspaces/{computer}/gen-1.tar.gz");
+        let object = format!("test/{key}");
+        objects
+            .objects
+            .lock()
+            .unwrap()
+            .insert(object.clone(), b"archived-payload".to_vec());
+        let now = neha::time::Timestamp::now().as_microseconds();
+        space
+            .plane
+            .store
+            .upsert_workspace_archive(archived_row(
+                computer,
+                WorkspaceArchiveState::Archived,
+                Some(key.clone()),
+                now,
+            ))
+            .await
+            .unwrap();
+        let mut context = space.context_with_worker(&worker);
+        context.blobs = &blobs;
+        let outcome = computer_reset(
+            &context,
+            &account,
+            Id::new(),
+            "reset-archived-s3-fail".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result["computer"], json!(computer));
+        assert!(
+            space
+                .plane
+                .store
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(objects.len(&object).is_some(), "the object is an orphan");
+        assert_eq!(*calls.lock().unwrap(), vec![format!("delete {computer}")]);
+        task.abort();
     }
 
     #[tokio::test]
@@ -5411,8 +5761,8 @@ mod tests {
         let restoring = viewed_computer(&view, &runtime, &links, &ssh, Some(&worker), None);
         assert_eq!(restoring.restoring, Some(true));
         assert!(
-            !restoring.starting,
-            "the phase stays the existing starting state"
+            restoring.starting,
+            "an older client that only knows starting still shows it as starting"
         );
         let serialized = serde_json::to_value(&restoring).unwrap();
         assert_eq!(serialized["restoring"], json!(true));

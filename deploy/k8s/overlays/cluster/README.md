@@ -60,9 +60,10 @@ Workspace archiving stays off until a deployment sets
 Deployment; the base default is `0`. The Supervisor RBAC already covers the
 archive and restore transfer Jobs and their one-shot Secrets, and the Supervisor
 holds no S3 or PostgreSQL credentials. The base `allow-transfer-https-ipv4` and
-`allow-transfer-https-ipv6` policies allow public TCP 443 only, and the
-Supervisor-created transfer Jobs match neither `allow-space` nor the
-`neha-system` `allow-workers` ingress selector. See
+`allow-transfer-https-ipv6` policies allow public TCP 443 only and exclude
+private, CGNAT, link-local, metadata, loopback, unspecified, IPv4-mapped, and
+NAT64 ranges. The Supervisor-created transfer Jobs match neither `allow-space`
+nor the `neha-system` `allow-workers` ingress selector. See
 [Archive silent Workspaces](../../../../docs/cluster.md#archive-silent-workspaces)
 for the transfer Job contract, failure semantics, and the schema 44 to 45
 rollout gates.

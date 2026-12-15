@@ -8,6 +8,12 @@
 //! metadata (`sha256` and compressed byte count) returns through the Worker's
 //! Kubernetes termination log instead.
 //!
+//! Archive Jobs run the Supervisor's current Worker image (`NEHA_WORKER_IMAGE`)
+//! so an upgraded Supervisor can archive a silent Worker that stopped on an
+//! older image predating the transfer subcommand. Restore Jobs run the image
+//! the Space requests, which is also recorded on the fresh PVC for the later
+//! Worker start.
+//!
 //! The names, labels, Secret keys, Worker arguments, and JSON wire shapes in
 //! this module are the contract between `neha-space`, `neha-computer`, the
 //! Supervisor, and the deployment NetworkPolicies.
@@ -57,8 +63,23 @@ pub const WORKER_BINARY: &str = "/usr/local/bin/neha-worker";
 pub const ARCHIVE_PACK_ARG: &str = "--internal-archive-pack";
 /// The archive-unpack subcommand.
 pub const ARCHIVE_UNPACK_ARG: &str = "--internal-archive-unpack";
-/// Upper bound on one transfer Job's continuous runtime (30 minutes).
-pub const TRANSFER_ACTIVE_DEADLINE_SECONDS: i64 = 1800;
+/// Upper bound on one archive Job's continuous runtime (30 minutes).
+pub const ARCHIVE_ACTIVE_DEADLINE_SECONDS: i64 = 1800;
+/// Upper bound on one restore Job's continuous runtime (300 seconds).
+///
+/// Space's `RESTORE_TIMEOUT` is five minutes (300 seconds) from the restore
+/// request; the Job deadline aligns with that budget so an over-running
+/// restore fails instead of outliving it. Space treats a timed-out restore as
+/// failed and retries its cleanup after the Job reaches its terminal state.
+pub const RESTORE_ACTIVE_DEADLINE_SECONDS: i64 = 300;
+/// Smallest compressed archive byte count accepted from a termination message.
+///
+/// A gzip member cannot be shorter than its 10-byte header, 8-byte trailer,
+/// and non-empty deflate framing (20 bytes overall). Refusing smaller values
+/// keeps a zero or truncated `bytes` field from ever passing as verified
+/// archive metadata and authorizing PVC deletion before a restore proves
+/// possible.
+pub const MIN_ARCHIVE_BYTES: u64 = 20;
 /// A presigned URL longer than this is refused before it reaches a Secret.
 pub const MAX_TRANSFER_URL_BYTES: usize = 16 * 1024;
 /// A serialized headers object larger than this is refused.
@@ -125,6 +146,15 @@ impl TransferKind {
     #[must_use]
     pub fn job_name(self, computer: &str, generation: u64) -> String {
         format!("{}{computer}-g{generation}", self.job_prefix())
+    }
+
+    /// The Job's active deadline, aligned with its caller's timeout.
+    #[must_use]
+    pub const fn active_deadline_seconds(self) -> i64 {
+        match self {
+            Self::Archive => ARCHIVE_ACTIVE_DEADLINE_SECONDS,
+            Self::Restore => RESTORE_ACTIVE_DEADLINE_SECONDS,
+        }
     }
 }
 
@@ -319,8 +349,11 @@ pub fn validate_transfer_url(value: &str, field: &str) -> Result<(), String> {
 
 /// Serializes signed headers into the compact JSON object stored in the Secret.
 ///
-/// Header names must be HTTP tokens and values must not contain CR, LF, or NUL
-/// so the Worker can replay them without request splitting or truncation.
+/// Header names must be HTTP tokens. Values are validated with the same byte
+/// rule as `http::HeaderValue::from_str` (the Worker replays them through that
+/// type): visible ASCII, horizontal tab, and obs-text (`0x80..=0xff`) are
+/// accepted; every other control byte and DEL (`0x7f`) are refused before they
+/// can reach a Secret.
 pub fn encode_transfer_headers(headers: &BTreeMap<String, String>) -> Result<String, String> {
     for (name, value) in headers {
         if !valid_header_name(name) {
@@ -329,10 +362,7 @@ pub fn encode_transfer_headers(headers: &BTreeMap<String, String>) -> Result<Str
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err("headers must not set transfer-encoding".to_owned());
         }
-        if value
-            .bytes()
-            .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
-        {
+        if !valid_header_value(value) {
             return Err("headers contains an invalid header value".to_owned());
         }
     }
@@ -342,6 +372,12 @@ pub fn encode_transfer_headers(headers: &BTreeMap<String, String>) -> Result<Str
         return Err("headers is too large".to_owned());
     }
     Ok(encoded)
+}
+
+fn valid_header_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte == b'\t' || (byte >= 32 && byte != 127))
 }
 
 fn valid_header_name(name: &str) -> bool {
@@ -399,6 +435,9 @@ pub fn parse_archive_metadata(message: Option<&str>) -> Option<ArchiveMetadata> 
     let object = value.as_object()?;
     let sha256 = normalize_sha256(object.get("sha256")?.as_str()?).ok()?;
     let bytes = object.get("bytes")?.as_u64()?;
+    if bytes < MIN_ARCHIVE_BYTES {
+        return None;
+    }
     Some(ArchiveMetadata { sha256, bytes })
 }
 
@@ -519,12 +558,23 @@ mod tests {
                 bytes: 42,
             })
         );
-        let upper = format!(r#"{{"sha256":"{}","bytes":7}}"#, "A".repeat(64));
+        let upper = format!(r#"{{"sha256":"{}","bytes":32}}"#, "A".repeat(64));
         assert_eq!(
             parse_archive_metadata(Some(upper.as_str())),
             Some(ArchiveMetadata {
                 sha256: "a".repeat(64),
-                bytes: 7,
+                bytes: 32,
+            })
+        );
+        let minimum = format!(
+            r#"{{"sha256":"{}","bytes":{MIN_ARCHIVE_BYTES}}}"#,
+            "0".repeat(64)
+        );
+        assert_eq!(
+            parse_archive_metadata(Some(minimum.as_str())),
+            Some(ArchiveMetadata {
+                sha256: "0".repeat(64),
+                bytes: MIN_ARCHIVE_BYTES,
             })
         );
         for bad in [
@@ -538,6 +588,12 @@ mod tests {
             ),
             Some(
                 r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":-1}"#,
+            ),
+            Some(
+                r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":0}"#,
+            ),
+            Some(
+                r#"{"sha256":"0000000000000000000000000000000000000000000000000000000000000000","bytes":19}"#,
             ),
         ] {
             assert_eq!(parse_archive_metadata(bad), None, "{bad:?}");
@@ -570,6 +626,16 @@ mod tests {
         let mut chunked = BTreeMap::new();
         chunked.insert("Transfer-Encoding".to_owned(), "chunked".to_owned());
         assert!(encode_transfer_headers(&chunked).is_err());
+        for value in ["a\tb", "visible ~", "caf\u{e9}", "obs-text \u{ff}"] {
+            let mut good = BTreeMap::new();
+            good.insert("x-sig".to_owned(), value.to_owned());
+            assert!(encode_transfer_headers(&good).is_ok(), "{value:?}");
+        }
+        for value in ["a\u{0}b", "a\u{1f}b", "a\u{7f}b", "a\u{0b}b", "a\u{0c}b"] {
+            let mut bad = BTreeMap::new();
+            bad.insert("x-sig".to_owned(), value.to_owned());
+            assert!(encode_transfer_headers(&bad).is_err(), "{value:?}");
+        }
     }
 
     #[test]
@@ -577,5 +643,19 @@ mod tests {
         assert_eq!(normalize_sha256(&"A".repeat(64)).unwrap(), "a".repeat(64));
         assert!(normalize_sha256(&"a".repeat(63)).is_err());
         assert!(normalize_sha256(&"g".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn active_deadlines_follow_the_space_timeouts() {
+        assert_eq!(
+            TransferKind::Archive.active_deadline_seconds(),
+            ARCHIVE_ACTIVE_DEADLINE_SECONDS
+        );
+        assert_eq!(
+            TransferKind::Restore.active_deadline_seconds(),
+            RESTORE_ACTIVE_DEADLINE_SECONDS
+        );
+        assert_eq!(ARCHIVE_ACTIVE_DEADLINE_SECONDS, 1800);
+        assert_eq!(RESTORE_ACTIVE_DEADLINE_SECONDS, 300);
     }
 }

@@ -39,6 +39,10 @@ for tool in "$kind_bin" "$kubectl_bin" "$docker_bin" curl python3 git; do
     exit 1
   }
 done
+python3 -c 'import yaml' >/dev/null 2>&1 || {
+  echo "python3 with PyYAML is required for the NetworkPolicy manifest check" >&2
+  exit 1
+}
 
 cluster_ready=0
 space_pid=
@@ -197,6 +201,96 @@ done
   fi
 } > "$evidence/metadata.txt"
 chmod 600 "$evidence/metadata.txt"
+
+echo "==> verify Kind network policy manifests"
+"$kubectl_bin" kustomize "$root/overlays/kind" > "$run_tmp/kind-network.yaml"
+python3 - "$run_tmp/kind-network.yaml" <<'PY' | tee "$evidence/network-policy/manifest-check.txt"
+import sys
+import yaml
+
+documents = [
+    document
+    for document in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8"))
+    if document
+]
+
+def one(name, namespace):
+    matches = [
+        document
+        for document in documents
+        if document["kind"] == "NetworkPolicy"
+        and document["metadata"]["name"] == name
+        and document["metadata"].get("namespace") == namespace
+    ]
+    assert len(matches) == 1, (name, namespace)
+    return matches[0]
+
+regular = {
+    "matchLabels": {"neha.worker": "1"},
+    "matchExpressions": [
+        {"key": "neha.role", "operator": "NotIn", "values": ["transfer"]}
+    ],
+}
+transfer = {
+    "matchLabels": {"neha.worker": "1"},
+    "matchExpressions": [
+        {"key": "neha.role", "operator": "In", "values": ["transfer"]}
+    ],
+}
+regular_ipv4 = {
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+}
+regular_ipv6 = {"fc00::/7", "fe80::/10", "fd00:ec2::254/128"}
+transfer_ipv4 = regular_ipv4 | {"0.0.0.0/8", "127.0.0.0/8"}
+transfer_ipv6 = regular_ipv6 | {
+    "::/128",
+    "::1/128",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "64:ff9b:1::/48",
+}
+for name in ("allow-dns", "allow-space", "allow-public-ipv4", "allow-public-ipv6"):
+    assert one(name, "neha-workers")["spec"]["podSelector"] == regular, name
+for name in (
+    "allow-transfer-dns",
+    "allow-transfer-https-ipv4",
+    "allow-transfer-https-ipv6",
+):
+    assert one(name, "neha-workers")["spec"]["podSelector"] == transfer, name
+for name, cidr, expected in (
+    ("allow-public-ipv4", "0.0.0.0/0", regular_ipv4),
+    ("allow-public-ipv6", "::/0", regular_ipv6),
+):
+    block = one(name, "neha-workers")["spec"]["egress"][0]["to"][0]["ipBlock"]
+    assert block["cidr"] == cidr and set(block["except"]) == expected, name
+for name, cidr, expected in (
+    ("allow-transfer-https-ipv4", "0.0.0.0/0", transfer_ipv4),
+    ("allow-transfer-https-ipv6", "::/0", transfer_ipv6),
+):
+    policy = one(name, "neha-workers")
+    block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+    assert block["cidr"] == cidr and set(block["except"]) == expected, name
+    assert policy["spec"]["egress"][0]["ports"] == [
+        {"protocol": "TCP", "port": 443}
+    ], name
+ingress = one("allow-workers", "neha-system")
+peer = ingress["spec"]["ingress"][0]["from"][0]
+assert peer["namespaceSelector"]["matchLabels"] == {
+    "kubernetes.io/metadata.name": "neha-workers"
+}
+assert peer["podSelector"] == regular
+assert ingress["spec"]["ingress"][0]["ports"] == [
+    {"protocol": "TCP", "port": 7337}
+]
+print(
+    "Kind network policies valid: regular and transfer selectors, TCP 443 "
+    "object-store egress, and the special-range exclusions are intact."
+)
+PY
 
 echo "==> apply Kind overlay"
 k apply -k "$root/overlays/kind" | tee "$evidence/supervisor-contract/apply.txt"

@@ -17,18 +17,22 @@
 //! archive entry rules skip what a Workspace can hold ephemerally: Unix
 //! sockets, FIFOs, Chromium's `SingletonLock`/`SingletonSocket`/
 //! `SingletonCookie`, and symlinks whose target leaves the Workspace. Hard
-//! links are stored as ordinary regular files so extraction needs no link
-//! resolution, and device files fail the whole Job.
+//! links are stored as ordinary regular files, so hard-link identity is not
+//! preserved and unpacking refuses hard-link entries outright. Device files
+//! fail the whole Job, and a sparse file fails the pack with
+//! `archive_sparse_unsupported` rather than silently allocating its holes.
 //!
 //! Unpacking streams a pre-signed `GET` through gzip and tar, validating every
 //! entry (relative path, entry type, symlink target, conflicts) before it
 //! writes to the Workspace, hashes the raw compressed stream while reading,
 //! and clears the Workspace when validation fails or the digest differs from
-//! the expected one. A successful restore leaves every entry owned by the
-//! Worker's `10001:10001` when the Job runs as root, or already owned by
-//! `10001:10001` when it runs as the Worker user.
+//! the expected one. Every symlink in the finished tree is resolved against
+//! the real filesystem (through chains and `..`) and must stay inside the
+//! Workspace. A successful restore leaves every entry owned by the Worker's
+//! `10001:10001` when the Job runs as root, or already owned by `10001:10001`
+//! when it runs as the Worker user.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -37,7 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use flate2::{Compression, GzBuilder};
 use futures_util::{StreamExt as _, stream};
 use reqwest::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, TRANSFER_ENCODING};
@@ -70,15 +74,23 @@ pub const DEFAULT_TERMINATION_LOG: &str = "/dev/termination-log";
 
 /// The environment variable that names the transfer Secret directory.
 pub const XFER_DIR_ENV: &str = "NEHA_XFER_DIR";
-/// The environment variable that overrides the termination log path.
+/// The environment variable that overrides the termination log path in test
+/// builds. Production builds ignore it and always use
+/// [`DEFAULT_TERMINATION_LOG`].
 pub const XFER_TERMINATION_LOG_ENV: &str = "NEHA_XFER_TERMINATION_LOG";
 /// The environment variable that carries the expected archive SHA-256.
 pub const XFER_SHA256_ENV: &str = "NEHA_XFER_SHA256";
 /// A test-only override for the Workspace path; the transfer Job never sets it
 /// and always uses [`DEFAULT_WORKSPACE`] (or the Worker's existing
-/// `NEHA_WORKER_WORKSPACE` when a container sets that).
+/// `NEHA_WORKER_WORKSPACE` when a container sets that). Only compiled into
+/// builds with `cfg(any(test, feature = "test-support"))`; a production
+/// `neha-worker` always uses [`DEFAULT_WORKSPACE`].
 pub const XFER_WORKSPACE_ENV: &str = "NEHA_XFER_WORKSPACE";
+/// A test-only override for the compressed-size limit. Only read when the
+/// crate is built with `cfg(any(test, feature = "test-support"))`.
+pub const XFER_MAX_BYTES_ENV: &str = "NEHA_XFER_MAX_BYTES";
 /// The Worker container's own Workspace override, honored as a fallback.
+#[cfg(any(test, feature = "test-support"))]
 const WORKER_WORKSPACE_ENV: &str = "NEHA_WORKER_WORKSPACE";
 
 /// How long opening a connection to the object store may take.
@@ -88,6 +100,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Compressed chunks buffered between the blocking compressor and HTTP.
 const TRANSFER_CHUNKS: usize = 8;
+/// How many symlinks one target resolution may expand before it is refused.
+///
+/// Linux refuses a walk after 40 link expansions; the same bound makes a link
+/// cycle and an over-deep chain fail closed.
+const MAX_SYMLINK_EXPANSIONS: usize = 40;
 
 #[cfg(unix)]
 const S_IFMT: u32 = 0o170_000;
@@ -114,9 +131,28 @@ pub enum PackError {
         /// The limit the scan was given.
         limit: u64,
     },
+    /// The Workspace holds a sparse file whose holes tar cannot preserve here;
+    /// archiving it would silently allocate its holes.
+    #[error(
+        "archive_sparse_unsupported: the workspace contains a sparse file, which cannot be archived without allocating its holes: {path}"
+    )]
+    SparseFile {
+        /// The Workspace-relative path of the sparse file.
+        path: PathBuf,
+    },
     /// Any other packing failure.
     #[error(transparent)]
     Failed(#[from] anyhow::Error),
+}
+
+/// The internal marker that turns a sparse-file refusal into
+/// [`PackError::SparseFile`].
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "archive_sparse_unsupported: the workspace contains a sparse file, which cannot be archived without allocating its holes: {path}"
+)]
+struct SparseFileError {
+    path: PathBuf,
 }
 
 /// The SHA-256 and byte count of one complete compressed archive stream.
@@ -164,12 +200,10 @@ impl Transfer {
 /// Runs the `archive-pack` command from its environment.
 pub async fn pack_command() -> Result<ArchiveSummary, PackError> {
     let transfer = Transfer::load(&xfer_directory()).map_err(PackError::Failed)?;
-    pack(
-        &workspace_directory(),
-        &transfer,
-        &environment_path(XFER_TERMINATION_LOG_ENV, DEFAULT_TERMINATION_LOG),
-    )
-    .await
+    let workspace = workspace_directory();
+    let termination_log = termination_log_path();
+    let limit = archive_size_limit().map_err(PackError::Failed)?;
+    pack_with_limit(&workspace, &transfer, &termination_log, limit).await
 }
 
 /// Runs the `archive-unpack` command from its environment.
@@ -254,8 +288,17 @@ async fn pack_with_limit(
     let written = writer
         .await
         .map_err(|error| PackError::Failed(anyhow!("the archive upload task failed: {error}")))?;
-    upload.map_err(PackError::Failed)?;
-    let second = written.map_err(PackError::Failed)?;
+    if let Err(upload_error) = upload {
+        if let Err(scan_error) = &written
+            && let Some(sparse) = scan_error.downcast_ref::<SparseFileError>()
+        {
+            return Err(PackError::SparseFile {
+                path: sparse.path.clone(),
+            });
+        }
+        return Err(PackError::Failed(upload_error));
+    }
+    let second = written.map_err(classify_pack_error)?;
     if second != first {
         return Err(PackError::Failed(anyhow!(
             "the workspace changed between the two archive scans: pass 1 was {} bytes ({}), pass 2 was {} bytes ({})",
@@ -465,10 +508,20 @@ fn first_pass(workspace: &Path, limit: u64) -> Result<ArchiveSummary, PackError>
                     limit,
                 })
             } else {
-                Err(PackError::Failed(error))
+                Err(classify_pack_error(error))
             }
         }
     }
+}
+
+/// Turns an archive-walk error into its typed packing failure.
+fn classify_pack_error(error: anyhow::Error) -> PackError {
+    if let Some(sparse) = error.downcast_ref::<SparseFileError>() {
+        return PackError::SparseFile {
+            path: sparse.path.clone(),
+        };
+    }
+    PackError::Failed(error)
 }
 
 /// The second pack pass: produces the identical archive into the upload
@@ -569,7 +622,7 @@ fn append_tree<W: Write>(
         if file_type.is_symlink() {
             let target = std::fs::read_link(&path)
                 .with_context(|| format!("cannot read the symlink {}", relative.display()))?;
-            if !target.as_os_str().is_empty() && symlink_target_inside(root, &relative, &target) {
+            if symlink_target_resolves_inside(root, &relative, &target) {
                 let mut header = archive_header(EntryType::Symlink, entry_mode(&metadata), 0)?;
                 builder
                     .append_link(&mut header, &relative, &target)
@@ -593,6 +646,12 @@ fn append_tree<W: Write>(
             let file_metadata = file
                 .metadata()
                 .with_context(|| format!("cannot inspect {}", relative.display()))?;
+            if is_sparse(&file_metadata) {
+                return Err(SparseFileError {
+                    path: relative.clone(),
+                }
+                .into());
+            }
             let size = file_metadata.len();
             let mut header = archive_header(EntryType::Regular, entry_mode(&file_metadata), size)?;
             builder
@@ -682,45 +741,138 @@ fn archive_header(entry_type: EntryType, mode: u32, size: u64) -> Result<Header>
     Ok(header)
 }
 
-/// Reports whether a symlink at `link_relative` with `target` stays inside
-/// `root`, judged lexically from the link's directory.
-fn symlink_target_inside(root: &Path, link_relative: &Path, target: &Path) -> bool {
-    if target.is_absolute() {
-        let mut normalized = PathBuf::from("/");
-        for component in target.components() {
-            match component {
-                Component::RootDir | Component::CurDir => {}
-                Component::Normal(name) => normalized.push(name),
-                Component::ParentDir => {
-                    normalized.pop();
-                }
-                Component::Prefix(_) => return false,
-            }
-        }
-        return normalized.starts_with(root);
-    }
-    let mut stack: Vec<OsString> = Vec::new();
-    if let Some(parent) = link_relative.parent() {
-        for component in parent.components() {
-            let Component::Normal(name) = component else {
-                return false;
-            };
-            stack.push(name.to_os_string());
-        }
-    }
+/// One component still to walk while resolving a symlink target.
+enum PathStep {
+    Normal(OsString),
+    Parent,
+    Cur,
+}
+
+/// Splits a target path into its optional absolute base and remaining steps.
+fn target_steps(target: &Path) -> Option<(Option<PathBuf>, Vec<PathStep>)> {
+    let mut base = None;
+    let mut steps = Vec::new();
     for component in target.components() {
         match component {
-            Component::CurDir => {}
-            Component::Normal(name) => stack.push(name.to_os_string()),
-            Component::ParentDir => {
-                if stack.pop().is_none() {
+            Component::Prefix(prefix) => {
+                if base.is_some() {
+                    return None;
+                }
+                base = Some(PathBuf::from(prefix.as_os_str()));
+            }
+            Component::RootDir => match &mut base {
+                Some(path) => path.push("/"),
+                None => base = Some(PathBuf::from("/")),
+            },
+            Component::CurDir => steps.push(PathStep::Cur),
+            Component::ParentDir => steps.push(PathStep::Parent),
+            Component::Normal(name) => steps.push(PathStep::Normal(name.to_os_string())),
+        }
+    }
+    if base.is_some() != target.is_absolute() {
+        return None;
+    }
+    Some((base, steps))
+}
+
+/// Reports whether a symlink at `link_relative` with `target` really resolves
+/// inside `root`.
+///
+/// The target is walked one component at a time with `symlink_metadata` and
+/// `read_link`, as the kernel would, so a `..` after another symlink is judged
+/// against that symlink's target. A missing component continues lexically (a
+/// dangling link stays checkable), `..` may never step outside `root`
+/// (including after an absolute target), an absolute target must resolve under
+/// the canonical `root`, and a chain or cycle past
+/// [`MAX_SYMLINK_EXPANSIONS`] expansions is refused. Every inspection error
+/// fails closed.
+fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Path) -> bool {
+    if target.as_os_str().is_empty() || target.as_os_str().as_encoded_bytes().contains(&0) {
+        return false;
+    }
+    let Some((base, steps)) = target_steps(target) else {
+        return false;
+    };
+    let mut current = match base {
+        Some(base) => base,
+        None => match link_relative.parent() {
+            Some(parent) => root.join(parent),
+            None => root.to_path_buf(),
+        },
+    };
+    let mut pending = VecDeque::from(steps);
+    let mut expansions = 0_usize;
+    let mut lexical = false;
+    while let Some(step) = pending.pop_front() {
+        match step {
+            PathStep::Cur => {}
+            PathStep::Parent => {
+                if current == root || !current.pop() {
                     return false;
                 }
             }
-            Component::RootDir | Component::Prefix(_) => return false,
+            PathStep::Normal(name) => {
+                if lexical {
+                    current.push(name);
+                    continue;
+                }
+                let candidate = current.join(&name);
+                match std::fs::symlink_metadata(&candidate) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        expansions += 1;
+                        if expansions > MAX_SYMLINK_EXPANSIONS {
+                            return false;
+                        }
+                        let Ok(link_target) = std::fs::read_link(&candidate) else {
+                            return false;
+                        };
+                        if link_target.as_os_str().is_empty() {
+                            return false;
+                        }
+                        let Some((link_base, link_steps)) = target_steps(&link_target) else {
+                            return false;
+                        };
+                        if let Some(base) = link_base {
+                            current = base;
+                        }
+                        for step in link_steps.into_iter().rev() {
+                            pending.push_front(step);
+                        }
+                    }
+                    Ok(metadata) => {
+                        if !metadata.is_dir() && !pending.is_empty() {
+                            return false;
+                        }
+                        current = candidate;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        current = candidate;
+                        lexical = true;
+                    }
+                    Err(_) => return false,
+                }
+            }
         }
     }
-    true
+    current.starts_with(root)
+}
+
+/// Reports whether a regular file has holes that reading would fill.
+///
+/// `st_blocks` counts allocated 512-byte blocks, so fewer allocated bytes than
+/// the logical size means a sparse file. Archiving its logical bytes would
+/// allocate every hole in the archive and again on restore, so packing refuses
+/// instead of silently densifying the Workspace.
+#[cfg(unix)]
+fn is_sparse(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let size = metadata.len();
+    size > 0 && metadata.blocks().saturating_mul(512) < size
+}
+
+#[cfg(not(unix))]
+fn is_sparse(_metadata: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// Reads a file for exactly the archived size, refusing a file that shrank.
@@ -972,23 +1124,33 @@ fn restore_from_reader<R: Read>(reader: R, root: &Path, expected: &str) -> Resul
     }
 }
 
-/// Validates and extracts every tar entry, then drains the gzip stream.
+/// Validates and extracts every tar entry, drains every gzip member, and then
+/// verifies every restored symlink against the complete restored tree.
 fn extract_archive<R: Read>(raw: &mut R, root: &Path) -> Result<()> {
     let mut seen = HashSet::new();
     let mut directories = BTreeMap::new();
     {
-        let decoder = GzDecoder::new(&mut *raw);
+        let decoder = MultiGzDecoder::new(&mut *raw);
         let mut archive = tar::Archive::new(decoder);
         for entry in archive.entries().context("the archive cannot be read")? {
             let mut entry = entry.context("an archive entry cannot be read")?;
             extract_entry(&mut entry, root, &mut seen, &mut directories)?;
         }
         let mut decoder = archive.into_inner();
+        // MultiGzDecoder consumes every member and validates each member's CRC;
+        // non-gzip bytes after a member are an invalid next header.
         io::copy(&mut decoder, &mut io::sink()).context("the gzip stream cannot be finished")?;
-        let mut trailing = decoder.into_inner();
-        io::copy(&mut trailing, &mut io::sink())
-            .context("the archive stream cannot be finished")?;
+        let trailing = decoder.into_inner();
+        let mut probe = [0_u8; 1];
+        if trailing
+            .read(&mut probe)
+            .context("the archive stream cannot be finished")?
+            != 0
+        {
+            bail!("the archive has trailing data after its gzip stream");
+        }
     }
+    validate_workspace_symlinks(root)?;
     apply_directory_modes(root, &directories)
 }
 
@@ -1061,7 +1223,7 @@ fn extract_entry<R: Read>(
             let target_bytes = entry
                 .link_name_bytes()
                 .context("an archive symlink has no target")?;
-            let target = validate_symlink_target(root, &relative, &target_bytes)?;
+            let target = validate_symlink_target(&relative, &target_bytes)?;
             ensure_parents(root, &relative, directories)?;
             let path = root.join(&relative);
             ensure_absent(&path, &relative)?;
@@ -1070,7 +1232,7 @@ fn extract_entry<R: Read>(
             Ok(())
         }
         EntryType::Link => bail!(
-            "the archive contains a hard link entry, which is not accepted: {}",
+            "the archive contains a hard link entry, which is not accepted (hard-link identity is not preserved): {}",
             relative.display()
         ),
         EntryType::Char | EntryType::Block | EntryType::Fifo => bail!(
@@ -1082,6 +1244,52 @@ fn extract_entry<R: Read>(
             relative.display()
         ),
     }
+}
+
+/// Verifies that every symlink in the restored tree resolves inside `root`.
+///
+/// A symlink's real resolution can change when a later archive entry creates
+/// another symlink on its path, so this runs after every entry exists rather
+/// than only when each symlink is created.
+fn validate_workspace_symlinks(root: &Path) -> Result<()> {
+    let mut pending = vec![PathBuf::new()];
+    let mut links = Vec::new();
+    while let Some(relative) = pending.pop() {
+        let directory = root.join(&relative);
+        let entries = std::fs::read_dir(&directory).with_context(|| {
+            format!("cannot read the restored directory {}", relative.display())
+        })?;
+        for entry in entries {
+            let entry = entry.with_context(|| {
+                format!("cannot list the restored directory {}", relative.display())
+            })?;
+            let name = entry.file_name();
+            let child = if relative.as_os_str().is_empty() {
+                PathBuf::from(&name)
+            } else {
+                relative.join(&name)
+            };
+            let metadata = std::fs::symlink_metadata(entry.path())
+                .with_context(|| format!("cannot inspect the restored path {}", child.display()))?;
+            if metadata.file_type().is_symlink() {
+                links.push(child);
+            } else if metadata.file_type().is_dir() {
+                pending.push(child);
+            }
+        }
+    }
+    links.sort();
+    for relative in links {
+        let target = std::fs::read_link(root.join(&relative))
+            .with_context(|| format!("cannot read the restored symlink {}", relative.display()))?;
+        if !symlink_target_resolves_inside(root, &relative, &target) {
+            bail!(
+                "the restored symlink {} points outside the workspace or cannot be resolved",
+                relative.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Turns raw tar path bytes into a clean relative path, refusing absolute
@@ -1142,8 +1350,12 @@ fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf> {
     Ok(PathBuf::from(text))
 }
 
-/// Validates a symlink target against the Workspace boundary.
-fn validate_symlink_target(root: &Path, link_relative: &Path, bytes: &[u8]) -> Result<PathBuf> {
+/// Checks the raw shape of a tar symlink target before the link is created.
+///
+/// Containment is checked against the complete restored tree by
+/// [`validate_workspace_symlinks`], because a target may resolve differently
+/// once later archive entries exist.
+fn validate_symlink_target(link_relative: &Path, bytes: &[u8]) -> Result<PathBuf> {
     if bytes.is_empty() {
         bail!(
             "the archive contains a symlink with an empty target: {}",
@@ -1153,14 +1365,7 @@ fn validate_symlink_target(root: &Path, link_relative: &Path, bytes: &[u8]) -> R
     if bytes.contains(&0) {
         bail!("the archive contains a symlink target with a nul byte");
     }
-    let target = path_from_bytes(bytes)?;
-    if !symlink_target_inside(root, link_relative, &target) {
-        bail!(
-            "the archive contains a symlink that points outside the workspace: {}",
-            link_relative.display()
-        );
-    }
-    Ok(target)
+    path_from_bytes(bytes)
 }
 
 /// Creates any missing parent directories of a relative archive path, failing
@@ -1449,6 +1654,7 @@ fn xfer_directory() -> PathBuf {
     environment_path(XFER_DIR_ENV, DEFAULT_XFER_DIR)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 fn workspace_directory() -> PathBuf {
     for name in [XFER_WORKSPACE_ENV, WORKER_WORKSPACE_ENV] {
         if let Some(value) = std::env::var_os(name)
@@ -1458,6 +1664,37 @@ fn workspace_directory() -> PathBuf {
         }
     }
     PathBuf::from(DEFAULT_WORKSPACE)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn workspace_directory() -> PathBuf {
+    PathBuf::from(DEFAULT_WORKSPACE)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn termination_log_path() -> PathBuf {
+    environment_path(XFER_TERMINATION_LOG_ENV, DEFAULT_TERMINATION_LOG)
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn termination_log_path() -> PathBuf {
+    PathBuf::from(DEFAULT_TERMINATION_LOG)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn archive_size_limit() -> Result<u64> {
+    match std::env::var(XFER_MAX_BYTES_ENV) {
+        Ok(value) => value
+            .trim()
+            .parse::<u64>()
+            .with_context(|| format!("{XFER_MAX_BYTES_ENV} is not a byte count")),
+        Err(_) => Ok(MAX_ARCHIVE_BYTES),
+    }
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn archive_size_limit() -> Result<u64> {
+    Ok(MAX_ARCHIVE_BYTES)
 }
 
 fn environment_path(name: &str, default: &str) -> PathBuf {
@@ -1474,6 +1711,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::{Duration, SystemTime};
 
+    use flate2::read::GzDecoder;
     use flate2::{Compression, GzBuilder};
     use sha2::Sha256;
     use tar::{Builder, EntryType, Header};
@@ -1813,6 +2051,9 @@ mod tests {
                 assert_eq!(limit, 64);
             }
             PackError::Failed(error) => panic!("expected archive_too_large, got {error:#}"),
+            PackError::SparseFile { .. } => {
+                panic!("expected archive_too_large, got a sparse-file error")
+            }
         }
         assert!(!log.exists(), "a failure writes no success metadata");
         assert_eq!(std::fs::read(&data).unwrap(), vec![7_u8; 4096]);
@@ -1858,9 +2099,36 @@ mod tests {
         encoder.finish().unwrap()
     }
 
+    fn gzip_member(data: &[u8]) -> Vec<u8> {
+        let mut encoder = GzBuilder::new()
+            .mtime(0)
+            .write(Vec::new(), Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
     #[test]
     fn unpack_rejects_malicious_archives_and_clears_the_workspace() {
         let payload: &[u8] = b"data";
+        let deep_names: Vec<Vec<u8>> = (0..45)
+            .map(|index| format!("l{index:02}").into_bytes())
+            .collect();
+        let deep_targets: Vec<Vec<u8>> = (0..45)
+            .map(|index| format!("l{:02}", index + 1).into_bytes())
+            .collect();
+        let deep_entries: Vec<RawEntry<'_>> = deep_names
+            .iter()
+            .zip(&deep_targets)
+            .map(|(name, target)| {
+                (
+                    name.as_slice(),
+                    EntryType::Symlink,
+                    Some(target.as_slice()),
+                    b"".as_slice(),
+                )
+            })
+            .collect();
+        let deep_archive = raw_archive(&deep_entries);
         let archives: Vec<(&str, Vec<u8>)> = vec![
             (
                 "partial then traversal",
@@ -1885,6 +2153,54 @@ mod tests {
                 "escaping absolute symlink",
                 raw_archive(&[(b"link", EntryType::Symlink, Some(b"/etc/passwd"), b"")]),
             ),
+            (
+                "order bypass escape first",
+                raw_archive(&[
+                    (b"a", EntryType::Directory, None, b""),
+                    (b"dir", EntryType::Directory, None, b""),
+                    (b"escape", EntryType::Symlink, Some(b"dir/b/../.."), b""),
+                    (b"dir/b", EntryType::Symlink, Some(b"../a"), b""),
+                ]),
+            ),
+            (
+                "order bypass escape last",
+                raw_archive(&[
+                    (b"a", EntryType::Directory, None, b""),
+                    (b"dir", EntryType::Directory, None, b""),
+                    (b"dir/b", EntryType::Symlink, Some(b"../a"), b""),
+                    (b"escape", EntryType::Symlink, Some(b"dir/b/../.."), b""),
+                ]),
+            ),
+            (
+                "symlink loop",
+                raw_archive(&[
+                    (b"loop_a", EntryType::Symlink, Some(b"loop_b"), b""),
+                    (b"loop_b", EntryType::Symlink, Some(b"loop_a"), b""),
+                ]),
+            ),
+            (
+                "self symlink loop",
+                raw_archive(&[(b"self", EntryType::Symlink, Some(b"self"), b"")]),
+            ),
+            (
+                "dangling escape",
+                raw_archive(&[(
+                    b"dangling",
+                    EntryType::Symlink,
+                    Some(b"missing/../../outside"),
+                    b"",
+                )]),
+            ),
+            (
+                "workspace-prefix absolute target",
+                raw_archive(&[(
+                    b"abs",
+                    EntryType::Symlink,
+                    Some(b"/workspace2/keep.txt"),
+                    b"",
+                )]),
+            ),
+            ("over-deep symlink chain", deep_archive),
             (
                 "out-of-volume hard link",
                 raw_archive(&[(b"hard", EntryType::Link, Some(b"../../outside"), b"")]),
@@ -1965,6 +2281,307 @@ mod tests {
             )
             .is_err()
         );
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn packing_skips_real_escaping_symlinks_and_keeps_resolvable_in_volume_ones() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        write_file(root, "keep.txt", b"keep", 0o644);
+        std::fs::create_dir(root.join("a")).unwrap();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        std::os::unix::fs::symlink("../a", root.join("dir/b")).unwrap();
+        std::os::unix::fs::symlink("dir/b/../..", root.join("escape_chain")).unwrap();
+        std::os::unix::fs::symlink("dir/b/../keep.txt", root.join("chain_inside")).unwrap();
+        write_file(root, "node_modules/pkg/bin.js", b"bin", 0o644);
+        std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+        std::os::unix::fs::symlink("../pkg/bin.js", root.join("node_modules/.bin/x")).unwrap();
+        std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
+        std::os::unix::fs::symlink("sub/deeper", root.join("alias")).unwrap();
+        std::os::unix::fs::symlink("alias/../../keep.txt", root.join("weird_inside")).unwrap();
+        std::os::unix::fs::symlink("missing/../keep.txt", root.join("dangling_inside")).unwrap();
+        std::os::unix::fs::symlink("missing/../../outside", root.join("dangling_outside")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", root.join("absolute_outside")).unwrap();
+
+        let archived = write_archive(root, Vec::new()).unwrap();
+        let entries = read_archive(&archived);
+        for skipped in ["escape_chain", "dangling_outside", "absolute_outside"] {
+            assert!(
+                !entries.iter().any(|entry| entry.path == skipped),
+                "{skipped} was archived"
+            );
+        }
+        assert_eq!(entry(&entries, "dir/b").link.as_deref(), Some("../a"));
+        assert_eq!(
+            entry(&entries, "chain_inside").link.as_deref(),
+            Some("dir/b/../keep.txt")
+        );
+        assert_eq!(
+            entry(&entries, "node_modules/.bin/x").link.as_deref(),
+            Some("../pkg/bin.js")
+        );
+        assert_eq!(
+            entry(&entries, "weird_inside").link.as_deref(),
+            Some("alias/../../keep.txt")
+        );
+        assert_eq!(
+            entry(&entries, "dangling_inside").link.as_deref(),
+            Some("missing/../keep.txt")
+        );
+
+        // The packer's output passes the strict restore check.
+        let target = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&archived));
+        restore_from_reader(archived.as_slice(), target.path(), &expected).unwrap();
+        assert!(!target.path().join("escape_chain").exists());
+        assert_eq!(
+            std::fs::read(target.path().join("node_modules/pkg/bin.js")).unwrap(),
+            b"bin"
+        );
+        assert_eq!(
+            std::fs::canonicalize(target.path().join("weird_inside")).unwrap(),
+            std::fs::canonicalize(target.path().join("keep.txt")).unwrap()
+        );
+        assert_eq!(
+            std::fs::canonicalize(target.path().join("chain_inside")).unwrap(),
+            std::fs::canonicalize(target.path().join("keep.txt")).unwrap()
+        );
+    }
+
+    #[test]
+    fn unpack_accepts_in_volume_symlinks_through_relative_components() {
+        let archive = raw_archive(&[
+            (b"keep.txt", EntryType::Regular, None, b"keep"),
+            (b"a", EntryType::Directory, None, b""),
+            (b"dir", EntryType::Directory, None, b""),
+            (b"dir/b", EntryType::Symlink, Some(b"../a"), b""),
+            (b"sub", EntryType::Directory, None, b""),
+            (b"sub/deeper", EntryType::Directory, None, b""),
+            (b"alias", EntryType::Symlink, Some(b"sub/deeper"), b""),
+            (
+                b"chain_inside",
+                EntryType::Symlink,
+                Some(b"dir/b/../keep.txt"),
+                b"",
+            ),
+            (
+                b"weird_inside",
+                EntryType::Symlink,
+                Some(b"alias/../../keep.txt"),
+                b"",
+            ),
+            (b"node_modules", EntryType::Directory, None, b""),
+            (b"node_modules/pkg", EntryType::Directory, None, b""),
+            (b"node_modules/pkg/bin.js", EntryType::Regular, None, b"bin"),
+            (b"node_modules/.bin", EntryType::Directory, None, b""),
+            (
+                b"node_modules/.bin/x",
+                EntryType::Symlink,
+                Some(b"../pkg/bin.js"),
+                b"",
+            ),
+            (
+                b"dangling",
+                EntryType::Symlink,
+                Some(b"missing/../keep.txt"),
+                b"",
+            ),
+            (
+                b"dangling_simple",
+                EntryType::Symlink,
+                Some(b"missing/file.txt"),
+                b"",
+            ),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&archive));
+        restore_from_reader(archive.as_slice(), root.path(), &expected).unwrap();
+        assert_eq!(
+            std::fs::read_link(root.path().join("dir/b")).unwrap(),
+            PathBuf::from("../a")
+        );
+        assert_eq!(
+            std::fs::read_link(root.path().join("node_modules/.bin/x")).unwrap(),
+            PathBuf::from("../pkg/bin.js")
+        );
+        assert_eq!(
+            std::fs::read_link(root.path().join("chain_inside")).unwrap(),
+            PathBuf::from("dir/b/../keep.txt")
+        );
+        assert_eq!(
+            std::fs::read_link(root.path().join("weird_inside")).unwrap(),
+            PathBuf::from("alias/../../keep.txt")
+        );
+        assert_eq!(
+            std::fs::read_link(root.path().join("dangling")).unwrap(),
+            PathBuf::from("missing/../keep.txt")
+        );
+        assert_eq!(
+            std::fs::canonicalize(root.path().join("node_modules/.bin/x")).unwrap(),
+            std::fs::canonicalize(root.path().join("node_modules/pkg/bin.js")).unwrap()
+        );
+        assert_eq!(
+            std::fs::canonicalize(root.path().join("chain_inside")).unwrap(),
+            std::fs::canonicalize(root.path().join("keep.txt")).unwrap()
+        );
+        assert_eq!(
+            std::fs::canonicalize(root.path().join("weird_inside")).unwrap(),
+            std::fs::canonicalize(root.path().join("keep.txt")).unwrap()
+        );
+    }
+
+    #[test]
+    fn unpack_checks_absolute_symlink_targets_against_the_root() {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let inside = root.join("keep.txt");
+        let archive = raw_archive(&[
+            (b"keep.txt", EntryType::Regular, None, b"keep"),
+            (
+                b"abs_inside",
+                EntryType::Symlink,
+                Some(inside.as_os_str().as_bytes()),
+                b"",
+            ),
+        ]);
+        let expected = hex_digest(&Sha256::digest(&archive));
+        restore_from_reader(archive.as_slice(), &root, &expected).unwrap();
+        assert_eq!(std::fs::read_link(root.join("abs_inside")).unwrap(), inside);
+        assert_eq!(
+            std::fs::canonicalize(root.join("abs_inside")).unwrap(),
+            std::fs::canonicalize(root.join("keep.txt")).unwrap()
+        );
+
+        let sibling = PathBuf::from(format!("{}2", root.display())).join("keep.txt");
+        let parent_escape = root.parent().unwrap().join("escape.txt");
+        for target in [
+            PathBuf::from("/etc/passwd"),
+            PathBuf::from("/workspace2/keep.txt"),
+            sibling,
+            parent_escape,
+        ] {
+            let archive = raw_archive(&[
+                (b"keep.txt", EntryType::Regular, None, b"keep"),
+                (
+                    b"abs_outside",
+                    EntryType::Symlink,
+                    Some(target.as_os_str().as_bytes()),
+                    b"",
+                ),
+            ]);
+            let fresh = tempfile::tempdir().unwrap();
+            let fresh_root = std::fs::canonicalize(fresh.path()).unwrap();
+            let expected = hex_digest(&Sha256::digest(&archive));
+            assert!(
+                restore_from_reader(archive.as_slice(), &fresh_root, &expected).is_err(),
+                "{target:?} was accepted"
+            );
+            assert!(
+                std::fs::read_dir(&fresh_root).unwrap().next().is_none(),
+                "{target:?} left files behind"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn packing_refuses_a_sparse_file_without_network_or_metadata() {
+        let workspace = tempfile::tempdir().unwrap();
+        let normal = write_file(workspace.path(), "normal.txt", b"normal", 0o644);
+        let sparse = workspace.path().join("sparse.bin");
+        let file = std::fs::File::create(&sparse).unwrap();
+        file.set_len(16 * 1024 * 1024).unwrap();
+        drop(file);
+        assert!(
+            is_sparse(&std::fs::metadata(&sparse).unwrap()),
+            "the test filesystem did not create a sparse file"
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let xfer = tempfile::tempdir().unwrap();
+        std::fs::write(
+            xfer.path().join("url"),
+            format!("http://{address}/object?signature=secret\n"),
+        )
+        .unwrap();
+        std::fs::write(xfer.path().join("headers"), "{}").unwrap();
+        let transfer = Transfer::load(xfer.path()).unwrap();
+        let logs = tempfile::tempdir().unwrap();
+        let log = logs.path().join("termination-log");
+
+        let error = pack(workspace.path(), &transfer, &log).await.unwrap_err();
+        assert!(
+            error.to_string().contains("archive_sparse_unsupported"),
+            "{error}"
+        );
+        match error {
+            PackError::SparseFile { path } => assert_eq!(path, PathBuf::from("sparse.bin")),
+            PackError::TooLarge { .. } => panic!("expected a sparse-file error, got too large"),
+            PackError::Failed(error) => panic!("expected a sparse-file error, got {error:#}"),
+        }
+        assert!(!log.exists(), "a failure writes no success metadata");
+        assert_eq!(std::fs::read(&normal).unwrap(), b"normal");
+        assert_eq!(std::fs::metadata(&sparse).unwrap().len(), 16 * 1024 * 1024);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "a sparse file must fail the pack before it opens a connection"
+        );
+    }
+
+    #[test]
+    fn unpack_validates_every_gzip_member_and_rejects_trailing_data() {
+        let valid = raw_archive(&[(b"keep.txt", EntryType::Regular, None, b"keep")]);
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&valid));
+        restore_from_reader(valid.as_slice(), root.path(), &expected).unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("keep.txt")).unwrap(),
+            b"keep"
+        );
+
+        // Trailing non-gzip bytes after a complete member fail closed.
+        let mut trailing = valid.clone();
+        trailing.extend_from_slice(b"trailing data");
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&trailing));
+        assert!(restore_from_reader(trailing.as_slice(), root.path(), &expected).is_err());
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+
+        // A second complete gzip member is consumed and its CRC verified.
+        let mut multi = valid.clone();
+        multi.extend_from_slice(&gzip_member(b"second member"));
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&multi));
+        restore_from_reader(multi.as_slice(), root.path(), &expected).unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("keep.txt")).unwrap(),
+            b"keep"
+        );
+
+        // The digest covers the whole response, not just the first member.
+        let root = tempfile::tempdir().unwrap();
+        let first_only = hex_digest(&Sha256::digest(&valid));
+        assert!(restore_from_reader(multi.as_slice(), root.path(), &first_only).is_err());
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+
+        // A bad CRC in the second member fails even when the SHA-256 matches.
+        let mut bad_member = multi.clone();
+        let crc = bad_member.len() - 8;
+        bad_member[crc] ^= 0xff;
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&bad_member));
+        assert!(restore_from_reader(bad_member.as_slice(), root.path(), &expected).is_err());
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+
+        // A bad CRC in the first member fails too.
+        let mut bad_first = valid.clone();
+        let crc = bad_first.len() - 8;
+        bad_first[crc] ^= 0xff;
+        let root = tempfile::tempdir().unwrap();
+        let expected = hex_digest(&Sha256::digest(&bad_first));
+        assert!(restore_from_reader(bad_first.as_slice(), root.path(), &expected).is_err());
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
     }
 

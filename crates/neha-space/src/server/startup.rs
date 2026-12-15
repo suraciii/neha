@@ -557,6 +557,16 @@ fn validate_workspace_archive_start(
     Ok(())
 }
 
+#[cfg(test)]
+static FAIL_WORKSPACE_ARCHIVE_PRELOAD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the next startup archive-ledger preload fail, for the fail-closed test.
+#[cfg(test)]
+pub(crate) fn fail_next_workspace_archive_preload_for_test() {
+    FAIL_WORKSPACE_ARCHIVE_PRELOAD.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 impl SpaceServer {
     /// Opens a home and prepares its invitation when it has no account.
     pub async fn open(home: Home) -> Result<Self, ServerError> {
@@ -923,11 +933,19 @@ impl SpaceServer {
             }
             None => None,
         };
-        if let Some(runtime) = &worker_runtime
-            && let Ok(rows) = store.computer_workspace_archives().await
-        {
+        if let Some(runtime) = &worker_runtime {
             // The archive ledger outlives this process: load the mirror before
-            // any client can see a restoring Computer or start a Run.
+            // any client can see a restoring Computer or start a Run. A read
+            // failure must not let an archived Computer be treated as active;
+            // fail startup so the Pod retries instead of serving with an empty
+            // (unknown) mirror.
+            #[cfg(test)]
+            if FAIL_WORKSPACE_ARCHIVE_PRELOAD.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(ServerError::Store(
+                    crate::store_error::StoreError::WriterGone,
+                ));
+            }
+            let rows = store.computer_workspace_archives().await?;
             runtime.replace_workspace_archive_rows(rows);
         }
 
@@ -1154,7 +1172,11 @@ impl SpaceServer {
         let busy = self.ws_clients.load(Ordering::SeqCst) > 0
             || busy_runs
             || self.workers_running.load(Ordering::SeqCst) > 0
-            || self.links.connected() > 0;
+            || self.links.connected() > 0
+            || self
+                .worker_runtime
+                .as_ref()
+                .is_some_and(|workers| workers.workspace_transfer_blocks_passivation());
         let mut since = self.idle_since.lock().expect("passivation clock");
         if busy {
             *since = None;
@@ -1227,6 +1249,7 @@ impl SpaceServer {
     pub(crate) async fn open_with_storage_for_test(
         home: Home,
         storage: Storage,
+        workers: crate::config::WorkerPlan,
     ) -> Result<Self, ServerError> {
         let proxy = ProxyConfig::local_for_test();
         let policy = crate::config::DeploymentPolicy::resolve(
@@ -1244,7 +1267,7 @@ impl SpaceServer {
             tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
             public_url: None,
             external_origin: None,
-            workers: crate::config::WorkerPlan::LocalOnly,
+            workers,
             proxy,
             kek: None,
             containerized: false,
@@ -3280,5 +3303,86 @@ mod workspace_archive_start_tests {
             .to_string();
         assert!(error.contains("Worker Supervisor"), "{error}");
         assert!(validate_workspace_archive_start(policy(7, true), &s3_storage(), true).is_ok());
+    }
+
+    #[tokio::test]
+    async fn archive_ledger_preload_failure_refuses_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let config = crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        );
+        fail_next_workspace_archive_preload_for_test();
+        let error = match SpaceServer::open_with_storage_for_test(
+            home,
+            Storage::Local,
+            crate::config::WorkerPlan::Supervisor(Box::new(config)),
+        )
+        .await
+        {
+            Ok(_) => panic!("a failed archive ledger preload must refuse startup"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("record writer is gone"),
+            "the startup error names the record failure: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_transfer_blocks_passivation_and_an_idle_space_still_passivates() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let config = crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:1",
+            "secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        );
+        let server = SpaceServer::open_with_storage_for_test(
+            home,
+            Storage::Local,
+            crate::config::WorkerPlan::Supervisor(Box::new(config)),
+        )
+        .await
+        .unwrap();
+        let runtime = crate::server::test_support::worker_runtime(&server)
+            .expect("the Supervisor plan builds a Worker runtime");
+        assert!(crate::server::test_support::passivation_due_for_test(
+            &server,
+            std::time::Duration::ZERO
+        ));
+        let now = neha::time::Timestamp::now().as_microseconds();
+        let computer = neha::id::Id::new();
+        runtime.set_workspace_archive_row(crate::store::archive::WorkspaceArchiveRow {
+            computer_id: computer,
+            state: crate::store::archive::WorkspaceArchiveState::Archiving,
+            last_awake_at: now,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        });
+        assert!(
+            !crate::server::test_support::passivation_due_for_test(
+                &server,
+                std::time::Duration::ZERO
+            ),
+            "an in-flight archive keeps the Space warm"
+        );
+        runtime.forget_workspace_archive(computer);
+        assert!(
+            crate::server::test_support::passivation_due_for_test(
+                &server,
+                std::time::Duration::ZERO
+            ),
+            "with no transfer the ordinary idle passivation still applies"
+        );
+        server.close();
     }
 }

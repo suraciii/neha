@@ -494,6 +494,8 @@ struct ArchiveState {
     restore_supported: bool,
     /// Whether this Computer once had (or still has) Workspace data.
     had_data: bool,
+    /// Whether the Computer record still exists (false after delete/purge).
+    computer_exists: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -515,7 +517,10 @@ enum ArchiveAction {
     SupervisorDeletePartialRestorePvc { epoch: u8 },
     SpaceFailRestore,
     SupervisorDeleteResidualPvc { epoch: u8 },
-    SpaceArchivedResetOrDelete,
+    SpaceArchivedReset,
+    SpaceArchivedDelete,
+    SpaceDeleteOrphanArchiveObject,
+    SupervisorReconcileArchiveJob { epoch: u8 },
     SupervisorDeleteWorkerForResetOrDelete { epoch: u8 },
     SpacePurge { epoch: u8 },
 }
@@ -536,6 +541,11 @@ struct ArchiveCoverage {
     purges: usize,
     post_purge_rejections: usize,
     archived_resets: usize,
+    archived_deletes: usize,
+    archived_residual_cleanups: usize,
+    archived_delete_with_residual: usize,
+    archive_job_reconciles: usize,
+    orphan_object_deletes: usize,
 }
 
 impl ArchiveState {
@@ -554,6 +564,7 @@ impl ArchiveState {
             restore_phase: 0,
             restore_supported: true,
             had_data: false,
+            computer_exists: true,
         }
     }
 
@@ -584,7 +595,8 @@ impl ArchiveState {
                 || self.object_gen != 0
                 || self.archive_job != 0
                 || self.restore_phase != 0
-                || self.had_data)
+                || self.had_data
+                || self.computer_exists)
         {
             return Err(format!(
                 "purged Space retained archive/Worker state: {self:?}"
@@ -600,6 +612,27 @@ impl ArchiveState {
         if self.ledger == ArchiveLedger::Archived && self.verified_gen == 0 {
             return Err(format!(
                 "archived ledger row without verified metadata: {self:?}"
+            ));
+        }
+        // A live Computer whose Workspace data was cleared by reset/delete
+        // must not still hold a PVC: a later create/wake would reuse the old
+        // volume and resurrect the old Workspace bytes. The archived reset
+        // therefore has to clear the residual PVC (Supervisor DELETE) before
+        // it clears `had_data`; a failed cleanup keeps the Computer archived.
+        if self.computer_exists && !self.had_data && self.sup_pvc_epoch != 0 && !self.sup_purged {
+            return Err(format!(
+                "live Computer holds a PVC after its Workspace data was cleared: {self:?}"
+            ));
+        }
+        if !self.computer_exists
+            && (self.ledger != ArchiveLedger::Active
+                || self.verified_gen != 0
+                || self.archive_job != 0
+                || self.restore_phase != 0
+                || self.sup_worker_epoch != 0)
+        {
+            return Err(format!(
+                "deleted Computer retained archive/Worker state: {self:?}"
             ));
         }
         if self.verified_gen > self.archive_gen || self.object_gen > self.archive_gen {
@@ -619,10 +652,27 @@ impl ArchiveState {
             ));
         }
         if self.archive_job != 0
-            && (self.ledger != ArchiveLedger::Archiving || self.archive_job != self.archive_gen)
+            && self.ledger == ArchiveLedger::Archiving
+            && self.archive_job != self.archive_gen
         {
             return Err(format!(
                 "archive Job does not match the archiving generation: {self:?}"
+            ));
+        }
+        if self.archive_job != 0
+            && !matches!(
+                self.ledger,
+                ArchiveLedger::Archiving | ArchiveLedger::Active
+            )
+        {
+            return Err(format!("archive Job outlived its ledger state: {self:?}"));
+        }
+        // A verified archive always names an object that still exists in S3:
+        // deleting the object before its ledger pointer would make a later
+        // restore fail against missing bytes.
+        if self.verified_gen != 0 && self.object_gen != self.verified_gen {
+            return Err(format!(
+                "verified archive metadata does not match the stored object: {self:?}"
             ));
         }
         if self.restore_phase != 0
@@ -632,9 +682,7 @@ impl ArchiveState {
             return Err(format!("restore progress outside restoring: {self:?}"));
         }
         if self.sup_worker_epoch != 0
-            && (self.ledger != ArchiveLedger::Active
-                || self.archive_job != 0
-                || self.restore_phase != 0)
+            && (self.ledger != ArchiveLedger::Active || self.restore_phase != 0)
         {
             return Err(format!(
                 "Worker Pod running during a Workspace transfer: {self:?}"
@@ -668,6 +716,9 @@ impl ArchiveState {
 
         // 2. Normal Worker create/start (produces the first PVC/data).
         for epoch in 1..=self.pg_token {
+            if !self.computer_exists {
+                break;
+            }
             let action = ArchiveAction::SupervisorCreateOrStartWorker { epoch };
             if self.sup_purged {
                 coverage.post_purge_rejections += 1;
@@ -723,9 +774,11 @@ impl ArchiveState {
 
         // 3. Space begins archiving one stopped active Workspace.
         if !self.sup_purged
+            && self.computer_exists
             && self.ledger == ArchiveLedger::Active
             && self.sup_pvc_epoch != 0
             && self.sup_worker_epoch == 0
+            && self.archive_job == 0
             && self.archive_gen < MAX_ARCHIVE_GENERATION
         {
             let mut next = *self;
@@ -802,9 +855,27 @@ impl ArchiveState {
             next.ledger = ArchiveLedger::Active;
             next.verified_gen = 0;
             next.object_gen = 0;
-            next.archive_job = 0;
+            // The failed archive Job is terminal but the Space never deletes
+            // or cancels it; the Supervisor reconciles it later. Keep the Job
+            // in the state and offer an explicit reconcile transition below.
             coverage.archive_failures += 1;
             nexts.push((ArchiveAction::SpaceFailArchive, next));
+        }
+        // A failed archive Job is reconciled (deleted) by the Supervisor while
+        // the ledger stays Active; its epoch is fenced like every other op.
+        if !self.sup_purged && self.ledger == ArchiveLedger::Active && self.archive_job != 0 {
+            for epoch in 1..=self.pg_token {
+                let action = ArchiveAction::SupervisorReconcileArchiveJob { epoch };
+                if epoch < self.sup_cm_epoch || epoch < self.sup_pvc_epoch {
+                    coverage.stale_supervisor_ops_rejected += 1;
+                    continue;
+                }
+                let mut next = *self;
+                next.sup_cm_epoch = self.sup_cm_epoch.max(epoch);
+                next.archive_job = 0;
+                coverage.archive_job_reconciles += 1;
+                nexts.push((action, next));
+            }
         }
 
         // 6. Supervisor deletes a PVC only with a verified archive (archive
@@ -837,6 +908,9 @@ impl ArchiveState {
                 next.sup_worker_epoch = 0;
                 next.sup_pvc_epoch = 0;
                 coverage.archive_releases += 1;
+                if self.ledger == ArchiveLedger::Archived {
+                    coverage.archived_residual_cleanups += 1;
+                }
                 nexts.push((action, next));
             }
         }
@@ -866,6 +940,7 @@ impl ArchiveState {
 
         // 9. Supervisor restore creates a fresh PVC and starts a Job.
         if !self.sup_purged
+            && self.computer_exists
             && self.ledger == ArchiveLedger::Restoring
             && self.restore_supported
             && self.restore_phase == 0
@@ -916,7 +991,9 @@ impl ArchiveState {
             next.ledger = ArchiveLedger::Active;
             next.restore_phase = 0;
             next.verified_gen = 0;
-            next.object_gen = 0;
+            // The restore success clears the ledger pointer; deleting the
+            // object is best effort and may crash, leaving an orphan object
+            // that SpaceDeleteOrphanArchiveObject removes later.
             next.had_data = true;
             coverage.restores_completed += 1;
             nexts.push((ArchiveAction::SpaceCompleteRestore, next));
@@ -959,25 +1036,70 @@ impl ArchiveState {
             nexts.push((ArchiveAction::SpaceFailRestore, next));
         }
 
-        // 13. Archived reset or delete: no PVC is created; the ledger row and
-        //     its object metadata are removed.
-        if !self.sup_purged && self.ledger == ArchiveLedger::Archived && self.verified_gen != 0 {
+        // 13. Archived reset/delete. Reset keeps the Computer and therefore
+        //     may only clear `had_data` after the residual PVC was cleared by
+        //     the epoch-fenced Supervisor DELETE above (pvc==0); if that DELETE
+        //     fails the Computer stays archived and the reset fails closed.
+        //     Delete removes the Computer record, so a residual PVC left by a
+        //     failed best-effort cleanup can never be reused by create/wake.
+        if !self.sup_purged
+            && self.computer_exists
+            && self.ledger == ArchiveLedger::Archived
+            && self.verified_gen != 0
+        {
+            // Reset keeps the Computer: it may clear the ledger only after
+            // the residual PVC was cleared by the Supervisor DELETE above
+            // (pvc==0); a failed cleanup leaves the Computer archived.
+            if self.sup_pvc_epoch == 0 {
+                let mut next = *self;
+                next.ledger = ArchiveLedger::Active;
+                next.sup_worker_epoch = 0;
+                next.verified_gen = 0;
+                next.archive_job = 0;
+                next.restore_phase = 0;
+                next.had_data = false;
+                // object_gen stays: the ledger pointer is gone while the
+                // object is deleted best effort (or left as an orphan).
+                coverage.archived_resets += 1;
+                nexts.push((ArchiveAction::SpaceArchivedReset, next));
+            }
+            // Delete removes the Computer; a best-effort Supervisor cleanup
+            // may leave a residual PVC, but no Computer can ever reuse it.
             let mut next = *self;
             next.ledger = ArchiveLedger::Active;
-            next.sup_pvc_epoch = 0;
-            next.sup_worker_epoch = 0;
             next.verified_gen = 0;
-            next.object_gen = 0;
             next.archive_job = 0;
             next.restore_phase = 0;
-            next.had_data = false;
-            coverage.archived_resets += 1;
-            nexts.push((ArchiveAction::SpaceArchivedResetOrDelete, next));
+            next.computer_exists = false;
+            next.had_data = next.sup_pvc_epoch != 0;
+            coverage.archived_deletes += 1;
+            if next.sup_pvc_epoch != 0 {
+                coverage.archived_delete_with_residual += 1;
+            }
+            nexts.push((ArchiveAction::SpaceArchivedDelete, next));
+        }
+        // Best-effort object cleanup after a reset/delete/restore cleared the
+        // ledger pointer. It is only allowed once no verified archive points
+        // at the object, so an object can never be deleted before its ledger
+        // pointer (the old crash order would strand an archived row without
+        // bytes).
+        if !self.sup_purged
+            && self.ledger == ArchiveLedger::Active
+            && self.verified_gen == 0
+            && self.object_gen != 0
+        {
+            let mut next = *self;
+            next.object_gen = 0;
+            coverage.orphan_object_deletes += 1;
+            nexts.push((ArchiveAction::SpaceDeleteOrphanArchiveObject, next));
         }
 
         // 14. Ordinary reset/delete wipes an active Workspace (no archive).
         for epoch in 1..=self.pg_token {
             let action = ArchiveAction::SupervisorDeleteWorkerForResetOrDelete { epoch };
+            if !self.computer_exists {
+                break;
+            }
             if self.sup_purged {
                 coverage.post_purge_rejections += 1;
                 continue;
@@ -1033,6 +1155,7 @@ impl ArchiveState {
                 next.archive_job = 0;
                 next.restore_phase = 0;
                 next.had_data = false;
+                next.computer_exists = false;
                 coverage.purges += 1;
                 nexts.push((action, next));
             }
@@ -1109,7 +1232,9 @@ fn workspace_archive_restore_epoch_and_purge_exhaustive_bfs() {
         "archive_bfs: visited={} archives_started={} archives_completed={} uploads={} \
          archive_failures={} releases={} restores_started={} restores_completed={} \
          restore_failures={} unsupported_404={} partial_deletes={} archived_resets={} \
-         stale_sup_rejected={} purges={} post_purge_rejected={}",
+         archived_deletes={} archived_residual_cleanups={} archived_delete_with_residual={} \
+         archive_job_reconciles={} orphan_object_deletes={} stale_sup_rejected={} purges={} \
+         post_purge_rejected={}",
         visited.len(),
         coverage.archives_started,
         coverage.archives_completed,
@@ -1122,6 +1247,11 @@ fn workspace_archive_restore_epoch_and_purge_exhaustive_bfs() {
         coverage.restore_unsupported_404s,
         coverage.partial_pvc_deletes,
         coverage.archived_resets,
+        coverage.archived_deletes,
+        coverage.archived_residual_cleanups,
+        coverage.archived_delete_with_residual,
+        coverage.archive_job_reconciles,
+        coverage.orphan_object_deletes,
         coverage.stale_supervisor_ops_rejected,
         coverage.purges,
         coverage.post_purge_rejections,
@@ -1146,6 +1276,17 @@ fn workspace_archive_restore_epoch_and_purge_exhaustive_bfs() {
         ),
         ("partial_pvc_deletes", coverage.partial_pvc_deletes),
         ("archived_resets", coverage.archived_resets),
+        ("archived_deletes", coverage.archived_deletes),
+        (
+            "archived_residual_cleanups",
+            coverage.archived_residual_cleanups,
+        ),
+        (
+            "archived_delete_with_residual",
+            coverage.archived_delete_with_residual,
+        ),
+        ("archive_job_reconciles", coverage.archive_job_reconciles),
+        ("orphan_object_deletes", coverage.orphan_object_deletes),
         (
             "stale_supervisor_ops_rejected",
             coverage.stale_supervisor_ops_rejected,

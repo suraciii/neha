@@ -21,7 +21,10 @@ use crate::commit::CommitPlan;
 use crate::projection::HydratedProjectionTrust;
 use crate::state::{FatalHandlers, SharedState, State, WakeupState};
 
-use super::{AppendRequest, AppendResult, PlannedAppend, Store, StoreError};
+use super::{
+    AppendRequest, AppendResult, PlannedAppend, Store, StoreError, WakeupBaseProvider,
+    WakeupContext,
+};
 
 /// The one seam a committed event crosses to reach live connections.
 ///
@@ -65,7 +68,7 @@ struct BeforeStateWrite {
 
 struct ProjectedStoreInner {
     record: Arc<Store>,
-    write_lock: tokio::sync::Mutex<()>,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
     state: SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
     publisher: RwLock<Option<Arc<dyn EventPublisher>>>,
@@ -139,11 +142,13 @@ impl ProjectedStore {
     ) -> Result<Arc<Self>, StoreError> {
         #[cfg(any(test, feature = "test-support"))]
         let attached = Arc::clone(&record);
+        let wakeup_record = Arc::clone(&record);
+        let write_lock = Arc::new(tokio::sync::Mutex::new(()));
         let fatal = Arc::new(FatalHandlers::default());
         let projected = Arc::new(Self {
             inner: Arc::new(ProjectedStoreInner {
                 record,
-                write_lock: tokio::sync::Mutex::new(()),
+                write_lock: Arc::clone(&write_lock),
                 cache: Arc::new(Mutex::new(ProjectionCache {
                     seq,
                     wakeup,
@@ -166,6 +171,18 @@ impl ProjectedStore {
                 fail_next_checkpoint: AtomicBool::new(false),
             }),
         });
+        // Archive ledger mutations refresh `space_next_wakeups` through the
+        // same authoritative calculation as event appends. The provider reads
+        // the live projection base under the projection write lock, so a
+        // mutation can never publish a stale base or lose an in-flight archive
+        // resume deadline when the Space has no event to append.
+        let base_inner = Arc::downgrade(&projected.inner);
+        let base: WakeupBaseProvider = Arc::new(move |now| {
+            base_inner
+                .upgrade()
+                .and_then(|inner| inner.wakeup_base(now))
+        });
+        wakeup_record.set_wakeup_context(Some(WakeupContext { write_lock, base }));
         #[cfg(any(test, feature = "test-support"))]
         attached.attach_projected_for_test(&projected);
         Ok(projected)
@@ -623,6 +640,21 @@ impl ProjectedStore {
 }
 
 impl ProjectedStoreInner {
+    /// Returns the projection's own next wakeup deadline at `now`, or `None`
+    /// when this projection can no longer certify its cache.
+    fn wakeup_base(&self, now: Timestamp) -> Option<Option<Timestamp>> {
+        let state = self.state.read().ok()?;
+        let mut cache = self.cache.lock().ok()?;
+        if !cache.valid {
+            return None;
+        }
+        if cache.wakeup_dirty {
+            cache.wakeup = WakeupState::from_state(&state).ok()?;
+            cache.wakeup_dirty = false;
+        }
+        Some(cache.wakeup.next_wakeup_at(&*state, now))
+    }
+
     fn publish_recorded(
         &self,
         events: &[Event],

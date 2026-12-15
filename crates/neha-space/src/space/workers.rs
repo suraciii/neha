@@ -39,9 +39,19 @@ pub(super) fn spawn(
         for (computer, _) in snapshot(&server) {
             runtime.set_phase(computer, WorkerPhase::Asleep);
         }
-        // The archive ledger outlives this process, so the mirror starts from
-        // the durable rows before the first pass decides on any Computer.
-        archive::sync(&server, &runtime).await;
+        // Startup already loaded the archive ledger before serving; do not
+        // read it again here. A bounded one-time cleanup clears residual PVCs
+        // of archived Computers left by an interrupted release without
+        // blocking the loop or every tick.
+        {
+            let server = Arc::clone(&server);
+            let runtime = Arc::clone(&runtime);
+            tokio::spawn(async move {
+                archive::cleanup_archived_on_startup(&server, &runtime).await;
+            });
+        }
+        let mut last_archive_sync = Instant::now();
+        let mut last_orphan_sweep: Option<Instant> = None;
         // Subscribe before the loop: a channel connect or disconnect between a
         // pass and the wait must wake the manager without reacting to its own
         // view-only phase/failure broadcasts.
@@ -75,6 +85,9 @@ pub(super) fn spawn(
                 return;
             }
             if let Some(trigger) = pass.take() {
+                if runtime.archive_ledger_unknown() && archive::sync(&server, &runtime).await {
+                    last_archive_sync = Instant::now();
+                }
                 let manager = ManagerSpawn {
                     server: &server,
                     runtime: &runtime,
@@ -138,13 +151,25 @@ pub(super) fn spawn(
                     None
                 }
                 _ = reconcile.tick() => {
-                    // Archiving disabled keeps the mirror for still-archived
-                    // rows, but only an enabled policy needs the periodic
-                    // deadline refresh from the durable ledger.
-                    if server.store.workspace_archive_policy().is_active()
-                        || runtime.has_workspace_archive_rows()
+                    // The durable ledger is re-read at a bounded low frequency,
+                    // and every pass while it is unknown; ordinary transitions
+                    // update the mirror directly.
+                    if (runtime.archive_ledger_unknown()
+                        || last_archive_sync.elapsed() >= archive::SYNC_INTERVAL)
+                        && archive::sync(&server, &runtime).await
                     {
-                        archive::sync(&server, &runtime).await;
+                        last_archive_sync = Instant::now();
+                    }
+                    // Unreferenced archive objects are swept once at startup
+                    // and then hourly, never on every tick.
+                    let sweep_due = last_orphan_sweep
+                        .is_none_or(|last| last.elapsed() >= archive::ORPHAN_SWEEP_INTERVAL);
+                    if sweep_due
+                        && (runtime.has_any_workspace_archive_rows()
+                            || server.store.workspace_archive_policy().is_active())
+                    {
+                        archive::sweep_orphans(&server, &runtime).await;
+                        last_orphan_sweep = Some(Instant::now());
                     }
                     pass = Some(PassTrigger::Interval);
                     None
@@ -910,7 +935,7 @@ async fn drain_computer_tick(
     }
     match supervised(computer, "stop", runtime.stop_worker(computer)).await {
         Ok(()) => {
-            archive::note_awake(server, runtime, computer).await;
+            archive::note_stop(server, runtime, computer).await;
             // Keep the drain until the channel is actually gone. A Worker
             // can acknowledge the stop while its connection is still sending
             // an Action; clearing now would admit that Action during the
@@ -960,6 +985,28 @@ async fn run_computer_tick(
     runtime: Arc<WorkerRuntime>,
     tick: ComputerTick,
 ) -> ComputerTickOutcome {
+    // While the durable archive ledger is unknown, creating or starting a
+    // Worker could bind an archived Workspace's old data (or an empty PVC) as
+    // if it were active. Fail closed until the manager's ledger sync recovers.
+    if runtime.archive_ledger_unknown() {
+        let demand = demanded(&server, &runtime, tick.computer);
+        return ComputerTickOutcome {
+            computer: tick.computer,
+            provisioned: tick.provisioned,
+            running: tick.running && !tick.reconcile_pending,
+            stopped: tick.stopped,
+            last_work_active: tick.last_work_active,
+            phase: Some(if demand {
+                WorkerPhase::Starting
+            } else {
+                WorkerPhase::Asleep
+            }),
+            start_attempted: None,
+            error: None,
+            gone: false,
+            skipped: false,
+        };
+    }
     // The archive lifecycle owns a Computer that is archiving, archived, or
     // restoring, and may begin an archive for an idle active Computer whose
     // deadline is due. Otherwise the normal Worker decisions run unchanged.
@@ -1430,7 +1477,7 @@ async fn run_computer_tick(
                 Ok(()) => {
                     stopped = true;
                     running = false;
-                    archive::note_awake(&server, &runtime, computer).await;
+                    archive::note_stop(&server, &runtime, computer).await;
                 }
                 Err(failure) => {
                     // A failed stop leaves the container in place. Removing

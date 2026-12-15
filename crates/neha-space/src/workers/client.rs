@@ -195,6 +195,20 @@ impl SupervisorClient {
     }
 
     pub(super) async fn delete(&self, computer: Id, epoch: u64) -> Result<(), String> {
+        self.delete_worker(computer, epoch, false).await
+    }
+
+    /// Removes one Worker for a cleanup path where 404 and 422 both mean there
+    /// is no volume left to clear.
+    pub(super) async fn delete_treating_gone(
+        &self,
+        computer: Id,
+        epoch: u64,
+    ) -> Result<(), String> {
+        self.delete_worker(computer, epoch, true).await
+    }
+
+    async fn delete_worker(&self, computer: Id, epoch: u64, gone_422: bool) -> Result<(), String> {
         let mut request = self
             .client
             .delete(format!("{}/v1/workers/{computer}", self.base))
@@ -204,12 +218,15 @@ impl SupervisorClient {
             request = request.query(&[("space_id", space_id)]);
         }
         let response = self.send("delete", request).await?.response("delete")?;
+        let status = response.status();
         // The Supervisor answers 404 when the worker is already gone, which is
-        // the state the caller asked for.
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
+        // the state the caller asked for. Cleanup paths treat 422 the same way.
+        if status == reqwest::StatusCode::NOT_FOUND
+            || (gone_422 && status == reqwest::StatusCode::UNPROCESSABLE_ENTITY)
+        {
             return Ok(());
         }
-        if response.status().is_success() {
+        if status.is_success() {
             Ok(())
         } else {
             Err(supervisor_response_failure("delete", response).await)

@@ -8,7 +8,10 @@ publish.workspace = true
 
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
-# turns it on; a production build does not compile it.
+# turns it on; a production build does not compile it. It also lets the
+# `neha-worker` binary honor the test-only archive path, size-limit, and
+# termination-log environment overrides; without it a production build always
+# uses `/workspace`, the fixed 4.8 GB limit, and `/dev/termination-log`.
 test-support = []
 
 # The channel to a Space, the Worker daemon, the internal archive transfer

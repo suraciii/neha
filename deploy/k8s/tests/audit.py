@@ -52,7 +52,7 @@ WORKER_ROLE = "worker"
 TRANSFER_ROLE = "transfer"
 ARCHIVE_IDLE_ENV = "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"
 MAX_ARCHIVE_IDLE_DAYS = 3650
-PUBLIC_IPV4_EXCEPT = frozenset(
+REGULAR_PUBLIC_IPV4_EXCEPT = frozenset(
     {
         "10.0.0.0/8",
         "172.16.0.0/12",
@@ -61,15 +61,41 @@ PUBLIC_IPV4_EXCEPT = frozenset(
         "169.254.0.0/16",
     }
 )
-PUBLIC_IPV6_EXCEPT = frozenset(
+REGULAR_PUBLIC_IPV6_EXCEPT = frozenset(
     {
         "fc00::/7",
         "fe80::/10",
         "fd00:ec2::254/128",
     }
 )
+# Transfer Jobs reach an object store directly, so their public HTTPS rules also
+# exclude loopback, unspecified, IPv4-mapped, and NAT64 ranges that could reach
+# a cluster service, a pod-local listener, or a metadata endpoint.
+TRANSFER_IPV4_EXCEPT = REGULAR_PUBLIC_IPV4_EXCEPT | frozenset(
+    {
+        "0.0.0.0/8",
+        "127.0.0.0/8",
+    }
+)
+TRANSFER_IPV6_EXCEPT = REGULAR_PUBLIC_IPV6_EXCEPT | frozenset(
+    {
+        "::/128",
+        "::1/128",
+        "::ffff:0:0/96",
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+    }
+)
 TRANSFER_HTTPS_PORT = 443
 TRANSFER_EXPECTED_PORTS = frozenset({("TCP", TRANSFER_HTTPS_PORT)})
+# Mirrors TransferKind::active_deadline_seconds() in neha-supervisor-k8s. The
+# Rust unit test owns the real values; this audit models them so the docs,
+# policy, and Space timeout contract stay aligned. The restore Job ends at
+# RESTORE_TIMEOUT so it is terminal when the Space gives up and cleans it.
+TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS = 1800
+TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS = 300
+TRANSFER_BACKOFF_LIMIT = 0
+SPACE_RESTORE_TIMEOUT_SECONDS = 300
 SUPERVISOR_POD_ENV_NAMES = (
     "NEHA_SUPERVISOR_TOKEN",
     "POD_IP",
@@ -911,10 +937,10 @@ def validate_transfer_egress_rule(
 ) -> None:
     """Fail-closed: transfer Jobs reach only DNS and HTTPS on TCP 443.
 
-    A catch-all public range must carry the exact private-range exclusions
-    that keep the transfer Job away from cluster, link-local, and metadata
-    addresses. A narrower ipBlock names one operator-configured object-store
-    endpoint on TCP 443.
+    A catch-all public range must carry the exact private, loopback,
+    unspecified, IPv4-mapped, and NAT64 exclusions that keep the transfer Job
+    away from cluster, link-local, and metadata addresses. A narrower ipBlock
+    names one operator-configured object-store endpoint on TCP 443.
     """
     assert isinstance(rule, dict), f"{label} must be a mapping"
     assert set(rule) <= {"to", "ports"}, f"{label} has unsupported fields: {sorted(rule)}"
@@ -943,11 +969,11 @@ def validate_transfer_egress_rule(
         )
         if network.prefixlen == 0:
             expected = (
-                PUBLIC_IPV4_EXCEPT if network.version == 4 else PUBLIC_IPV6_EXCEPT
+                TRANSFER_IPV4_EXCEPT if network.version == 4 else TRANSFER_IPV6_EXCEPT
             )
             excluded = block.get("except")
             assert isinstance(excluded, list) and excluded, (
-                f"{label} catch-all ipBlock must exclude private ranges"
+                f"{label} catch-all ipBlock must exclude private and special ranges"
             )
             assert set(excluded) == expected, (
                 f"{label} catch-all ipBlock must exclude exactly {sorted(expected)}"
@@ -966,6 +992,29 @@ def validate_transfer_egress_rule(
     )
     assert peer_key(peer, policy_namespace, f"{label} to[0]") == transfer_dns_peer(), (
         f"{label} may reach only the kube-dns peer"
+    )
+
+
+def validate_transfer_job_contract(
+    *,
+    archive_deadline: int,
+    restore_deadline: int,
+    backoff_limit: int,
+    restore_timeout: int,
+) -> None:
+    """Checks the Supervisor transfer Job deadline and retry contract."""
+    assert archive_deadline == 1800, (
+        f"the archive transfer Job deadline must be 1800 seconds, not {archive_deadline}"
+    )
+    assert restore_deadline == 300, (
+        "the restore transfer Job deadline must be 300 seconds, matching the "
+        f"{restore_timeout}-second Space restore timeout, not {restore_deadline}"
+    )
+    assert restore_deadline <= restore_timeout, (
+        "the restore Job deadline must not exceed the Space restore timeout"
+    )
+    assert backoff_limit == 0, (
+        f"a transfer Job must not retry with backoff, not backoffLimit {backoff_limit}"
     )
 
 
@@ -1468,7 +1517,12 @@ def audit_transfer_network(
         egress_allows(policy, transfer, destination=dns, port=53)
         for policy in worker_policies
     ), f"{label}: transfer Jobs lost DNS on TCP/UDP 53"
-    for cidr in ("203.0.113.10", "2606:4700:4700::1111"):
+    for cidr in (
+        "203.0.113.10",
+        "1.1.1.1",
+        "2606:4700:4700::1111",
+        "2001:4860:4860::8888",
+    ):
         assert any(
             egress_allows(policy, transfer, cidr=cidr, port=TRANSFER_HTTPS_PORT)
             for policy in worker_policies
@@ -1508,11 +1562,22 @@ def audit_transfer_network(
             for policy in worker_policies
         ), f"{label}: transfer Jobs can reach {cidr} on TCP {port}"
     for cidr in (
+        "0.0.0.0",
+        "0.255.255.255",
         "10.0.0.5",
+        "127.0.0.1",
+        "127.255.255.254",
         "172.16.0.5",
         "192.168.1.5",
         "100.64.0.5",
         "169.254.169.254",
+        "::",
+        "::1",
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b:1::a9fe:a9fe",
         "fc00::1",
         "fe80::1",
         "fd00:ec2::254",
@@ -1520,7 +1585,7 @@ def audit_transfer_network(
         assert not any(
             egress_allows(policy, transfer, cidr=cidr, port=TRANSFER_HTTPS_PORT)
             for policy in worker_policies
-        ), f"{label}: transfer Jobs can reach private address {cidr}"
+        ), f"{label}: transfer Jobs can reach excluded address {cidr}"
 
     # Regular Workers (including N-1 Pods with no role label) keep their path
     # to the Gateway or Space, and transfer Jobs are rejected at the target.
@@ -1567,10 +1632,21 @@ def audit_transfer_network(
             assert len(public_policies) == 2, (
                 f"{label}: {worker_label} lost public egress"
             )
+            regular_exclusions = {
+                "allow-public-ipv4": REGULAR_PUBLIC_IPV4_EXCEPT,
+                "allow-public-ipv6": REGULAR_PUBLIC_IPV6_EXCEPT,
+            }
             for policy in public_policies:
                 assert selects(policy, worker) and not selects(policy, transfer), (
                     f"{label}: {policy['metadata']['name']} must select regular "
                     "Workers only"
+                )
+                block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+                assert set(block["except"]) == regular_exclusions[
+                    policy["metadata"]["name"]
+                ], (
+                    f"{label}: {policy['metadata']['name']} must keep the "
+                    "regular Worker exclusions"
                 )
 
 
@@ -1795,6 +1871,41 @@ def audit_transfer_negative_controls(cluster: list[dict[str, Any]]) -> None:
         transfer_without_private_exclusions,
     )
 
+    def transfer_exclusion_removed(policy_name: str, cidr: str) -> Any:
+        def mutate(documents: list[dict[str, Any]]) -> None:
+            policy = one(documents, "NetworkPolicy", policy_name, WORKERS)
+            block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+            block["except"].remove(cidr)
+
+        return mutate
+
+    for policy_name, cidr in (
+        ("allow-transfer-https-ipv4", "0.0.0.0/8"),
+        ("allow-transfer-https-ipv4", "127.0.0.0/8"),
+        ("allow-transfer-https-ipv6", "::/128"),
+        ("allow-transfer-https-ipv6", "::1/128"),
+        ("allow-transfer-https-ipv6", "::ffff:0:0/96"),
+        ("allow-transfer-https-ipv6", "64:ff9b::/96"),
+        ("allow-transfer-https-ipv6", "64:ff9b:1::/48"),
+    ):
+        rejects(
+            f"transfer egress without the {cidr} exclusion",
+            transfer_exclusion_removed(policy_name, cidr),
+        )
+
+    def regular_public_egress_widened(
+        documents: list[dict[str, Any]],
+    ) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-public-ipv4", WORKERS)
+        policy["spec"]["egress"][0]["to"][0]["ipBlock"]["except"].remove(
+            "10.0.0.0/8"
+        )
+
+    rejects(
+        "regular Worker public egress widened",
+        regular_public_egress_widened,
+    )
+
     def transfer_missing_dns(documents: list[dict[str, Any]]) -> None:
         documents[:] = [
             document
@@ -1841,6 +1952,41 @@ def audit_transfer_negative_controls(cluster: list[dict[str, Any]]) -> None:
     rejects(
         "transfer Jobs without the object-store endpoint policy",
         object_store_endpoint_missing,
+    )
+
+
+def audit_transfer_job_contract_negative_controls() -> None:
+    """Proves the transfer Job deadline and retry checks reject regressions."""
+
+    def contract(**overrides: int) -> Any:
+        values = {
+            "archive_deadline": TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS,
+            "restore_deadline": TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS,
+            "backoff_limit": TRANSFER_BACKOFF_LIMIT,
+            "restore_timeout": SPACE_RESTORE_TIMEOUT_SECONDS,
+        }
+        values.update(overrides)
+        return lambda: validate_transfer_job_contract(**values)
+
+    assert_rejected(
+        "restore Job deadline beyond the Space restore timeout",
+        contract(restore_deadline=301),
+    )
+    assert_rejected(
+        "restore Job sharing the archive Job deadline",
+        contract(restore_deadline=1800),
+    )
+    assert_rejected(
+        "archive Job using the restore Job deadline",
+        contract(archive_deadline=300),
+    )
+    assert_rejected(
+        "transfer Job with retry backoff",
+        contract(backoff_limit=1),
+    )
+    assert_rejected(
+        "Space restore timeout shorter than the contract",
+        contract(restore_timeout=280),
     )
 
 
@@ -2986,6 +3132,13 @@ def main() -> None:
         validate_archive_idle_option(documents, label)
     audit_archive_idle_negative_controls(cluster)
     audit_transfer_negative_controls(cluster)
+    validate_transfer_job_contract(
+        archive_deadline=TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS,
+        restore_deadline=TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS,
+        backoff_limit=TRANSFER_BACKOFF_LIMIT,
+        restore_timeout=SPACE_RESTORE_TIMEOUT_SECONDS,
+    )
+    audit_transfer_job_contract_negative_controls()
     audit_supervisor_negative_controls(cluster, kind)
     validate_saas_addon_objects(addons, cluster)
     audit_saas_addon_negative_controls(addons, cluster)

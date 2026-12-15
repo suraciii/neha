@@ -5206,6 +5206,10 @@ async fn archive_requires_a_provisioned_worker_and_rejects_invalid_requests() {
     bad_header_name["headers"] = json!({ "bad header": "1" });
     let mut bad_header_value = archive_body(COMPUTER, 1);
     bad_header_value["headers"] = json!({ "x-sig": "a\r\nb" });
+    let mut bad_header_control = archive_body(COMPUTER, 1);
+    bad_header_control["headers"] = json!({ "x-sig": "a\u{1f}b" });
+    let mut bad_header_del = archive_body(COMPUTER, 1);
+    bad_header_del["headers"] = json!({ "x-sig": "a\u{7f}b" });
     let mut missing_generation = archive_body(COMPUTER, 1);
     missing_generation
         .as_object_mut()
@@ -5217,6 +5221,8 @@ async fn archive_requires_a_provisioned_worker_and_rejects_invalid_requests() {
         bad_url,
         bad_header_name,
         bad_header_value,
+        bad_header_control,
+        bad_header_del,
         missing_generation,
     ] {
         assert_eq!(
@@ -5809,11 +5815,11 @@ async fn archive_status_reads_metadata_from_the_transfer_pod_termination_log() {
         &pod_name,
         "Succeeded",
         0,
-        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":9}}"#)),
+        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":64}}"#)),
     );
     let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
     assert_eq!(body["state"], json!("complete"));
-    assert_eq!(body["bytes"], json!(9));
+    assert_eq!(body["bytes"], json!(64));
     let mut failed_phase = succeeded_status();
     failed_phase["phase"] = json!("Failed");
     app.mock.update_status("pods", &pod_name, failed_phase);
@@ -5839,7 +5845,7 @@ async fn archive_status_reads_metadata_from_the_transfer_pod_termination_log() {
         .update_status("pods", &pod_name, succeeded_status());
     let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
     assert_eq!(body["state"], json!("complete"));
-    assert_eq!(body["bytes"], json!(9));
+    assert_eq!(body["bytes"], json!(64));
 
     // A Job that disappeared while the PVC still records the generation is failed.
     app.mock.remove("jobs", &job_name);
@@ -5859,7 +5865,7 @@ fn succeeded_status() -> Value {
             "state": {
                 "terminated": {
                     "exitCode": 0,
-                    "message": format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":9}}"#),
+                    "message": format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":64}}"#),
                 },
             },
         }],
@@ -6160,7 +6166,7 @@ async fn start_reclaims_a_terminal_archive_job_and_its_secret() {
         &format!("{job_name}-ok"),
         "Succeeded",
         0,
-        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":5}}"#)),
+        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":32}}"#)),
     );
     app.mock.update_status(
         "jobs",
@@ -6224,7 +6230,7 @@ async fn reconciliation_cleans_transfer_secrets_and_orphaned_transfer_resources(
         &format!("{job_name}-ok"),
         "Succeeded",
         0,
-        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":5}}"#)),
+        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":32}}"#)),
     );
     app.mock.update_status(
         "jobs",
@@ -6243,7 +6249,7 @@ async fn reconciliation_cleans_transfer_secrets_and_orphaned_transfer_resources(
         .call("GET", &worker_uri(COMPUTER, "archive"), None, None, true)
         .await;
     assert_eq!(body["state"], json!("complete"));
-    assert_eq!(body["bytes"], json!(5));
+    assert_eq!(body["bytes"], json!(32));
 
     // Orphaned archive and restore Jobs and Secrets lose their PVC.
     for (computer, kind) in [(COMPUTER_2, "archive"), (COMPUTER_3, "restore")] {
@@ -6409,7 +6415,7 @@ async fn space_purge_removes_transfer_jobs_secrets_and_child_pods() {
         &format!("{job_name}-ok"),
         "Succeeded",
         0,
-        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":5}}"#)),
+        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":32}}"#)),
     );
     assert_eq!(
         app.call(
@@ -6539,7 +6545,11 @@ async fn restore_creates_a_fresh_pvc_worker_secret_and_transfer_job() {
         })
     );
     assert_eq!(job["spec"]["backoffLimit"], json!(0));
-    assert_eq!(job["spec"]["activeDeadlineSeconds"], json!(1800));
+    assert_eq!(
+        job["spec"]["activeDeadlineSeconds"],
+        json!(300),
+        "restore aligns with Space's five-minute RESTORE_TIMEOUT"
+    );
     assert_eq!(job["spec"]["ttlSecondsAfterFinished"], Value::Null);
     let pod_template = &job["spec"]["template"]["spec"];
     assert_eq!(pod_template["automountServiceAccountToken"], json!(false));
@@ -7072,7 +7082,7 @@ async fn reconcile_purged_space_removes_transfer_resources() {
         &format!("{job_name}-ok"),
         "Succeeded",
         0,
-        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":5}}"#)),
+        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":32}}"#)),
     );
     // An N-1 style tombstone lacks the purge-pending label and relies on the
     // legacy pass to notice and clean the Space's transfer artifacts.
@@ -7167,5 +7177,772 @@ async fn transfer_endpoints_accept_space_id_from_body_or_query() {
             .await
             .0,
         StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn archive_uses_the_current_worker_image_not_the_stale_pvc_image() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, Some("worker:legacy"))),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.image"],
+        json!("worker:legacy")
+    );
+    let (status, body) = app
+        .call(
+            "POST",
+            &worker_uri(COMPUTER, "archive"),
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    let job_name = transfer_job_name("archive", COMPUTER, 1);
+    let job = app.mock.get("jobs", &job_name).unwrap();
+    assert_eq!(
+        job["spec"]["template"]["spec"]["containers"][0]["image"],
+        json!("worker:test"),
+        "the archive Job must carry the transfer subcommand from the current Worker image"
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.image"],
+        json!("worker:legacy"),
+        "archiving must not rewrite the PVC image annotation"
+    );
+
+    // Worker start semantics are unchanged: the next cold start still uses
+    // the PVC's recorded image.
+    app.mock.update_status(
+        "jobs",
+        &job_name,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    assert_eq!(
+        pod["spec"]["containers"][0]["image"],
+        json!("worker:legacy")
+    );
+}
+
+#[tokio::test]
+async fn reconciliation_transfer_cleanup_uses_a_constant_number_of_list_requests() {
+    let app = TestApp::new();
+    for index in 0..10_u32 {
+        let computer = computer_id(200 + index);
+        let job_name = transfer_job_name("archive", &computer, 1);
+        let secret_name = transfer_secret_name(&computer, 1);
+        if index < 8 {
+            app.mock.seed(
+                "persistentvolumeclaims",
+                json!({
+                    "metadata": {
+                        "name": pvc_name(&computer),
+                        "labels": labels_in(SPACE, &computer),
+                        "annotations": { "neha.archive-generation": "1" },
+                    },
+                    "spec": {
+                        "accessModes": ["ReadWriteOnce"],
+                        "resources": { "requests": { "storage": "1Gi" } },
+                    },
+                }),
+            );
+        }
+        let mut job_labels = labels_in(SPACE, &computer);
+        job_labels["neha.role"] = json!("transfer");
+        job_labels["neha.archive-generation"] = json!("1");
+        let status = if index < 5 {
+            json!({})
+        } else if index < 8 {
+            json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] })
+        } else {
+            json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] })
+        };
+        app.mock.seed(
+            "jobs",
+            json!({
+                "metadata": { "name": job_name, "labels": job_labels.clone() },
+                "spec": {
+                    "template": {
+                        "metadata": { "labels": job_labels },
+                        "spec": {
+                            "containers": [{ "name": "transfer", "image": "worker:test" }],
+                            "restartPolicy": "Never",
+                            "volumes": [{
+                                "name": "workspace",
+                                "persistentVolumeClaim": { "claimName": pvc_name(&computer) },
+                            }],
+                        },
+                    },
+                },
+                "status": status,
+            }),
+        );
+        let mut secret_labels = labels_in(SPACE, &computer);
+        secret_labels["neha.role"] = json!("transfer");
+        app.mock.seed(
+            "secrets",
+            json!({
+                "metadata": { "name": secret_name, "labels": secret_labels },
+                "data": { "url": "aHR0cHM6Ly9leGFtcGxl", "headers": "e30=" },
+            }),
+        );
+    }
+    let orphan = computer_id(300);
+    let mut orphan_labels = labels_in(SPACE, &orphan);
+    orphan_labels["neha.role"] = json!("transfer");
+    app.mock.seed(
+        "secrets",
+        json!({
+            "metadata": {
+                "name": transfer_secret_name(&orphan, 1),
+                "labels": orphan_labels,
+            },
+            "data": { "url": "aHR0cHM6Ly9leGFtcGxl", "headers": "e30=" },
+        }),
+    );
+
+    app.mock.clear_requests();
+    app.reconcile().await;
+
+    for index in 0..10_u32 {
+        let computer = computer_id(200 + index);
+        assert_eq!(
+            app.mock
+                .get("jobs", &transfer_job_name("archive", &computer, 1))
+                .is_some(),
+            index < 8,
+            "Job {index} retention"
+        );
+        assert_eq!(
+            app.mock
+                .get("secrets", &transfer_secret_name(&computer, 1))
+                .is_some(),
+            index < 5,
+            "Secret {index} retention"
+        );
+        assert_eq!(
+            app.mock
+                .get("persistentvolumeclaims", &pvc_name(&computer))
+                .is_some(),
+            index < 8,
+            "PVC {index} retention"
+        );
+    }
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(&orphan, 1))
+            .is_none()
+    );
+
+    let requests = app.mock.requests();
+    let gets: Vec<_> = requests
+        .iter()
+        .filter(|request| request.method == "GET")
+        .collect();
+    assert_eq!(
+        gets.len(),
+        6,
+        "two base lists plus transfer Jobs, Secrets, PVCs, and Pods: {requests:?}"
+    );
+    assert!(
+        gets.iter().all(|request| request
+            .query
+            .as_deref()
+            .is_some_and(|query| query.contains("labelSelector="))),
+        "every reconcile read must be a label-selected LIST: {gets:?}"
+    );
+    assert!(
+        !requests.iter().any(|request| request.method == "GET"
+            && !request
+                .query
+                .as_deref()
+                .is_some_and(|query| query.contains("labelSelector="))),
+        "reconcile must not read individual transfer objects by name: {requests:?}"
+    );
+}
+
+#[tokio::test]
+async fn retrying_an_archive_generation_repairs_a_missing_secret_and_job() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let archive_uri = worker_uri(COMPUTER, "archive");
+    let job_name = transfer_job_name("archive", COMPUTER, 1);
+    let xfer_name = transfer_secret_name(COMPUTER, 1);
+
+    app.mock.fail_next_create("secrets");
+    assert_eq!(
+        app.call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::BAD_GATEWAY
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.archive-generation"],
+        json!("1")
+    );
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.archive-intent")
+            .is_some()
+    );
+    assert_eq!(pvc["metadata"]["labels"]["neha.has-intent"], json!("1"));
+    assert!(app.mock.get("jobs", &job_name).is_none());
+    assert!(app.mock.get("secrets", &xfer_name).is_none());
+
+    let (status, body) = app
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(3),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(app.mock.get("jobs", &job_name).is_some());
+    assert!(app.mock.get("secrets", &xfer_name).is_some());
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.archive-intent")
+            .is_none()
+    );
+    assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
+    let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "running", "generation": 1 }));
+
+    // A missing Job with the Secret and generation still recorded is repaired.
+    app.mock.remove("jobs", &job_name);
+    let (status, body) = app
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(4),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(app.mock.get("jobs", &job_name).is_some());
+    assert!(app.mock.get("secrets", &xfer_name).is_some());
+    let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "running", "generation": 1 }));
+
+    // A missing Secret under an active Job is recreated without replacing the Job.
+    let job_uid = app.mock.get("jobs", &job_name).unwrap()["metadata"]["uid"].clone();
+    app.mock.remove("secrets", &xfer_name);
+    let (status, body) = app
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(5),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(app.mock.get("secrets", &xfer_name).is_some());
+    assert_eq!(
+        app.mock.get("jobs", &job_name).unwrap()["metadata"]["uid"],
+        job_uid
+    );
+}
+
+#[tokio::test]
+async fn retrying_a_restore_generation_repairs_a_missing_secret_and_job() {
+    // Failure while creating the Worker token Secret: PVC exists, everything
+    // else is missing.
+    let app = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    app.mock.fail_next_create("secrets");
+    assert_eq!(
+        app.call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 1))
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("restore", COMPUTER, 1))
+            .is_none()
+    );
+    let (status, body) = app
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 1))
+            .is_some()
+    );
+    assert!(
+        app.mock
+            .get("jobs", &transfer_job_name("restore", COMPUTER, 1))
+            .is_some()
+    );
+    let (_, body) = app.call("GET", &restore_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "running", "generation": 1 }));
+
+    // Failure while creating the restore Job: PVC and both Secrets exist, the
+    // Job and the intent are left behind.
+    let app = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    let job_name = transfer_job_name("restore", COMPUTER, 1);
+    app.mock.fail_next_create("jobs");
+    assert_eq!(
+        app.call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::BAD_GATEWAY
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.restore-intent")
+            .is_some()
+    );
+    assert!(app.mock.get("jobs", &job_name).is_none());
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 1))
+            .is_some()
+    );
+    let (status, body) = app
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(app.mock.get("jobs", &job_name).is_some());
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.restore-intent")
+            .is_none()
+    );
+    let (_, body) = app.call("GET", &restore_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "running", "generation": 1 }));
+}
+
+#[tokio::test]
+async fn a_terminal_transfer_secret_is_deleted_on_the_first_status_read() {
+    // Archive complete.
+    let archive = TestApp::new();
+    archive
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    let archive_uri = worker_uri(COMPUTER, "archive");
+    archive
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    let job_name = transfer_job_name("archive", COMPUTER, 1);
+    let xfer_name = transfer_secret_name(COMPUTER, 1);
+    let (_, body) = archive.call("GET", &archive_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "running", "generation": 1 }));
+    assert!(
+        archive.mock.get("secrets", &xfer_name).is_some(),
+        "a running archive keeps its credential Secret"
+    );
+    let job = archive.mock.get("jobs", &job_name).unwrap();
+    let pod_name = format!("{job_name}-ok");
+    seed_transfer_child(
+        &archive.mock,
+        COMPUTER,
+        &job,
+        &pod_name,
+        "Succeeded",
+        0,
+        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":64}}"#)),
+    );
+    archive.mock.update_status(
+        "jobs",
+        &job_name,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    assert!(
+        archive.mock.get("secrets", &xfer_name).is_some(),
+        "the Secret stays until a status read observes the terminal Job"
+    );
+    let (_, body) = archive.call("GET", &archive_uri, None, None, true).await;
+    assert_eq!(body["state"], json!("complete"));
+    assert!(
+        archive.mock.get("secrets", &xfer_name).is_none(),
+        "a complete status read must delete the transfer Secret immediately"
+    );
+    // A repeated status read ignores the already-absent Secret.
+    let (_, body) = archive.call("GET", &archive_uri, None, None, true).await;
+    assert_eq!(body["state"], json!("complete"));
+
+    // Archive failed.
+    let archive_failed = TestApp::new();
+    archive_failed
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    archive_failed
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    archive_failed.mock.update_status(
+        "jobs",
+        &job_name,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    let (_, body) = archive_failed
+        .call("GET", &archive_uri, None, None, true)
+        .await;
+    assert_eq!(body, json!({ "state": "failed", "generation": 1 }));
+    assert!(archive_failed.mock.get("secrets", &xfer_name).is_none());
+
+    // A recorded generation without its Job and without an intent reports
+    // failed and removes the stale Secret.
+    let orphan = TestApp::new();
+    orphan
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    orphan
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    orphan.mock.remove("jobs", &job_name);
+    assert!(orphan.mock.get("secrets", &xfer_name).is_some());
+    let (_, body) = orphan.call("GET", &archive_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "failed", "generation": 1 }));
+    assert!(orphan.mock.get("secrets", &xfer_name).is_none());
+
+    // Restore complete.
+    let restore = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    restore
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await;
+    let restore_job = transfer_job_name("restore", COMPUTER, 1);
+    restore.mock.update_status(
+        "jobs",
+        &restore_job,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    assert!(restore.mock.get("secrets", &xfer_name).is_some());
+    let (_, body) = restore.call("GET", &restore_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "complete", "generation": 1 }));
+    assert!(restore.mock.get("secrets", &xfer_name).is_none());
+    assert!(
+        restore
+            .mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_some(),
+        "the Worker token Secret is preserved for the subsequent start"
+    );
+
+    // Restore failed.
+    let restore_failed = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    restore_failed
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await;
+    restore_failed.mock.update_status(
+        "jobs",
+        &restore_job,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    let (_, body) = restore_failed
+        .call("GET", &restore_uri, None, None, true)
+        .await;
+    assert_eq!(body, json!({ "state": "failed", "generation": 1 }));
+    assert!(restore_failed.mock.get("secrets", &xfer_name).is_none());
+}
+
+#[tokio::test]
+async fn retrying_a_terminal_transfer_generation_deletes_its_secret() {
+    let archive = TestApp::new();
+    archive
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    let archive_uri = worker_uri(COMPUTER, "archive");
+    archive
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    let archive_job = transfer_job_name("archive", COMPUTER, 1);
+    let xfer_name = transfer_secret_name(COMPUTER, 1);
+    archive.mock.update_status(
+        "jobs",
+        &archive_job,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    assert!(archive.mock.get("secrets", &xfer_name).is_some());
+    let (status, body) = archive
+        .call(
+            "POST",
+            &archive_uri,
+            Some(archive_body(COMPUTER, 1)),
+            Some(3),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(archive.mock.get("secrets", &xfer_name).is_none());
+    assert!(archive.mock.get("jobs", &archive_job).is_some());
+
+    let restore = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    restore
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await;
+    let restore_job = transfer_job_name("restore", COMPUTER, 1);
+    restore.mock.update_status(
+        "jobs",
+        &restore_job,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    assert!(restore.mock.get("secrets", &xfer_name).is_some());
+    let (status, body) = restore
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(restore.mock.get("secrets", &xfer_name).is_none());
+    assert!(restore.mock.get("jobs", &restore_job).is_some());
+}
+
+#[tokio::test]
+async fn archive_status_rejects_zero_small_or_malformed_metadata() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let archive_uri = worker_uri(COMPUTER, "archive");
+    app.call(
+        "POST",
+        &archive_uri,
+        Some(archive_body(COMPUTER, 1)),
+        Some(2),
+        true,
+    )
+    .await;
+    let job_name = transfer_job_name("archive", COMPUTER, 1);
+    let job = app.mock.get("jobs", &job_name).unwrap();
+    let pod_name = format!("{job_name}-ok");
+    seed_transfer_child(
+        &app.mock,
+        COMPUTER,
+        &job,
+        &pod_name,
+        "Succeeded",
+        0,
+        Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":64}}"#)),
+    );
+    app.mock.update_status(
+        "jobs",
+        &job_name,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    let bad_messages = [
+        format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":0}}"#),
+        format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":19}}"#),
+        r#"{"sha256":"not-a-digest","bytes":64}"#.to_owned(),
+        r#"{"bytes":64}"#.to_owned(),
+        "not-json".to_owned(),
+    ];
+    for message in bad_messages {
+        app.mock.update_status(
+            "pods",
+            &pod_name,
+            json!({
+                "phase": "Succeeded",
+                "containerStatuses": [{
+                    "name": "transfer",
+                    "image": "worker:test",
+                    "imageId": "worker:test",
+                    "ready": true,
+                    "restartCount": 0,
+                    "state": { "terminated": { "exitCode": 0, "message": message } },
+                }],
+            }),
+        );
+        let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
+        assert_eq!(
+            body,
+            json!({ "state": "failed", "generation": 1 }),
+            "message {message}"
+        );
+    }
+    app.mock
+        .update_status("pods", &pod_name, succeeded_status());
+    let (_, body) = app.call("GET", &archive_uri, None, None, true).await;
+    assert_eq!(
+        body,
+        json!({
+            "state": "complete",
+            "generation": 1,
+            "sha256": TRANSFER_SHA,
+            "bytes": 64,
+        })
     );
 }
