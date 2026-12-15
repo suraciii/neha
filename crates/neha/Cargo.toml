@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.arch]
+layer = "domain"
+
 [features]
 # Cross-process contracts the Cluster Gateway and Supervisors share. It stays
 # off for crates that only read the Record, so they never link a MAC.

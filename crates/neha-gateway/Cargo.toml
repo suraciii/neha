@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.arch]
+layer = "app"
+
 [features]
 # What the integration fixtures need to inject a deterministic directory.
 test-support = []

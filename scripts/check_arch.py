@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Enforce Rust workspace crate boundaries and internal module layering.
 
-Checks five deterministic invariants over `crates/` with zero Rust compilation:
-1. Workspace Cargo.toml dependency boundaries between crates (including renamed packages).
-2. `neha-host::control_plane` never references runtime/Space handles.
-3. `neha-space::board` is imported only from Tier 5 (`commands`, `dispatch`,
+Checks deterministic invariants over `crates/` with zero Rust compilation:
+1. Workspace 3-layer metadata (`[package.metadata.arch]`), crate naming rules,
+   and layer dependency matrix (`domain` / `infra` / `app`), plus optional
+   transitive layer and heavy-I/O checks via `cargo metadata --all-features`
+   (`--with-metadata`).
+2. Workspace Cargo.toml forbidden dependency boundaries (including renamed
+   packages).
+3. `neha-host::control_plane` never references runtime/Space handles.
+4. `neha-space::board` is imported only from Tier 5 (`commands`, `dispatch`,
    `server`, `space`).
-4. `neha-space::vault` is never imported by Tier 1 (`shared`), Computer/SSH,
+5. `neha-space::vault` is never imported by Tier 1 (`shared`), Computer/SSH,
    Billing, or Board modules.
-5. `neha-space` 5-tier FSD layering parsed from `crates/neha-space/src/lib.rs`
+6. `neha-space` 5-tier FSD layering parsed from `crates/neha-space/src/lib.rs`
    (`// Tier 1` .. `// Tier 5`) with a strict shrinking ratchet for existing
    upward edges (both new upward edges and stale allowlist entries fail).
 """
@@ -17,12 +22,76 @@ from __future__ import annotations
 
 import argparse
 import bisect
+from collections import deque
+import json
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+VALID_ARCH_LAYERS = frozenset({"domain", "infra", "app"})
+VALID_ARCH_KEYS = frozenset({"layer", "api", "base"})
+
+# Catch-all crate suffixes banned across the workspace; shared infrastructure
+# crates must be named after their concrete capability (for example `neha-net`,
+# `neha-telemetry`, or `neha-crypto`).
+FORBIDDEN_CRATE_SUFFIXES = (
+    "-common",
+    "-utils",
+    "-util",
+    "-shared",
+    "-core",
+    "-platform",
+    "-misc",
+    "-helper",
+    "-helpers",
+)
+
+# Existing `neha-space-*` wire contract; new parallel domain crates must not
+# carry a `neha-space-` prefix.
+LEGACY_SPACE_PREFIX_CRATES = frozenset({"neha-space-api"})
+
+# Heavy I/O, web framework, and external protocol crates forbidden in `domain`
+# and `app(api = true)` crates (checked directly from Cargo.toml and
+# transitively under `--with-metadata`).
+HEAVY_IO_CRATES = frozenset({
+    "aes-gcm",
+    "argon2",
+    "axum",
+    "eventsource-stream",
+    "hyper",
+    "hyper-util",
+    "k8s-openapi",
+    "kube",
+    "lettre",
+    "opendal",
+    "opentelemetry",
+    "opentelemetry-prometheus",
+    "opentelemetry_sdk",
+    "prometheus",
+    "reqwest",
+    "russh",
+    "russh-sftp",
+    "rustls",
+    "sad-web-push",
+    "sqlx",
+    "tokio-tungstenite",
+    "tower",
+    "tracing-opentelemetry",
+    "webauthn-rs",
+})
+
+# Shrinking ratchet of legacy workspace crate edges violating the 3-layer
+# contract. Never add new entries here; delete each entry in the PR that
+# removes the edge (stale entries fail).
+WORKSPACE_LAYER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+    ("neha-loop", "neha-computer"),
+    ("neha-mcp", "neha-computer"),
+    ("neha-mcp", "neha-space-api"),
+})
 
 FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
     "neha": (
@@ -488,35 +557,449 @@ def extract_root_targets(src: str, include_super: bool) -> list[tuple[int, str]]
     return found
 
 
-def check_crate_deps(root: Path) -> list[str]:
-    problems: list[str] = []
-    crates_dir = root / "crates"
-    if not crates_dir.is_dir():
-        return problems
-    for crate_name, (forbidden, guidance) in FORBIDDEN_CRATE_DEPS.items():
-        manifest = crates_dir / crate_name / "Cargo.toml"
-        if not manifest.exists():
-            continue
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        deps: set[str] = set()
+def _workspace_dep_renames(root: Path) -> dict[str, str]:
+    """Return `{alias: package_name}` for renamed `[workspace.dependencies]`."""
+    root_manifest = root / "Cargo.toml"
+    if not root_manifest.exists():
+        return {}
+    data = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
+    ws = data.get("workspace")
+    ws_deps = ws.get("dependencies") if isinstance(ws, dict) else None
+    if not isinstance(ws_deps, dict):
+        return {}
+    renames: dict[str, str] = {}
+    for key, spec in ws_deps.items():
+        if isinstance(spec, dict) and isinstance(spec.get("package"), str):
+            renames[key] = spec["package"]
+    return renames
 
-        def add_table(table: object) -> None:
-            if not isinstance(table, dict):
-                return
-            for key, spec in table.items():
+
+def _manifest_deps(
+    data: dict[str, object],
+    workspace_renames: dict[str, str] | None = None,
+) -> set[str]:
+    """Return normal and build dependency package names from Cargo.toml."""
+    deps: set[str] = set()
+    renames = workspace_renames or {}
+
+    def add_table(table: object) -> None:
+        if not isinstance(table, dict):
+            return
+        for key, spec in table.items():
+            if isinstance(spec, dict) and isinstance(spec.get("package"), str):
+                deps.add(spec["package"])
+            elif isinstance(spec, dict) and spec.get("workspace") is True:
+                deps.add(renames.get(key, key))
+            else:
                 deps.add(key)
-                if isinstance(spec, dict) and isinstance(spec.get("package"), str):
-                    deps.add(spec["package"])
 
-        add_table(data.get("dependencies"))
-        for target_cfg in data.get("target", {}).values():
+    add_table(data.get("dependencies"))
+    add_table(data.get("build-dependencies"))
+    target = data.get("target")
+    if isinstance(target, dict):
+        for target_cfg in target.values():
             if isinstance(target_cfg, dict):
                 add_table(target_cfg.get("dependencies"))
+                add_table(target_cfg.get("build-dependencies"))
+    return deps
 
-        for bad in sorted(deps & forbidden):
+
+def load_workspace_manifests(
+    root: Path,
+) -> tuple[dict[str, tuple[str, dict[str, object]]], list[str]]:
+    """Load all workspace member manifests (and detect unlisted `crates/*` or duplicates)."""
+    manifests: dict[str, tuple[str, dict[str, object]]] = {}
+    problems: list[str] = []
+    manifest_paths: list[Path] = []
+    seen_paths: set[Path] = set()
+
+    root_manifest = root / "Cargo.toml"
+    ws_members_set: set[Path] | None = None
+    if root_manifest.exists():
+        root_data = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
+        ws = root_data.get("workspace")
+        members = ws.get("members") if isinstance(ws, dict) else None
+        if isinstance(members, list):
+            ws_members_set = set()
+            for entry in members:
+                if not isinstance(entry, str):
+                    continue
+                if any(ch in entry for ch in "*?["):
+                    matched = [p for p in sorted(root.glob(entry)) if p.is_dir()]
+                else:
+                    matched = [root / entry]
+                for member_dir in matched:
+                    cand = (member_dir / "Cargo.toml").resolve()
+                    if cand.exists():
+                        ws_members_set.add(cand)
+                        if cand not in seen_paths:
+                            seen_paths.add(cand)
+                            manifest_paths.append(cand)
+                    else:
+                        problems.append(
+                            f"Cargo.toml: workspace member `{entry}` has no Cargo.toml"
+                        )
+
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for cand_raw in sorted(crates_dir.glob("*/Cargo.toml")):
+            cand = cand_raw.resolve()
+            if ws_members_set is not None and cand not in ws_members_set:
+                rel = cand.relative_to(root.resolve()).as_posix()
+                problems.append(
+                    f"{rel}: crate under `crates/` is missing from root `[workspace].members`"
+                )
+            if cand not in seen_paths:
+                seen_paths.add(cand)
+                manifest_paths.append(cand)
+
+    root_resolved = root.resolve()
+    for manifest in sorted(manifest_paths):
+        rel = manifest.relative_to(root_resolved).as_posix()
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        pkg = data.get("package")
+        if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str):
+            problems.append(f"{rel}: missing `[package].name`")
+            continue
+        name = pkg["name"]
+        if name in manifests:
+            prev_rel, _ = manifests[name]
             problems.append(
-                f"crates/{crate_name}/Cargo.toml: forbidden dependency `{bad}` ({guidance})"
+                f"{rel}: duplicate `[package].name` `{name}` (already declared in `{prev_rel}`)"
             )
+            continue
+        manifests[name] = (rel, data)
+    return manifests, problems
+
+
+def parse_arch_metadata(
+    manifests: dict[str, tuple[str, dict[str, object]]],
+) -> tuple[dict[str, tuple[str, bool, bool]], list[str]]:
+    """Parse and validate `[package.metadata.arch]` for every workspace crate.
+
+    Returns `(arch_by_crate, problems)` where each value is `(layer, api, base)`.
+    """
+    arch: dict[str, tuple[str, bool, bool]] = {}
+    problems: list[str] = []
+
+    for name, (rel, data) in sorted(manifests.items()):
+        for suffix in FORBIDDEN_CRATE_SUFFIXES:
+            if name.endswith(suffix):
+                problems.append(
+                    f"{rel}: forbidden catch-all crate name `{name}` "
+                    f"(name shared infrastructure crates after a concrete capability "
+                    f"such as `neha-net`, `neha-telemetry`, or `neha-crypto`)"
+                )
+                break
+        if name.startswith("neha-space-") and name not in LEGACY_SPACE_PREFIX_CRATES:
+            problems.append(
+                f"{rel}: crate `{name}` must not use the `neha-space-` prefix "
+                f"(parallel domain crates belong beside Space, not under it)"
+            )
+
+        pkg = data.get("package")
+        meta = pkg.get("metadata") if isinstance(pkg, dict) else None
+        arch_tbl = meta.get("arch") if isinstance(meta, dict) else None
+        if not isinstance(arch_tbl, dict):
+            problems.append(
+                f"{rel}: missing `[package.metadata.arch]` table "
+                f"(declare `layer = \"domain\" | \"infra\" | \"app\"`)"
+            )
+            continue
+
+        unknown_keys = sorted(set(arch_tbl.keys()) - VALID_ARCH_KEYS)
+        if unknown_keys:
+            problems.append(
+                f"{rel}: unknown `[package.metadata.arch]` key(s): {', '.join(unknown_keys)}"
+            )
+
+        layer = arch_tbl.get("layer")
+        if not isinstance(layer, str) or layer not in VALID_ARCH_LAYERS:
+            problems.append(
+                f"{rel}: `[package.metadata.arch].layer` must be one of "
+                f"{sorted(VALID_ARCH_LAYERS)}, got {layer!r}"
+            )
+            continue
+
+        api_raw = arch_tbl.get("api", False)
+        base_raw = arch_tbl.get("base", False)
+        if not isinstance(api_raw, bool):
+            problems.append(f"{rel}: `[package.metadata.arch].api` must be a boolean")
+            api_raw = False
+        if not isinstance(base_raw, bool):
+            problems.append(f"{rel}: `[package.metadata.arch].base` must be a boolean")
+            base_raw = False
+        if api_raw and layer != "app":
+            problems.append(
+                f"{rel}: `[package.metadata.arch].api = true` is only valid on `layer = \"app\"`"
+            )
+        if base_raw and layer != "infra":
+            problems.append(
+                f"{rel}: `[package.metadata.arch].base = true` is only valid on `layer = \"infra\"`"
+            )
+
+        arch[name] = (layer, api_raw, base_raw)
+
+    return arch, problems
+
+
+def _layer_edge_violation(
+    src: str,
+    src_arch: tuple[str, bool, bool],
+    dst: str,
+    dst_arch: tuple[str, bool, bool],
+) -> str | None:
+    src_layer, src_api, src_base = src_arch
+    dst_layer, _, dst_base = dst_arch
+
+    if src_layer == "domain":
+        if dst_layer != "domain":
+            return (
+                f"`domain` crate `{src}` must not depend on `{dst_layer}` crate `{dst}` "
+                f"(invert via a `domain` port trait wired in `app`)"
+            )
+        return None
+
+    if src_layer == "infra":
+        if dst_layer == "app":
+            return (
+                f"`infra` crate `{src}` must not depend on `app` crate `{dst}` "
+                f"(move shared types to `domain` or wire from `app`)"
+            )
+        if dst_layer == "infra":
+            if src_base and not dst_base:
+                return (
+                    f"`infra(base)` crate `{src}` must not depend on `infra` adapter `{dst}`"
+                )
+            if not src_base and not dst_base:
+                return (
+                    f"`infra` adapter `{src}` must not depend on sibling `infra` adapter `{dst}` "
+                    f"(share only `domain` or concrete `infra(base = true)` crates)"
+                )
+        return None
+
+    if src_layer == "app" and src_api and dst_layer != "domain":
+        return (
+            f"`app(api)` wire contract `{src}` must depend only on `domain` crates, "
+            f"not `{dst_layer}` crate `{dst}`"
+        )
+    return None
+
+
+def check_workspace_layers(
+    root: Path,
+    layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
+) -> tuple[
+    dict[str, tuple[str, dict[str, object]]],
+    dict[str, tuple[str, bool, bool]],
+    dict[str, str],
+    list[str],
+]:
+    manifests, problems = load_workspace_manifests(root)
+    workspace_renames = _workspace_dep_renames(root)
+    arch, meta_problems = parse_arch_metadata(manifests)
+    problems.extend(meta_problems)
+    seen_allowlisted: set[tuple[str, str]] = set()
+
+    for src, (rel, data) in sorted(manifests.items()):
+        if src not in arch:
+            continue
+        src_arch = arch[src]
+        src_layer, src_api, _ = src_arch
+        deps = _manifest_deps(data, workspace_renames)
+
+        for dst in sorted(deps):
+            if dst in arch:
+                reason = _layer_edge_violation(src, src_arch, dst, arch[dst])
+                if reason is not None:
+                    edge = (src, dst)
+                    if edge in layer_allowlist:
+                        seen_allowlisted.add(edge)
+                    else:
+                        problems.append(f"{rel}: {reason}")
+            elif (src_layer == "domain" or (src_layer == "app" and src_api)) and dst in HEAVY_IO_CRATES:
+                label = "domain" if src_layer == "domain" else "app(api)"
+                problems.append(
+                    f"{rel}: `{label}` crate `{src}` must not depend on heavy I/O crate `{dst}`"
+                )
+
+    for stale_src, stale_dst in sorted(layer_allowlist - seen_allowlisted):
+        problems.append(
+            f"scripts/check_arch.py: stale WORKSPACE_LAYER_ALLOWLIST entry "
+            f"({stale_src!r}, {stale_dst!r}) — edge is gone, delete it to tighten the ratchet"
+        )
+
+    return manifests, arch, workspace_renames, problems
+
+
+def check_metadata_graph(
+    metadata: dict[str, object],
+    arch: dict[str, tuple[str, bool, bool]],
+    layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
+    manifest_paths: dict[str, str] | None = None,
+) -> list[str]:
+    """Verify transitive normal/build layer and heavy-I/O purity from `cargo metadata`."""
+    problems: list[str] = []
+    packages = metadata.get("packages")
+    resolve = metadata.get("resolve")
+    if not isinstance(packages, list) or not isinstance(resolve, dict):
+        return ["cargo metadata output missing `packages` or `resolve`"]
+    nodes_raw = resolve.get("nodes")
+    if not isinstance(nodes_raw, list):
+        return ["cargo metadata output missing `resolve.nodes`"]
+
+    pkg_name: dict[str, str] = {}
+    for pkg in packages:
+        if isinstance(pkg, dict) and isinstance(pkg.get("id"), str) and isinstance(pkg.get("name"), str):
+            pkg_name[pkg["id"]] = pkg["name"]
+
+    adj: dict[str, list[str]] = {}
+    for node in nodes_raw:
+        if not isinstance(node, dict) or not isinstance(node.get("id"), str):
+            continue
+        nid = node["id"]
+        children: list[str] = []
+        for dep in node.get("deps", []):
+            if not isinstance(dep, dict) or not isinstance(dep.get("pkg"), str):
+                continue
+            kinds = dep.get("dep_kinds")
+            # Fail closed when `dep_kinds` is missing or empty; skip only when
+            # Cargo explicitly classifies every link as dev-only.
+            if isinstance(kinds, list) and kinds:
+                if not any(
+                    isinstance(k, dict) and k.get("kind") in (None, "build")
+                    for k in kinds
+                ):
+                    continue
+            children.append(dep["pkg"])
+        adj[nid] = sorted(children, key=lambda cid: pkg_name.get(cid, cid))
+
+    workspace_members_raw = metadata.get("workspace_members")
+    if isinstance(workspace_members_raw, list):
+        workspace_ids = set(workspace_members_raw)
+        for pid in sorted(workspace_ids):
+            wname = pkg_name.get(pid)
+            if wname and wname not in arch:
+                problems.append(
+                    f"cargo metadata workspace member `{wname}` is missing `[package.metadata.arch]`"
+                )
+    else:
+        workspace_ids = set(pkg_name.keys())
+
+    id_by_name = {
+        name: pid
+        for pid, name in pkg_name.items()
+        if pid in workspace_ids and name in arch
+    }
+    paths = manifest_paths or {}
+
+    def format_chain(src: str, cur: str, nxt_name: str, parent: dict[str, str]) -> str:
+        chain = [nxt_name]
+        walk = cur
+        while walk in parent:
+            chain.append(pkg_name.get(walk, walk))
+            walk = parent[walk]
+        chain.append(src)
+        chain.reverse()
+        return " -> ".join(chain)
+
+    for src, src_arch in sorted(arch.items()):
+        src_layer, src_api, _ = src_arch
+        if src_layer == "app" and not src_api:
+            continue
+        start = id_by_name.get(src)
+        if start is None:
+            continue
+        rel = paths.get(src, f"crates/{src}/Cargo.toml")
+        check_heavy = src_layer == "domain" or (src_layer == "app" and src_api)
+        label = "domain" if src_layer == "domain" else "app(api)"
+
+        visited: set[str] = {start}
+        parent: dict[str, str] = {}
+        queue: deque[str] = deque([start])
+        reported_ws: set[str] = set()
+        reported_heavy: set[str] = set()
+
+        while queue:
+            cur = queue.popleft()
+            for nxt in adj.get(cur, []):
+                nxt_name = pkg_name.get(nxt, nxt)
+                # Scope the shrinking ratchet strictly to the legacy crate's own
+                # direct edge, and skip before marking `visited` so a second,
+                # non-allowlisted path to `nxt` is still caught.
+                if cur == start and nxt in workspace_ids and (src, nxt_name) in layer_allowlist:
+                    continue
+                if nxt in visited:
+                    continue
+                visited.add(nxt)
+                parent[nxt] = cur
+
+                if nxt in workspace_ids and nxt_name in arch:
+                    reason = _layer_edge_violation(src, src_arch, nxt_name, arch[nxt_name])
+                    if reason is not None and nxt_name not in reported_ws:
+                        reported_ws.add(nxt_name)
+                        chain = format_chain(src, cur, nxt_name, parent)
+                        problems.append(f"{rel}: {reason} (via {chain})")
+
+                if check_heavy and nxt_name in HEAVY_IO_CRATES and nxt_name not in reported_heavy:
+                    reported_heavy.add(nxt_name)
+                    chain = format_chain(src, cur, nxt_name, parent)
+                    problems.append(
+                        f"{rel}: `{label}` crate `{src}` must not transitively "
+                        f"depend on heavy I/O crate `{nxt_name}` ({chain})"
+                    )
+                    continue
+
+                queue.append(nxt)
+
+    return problems
+
+
+def check_workspace_metadata(
+    root: Path,
+    manifests: dict[str, tuple[str, dict[str, object]]],
+    arch: dict[str, tuple[str, bool, bool]],
+    layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
+) -> list[str]:
+    completed = subprocess.run(
+        ["cargo", "metadata", "--format-version=1", "--locked", "--all-features"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        err = (completed.stderr or completed.stdout).strip()
+        return [
+            f"`cargo metadata --format-version=1 --locked --all-features` failed: {err}"
+        ]
+    manifest_paths = {name: rel for name, (rel, _) in manifests.items()}
+    return check_metadata_graph(
+        json.loads(completed.stdout),
+        arch,
+        layer_allowlist,
+        manifest_paths=manifest_paths,
+    )
+
+
+def check_crate_deps(
+    root: Path,
+    manifests: dict[str, tuple[str, dict[str, object]]] | None = None,
+    workspace_renames: dict[str, str] | None = None,
+) -> list[str]:
+    problems: list[str] = []
+    if manifests is None:
+        manifests, _ = load_workspace_manifests(root)
+    if workspace_renames is None:
+        workspace_renames = _workspace_dep_renames(root)
+    for crate_name, (forbidden, guidance) in FORBIDDEN_CRATE_DEPS.items():
+        entry = manifests.get(crate_name)
+        if entry is None:
+            continue
+        rel, data = entry
+        deps = _manifest_deps(data, workspace_renames)
+        for bad in sorted(deps & forbidden):
+            problems.append(f"{rel}: forbidden dependency `{bad}` ({guidance})")
     return problems
 
 
@@ -675,9 +1158,20 @@ def check_neha_space_layering(
 def run_checks(
     root: Path,
     allowlist: frozenset[tuple[str, str]] = NEHA_SPACE_UPWARD_ALLOWLIST,
+    layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
+    *,
+    with_metadata: bool = False,
 ) -> list[str]:
     problems: list[str] = []
-    problems.extend(check_crate_deps(root))
+    manifests, arch, workspace_renames, layer_problems = check_workspace_layers(
+        root, layer_allowlist
+    )
+    problems.extend(layer_problems)
+    if with_metadata:
+        problems.extend(
+            check_workspace_metadata(root, manifests, arch, layer_allowlist)
+        )
+    problems.extend(check_crate_deps(root, manifests, workspace_renames))
     problems.extend(check_control_plane_isolation(root))
     problems.extend(check_neha_space_layering(root, allowlist))
     return problems
@@ -686,9 +1180,14 @@ def run_checks(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument(
+        "--with-metadata",
+        action="store_true",
+        help="Also run `cargo metadata --all-features` to verify transitive layer and heavy-I/O purity.",
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    problems = run_checks(root)
+    problems = run_checks(root, with_metadata=args.with_metadata)
     if problems:
         print(f"{len(problems)} architecture violation(s):")
         for problem in problems:
