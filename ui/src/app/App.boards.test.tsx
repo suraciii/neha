@@ -171,8 +171,8 @@ function waitingBoard(task = taskFixture("t1", "m1", "blocked", { active_run: "r
 // Opens the one Task Thread on the Board.
 async function openBoardTask(): Promise<View> {
   const view = await openBoard();
-  await waitFor(() => expect(view.container.querySelector(".task-list__row")).toBeTruthy());
-  flush(() => fireEvent.click(element(view, ".task-list__row")));
+  await waitFor(() => expect(view.container.querySelector(".board-lanes__card")).toBeTruthy());
+  flush(() => fireEvent.click(element(view, ".board-lanes__card")));
   await waitFor(() => expect(element(view, ".board-thread .page__titles h1")).toBeTruthy());
   return view;
 }
@@ -237,7 +237,7 @@ describe("a standalone Board", () => {
     expect(history.state?.view).toBe("boards");
   });
 
-  it("groups and filters Tasks, creates one, and replies in its Thread", async () => {
+  it("opens Tasks in working lanes, filters them, creates one, and replies in its Thread", async () => {
     space.extraBots = [space.otherBot];
     space.boards = [boardFixture()];
     space.groupMessages = [
@@ -251,23 +251,39 @@ describe("a standalone Board", () => {
     ];
     const view = await openBoard();
 
-    await waitFor(() => expect(view.container.querySelectorAll(".task-list__row")).toHaveLength(2));
-    const stateTitles = [...view.container.querySelectorAll(".task-list__state-title")].map(
-      (known) => known.textContent,
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
     );
-    expect(stateTitles.some((title) => title?.includes("Ready"))).toBe(true);
-    expect(stateTitles.some((title) => title?.includes("Blocked"))).toBe(true);
+    const laneTitles = [...view.container.querySelectorAll(".board-lanes__lane-title")].map(
+      (known) => known.textContent ?? "",
+    );
+    expect(laneTitles.some((title) => title.includes("To start"))).toBe(true);
+    expect(laneTitles.some((title) => title.includes("Needs attention"))).toBe(true);
+    // A ready Task says it can be claimed; a blocked one says what it waits for.
+    expect(
+      element(view, '.board-lanes__lane[data-lane="todo"] .board-lanes__why').textContent,
+    ).toContain("Ready to claim");
+    expect(
+      element(view, '.board-lanes__lane[data-lane="attention"] .board-lanes__why').textContent,
+    ).toContain("Waiting for a reply");
 
-    // The tag chips narrow the list without sending a command.
+    // The one filter entry narrows by label without sending a command.
+    flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
     const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
       (known) => known.textContent?.trim() === "design",
     );
     flush(() => fireEvent.click(design!));
-    await waitFor(() => expect(view.container.querySelectorAll(".task-list__row")).toHaveLength(1));
-    expect(element(view, ".task-list__row .task-list__title").textContent).toBe("Prep launch");
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    expect(element(view, ".board-lanes__card-name").textContent).toBe("Prep launch");
+    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
 
     // Opening the Task keeps the Board container and reads its Thread.
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
     await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
     expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch");
     await waitFor(() => expect(element(view, ".board-thread__input")).toBeTruthy());
@@ -283,7 +299,29 @@ describe("a standalone Board", () => {
 
     // Back returns to the Task list, where a new Task is one form away.
     flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
-    await waitFor(() => expect(view.container.querySelector(".task-list")).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector(".board-lanes")).toBeTruthy());
+    // The narrowing survives the Thread, and focus returns to the Task.
+    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".board-lanes__card")));
+
+    // The collapsed filter keeps its choice, across tabs too, until Clear.
+    expect(view.container.querySelector(".board-lanes__filter-panel")).toBeNull();
+    flush(() => fireEvent.click(tab(view, "Canvas")));
+    await waitFor(() => expect(element(view, ".board-canvas")).toBeTruthy());
+    flush(() => fireEvent.click(tab(view, "Tasks")));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(button(view, "Clear filters")));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filter");
     flush(() => fireEvent.click(button(view, "New Task")));
     const form = document.querySelector<HTMLElement>(".task-form");
     if (!form) throw new Error("no Task form");
@@ -304,7 +342,296 @@ describe("a standalone Board", () => {
     );
   });
 
-  it("keeps same-named assignees apart in the Task list, its filter, and the Thread", async () => {
+  it("groups every Task state into one lane and folds canceled work below", async () => {
+    space.extraBots = [space.otherBot];
+    space.boards = [boardFixture()];
+    const titles = [
+      "Plan A",
+      "Plan B",
+      "Plan C",
+      "Plan D",
+      "Plan E",
+      "Plan F",
+      "Plan G",
+      "Plan H",
+      "Plan I",
+    ];
+    space.groupMessages = titles.map((title, index) => messageFixture(`m${index + 1}`, title));
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [
+      taskFixture("t1", "m1", "waiting", { needs: ["t2"] }),
+      taskFixture("t2", "m2", "ready"),
+      taskFixture("t3", "m3", "claimed", { claimed_by: "b2" }),
+      taskFixture("t4", "m4", "blocked"),
+      taskFixture("t5", "m5", "failed"),
+      taskFixture("t6", "m6", "completed", { assignee: "b404" }),
+      taskFixture("t8", "m8", "waiting", { needs: ["t2", "t3"] }),
+      taskFixture("t9", "m9", "waiting", { needs: ["gone"] }),
+      taskFixture("t7", "m7", "canceled", { tags: ["scope"] }),
+    ];
+    const view = await openBoard();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(9),
+    );
+
+    // Four working lanes count their states; canceled work never joins Done.
+    const countOf = (lane: string) =>
+      element(view, `.board-lanes__lane[data-lane="${lane}"] .board-lanes__count`).textContent;
+    expect(countOf("todo")).toBe("4");
+    expect(countOf("doing")).toBe("1");
+    expect(countOf("attention")).toBe("2");
+    expect(countOf("done")).toBe("1");
+
+    // A waiting card names its one unfinished prerequisite.
+    expect(element(view, '[data-task="t1"] .board-lanes__why').textContent).toContain("Plan B");
+    // The working Bot leads the assignment, and no percentage is invented.
+    expect(element(view, '[data-task="t3"] .board-lanes__person').textContent).toContain("Quill");
+    expect(element(view, '[data-task="t3"] .board-lanes__card-copy').textContent).not.toContain(
+      "%",
+    );
+    // A blocked Run and a failed one read differently.
+    expect(element(view, '[data-task="t4"] .board-lanes__why').textContent).toContain(
+      "Waiting for a reply",
+    );
+    expect(element(view, '[data-task="t5"] .board-lanes__why').textContent).toContain("Run failed");
+    // Several open prerequisites are counted; one the page cannot read stays unnamed.
+    expect(element(view, '[data-task="t8"] .board-lanes__why').textContent).toContain(
+      "Waiting on 2 prerequisites",
+    );
+    expect(element(view, '[data-task="t9"] .board-lanes__why').textContent).toBe(
+      "Waiting on prerequisites",
+    );
+    // An assignee this page cannot resolve is named neutrally, never by ID.
+    expect(element(view, '[data-task="t6"] .board-lanes__person').textContent).toBe(
+      "Bot unavailable",
+    );
+    expect(view.container.textContent).not.toContain("b404");
+
+    // Canceled stays folded until it is the only work the filter leaves.
+    expect(element<HTMLDetailsElement>(view, ".board-lanes__canceled").open).toBe(false);
+    const askedBefore = space.asked.length;
+    flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
+    const scope = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (known) => known.textContent?.trim() === "scope",
+    );
+    flush(() => fireEvent.click(scope!));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    expect(element<HTMLDetailsElement>(view, ".board-lanes__canceled").open).toBe(true);
+    expect(element(view, '[data-task="t7"]')).toBeTruthy();
+    // Filtering is a browser narrowing: it asks the Space for nothing.
+    expect(space.asked.length).toBe(askedBefore);
+  });
+
+  it("stacks the lanes on a phone, opens the head menu, and returns focus to the Task", async () => {
+    mobile();
+    space.boards = [boardFixture()];
+    space.groupMessages = [
+      messageFixture("m1", "Prep launch"),
+      messageFixture("m2", "Wait on budget"),
+    ];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready"), taskFixture("t2", "m2", "blocked")];
+    const view = await openBoard();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+
+    // Needs attention leads, the rest follow, and empty groups are left out.
+    expect(
+      [...view.container.querySelectorAll(".board-lanes__lane")].map((lane) =>
+        lane.getAttribute("data-lane"),
+      ),
+    ).toEqual(["attention", "todo"]);
+
+    element<HTMLDivElement>(view, ".board-view__body").scrollTop = 180;
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((card) =>
+          card.textContent?.includes("Prep launch"),
+        )!,
+      ),
+    );
+    await waitFor(() =>
+      expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch"),
+    );
+
+    // The phone head keeps one menu; state and people move to the meta row.
+    expect(
+      [
+        ...view.container.querySelectorAll<HTMLButtonElement>(
+          ".board-thread .page__actions button",
+        ),
+      ].some((known) => known.textContent?.trim() === "Edit Task"),
+    ).toBe(false);
+    expect(element(view, ".board-thread__meta--phone").textContent).toContain("Owned by");
+    expect(element(view, ".board-thread__meta--phone .state-pill").textContent).toContain("Ready");
+    const more = element<HTMLButtonElement>(
+      view,
+      '.board-thread [aria-label="More actions for Prep launch"]',
+    );
+    flush(() => fireEvent.click(more));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (known) => known.textContent?.includes("Edit Task"),
+    );
+    flush(() => fireEvent.click(edit!));
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Cancel")));
+    await waitFor(() => expect(document.querySelector(".task-form")).toBeNull());
+
+    // Back restores the stacked list and the card the reader came from.
+    flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
+    await waitFor(() => expect(view.container.querySelector(".board-lanes")).toBeTruthy());
+    await waitFor(() =>
+      expect(element<HTMLDivElement>(view, ".board-view__body").scrollTop).toBe(180),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((card) =>
+          card.textContent?.includes("Prep launch"),
+        ),
+      ),
+    );
+
+    // Browser Back closes the same Thread route and keeps the list position.
+    element<HTMLDivElement>(view, ".board-view__body").scrollTop = 140;
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((card) =>
+          card.textContent?.includes("Prep launch"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".board-lanes")).toBeTruthy());
+    await waitFor(() =>
+      expect(element<HTMLDivElement>(view, ".board-view__body").scrollTop).toBe(140),
+    );
+  });
+
+  it("returns focus to the list when the Task moved into the folded Canceled section", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [
+      messageFixture("m1", "Prep launch"),
+      messageFixture("m2", "Keep me visible"),
+    ];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready"), taskFixture("t2", "m2", "ready")];
+    const view = await openBoard();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((card) =>
+          card.textContent?.includes("Prep launch"),
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Cancel Task")));
+    flush(() => fireEvent.click(element(view, ".inline-confirm .btn--danger")));
+    await waitFor(() => expect(space.taskCancels).toContain("t1"));
+
+    flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
+    await waitFor(() => expect(view.container.querySelector(".board-lanes")).toBeTruthy());
+    // The canceled Task is folded out of sight, so the list takes focus back.
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__canceled")).toBeTruthy(),
+    );
+    expect(element<HTMLDetailsElement>(view, ".board-lanes__canceled").open).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(element(view, ".board-lanes")));
+  });
+
+  it("closes the Thread at once without asking for the Task list again", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    const view = await openBoard();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
+    await waitFor(() => expect(element(view, ".board-thread__input")).toBeTruthy());
+    const lists = space.asked.filter((name) => name === "task_list").length;
+
+    flush(() => fireEvent.click(element(view, ".board-thread .page__back")));
+    await waitFor(() => expect(view.container.querySelector(".board-lanes")).toBeTruthy());
+    await drain();
+    // Back shows the cached lanes immediately; no Task-list read stands in
+    // front of the reader, so a refused read cannot hide them either.
+    expect(space.asked.filter((name) => name === "task_list")).toHaveLength(lists);
+  });
+
+  it("lays the lanes out by the Board's content width, not the window", async () => {
+    mobile();
+    let width = 1000;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      const rect = originalRect.call(this);
+      if (this.classList?.contains("board-lanes")) return { ...rect, width } as DOMRect;
+      return rect;
+    };
+    try {
+      space.boards = [boardFixture()];
+      space.groupMessages = [
+        messageFixture("m1", "Prep launch"),
+        messageFixture("m2", "Wait on budget"),
+      ];
+      space.groupThreads = space.groupMessages.map(threadFixture);
+      space.tasks = [taskFixture("t1", "m1", "ready"), taskFixture("t2", "m2", "ready")];
+      const view = await openBoard();
+      await waitFor(() =>
+        expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+      );
+      const laneOrder = () =>
+        [...view.container.querySelectorAll(".board-lanes__lane")].map((lane) =>
+          lane.getAttribute("data-lane"),
+        );
+      // A phone window still has room for four columns while the Board does.
+      expect(laneOrder()).toEqual(["todo", "doing", "attention", "done"]);
+
+      // The same phone window stacks the lanes once the Board itself narrows.
+      width = 800;
+      const narrow = await openBoard();
+      await waitFor(() =>
+        expect(narrow.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+      );
+      expect(
+        [...narrow.container.querySelectorAll(".board-lanes__lane")].map((lane) =>
+          lane.getAttribute("data-lane"),
+        ),
+      ).toEqual(["todo"]);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("keeps a neutral Task title while its Thread preview is unreadable", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    // The Thread list cannot name the Task; neither the lane nor the Thread may
+    // fall back to the internal Task ID.
+    space.groupThreads = [];
+    space.tasks = [taskFixture("t1", "m1", "ready")];
+    const view = await openBoard();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    expect(element(view, ".board-lanes__card-name").textContent).toBe("Untitled Task");
+    expect(element(view, ".board-lanes__card").textContent).not.toContain("t1");
+
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
+    await waitFor(() =>
+      expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Untitled Task"),
+    );
+  });
+
+  it("keeps same-named assignees apart in the lanes, its filter, and the Thread", async () => {
     // A second Bot called "Scout" on another Chat is the only thing telling the
     // two assignments apart before the list, the filter, and the Thread show it.
     space.extraBots = [{ ...space.otherBot, id: "b5", name: "Scout", chat: "h5" }];
@@ -316,9 +643,15 @@ describe("a standalone Board", () => {
       taskFixture("t2", "m2", "ready", { assignee: "b5" }),
     ];
     const view = await openBoard();
-    await waitFor(() => expect(view.container.querySelectorAll(".task-list__row")).toHaveLength(2));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
 
-    const filter = view.container.querySelector<HTMLSelectElement>(".task-list__assignee select");
+    flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    const filter = view.container.querySelector<HTMLSelectElement>(".board-lanes__assignee select");
     if (!filter) throw new Error("no assignee filter");
     const choices = [...filter.options].filter(
       (option) => option.value === "b1" || option.value === "b5",
@@ -329,24 +662,24 @@ describe("a standalone Board", () => {
     expect(new Set(labels).size).toBe(2);
     const labelOf = new Map(choices.map((option) => [option.value, option.textContent?.trim()]));
 
-    const shown = [...view.container.querySelectorAll(".task-list__row .task-list__meta span")]
-      .map((span) => span.textContent?.trim() ?? "")
-      .filter((text) => text.startsWith("Assignee:"));
+    const shown = [
+      ...view.container.querySelectorAll(".board-lanes__card .board-lanes__person"),
+    ].map((span) => span.textContent?.trim() ?? "");
     expect(shown).toHaveLength(2);
-    expect(
-      shown.every(
-        (text) => text.endsWith(labelOf.get("b1") ?? "") || text.endsWith(labelOf.get("b5") ?? ""),
-      ),
-    ).toBe(true);
+    expect(shown.every((text) => text === labelOf.get("b1") || text === labelOf.get("b5"))).toBe(
+      true,
+    );
     expect(new Set(shown).size).toBe(2);
 
     // Choosing the second Scout narrows the list to its own Task.
     flush(() => fireEvent.change(filter, { target: { value: "b5" } }));
-    await waitFor(() => expect(view.container.querySelectorAll(".task-list__row")).toHaveLength(1));
-    expect(element(view, ".task-list__title").textContent).toBe("Twin task");
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+    expect(element(view, ".board-lanes__card-name").textContent).toBe("Twin task");
 
     // The Thread's Assignee line reads the same name the filter offered.
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
     await waitFor(() => expect(element(view, ".board-thread .page__titles h1")).toBeTruthy());
     expect(element(view, ".board-thread__meta").textContent).toContain(labelOf.get("b5") ?? "");
   });
@@ -469,6 +802,76 @@ describe("a standalone Board", () => {
     expect(element<HTMLIFrameElement>(view, ".page-viewer__frame").src).toContain(
       "/api/pages/pg1/content",
     );
+  });
+
+  it("lists Library Pages and Files as one row each, with one download action", async () => {
+    const page = pageOf({ id: "pg1", chat: "board1", title: "Launch plan", current_version: 2 });
+    space.pages = [page];
+    space.boards = [boardFixture()];
+    space.boardLibraries = {
+      board1: {
+        pages: [{ ...page, shared: false }],
+        files: [
+          fileOf({
+            id: "lf1",
+            chat: "board1",
+            name: "notes.md",
+            media_type: "text/markdown",
+            author: { kind: "user", id: "u1" },
+          }),
+          fileOf({
+            id: "lf2",
+            chat: "board1",
+            name: "photo.png",
+            media_type: "image/png",
+            author: { kind: "user", id: "u1" },
+          }),
+        ],
+      },
+    };
+    const view = await openBoard();
+    flush(() => fireEvent.click(tab(view, "Library")));
+    await waitFor(() => expect(element(view, ".board-library__row")).toBeTruthy());
+
+    // The whole Page row is its one button and the verb lives inside it.
+    const pageRow = element<HTMLButtonElement>(view, ".board-library__row");
+    expect(pageRow.getAttribute("aria-label")).toBe("Open Page Launch plan");
+    expect(pageRow.textContent).toContain("Open");
+    expect(pageRow.querySelectorAll("button")).toHaveLength(0);
+
+    // A regular File downloads from exactly one labelled anchor.
+    const notes = element(view, '[data-file="lf1"]');
+    const notesDownload = notes.querySelectorAll<HTMLAnchorElement>("a[download]");
+    expect(notesDownload).toHaveLength(1);
+    expect(notesDownload[0]!.getAttribute("href")).toBe("/api/files/lf1");
+    expect(notesDownload[0]!.download).toBe("notes.md");
+    expect(notesDownload[0]!.textContent).toContain("Download");
+    expect(notes.querySelector("a.file-card-row")).toBeNull();
+
+    // A safe raster preview keeps its lightbox and still has one download.
+    const photo = element(view, '[data-file="lf2"]');
+    const preview = element<HTMLButtonElement>(view, '[data-file="lf2"] .file-card-row__preview');
+    flush(() => fireEvent.click(preview));
+    await waitFor(() => expect(document.querySelector(".file-lightbox__image")).toBeTruthy());
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    await waitFor(() => expect(document.querySelector(".file-lightbox__image")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(preview));
+    expect(photo.querySelectorAll("a[download]")).toHaveLength(1);
+
+    // A preview that fails to load falls back to the plain row, never to a
+    // missing download.
+    flush(() => fireEvent.error(element(view, '[data-file="lf2"] .file-card-row__image')));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-file="lf2"] .file-card-row__preview')).toBeNull(),
+    );
+    expect(photo.querySelectorAll("a[download]")).toHaveLength(1);
+
+    // Opening the Page returns focus to the row it came from.
+    flush(() => fireEvent.click(pageRow));
+    await waitFor(() => expect(element(view, ".page-viewer__frame")).toBeTruthy());
+    history.back();
+    await waitFor(() => expect(document.querySelector(".page-viewer")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(pageRow));
   });
 
   it("uploads and removes Files in Board Library with role boundaries and confirmation", async () => {
@@ -675,8 +1078,8 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: /Archived/ })));
     await waitFor(() => expect(element(view, ".boards-page__row")).toBeTruthy());
     flush(() => fireEvent.click(element(view, ".boards-page__row")));
-    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
     await waitFor(() =>
       expect(
         view.container.querySelector<HTMLTextAreaElement>(".board-thread__input"),
@@ -768,6 +1171,52 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(element(view, ".board-thread .state-pill").textContent).toContain("Claimed"),
     );
+  });
+
+  it("opens the waiting requests before the dependency context and the work log", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [
+      messageFixture("m0", "Prerequisite work"),
+      messageFixture("m1", "Main work"),
+      messageFixture("m2", "Following work"),
+    ];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [
+      taskFixture("t0", "m0", "completed"),
+      taskFixture("t1", "m1", "blocked", { needs: ["t0"], active_run: "r1" }),
+      taskFixture("t2", "m2", "waiting", { needs: ["t1"] }),
+    ];
+    space.approvals = [approvalFixture({ thread: "m1" })];
+    const view = await openBoard();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(3),
+    );
+    flush(() =>
+      fireEvent.click(
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find(
+          (card) => card.querySelector(".board-lanes__card-name")?.textContent === "Main work",
+        )!,
+      ),
+    );
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".board-thread__requests .approval")).toBeTruthy());
+
+    // Requests open the Thread, then its direct dependencies, then the log.
+    const requests = element(view, ".board-thread__requests");
+    const dependencies = element(view, ".board-thread__deps");
+    const log = element(view, ".board-thread__log");
+    expect(requests.compareDocumentPosition(dependencies) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(dependencies.compareDocumentPosition(log) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+
+    // Only the direct prerequisite and the direct dependent are named.
+    expect(dependencies.textContent).toContain("Prerequisite work");
+    expect(dependencies.textContent).toContain("Completed");
+    expect(dependencies.textContent).toContain("Following work");
+    expect(log.textContent).toBe("Work log");
   });
 
   it("allows and denies an Approval in the Task Thread", async () => {
@@ -964,8 +1413,8 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t2", "m1", "completed")];
     const view = await openBoard();
-    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
     await waitFor(() => expect(button(view, "Reopen Task")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Reopen Task")));
     await waitFor(() => expect(space.taskReopens).toEqual(["t2"]));
@@ -1412,8 +1861,8 @@ describe("a standalone Board", () => {
     const view = renderApp();
     await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
     flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
-    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
     await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
     expect(history.state?.boardTask).toBe("t1");
     history.back();
@@ -1612,8 +2061,8 @@ describe("a standalone Board", () => {
     space.groupThreads = space.groupMessages.map(threadFixture);
     space.tasks = [taskFixture("t1", "m1", "completed", { owner: "u1" })];
     const view = await openBoard();
-    await waitFor(() => expect(element(view, ".task-list__row")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".task-list__row")));
+    await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".board-lanes__card")));
     await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
     const labels = [...view.container.querySelectorAll("button")].map((known) =>
       known.textContent?.trim(),
@@ -1815,7 +2264,7 @@ describe("a standalone Board", () => {
     // Claimed Task -> connected pill + Stop button calling run_stop.
     flush(() =>
       fireEvent.click(
-        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((row) =>
           row.textContent?.includes("Running work"),
         )!,
       ),
@@ -1829,7 +2278,7 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
     flush(() =>
       fireEvent.click(
-        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((row) =>
           row.textContent?.includes("Blocked work"),
         )!,
       ),
@@ -1841,7 +2290,7 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
     flush(() =>
       fireEvent.click(
-        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((row) =>
           row.textContent?.includes("Broken work"),
         )!,
       ),
@@ -2077,7 +2526,7 @@ describe("a standalone Board", () => {
     const view = await openBoard();
     flush(() =>
       fireEvent.click(
-        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((row) =>
           row.textContent?.includes("Task One"),
         )!,
       ),
@@ -2115,7 +2564,7 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
     flush(() =>
       fireEvent.click(
-        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((row) =>
           row.textContent?.includes("Task One"),
         )!,
       ),
@@ -2127,7 +2576,7 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
     flush(() =>
       fireEvent.click(
-        [...view.container.querySelectorAll<HTMLButtonElement>(".task-list__row")].find((row) =>
+        [...view.container.querySelectorAll<HTMLButtonElement>(".board-lanes__card")].find((row) =>
           row.textContent?.includes("Task Two"),
         )!,
       ),

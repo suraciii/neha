@@ -21,6 +21,20 @@
     font-size: var(--text-sm);
   }
 
+  /* On a phone the state, the acting Bot, and the process pill join the owner
+     on the line under the title, so the head keeps one row. */
+  .board-thread__meta--phone {
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .board-thread__meta-text {
+    overflow-wrap: anywhere;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
   .board-thread__body {
     display: flex;
     flex: 1;
@@ -148,8 +162,18 @@
     margin: var(--sp-2) 0;
   }
 
-  /* The Cards the Task waits on sit after the work log and before the
-     composer, so the answer that unblocks it is one stop away. */
+  /* The phone's cancel confirmation keeps its own row under the head, so the
+     menu can close before the warning and its two buttons take the width. */
+  .board-thread__confirm {
+    padding-top: var(--sp-3);
+  }
+
+  .board-thread__confirm[hidden] {
+    display: none;
+  }
+
+  /* The Cards the Task waits on open the Thread, before its work log, so the
+     answer that unblocks it is the first thing the reader meets. */
   .board-thread__requests {
     display: grid;
     gap: var(--sp-3);
@@ -165,5 +189,63 @@
 
   .board-thread__requests .approval {
     margin: 0;
+  }
+
+  /* The dependency context between the waiting Cards and the work log: the
+     direct prerequisites and the Tasks that wait on this one, as quiet
+     reading text rather than another set of cards. */
+  .board-thread__deps {
+    display: grid;
+    gap: var(--sp-2);
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .board-thread__deps-title {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .board-thread__dep-list {
+    display: grid;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .board-thread__dep {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2);
+  }
+
+  .board-thread__dep-title {
+    min-width: 0;
+    font-size: var(--text-md);
+    overflow-wrap: anywhere;
+  }
+
+  .board-thread__dep-label {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .board-thread__dep-unknown {
+    margin: 0;
+    padding: var(--sp-1) 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* The work log's own heading: it heads the Messages after the dependency
+     context, and keeps the empty-log copy underneath it. */
+  .board-thread__log {
+    margin: var(--sp-4) 0 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
   }
 }

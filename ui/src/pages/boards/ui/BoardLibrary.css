@@ -66,7 +66,9 @@
 
   .board-library__row {
     display: grid;
-    gap: 2px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--sp-3);
     width: 100%;
     padding: var(--sp-3) var(--sp-2);
     border-bottom: 1px solid var(--line);
@@ -76,6 +78,23 @@
 
   .board-library__row:hover {
     background: var(--ink-hover-soft);
+  }
+
+  .board-library__row-icon {
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
+    flex: none;
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .board-library__row-text {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
   }
 
   .board-library__row-name {
@@ -91,6 +110,19 @@
     font-size: var(--text-sm);
   }
 
+  .board-library__row-open {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .board-library__row:hover .board-library__row-open {
+    color: var(--ink);
+  }
+
   .board-library__files {
     display: grid;
     gap: 0;
@@ -101,11 +133,9 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: var(--sp-2) 0;
+    gap: var(--sp-1) var(--sp-3);
+    padding-block: var(--sp-1);
     border-bottom: 1px solid var(--line);
-    border-radius: var(--r-sm);
   }
 
   .board-library__file.is-focused {
@@ -114,18 +144,35 @@
   }
 
   .board-library__file-main {
+    flex: 1 1 200px;
     min-width: 0;
-    flex: 1 1 240px;
-  }
-
-  .board-library__file-main .file-card {
-    margin-top: 0;
   }
 
   .board-library__file-actions {
     flex: none;
     max-width: 100%;
     min-width: 0;
+  }
+
+  /* The inline confirmation takes a line of its own instead of squeezing the
+     File name and its download beside a hint and two buttons. */
+  .board-library__file.is-arming .board-library__file-actions {
+    flex-basis: 100%;
+  }
+
+  /* The row's one remove trigger stays quiet at the row's end; download is the
+     only File action with an edge of its own. */
+  .board-library__file-actions > .btn {
+    padding-inline: var(--sp-2);
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink-4);
+  }
+
+  .board-library__file-actions > .btn:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--ink-hover-soft);
+    color: var(--ink);
   }
 
   .board-library__state,

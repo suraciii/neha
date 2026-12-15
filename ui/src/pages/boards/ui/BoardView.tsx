@@ -18,7 +18,8 @@ import {
   type BoardFocusRequest,
   canManageBoard,
   canPostBoard,
-  taskTitle,
+  noTaskFilter,
+  type TaskFilter,
 } from "@/shared/lib/domain";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/viewport";
@@ -29,7 +30,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import TabBar from "@/shared/ui/TabBar";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
-import TaskList from "@/shared/ui/TaskList";
+import { BoardTaskLanes } from "@/shared/ui/TaskList";
 import { boardCommandError } from "../model/errors";
 import BoardCanvas from "./BoardCanvas";
 import BoardLibrary from "./BoardLibrary";
@@ -90,6 +91,10 @@ export default function BoardView(props: BoardViewProps) {
   const [threadSnapshot, setThreadSnapshot] = createSignal<TaskView | null>(null);
   const [taskFormOpen, setTaskFormOpen] = createSignal(false);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The Task narrowing lives above the lanes so opening a Thread and coming
+  // back keeps it, along with the list position and the card's focus.
+  const [taskFilter, setTaskFilter] = createSignal<TaskFilter>(noTaskFilter());
+  const [returnFocus, setReturnFocus] = createSignal<string | null>(null);
   // The File a Search result landed on in Library.
   const [libraryFocus, setLibraryFocus] = createSignal<string | null>(null);
   let appliedFocus = 0;
@@ -103,6 +108,9 @@ export default function BoardView(props: BoardViewProps) {
   let moreTrigger: HTMLButtonElement | undefined;
   let archiveTrigger: HTMLButtonElement | undefined;
   let deleteTrigger: HTMLButtonElement | undefined;
+  let bodyElement: HTMLDivElement | undefined;
+  let returnScroll = 0;
+  let returnBoard: string | null = null;
 
   const manage = () => board() !== null && canManageBoard(board(), props.account);
   const post = () => board() !== null && canPostBoard(board(), props.account);
@@ -116,7 +124,15 @@ export default function BoardView(props: BoardViewProps) {
       (threadSnapshot()?.task === id ? threadSnapshot() : null)
     );
   });
-  const userName = (id: string) => props.users.find((known) => known.id === id)?.display_name ?? id;
+  const userName = (id: string) =>
+    props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
+
+  // A Task's name is its Thread preview. Until that preview is readable, the
+  // Thread keeps a neutral title instead of exposing the internal Task ID.
+  function boardTaskTitle(task: TaskView): string {
+    const preview = titles()[task.root_message] ?? titles()[task.thread];
+    return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
+  }
 
   async function loadBoard(): Promise<void> {
     const current = ++boardGeneration;
@@ -272,6 +288,10 @@ export default function BoardView(props: BoardViewProps) {
         setTaskFormOpen(false);
         setActionBusy(false);
         setLibraryFocus(null);
+        setTaskFilter(noTaskFilter());
+        setReturnFocus(null);
+        returnScroll = 0;
+        returnBoard = null;
         appliedFocus = 0;
       }
       void loadBoard();
@@ -285,9 +305,39 @@ export default function BoardView(props: BoardViewProps) {
   });
 
   function openThread(task: TaskView) {
+    setArchiveArmed(false);
+    setDeleteArmed(false);
+    returnScroll = bodyElement?.scrollTop ?? 0;
+    returnBoard = props.boardId;
+    setReturnFocus(task.task);
     setThreadSnapshot(task);
     props.onOpenTask(task.task);
   }
+
+  // Back closes at once; the lanes and their cached Tasks show immediately.
+  // Focus and the list position are restored by the effects below, and the
+  // Board's own quiet refresh keeps the lanes current without blocking Back.
+  function closeThread(): void {
+    props.onCloseTask();
+  }
+
+  createEffect(
+    () => props.taskId,
+    (task, previous) => {
+      if (previous === undefined || previous === null || task !== null) return;
+      // A Board switch resets the saved position before this runs; never
+      // carry one Board's scroll into another Board's list.
+      if (returnBoard !== props.boardId) {
+        returnBoard = null;
+        return;
+      }
+      const scroll = returnScroll;
+      returnBoard = null;
+      window.setTimeout(() => {
+        if (tab() === "tasks" && bodyElement?.isConnected) bodyElement.scrollTop = scroll;
+      }, 0);
+    },
+  );
 
   async function archive(): Promise<void> {
     if (actionBusy() || !manage()) return;
@@ -396,6 +446,8 @@ export default function BoardView(props: BoardViewProps) {
 
   function selectTab(next: BoardTab): void {
     setTab(next);
+    setReturnFocus(null);
+    returnBoard = null;
     props.onCloseTask();
   }
 
@@ -447,146 +499,151 @@ export default function BoardView(props: BoardViewProps) {
     >
       {(current) => (
         <section class="boards-page board-view" aria-label={current().name}>
-          <PageHeader
-            class="board-view__head"
-            title={current().name}
-            sub={
-              current().description ? (
-                <span class="board-view__description" data-board-description>
-                  {current().description}
-                </span>
-              ) : undefined
-            }
-            measure="wide"
-            backLabel={t("boards.back")}
-            onBack={props.onBack}
-            actions={
-              <>
-                {/* The Board's background processes are the container's, so the
+          {/* A phone shows one surface at a time: the Thread is that surface,
+              with its own Back, title, and menu. The Board's head returns when
+              the reader comes back to the Task list. */}
+          <Show when={!narrow() || openTask() === null}>
+            <PageHeader
+              class="board-view__head"
+              title={current().name}
+              sub={
+                current().description ? (
+                  <span class="board-view__description" data-board-description>
+                    {current().description}
+                  </span>
+                ) : undefined
+              }
+              measure="wide"
+              backLabel={t("boards.back")}
+              onBack={props.onBack}
+              actions={
+                <>
+                  {/* The Board's background processes are the container's, so the
                     top bar reads them without a Thread filter. */}
-                <BackgroundProcessesPill commands={props.commands} chat={current().board} />
-                <Show
-                  when={!narrow()}
-                  fallback={
-                    <ActionMenu
-                      label={t("boards.more", { name: current().name })}
-                      items={overflowItems()}
-                      disabled={actionBusy()}
-                      onTrigger={(trigger) => {
-                        moreTrigger = trigger;
-                      }}
-                    />
-                  }
-                >
-                  <div class="board-view__actions">
-                    <IconButton
-                      icon="bell"
-                      label={muted() ? t("boards.unmute") : t("boards.mute")}
-                      ariaPressed={muted()}
-                      disabled={props.notificationBusy(muteScope())}
-                      onClick={() => void toggleMute()}
-                    />
-                    <Show when={manage()}>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        onClick={() => setSettingsOpen(true)}
-                      >
-                        {t("boards.share")}
-                      </button>
-                    </Show>
-                    <Show when={manage() && !archived()}>
-                      <button
-                        ref={archiveTrigger}
-                        class="btn btn--quiet"
-                        type="button"
+                  <BackgroundProcessesPill commands={props.commands} chat={current().board} />
+                  <Show
+                    when={!narrow()}
+                    fallback={
+                      <ActionMenu
+                        label={t("boards.more", { name: current().name })}
+                        items={overflowItems()}
                         disabled={actionBusy()}
-                        onClick={armArchive}
-                      >
-                        {t("boards.archive")}
-                      </button>
-                    </Show>
-                    <Show when={manage() && archived()}>
-                      <button
-                        class="btn btn--quiet"
-                        type="button"
-                        disabled={actionBusy()}
-                        onClick={() => void restore()}
-                      >
-                        {t("boards.restore")}
-                      </button>
-                    </Show>
-                    <Show when={owner()}>
-                      <button
-                        ref={deleteTrigger}
-                        class="btn btn--quiet"
-                        type="button"
-                        disabled={actionBusy()}
-                        onClick={armDelete}
-                      >
-                        {t("boards.delete")}
-                      </button>
-                    </Show>
-                  </div>
-                </Show>
-              </>
-            }
-          />
-
-          <div class="board-view__meta">
-            <div class="board-view__meta-inner">
-              <span class="board-view__sub">
-                {`${userName(current().owner)} · ${t("boards.created", {
-                  when: dateTimeLabel(current().created),
-                })}`}
-              </span>
-              <Show when={archived() || current().tags.length > 0}>
-                <span class="board-view__tags">
-                  <Show when={archived()}>
-                    <span class="badge board-view__archived">{t("boards.archived")}</span>
+                        onTrigger={(trigger) => {
+                          moreTrigger = trigger;
+                        }}
+                      />
+                    }
+                  >
+                    <div class="board-view__actions">
+                      <IconButton
+                        icon="bell"
+                        label={muted() ? t("boards.unmute") : t("boards.mute")}
+                        ariaPressed={muted()}
+                        disabled={props.notificationBusy(muteScope())}
+                        onClick={() => void toggleMute()}
+                      />
+                      <Show when={manage()}>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          onClick={() => setSettingsOpen(true)}
+                        >
+                          {t("boards.share")}
+                        </button>
+                      </Show>
+                      <Show when={manage() && !archived()}>
+                        <button
+                          ref={archiveTrigger}
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={actionBusy()}
+                          onClick={armArchive}
+                        >
+                          {t("boards.archive")}
+                        </button>
+                      </Show>
+                      <Show when={manage() && archived()}>
+                        <button
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={actionBusy()}
+                          onClick={() => void restore()}
+                        >
+                          {t("boards.restore")}
+                        </button>
+                      </Show>
+                      <Show when={owner()}>
+                        <button
+                          ref={deleteTrigger}
+                          class="btn btn--quiet"
+                          type="button"
+                          disabled={actionBusy()}
+                          onClick={armDelete}
+                        >
+                          {t("boards.delete")}
+                        </button>
+                      </Show>
+                    </div>
                   </Show>
-                  <For each={current().tags}>{(tag) => <span class="badge">{tag}</span>}</For>
+                </>
+              }
+            />
+
+            <div class="board-view__meta">
+              <div class="board-view__meta-inner">
+                <span class="board-view__sub">
+                  {`${userName(current().owner)} · ${t("boards.created", {
+                    when: dateTimeLabel(current().created),
+                  })}`}
                 </span>
+                <Show when={archived() || current().tags.length > 0}>
+                  <span class="board-view__tags">
+                    <Show when={archived()}>
+                      <span class="badge board-view__archived">{t("boards.archived")}</span>
+                    </Show>
+                    <For each={current().tags}>{(tag) => <span class="badge">{tag}</span>}</For>
+                  </span>
+                </Show>
+              </div>
+            </div>
+
+            <div class="board-view__confirm" hidden={!archiveArmed() && !deleteArmed()}>
+              <Show when={manage() && !archived()}>
+                <InlineConfirm
+                  armed={archiveArmed()}
+                  hiddenTrigger
+                  tone="neutral"
+                  label={t("boards.archive")}
+                  confirmLabel={t("boards.archive")}
+                  hint={t("boards.archiveConfirm", { name: current().name })}
+                  disabled={actionBusy()}
+                  fallback={() => (narrow() ? moreTrigger : archiveTrigger)}
+                  onArm={armArchive}
+                  onCancel={() => setArchiveArmed(false)}
+                  onConfirm={archive}
+                />
+              </Show>
+              <Show when={owner()}>
+                <InlineConfirm
+                  armed={deleteArmed()}
+                  hiddenTrigger
+                  label={t("boards.delete")}
+                  confirmLabel={t("boards.delete")}
+                  hint={t("boards.deleteConfirm", { name: current().name })}
+                  disabled={actionBusy()}
+                  fallback={() => (narrow() ? moreTrigger : deleteTrigger)}
+                  onArm={armDelete}
+                  onCancel={() => setDeleteArmed(false)}
+                  onConfirm={remove}
+                />
               </Show>
             </div>
-          </div>
 
-          <div class="board-view__confirm" hidden={!archiveArmed() && !deleteArmed()}>
-            <Show when={manage() && !archived()}>
-              <InlineConfirm
-                armed={archiveArmed()}
-                hiddenTrigger
-                tone="neutral"
-                label={t("boards.archive")}
-                confirmLabel={t("boards.archive")}
-                hint={t("boards.archiveConfirm", { name: current().name })}
-                disabled={actionBusy()}
-                fallback={() => (narrow() ? moreTrigger : archiveTrigger)}
-                onArm={armArchive}
-                onCancel={() => setArchiveArmed(false)}
-                onConfirm={archive}
-              />
+            <Show when={archived()}>
+              <p class="board-view__note" role="status">
+                {t("boards.readOnly")} {t("boards.archivedHint")}
+              </p>
             </Show>
-            <Show when={owner()}>
-              <InlineConfirm
-                armed={deleteArmed()}
-                hiddenTrigger
-                label={t("boards.delete")}
-                confirmLabel={t("boards.delete")}
-                hint={t("boards.deleteConfirm", { name: current().name })}
-                disabled={actionBusy()}
-                fallback={() => (narrow() ? moreTrigger : deleteTrigger)}
-                onArm={armDelete}
-                onCancel={() => setDeleteArmed(false)}
-                onConfirm={remove}
-              />
-            </Show>
-          </div>
-
-          <Show when={archived()}>
-            <p class="board-view__note" role="status">
-              {t("boards.readOnly")} {t("boards.archivedHint")}
-            </p>
           </Show>
           <Show when={actionError() ?? muteError()}>
             {(said) => (
@@ -603,7 +660,7 @@ export default function BoardView(props: BoardViewProps) {
                   board={current()}
                   boards={props.boards}
                   task={task()}
-                  title={taskTitle(task(), titles())}
+                  title={boardTaskTitle(task())}
                   account={props.account}
                   users={props.users}
                   bots={props.bots}
@@ -619,7 +676,7 @@ export default function BoardView(props: BoardViewProps) {
                   commands={props.commands}
                   events={props.events}
                   pageEvents={props.pageEvents}
-                  onClose={props.onCloseTask}
+                  onClose={closeThread}
                   onTaskChanged={() => {
                     void loadTasks();
                   }}
@@ -629,16 +686,41 @@ export default function BoardView(props: BoardViewProps) {
           </Show>
 
           <Show when={openTask() === null}>
-            <TabBar class="board-view__tabs" label={t("boards.title")}>
-              {tabButton("tasks", t("boards.tab.tasks"))}
-              {tabButton("canvas", t("boards.tab.canvas"))}
-              {tabButton("library", t("boards.tab.library"))}
-            </TabBar>
+            <div class="board-view__bar">
+              <TabBar class="board-view__tabs" label={t("boards.title")}>
+                {tabButton("tasks", t("boards.tab.tasks"))}
+                {tabButton("canvas", t("boards.tab.canvas"))}
+                {tabButton("library", t("boards.tab.library"))}
+              </TabBar>
+              <div class="board-view__bar-actions">
+                <Show
+                  when={
+                    tab() === "tasks" &&
+                    post() &&
+                    !archived() &&
+                    !tasksError() &&
+                    !tasksLoading() &&
+                    tasks().length > 0
+                  }
+                >
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    onClick={() => setTaskFormOpen(true)}
+                  >
+                    {t("boards.newTask")}
+                  </button>
+                </Show>
+              </div>
+            </div>
             <div
               class="board-view__body"
               id={`board-panel-${tab()}`}
               role="tabpanel"
               aria-labelledby={`board-tab-${tab()}`}
+              ref={(element) => {
+                bodyElement = element;
+              }}
             >
               <Show when={tab() === "tasks"}>
                 <Show when={tasksError()}>
@@ -657,18 +739,6 @@ export default function BoardView(props: BoardViewProps) {
                   </p>
                 </Show>
                 <Show when={!tasksError() && !tasksLoading()}>
-                  <div class="board-view__tasks-head">
-                    <h2 class="board-view__section-title">{t("boards.tab.tasks")}</h2>
-                    <Show when={post() && !archived()}>
-                      <button
-                        class="btn btn--primary"
-                        type="button"
-                        onClick={() => setTaskFormOpen(true)}
-                      >
-                        {t("boards.newTask")}
-                      </button>
-                    </Show>
-                  </div>
                   <Show
                     when={tasks().length > 0}
                     fallback={
@@ -687,12 +757,16 @@ export default function BoardView(props: BoardViewProps) {
                       </div>
                     }
                   >
-                    <TaskList
+                    <BoardTaskLanes
                       tasks={tasks()}
                       titles={titles()}
-                      users={props.users}
                       bots={props.bots}
+                      deletedBots={current().deleted_bots}
+                      filter={taskFilter()}
+                      onFilterChange={(filter) => setTaskFilter(filter)}
                       onOpen={openThread}
+                      restoreFocus={returnFocus()}
+                      onFocusRestored={() => setReturnFocus(null)}
                     />
                   </Show>
                 </Show>

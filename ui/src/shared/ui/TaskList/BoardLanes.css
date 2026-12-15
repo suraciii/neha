@@ -1,0 +1,332 @@
+@layer primitives {
+  /* A standalone Board's Task lanes: four columns on a wide content area and
+     one reordered column when the Board's own width runs out. */
+  .board-lanes {
+    display: grid;
+    gap: var(--sp-4);
+    width: min(100%, var(--measure-wide));
+    margin-inline: auto;
+  }
+
+  .board-lanes__filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .board-lanes__filter-toggle {
+    gap: var(--sp-2);
+  }
+
+  .board-lanes__filter-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: 0 0 var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .board-lanes__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .board-lanes__assignee {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .board-lanes__assignee .input {
+    width: auto;
+    min-width: 160px;
+    height: var(--h-ctl-sm);
+    font-size: var(--text-sm);
+  }
+
+  .board-lanes__clear {
+    margin-inline-start: auto;
+  }
+
+  .board-lanes__lanes {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-4);
+  }
+
+  .board-lanes__lane {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+    align-content: start;
+  }
+
+  .board-lanes__lane-title {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--h-pill-bar);
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .board-lanes__lane-title .icon {
+    color: var(--ink-4);
+  }
+
+  .board-lanes__lane[data-lane="done"] .board-lanes__lane-title .icon {
+    color: var(--success);
+  }
+
+  .board-lanes__count {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .board-lanes__stack {
+    display: grid;
+    gap: var(--sp-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .board-lanes__card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    width: 100%;
+    min-height: 44px;
+    padding: 15px var(--sp-4);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-lg);
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.55;
+    text-align: start;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft);
+  }
+
+  .board-lanes__card:hover {
+    border-color: var(--control-line);
+    background: var(--accent-wash);
+  }
+
+  .board-lanes__card:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+
+  .board-lanes__card-copy {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .board-lanes__card-name {
+    font-size: var(--text-md);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .board-lanes__why {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .board-lanes__why .icon {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    margin-top: 3px;
+  }
+
+  .board-lanes__why--blocked {
+    color: var(--ink);
+    font-weight: 550;
+  }
+
+  .board-lanes__why--failed {
+    color: var(--danger);
+  }
+
+  .board-lanes__card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .board-lanes__person {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .board-lanes__person .bav {
+    flex: none;
+  }
+
+  .board-lanes__labels {
+    min-width: 0;
+    color: var(--ink-4);
+    overflow-wrap: anywhere;
+    text-align: end;
+  }
+
+  .board-lanes__go {
+    display: none;
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .board-lanes__blank {
+    padding: 18px var(--sp-1);
+    border-top: 1px solid var(--line);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+
+  .board-lanes__empty {
+    margin: 0;
+    padding: var(--sp-6) var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    text-align: center;
+  }
+
+  .board-lanes__canceled {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .board-lanes__canceled summary {
+    display: flex;
+    width: max-content;
+    min-height: var(--h-ctl-sm);
+    align-items: center;
+    gap: var(--sp-2);
+    padding-inline: var(--sp-1);
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    cursor: pointer;
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .board-lanes__canceled summary:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .board-lanes__canceled .board-lanes__stack {
+    margin-top: var(--sp-3);
+  }
+
+  /* Canceled work stays a narrow list under the lanes, not a fifth column. */
+  .board-lanes:not(.board-lanes--stacked) .board-lanes__canceled .board-lanes__stack {
+    max-width: 360px;
+  }
+
+  /* The Board's measured content area, not the window, decides the stacked
+     layout: an open roster or a narrower shell can stack the lanes while the
+     phone's own touch rules stay on the 900px breakpoint. */
+  .board-lanes--stacked .board-lanes__lanes {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-6);
+  }
+
+  .board-lanes--stacked .board-lanes__stack {
+    gap: 0;
+  }
+
+  .board-lanes--stacked .board-lanes__card {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 58px;
+    padding: 12px 2px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .board-lanes--stacked .board-lanes__card:hover {
+    border-color: var(--line);
+    background: var(--ink-hover-soft);
+  }
+
+  .board-lanes--stacked .board-lanes__card-copy {
+    flex: 1;
+  }
+
+  .board-lanes--stacked .board-lanes__card-name {
+    font-size: var(--text-md);
+    font-weight: 550;
+  }
+
+  .board-lanes--stacked .board-lanes__why {
+    margin-top: 4px;
+  }
+
+  .board-lanes--stacked .board-lanes__card-meta {
+    flex-direction: row-reverse;
+    gap: var(--sp-4);
+  }
+
+  .board-lanes--stacked .board-lanes__labels {
+    max-width: 112px;
+    text-align: start;
+  }
+
+  .board-lanes--stacked .board-lanes__go {
+    display: block;
+  }
+
+  @media (max-width: 560px) {
+    .board-lanes__labels {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .board-lanes__assignee .input {
+      min-height: 40px;
+      font-size: 16px;
+    }
+
+    .board-lanes--stacked .board-lanes__card {
+      min-height: 60px;
+      padding-block: 10px;
+    }
+  }
+}
