@@ -2694,13 +2694,25 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(ready.exists(), "the unregistered terminal is ready");
-        let mut xterm_window = client_window(&connection, root_window);
+        use x11rb::protocol::xproto::MapState;
+        let mut xterm_window = None;
         for _ in 0..400 {
-            if xterm_window.is_some() {
+            let candidate = client_window(&connection, root_window);
+            let viewable = candidate
+                .and_then(|candidate| {
+                    connection
+                        .get_window_attributes(candidate)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                        .map(|attributes| (candidate, attributes.map_state))
+                })
+                .filter(|(_, map_state)| *map_state == MapState::VIEWABLE)
+                .map(|(candidate, _)| candidate);
+            if viewable.is_some() {
+                xterm_window = viewable;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
-            xterm_window = client_window(&connection, root_window);
         }
         let xterm_window = xterm_window.unwrap_or_else(|| {
             panic!(
