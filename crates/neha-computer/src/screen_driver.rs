@@ -499,8 +499,11 @@ const REMAP_SETTLE: Duration = Duration::from_millis(500);
 #[cfg(target_os = "linux")]
 const REMAP_SETTLE_FALLBACK: Duration = Duration::from_millis(100);
 
-/// A per-text settle budget: schema-valid long inputs must still finish
-/// inside the remote action timeout.
+/// The extra settle available to one fallback remap call.
+///
+/// Once it is spent, the remaining batches use the short fallback settle so a
+/// long input still finishes; this is not a strict upper bound on the total
+/// wait.
 #[cfg(target_os = "linux")]
 const REMAP_SETTLE_BUDGET: Duration = Duration::from_secs(8);
 
@@ -666,6 +669,28 @@ impl ScreenDriver {
             .reply()
             .map_err(|error| DriverError::Refused(error.to_string()))?;
         Ok((reply.root_x.unsigned_abs(), reply.root_y.unsigned_abs()))
+    }
+
+    /// The process id owning the display's current keyboard focus, when it
+    /// can be attributed to a client window.
+    pub(crate) fn focused_process(&self) -> Option<u32> {
+        crate::screen_backend::linux::focused_process(&self.connection, self.root)
+    }
+
+    /// Whether the keyboard-focus client belongs to `group`.
+    ///
+    /// The browser is started in its own process group. A wrapper that spawns
+    /// instead of exec'ing still leaves its browser in that group, while an
+    /// unrelated X client such as an xterm keeps its own group.
+    pub(crate) fn focused_process_in_group(&self, group: u32) -> bool {
+        let Some(pid) = self.focused_process() else {
+            return false;
+        };
+        if pid == group {
+            return true;
+        }
+        // SAFETY: getpgid only reads the process table for a positive pid.
+        unsafe { libc::getpgid(pid as i32) == group as i32 }
     }
 
     /// Injects one event a viewer sent while holding control.
@@ -901,7 +926,7 @@ impl ScreenDriver {
     /// and a tab name Return and Tab. Any Shift the viewer still holds is put
     /// up first so a level-zero character stays literal, and is put back when
     /// the text ends; level-one characters press Shift_L only for their run.
-    fn type_text_without_remap(
+    pub(crate) fn type_text_without_remap(
         &self,
         text: &str,
         cancel: &InjectCancel,
@@ -949,6 +974,52 @@ impl ScreenDriver {
         let mut result = match failure {
             Some(error) => Err(error),
             None => self.type_strokes_without_remap(&strokes, cancel),
+        };
+        // A cancelled submission came from control ending: leave the keys up
+        // and let the release path put up whatever the viewer still holds.
+        if !cancel.is_cancelled() {
+            for keycode in released.iter().rev() {
+                if let Err(error) = self.key(*keycode, true)
+                    && result.is_ok()
+                {
+                    result = Err(error);
+                }
+            }
+        }
+        result
+    }
+
+    /// Types mapped text literally even when the viewer still holds Control,
+    /// Alt, Meta, or Shift; puts those keys up first and restores them after.
+    ///
+    /// The text is typed through the first two map levels only, so it never
+    /// borrows a spare keycode or rewrites the keyboard map.
+    pub(crate) fn type_mapped_text_cancellable(
+        &self,
+        text: &str,
+        cancel: &InjectCancel,
+    ) -> Result<usize, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(0);
+        }
+        let held = self.held_modifier_keycodes()?;
+        let mut released = Vec::with_capacity(held.len());
+        let mut failure = None;
+        for keycode in &held {
+            if cancel.is_cancelled() {
+                break;
+            }
+            match self.key(*keycode, false) {
+                Ok(()) => released.push(*keycode),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        let mut result = match failure {
+            Some(error) => Err(error),
+            None => self.type_text_without_remap(text, cancel),
         };
         // A cancelled submission came from control ending: leave the keys up
         // and let the release path put up whatever the viewer still holds.

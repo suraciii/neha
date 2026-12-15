@@ -1,0 +1,718 @@
+//! The Hosted desktop's in-process IBus engine.
+//!
+//! A Hosted desktop runs one private `ibus-daemon` on the socket under
+//! `/tmp/neha-ibus-<display>`. This module connects to that bus, exports an
+//! IBus factory and engine object, registers a component in memory, and makes
+//! the engine named [`ENGINE_NAME`] the daemon's global engine. No component
+//! XML and no second engine process are involved: the daemon owns the
+//! component's lifetime on this connection, so dropping [`IbusInput`] removes
+//! it and stops the engine's thread.
+//!
+//! The text path triggers commits in this process: [`IbusInput::commit`] asks
+//! the engine's connection to emit IBus's `CommitText` signal for one bounded
+//! chunk, and waits only for that D-Bus signal to leave this process. No X
+//! key event, keyboard-map change, or sentinel key is involved, so repeated
+//! chunks cannot race with XIM key delivery.
+//!
+//! The engine is still a normal IBus engine: clients send unrelated keys
+//! through the daemon, and Chromium on the Hosted desktop forwards its keys
+//! through the daemon's XIM server (`GTK_IM_MODULE=xim` and
+//! `XMODIFIERS=@im=ibus`). Its GTK IBus module reaches the engine only for
+//! focus and cursor updates. Every key passes through to the client.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Type, Variant, interface};
+
+/// The engine name the daemon activates and the clients see.
+const ENGINE_NAME: &str = "neha";
+/// The in-memory component that carries the engine description.
+const COMPONENT_NAME: &str = "org.freedesktop.IBus.Neha";
+/// How long one in-process chunk may wait for the D-Bus signal to leave.
+const COMMIT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The object path of the single pre-created engine the factory returns.
+const ENGINE_PATH: &str = "/org/freedesktop/IBus/Engine/1";
+/// The object path the daemon calls for `CreateEngine`.
+const FACTORY_PATH: &str = "/org/freedesktop/IBus/Factory";
+/// The daemon's own object carrying `RegisterComponent` and `SetGlobalEngine`.
+const IBUS_PATH: &str = "/org/freedesktop/IBus";
+/// The daemon's well-known name and object interface.
+const IBUS_SERVICE: &str = "org.freedesktop.IBus";
+/// The engine interface carrying `ProcessKeyEvent` and the focus methods.
+const ENGINE_INTERFACE: &str = "org.freedesktop.IBus.Engine";
+/// How long a fresh desktop may take to make its private bus answer.
+const START_TIMEOUT: Duration = Duration::from_secs(3);
+/// The pause between connection attempts while the daemon binds its socket.
+const CONNECT_RETRY: Duration = Duration::from_millis(50);
+/// The socket path a desktop's private IBus daemon listens on.
+///
+/// This is the single source of truth for the daemon's `--address`, the
+/// browser's `IBUS_ADDRESS`, and the engine's connection.
+pub(crate) fn bus_path(display: u16) -> PathBuf {
+    PathBuf::from(format!("/tmp/neha-ibus-{display}/bus.sock"))
+}
+
+/// The D-Bus address that names [`bus_path`]'s socket.
+pub(crate) fn address(display: u16) -> String {
+    format!("unix:path={}", bus_path(display).display())
+}
+
+/// One in-process CommitText request for the engine's D-Bus connection.
+struct CommitRequest {
+    text: String,
+    reply: std::sync::mpsc::SyncSender<Result<(), String>>,
+}
+
+/// The engine focus and connection state shared with the engine thread.
+struct Shared {
+    state: Mutex<State>,
+}
+
+/// Whether the daemon currently gives the engine focus, and whether it closed.
+struct State {
+    focused: bool,
+    closed: bool,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(State {
+                focused: false,
+                closed: false,
+            }),
+        }
+    }
+
+    /// Locks the state; the engine never panics while holding it.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn focused(&self) -> bool {
+        let state = self.lock();
+        state.focused && !state.closed
+    }
+
+    fn set_focused(&self, focused: bool) {
+        let mut state = self.lock();
+        state.focused = focused;
+    }
+
+    fn close(&self) {
+        let mut state = self.lock();
+        state.closed = true;
+    }
+}
+
+/// The IBus engine object the daemon calls on the private bus.
+struct Engine {
+    shared: Arc<Shared>,
+}
+
+#[interface(name = "org.freedesktop.IBus.Engine")]
+impl Engine {
+    /// Lets every key reach the client; text commits are triggered in-process.
+    async fn process_key_event(&self, _keyval: u32, _keycode: u32, _state: u32) -> bool {
+        false
+    }
+
+    async fn focus_in(&self) {
+        self.shared.set_focused(true);
+    }
+
+    async fn focus_in_id(&self, _object_path: &str, _client: &str) {
+        self.shared.set_focused(true);
+    }
+
+    async fn focus_out(&self) {
+        self.shared.set_focused(false);
+    }
+
+    async fn focus_out_id(&self, _object_path: &str) {
+        self.shared.set_focused(false);
+    }
+
+    async fn reset(&self) {}
+
+    async fn enable(&self) {}
+
+    async fn disable(&self) {}
+
+    async fn destroy(&self) {}
+
+    async fn set_cursor_location(&self, _x: i32, _y: i32, _w: i32, _h: i32) {}
+
+    async fn set_capabilities(&self, _caps: u32) {}
+
+    async fn set_surrounding_text(&self, _text: OwnedVariant, _cursor_pos: u32, _anchor_pos: u32) {}
+
+    async fn process_hand_writing_event(&self, _coordinates: Vec<f64>) {}
+
+    async fn cancel_hand_writing(&self, _n_strokes: u32) {}
+
+    async fn property_activate(&self, _name: &str, _state: u32) {}
+
+    async fn property_show(&self, _name: &str) {}
+
+    async fn property_hide(&self, _name: &str) {}
+
+    async fn candidate_clicked(&self, _index: u32, _button: u32, _state: u32) {}
+
+    async fn page_up(&self) {}
+
+    async fn page_down(&self) {}
+
+    async fn cursor_up(&self) {}
+
+    async fn cursor_down(&self) {}
+
+    async fn panel_extension_received(&self, _event: OwnedVariant) {}
+
+    async fn panel_extension_register_keys(&self, _data: OwnedVariant) {}
+
+    /// The daemon asks this before choosing `FocusIn` or `FocusInId`; this
+    /// engine tracks plain focus, as the probe engine did.
+    #[zbus(property)]
+    fn focus_id(&self) -> bool {
+        false
+    }
+
+    /// The daemon asks whether it should stream surrounding text; no.
+    #[zbus(property)]
+    fn active_surrounding_text(&self) -> bool {
+        false
+    }
+
+    /// The daemon writes the client's content purpose and hints here.
+    #[zbus(property)]
+    fn set_content_type(&self, _content_type: (u32, u32)) {}
+}
+
+/// The factory the daemon calls to create an engine object.
+struct Factory;
+
+#[interface(name = "org.freedesktop.IBus.Factory")]
+impl Factory {
+    async fn create_engine(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+        if name != ENGINE_NAME {
+            return Err(zbus::fdo::Error::Failed(format!(
+                "this factory has no engine named {name}"
+            )));
+        }
+        OwnedObjectPath::try_from(ENGINE_PATH)
+            .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
+    }
+}
+
+// The IBus wire structs. Each starts with its serializable class name and an
+// attachments dictionary, then the fields IBus serializes in a fixed order;
+// the field order below is that order and the signatures are asserted in the
+// tests. The types are only ever serialized, so they carry no Deserialize.
+
+/// `IBusAttribute` and `IBusAttrList` payloads are variants; only the empty
+/// attribute list is built.
+#[derive(Clone, Debug, Type, Variant, OwnedVariant)]
+struct IbusAttrList {
+    type_name: String,
+    attachments: HashMap<String, OwnedVariant>,
+    attributes: Vec<OwnedVariant>,
+}
+
+/// `IBusText`: `(sa{sv}sv)`, the payload of `CommitText`.
+#[derive(Clone, Debug, Type, Variant, OwnedVariant)]
+struct IbusText {
+    type_name: String,
+    attachments: HashMap<String, OwnedVariant>,
+    text: String,
+    attr_list: OwnedVariant,
+}
+
+/// `IBusEngineDesc`: `(sa{sv}ssssssssusssssssss)`.
+#[derive(Clone, Debug, Type, Variant, OwnedVariant)]
+struct IbusEngineDesc {
+    type_name: String,
+    attachments: HashMap<String, OwnedVariant>,
+    engine_name: String,
+    longname: String,
+    description: String,
+    language: String,
+    license: String,
+    author: String,
+    icon: String,
+    layout: String,
+    rank: u32,
+    hotkeys: String,
+    symbol: String,
+    setup: String,
+    layout_variant: String,
+    layout_option: String,
+    version: String,
+    textdomain: String,
+    icon_prop_key: String,
+}
+
+/// `IBusComponent`: `(sa{sv}ssssssssavav)`.
+#[derive(Clone, Debug, Type, Variant, OwnedVariant)]
+struct IbusComponent {
+    type_name: String,
+    attachments: HashMap<String, OwnedVariant>,
+    name: String,
+    description: String,
+    version: String,
+    license: String,
+    author: String,
+    homepage: String,
+    exec: String,
+    textdomain: String,
+    observed_paths: Vec<OwnedVariant>,
+    engines: Vec<OwnedVariant>,
+}
+
+impl IbusText {
+    fn new(text: &str) -> Result<Self, String> {
+        let attr_list = OwnedVariant::try_from(IbusAttrList {
+            type_name: "IBusAttrList".to_owned(),
+            attachments: HashMap::new(),
+            attributes: Vec::new(),
+        })
+        .map_err(|error| format!("could not encode the IBus text attributes: {error}"))?;
+        Ok(Self {
+            type_name: "IBusText".to_owned(),
+            attachments: HashMap::new(),
+            text: text.to_owned(),
+            attr_list,
+        })
+    }
+
+    fn into_variant(self) -> Result<OwnedVariant, String> {
+        OwnedVariant::try_from(self)
+            .map_err(|error| format!("could not encode the IBus CommitText payload: {error}"))
+    }
+}
+
+impl IbusEngineDesc {
+    fn neha() -> Self {
+        Self {
+            type_name: "IBusEngineDesc".to_owned(),
+            attachments: HashMap::new(),
+            engine_name: ENGINE_NAME.to_owned(),
+            longname: "Neha".to_owned(),
+            description: "Neha hosted desktop input".to_owned(),
+            language: "en".to_owned(),
+            license: "MIT".to_owned(),
+            author: "Neha".to_owned(),
+            icon: String::new(),
+            layout: "us".to_owned(),
+            rank: 0,
+            hotkeys: String::new(),
+            symbol: String::new(),
+            setup: String::new(),
+            layout_variant: String::new(),
+            layout_option: String::new(),
+            version: String::new(),
+            textdomain: String::new(),
+            icon_prop_key: String::new(),
+        }
+    }
+}
+
+/// Builds the in-memory component the daemon registers.
+///
+/// `exec` is empty: the daemon resolves this component's engine through the
+/// factory on the registering connection and never launches an executable.
+fn component_variant() -> Result<OwnedVariant, String> {
+    let engine_desc = OwnedVariant::try_from(IbusEngineDesc::neha())
+        .map_err(|error| format!("could not encode the IBus engine description: {error}"))?;
+    let component = IbusComponent {
+        type_name: "IBusComponent".to_owned(),
+        attachments: HashMap::new(),
+        name: COMPONENT_NAME.to_owned(),
+        description: "Neha hosted desktop input".to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        license: "MIT".to_owned(),
+        author: "Neha".to_owned(),
+        homepage: String::new(),
+        exec: String::new(),
+        textdomain: String::new(),
+        observed_paths: Vec::new(),
+        engines: vec![engine_desc],
+    };
+    OwnedVariant::try_from(component)
+        .map_err(|error| format!("could not encode the IBus component: {error}"))
+}
+
+/// A connected, registered IBus engine for one Hosted desktop.
+///
+/// The engine runs on its own thread with a current-thread Tokio runtime, so
+/// the synchronous caller can block in [`IbusInput::commit`] without
+/// starving the D-Bus connection that emits `CommitText`. The handle is
+/// `Send + Sync` and may be shared behind an `Arc`. Dropping it closes the
+/// connection, unregisters the component with the daemon, and joins the
+/// thread.
+pub(crate) struct IbusInput {
+    shared: Arc<Shared>,
+    shutdown: Arc<tokio::sync::Notify>,
+    commits: tokio::sync::mpsc::UnboundedSender<CommitRequest>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl IbusInput {
+    /// Connects to the desktop's private bus and activates the Neha engine.
+    ///
+    /// The daemon may still be starting, so connection and activation are
+    /// retried until [`START_TIMEOUT`]. On success the daemon has accepted the
+    /// component, created the engine through the factory, and made it the
+    /// global engine. On failure no background thread or registration is left
+    /// behind, and the caller keeps its XTest fallback.
+    pub(crate) fn start(display: u16) -> Result<Self, String> {
+        let shared = Arc::new(Shared::new());
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let (ready, registered) = std::sync::mpsc::channel::<Result<(), String>>();
+        let (commits, commit_requests) = tokio::sync::mpsc::unbounded_channel();
+        let thread_shared = Arc::clone(&shared);
+        let thread_shutdown = Arc::clone(&shutdown);
+        let bus_address = address(display);
+        let handle = thread::Builder::new()
+            .name(format!("neha-ibus-{display}"))
+            .spawn(move || {
+                run_engine_thread(
+                    thread_shared,
+                    bus_address,
+                    ready,
+                    thread_shutdown,
+                    commit_requests,
+                );
+            })
+            .map_err(|error| format!("could not spawn the IBus engine thread: {error}"))?;
+        match registered.recv() {
+            Ok(Ok(())) => Ok(Self {
+                shared,
+                shutdown,
+                commits,
+                thread: Some(handle),
+            }),
+            Ok(Err(error)) => {
+                let _ = handle.join();
+                Err(error)
+            }
+            Err(_) => {
+                let _ = handle.join();
+                Err("the IBus engine thread ended before it registered".to_owned())
+            }
+        }
+    }
+
+    /// Whether the daemon has given this engine focus.
+    pub(crate) fn focused(&self) -> bool {
+        self.shared.focused()
+    }
+
+    /// Emits `CommitText` for one chunk through this engine's connection.
+    ///
+    /// The engine thread emits the signal in request order and replies once
+    /// it has left this process; the daemon then routes it to the focused
+    /// client. Refuses text while the engine is unfocused or closed.
+    pub(crate) fn commit(&self, text: &str) -> Result<(), String> {
+        let (reply, response) = std::sync::mpsc::sync_channel(1);
+        self.commits
+            .send(CommitRequest {
+                text: text.to_owned(),
+                reply,
+            })
+            .map_err(|_| "the IBus engine thread is gone".to_owned())?;
+        match response.recv_timeout(COMMIT_TIMEOUT) {
+            Ok(result) => result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Err("timed out waiting for the IBus engine to emit CommitText".to_owned())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err("the IBus engine closed before emitting CommitText".to_owned())
+            }
+        }
+    }
+}
+
+impl Drop for IbusInput {
+    fn drop(&mut self) {
+        self.shared.close();
+        self.shutdown.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Runs the engine's D-Bus connection until shutdown or the bus disappears.
+fn run_engine_thread(
+    shared: Arc<Shared>,
+    bus_address: String,
+    ready: std::sync::mpsc::Sender<Result<(), String>>,
+    shutdown: Arc<tokio::sync::Notify>,
+    mut commit_requests: tokio::sync::mpsc::UnboundedReceiver<CommitRequest>,
+) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            shared.close();
+            let _ = ready.send(Err(format!(
+                "could not start the IBus engine runtime: {error}"
+            )));
+            return;
+        }
+    };
+    let connection = match runtime.block_on(activate(shared.clone(), &bus_address)) {
+        Ok(connection) => connection,
+        Err(error) => {
+            shared.close();
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    if ready.send(Ok(())).is_err() {
+        shared.close();
+        return;
+    }
+    runtime.block_on(async {
+        loop {
+            tokio::select! {
+                () = shutdown.notified() => break,
+                () = connection.closed() => break,
+                request = commit_requests.recv() => {
+                    let Some(request) = request else { break };
+                    let result = if !shared.focused() {
+                        Err("the IBus engine does not have focus".to_owned())
+                    } else {
+                        match IbusText::new(&request.text).and_then(IbusText::into_variant) {
+                            Ok(variant) => match tokio::time::timeout(
+                                COMMIT_TIMEOUT,
+                                connection.emit_signal(
+                                    None::<&str>,
+                                    ENGINE_PATH,
+                                    ENGINE_INTERFACE,
+                                    "CommitText",
+                                    &(variant,),
+                                ),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {
+                                    // Give the daemon's XIM server time to hand
+                                    // this commit to the client before the
+                                    // next request replaces its queue slot.
+                                    tokio::time::sleep(Duration::from_millis(20)).await;
+                                    Ok(())
+                                }
+                                Ok(Err(error)) => {
+                                    Err(format!("the CommitText signal failed: {error}"))
+                                }
+                                Err(_) => {
+                                    Err("timed out emitting the CommitText signal".to_owned())
+                                }
+                            },
+                            Err(error) => Err(error),
+                        }
+                    };
+                    let _ = request.reply.send(result);
+                }
+            }
+        }
+    });
+    shared.close();
+}
+
+/// Connects and activates the engine, retrying while the daemon comes up.
+async fn activate(shared: Arc<Shared>, bus_address: &str) -> Result<Connection, String> {
+    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    let mut last_error = "the private IBus daemon did not answer".to_owned();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "the private IBus daemon did not accept the Neha engine: {last_error}"
+            ));
+        }
+        match tokio::time::timeout(
+            remaining,
+            register_and_activate(shared.clone(), bus_address),
+        )
+        .await
+        {
+            Ok(Ok(connection)) => return Ok(connection),
+            Ok(Err(error)) => last_error = error,
+            Err(_) => {
+                return Err(format!(
+                    "the private IBus daemon did not accept the Neha engine in time: {last_error}"
+                ));
+            }
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "the private IBus daemon did not accept the Neha engine: {last_error}"
+            ));
+        }
+        tokio::time::sleep(CONNECT_RETRY.min(remaining)).await;
+    }
+}
+
+/// One connection attempt: export the objects, register, and activate.
+async fn register_and_activate(
+    shared: Arc<Shared>,
+    bus_address: &str,
+) -> Result<Connection, String> {
+    let connection = zbus::connection::Builder::address(bus_address)
+        .build()
+        .await
+        .map_err(|error| format!("could not connect to the private IBus bus: {error}"))?;
+    connection
+        .object_server()
+        .at(ENGINE_PATH, Engine { shared })
+        .await
+        .map_err(|error| format!("could not export the IBus engine object: {error}"))?;
+    connection
+        .object_server()
+        .at(FACTORY_PATH, Factory)
+        .await
+        .map_err(|error| format!("could not export the IBus factory object: {error}"))?;
+    let component = component_variant()?;
+    connection
+        .call_method(
+            Some(IBUS_SERVICE),
+            IBUS_PATH,
+            Some(IBUS_SERVICE),
+            "RegisterComponent",
+            &(component,),
+        )
+        .await
+        .map_err(|error| format!("the IBus daemon refused the Neha component: {error}"))?;
+    connection
+        .call_method(
+            Some(IBUS_SERVICE),
+            IBUS_PATH,
+            Some(IBUS_SERVICE),
+            "SetGlobalEngine",
+            &(ENGINE_NAME,),
+        )
+        .await
+        .map_err(|error| format!("the IBus daemon could not activate the Neha engine: {error}"))?;
+    Ok(connection)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ibus_wire_signatures_match_the_protocol() {
+        assert_eq!(IbusAttrList::SIGNATURE.to_string(), "(sa{sv}av)");
+        assert_eq!(IbusText::SIGNATURE.to_string(), "(sa{sv}sv)");
+        assert_eq!(
+            IbusEngineDesc::SIGNATURE.to_string(),
+            "(sa{sv}ssssssssussssssss)"
+        );
+        assert_eq!(IbusComponent::SIGNATURE.to_string(), "(sa{sv}ssssssssavav)");
+    }
+
+    #[test]
+    fn commit_text_variant_carries_the_text_and_an_empty_attribute_list() {
+        let variant = IbusText::new("héllo")
+            .expect("an IBusText constructs")
+            .into_variant()
+            .expect("an IBusText encodes as a variant");
+        assert_eq!(variant.value_signature().to_string(), "(sa{sv}sv)");
+
+        let Variant::Structure(structure) = &*variant else {
+            panic!("IBusText must encode as a structure");
+        };
+        let fields = structure.fields();
+        assert_eq!(fields.len(), 4);
+        assert_eq!(
+            <&str>::try_from(&fields[0]).expect("the class name is a string"),
+            "IBusText"
+        );
+        assert_eq!(
+            <&str>::try_from(&fields[2]).expect("the text is a string"),
+            "héllo"
+        );
+        let Variant::Variant(attr_list) = &fields[3] else {
+            panic!("the attribute list must be a variant");
+        };
+        assert_eq!(attr_list.value_signature().to_string(), "(sa{sv}av)");
+        let Variant::Structure(attr_list) = &**attr_list else {
+            panic!("the attribute list must encode as a structure");
+        };
+        let attr_fields = attr_list.fields();
+        assert_eq!(
+            <&str>::try_from(&attr_fields[0]).expect("the class name is a string"),
+            "IBusAttrList"
+        );
+        let Variant::Array(attributes) = &attr_fields[2] else {
+            panic!("the attributes must encode as an array");
+        };
+        assert!(attributes.is_empty());
+
+        let context = zbus::wire::serialized::Context::new(zbus::wire::LE, 0);
+        let encoded = zbus::wire::to_bytes(context, &variant)
+            .expect("the CommitText variant serializes on the wire");
+        let (decoded, _) = encoded
+            .deserialize::<OwnedVariant>()
+            .expect("the CommitText variant decodes from the wire");
+        assert_eq!(decoded, variant);
+    }
+
+    #[test]
+    fn component_registration_carries_the_neha_engine() {
+        let variant = component_variant().expect("the component encodes");
+        assert_eq!(
+            variant.value_signature().to_string(),
+            "(sa{sv}ssssssssavav)"
+        );
+        let Variant::Structure(structure) = &*variant else {
+            panic!("IBusComponent must encode as a structure");
+        };
+        let fields = structure.fields();
+        assert_eq!(fields.len(), 12);
+        assert_eq!(
+            <&str>::try_from(&fields[0]).expect("the class name is a string"),
+            "IBusComponent"
+        );
+        assert_eq!(
+            <&str>::try_from(&fields[2]).expect("the component name is a string"),
+            COMPONENT_NAME
+        );
+        assert_eq!(
+            <&str>::try_from(&fields[8]).expect("the execution path is a string"),
+            ""
+        );
+        let Variant::Array(engines) = &fields[11] else {
+            panic!("the component's engines must be an array");
+        };
+        assert_eq!(engines.len(), 1);
+        let Variant::Variant(desc) = &engines.inner()[0] else {
+            panic!("an engine description must be a variant");
+        };
+        let Variant::Structure(desc) = &**desc else {
+            panic!("the engine description must encode as a structure");
+        };
+        let desc_fields = desc.fields();
+        assert_eq!(desc_fields.len(), 19);
+        assert_eq!(
+            <&str>::try_from(&desc_fields[0]).expect("the class name is a string"),
+            "IBusEngineDesc"
+        );
+        assert_eq!(
+            <&str>::try_from(&desc_fields[2]).expect("the engine name is a string"),
+            ENGINE_NAME
+        );
+    }
+}

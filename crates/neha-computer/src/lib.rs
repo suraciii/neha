@@ -40,6 +40,8 @@ pub mod archive;
 pub mod channel;
 #[cfg(feature = "daemon")]
 pub mod daemon;
+#[cfg(target_os = "linux")]
+pub(crate) mod ibus_input;
 pub mod local;
 pub mod output;
 pub mod picture;
