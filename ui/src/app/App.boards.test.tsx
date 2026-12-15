@@ -643,6 +643,51 @@ describe("a standalone Board", () => {
     );
   });
 
+  it("shows only a reliable one-line attachment hint on a Task card", async () => {
+    space.boards = [boardFixture()];
+    const withImage = messageFixture("m1", "Design the timer");
+    const withMissing = messageFixture("m2", "Write release notes");
+    const imageThread = threadFixture(withImage);
+    imageThread.thread.latest = {
+      author: withImage.author,
+      preview: "Attached the timer artwork",
+      card: null,
+      file: "f1",
+      at: withImage.at,
+      seq: withImage.seq,
+    };
+    const missingThread = threadFixture(withMissing);
+    missingThread.thread.latest = {
+      author: withMissing.author,
+      preview: "Attached notes",
+      card: null,
+      file: "missing-file",
+      at: withMissing.at,
+      seq: withMissing.seq,
+    };
+    space.groupMessages = [withImage, withMissing];
+    space.groupThreads = [imageThread, missingThread];
+    space.files = [
+      fileOf({
+        id: "f1",
+        chat: "board1",
+        name: "timer-artwork.png",
+        media_type: "image/png",
+      }),
+    ];
+    space.tasks = [taskFixture("t1", "m1", "completed"), taskFixture("t2", "m2", "completed")];
+    const view = await openBoard();
+    await waitFor(() =>
+      expect(element(view, '[data-task="t1"] .board-lanes__attachment').textContent).toContain(
+        "timer-artwork.png",
+      ),
+    );
+    expect(
+      element(view, '[data-task="t1"] .board-lanes__attachment').querySelector("img"),
+    ).toBeNull();
+    expect(view.container.querySelector('[data-task="t2"] .board-lanes__attachment')).toBeNull();
+  });
+
   it("keeps same-named assignees apart in the lanes, its filter, and the Thread", async () => {
     // A second Bot called "Scout" on another Chat is the only thing telling the
     // two assignments apart before the list, the filter, and the Thread show it.
@@ -1873,6 +1918,54 @@ describe("a standalone Board", () => {
       expect(rosterRow(view, "Launch Board").textContent).toContain("Waiting on you"),
     );
     expect(rosterRow(view, "Launch Board").querySelector("[data-board-waiting=true]")).toBeTruthy();
+  });
+
+  it("shows a personal Board request in the roster, head, and Task, then opens its Task", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1" })];
+    space.questions = [questionFixture()];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Launch Board")).toBeTruthy());
+
+    // Two scopes: the Board row's own request count and the Space-wide inbox.
+    expect(element(view, ".roster__board-requests").textContent).toContain("1");
+    expect(element(view, '[data-board-requests="board1"]').textContent).toContain("1");
+
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(element(view, "[data-board-request-callout]")).toBeTruthy());
+    const callout = element(view, "[data-board-request-callout]");
+    expect(callout.textContent).toContain("Waiting on you");
+    expect(callout.textContent).toContain("Which environment?");
+    expect(element(view, '[data-task="t1"] .board-lanes__request').textContent).toContain(
+      "Waiting on you",
+    );
+
+    flush(() => fireEvent.click(callout));
+    await waitFor(() => expect(element(view, '[data-board-request="q1"]')).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '[data-board-request="q1"]')));
+    await waitFor(() =>
+      expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch"),
+    );
+  });
+
+  it("opens the Space-wide Board inbox and lands on the named Board", async () => {
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1" })];
+    space.questions = [questionFixture()];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__board-requests")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__board-requests")));
+    await waitFor(() => expect(element(view, ".board-requests-sheet__board")).toBeTruthy());
+    expect(element(view, ".board-requests-sheet__board").textContent).toBe("Launch Board");
+    flush(() => fireEvent.click(element(view, '[data-board-request="q1"]')));
+    await waitFor(() => expect(element(view, ".board-view h1").textContent).toBe("Launch Board"));
+    await waitFor(() =>
+      expect(element(view, ".board-thread .page__titles h1").textContent).toBe("Prep launch"),
+    );
   });
 
   it("makes a Board Task Thread its own phone history step", async () => {

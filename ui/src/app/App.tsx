@@ -21,6 +21,7 @@ import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
+import BoardRequestsSheet from "@/app/shell/BoardRequestsSheet";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
@@ -1535,6 +1536,12 @@ export default function App() {
     openBoardTask(task);
   }
 
+  function openBoardRequest(boardId: string, request?: string | null) {
+    openBoard(boardId, { focus: { tab: "tasks", requests: true, requestId: request ?? null } });
+  }
+
+  const [boardRequestsOpen, setBoardRequestsOpen] = createSignal(false);
+
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
       account,
@@ -1671,7 +1678,14 @@ export default function App() {
                           onCompleted={() => setLocalOnboarding(false)}
                         />
                       </Show>
-                      <div class={shellClass()} style={paneWidths.style()}>
+                      <div
+                        class={`${shellClass()}${
+                          view() === "board" && boardTask() !== null && !isMobile()
+                            ? " app--board-docked"
+                            : ""
+                        }`}
+                        style={paneWidths.style()}
+                      >
                         <Roster
                           account={account()}
                           homeBanner={homeConnectBanner()}
@@ -1772,6 +1786,10 @@ export default function App() {
                           onPlugins={() => selectView("plugins")}
                           onBoards={() => selectView("boards")}
                           onBoard={(known) => openBoard(known.board)}
+                          onBoardRequests={(known) => {
+                            if (known) openBoardRequest(known.board);
+                            else setBoardRequestsOpen(true);
+                          }}
                           onAllTasks={() => selectView("all-tasks")}
                           onAutomations={() => selectView("automations")}
                           onSettings={() => openSettings()}
@@ -1786,6 +1804,18 @@ export default function App() {
                           notificationBusy={notificationBusy}
                           onNotificationMute={setNotificationMuted}
                         />
+                        <Show when={boardRequestsOpen()}>
+                          <BoardRequestsSheet
+                            entries={attentionEntries()}
+                            boards={boards.active()}
+                            account={account()}
+                            onOpen={(id, request) => {
+                              setBoardRequestsOpen(false);
+                              openBoardRequest(id, request);
+                            }}
+                            onClose={() => setBoardRequestsOpen(false)}
+                          />
+                        </Show>
                         <Show when={!isMobile() && !libraryView()}>
                           <PaneResizer
                             side="roster"
@@ -1816,6 +1846,7 @@ export default function App() {
                               users={() => chatState.users}
                               computers={() => chatState.computers}
                               credentials={() => Object.values(chatState.requests)}
+                              attention={() => attentionEntries()}
                               vaultEntries={() => settingsState.vault}
                               onVaultChanged={refreshVault}
                               onOpenBotChat={(bot) => {

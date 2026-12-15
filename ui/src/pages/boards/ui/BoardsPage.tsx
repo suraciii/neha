@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   Account,
+  AttentionEntry,
   BoardView as Board,
   Bot,
   Commands,
@@ -51,6 +52,7 @@ interface BoardsPageProps {
   bots: () => Bot[];
   computers: () => Computer[];
   credentials: () => VaultRequest[];
+  attention: () => AttentionEntry[];
   vaultEntries: () => VaultEntry[];
   // Re-reads the User's Vault after a Board Credential Card saves or grants.
   onVaultChanged: () => void;
@@ -88,6 +90,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             bots={props.bots()}
             computers={props.computers()}
             credentials={props.credentials()}
+            attention={props.attention()}
             vaultEntries={props.vaultEntries()}
             onVaultChanged={props.onVaultChanged}
             onOpenBotChat={props.onOpenBotChat}

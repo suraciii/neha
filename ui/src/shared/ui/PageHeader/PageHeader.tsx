@@ -10,6 +10,8 @@ export interface PageHeaderProps {
   titleTabIndex?: number;
   headingLevel?: 1 | 2;
   sub?: JSX.Element;
+  // A compact control beside the heading, such as a Board's waiting requests.
+  titleExtra?: JSX.Element;
   start?: JSX.Element;
   /** Wrap start + titles in .page__identity (used for the mobile floating pill). */
   identity?: boolean;
@@ -30,11 +32,13 @@ export interface PageHeaderProps {
 export default function PageHeader(props: PageHeaderProps) {
   const resolvedStart = children(() => props.start);
   const resolvedSub = children(() => props.sub);
+  const resolvedTitleExtra = children(() => props.titleExtra);
   const resolvedActions = children(() => props.actions);
   const resolvedChildren = children(() => props.children);
 
   const hasStart = () => resolvedStart.toArray().length > 0;
   const hasSub = () => resolvedSub.toArray().length > 0;
+  const hasTitleExtra = () => resolvedTitleExtra.toArray().length > 0;
   const hasActions = () => resolvedActions.toArray().length > 0;
   const hasChildren = () => resolvedChildren.toArray().length > 0;
   const hasTitles = () => props.title !== undefined || hasChildren();
@@ -64,7 +68,15 @@ export default function PageHeader(props: PageHeaderProps) {
   const renderTitles = () => (
     <Show when={hasTitles()}>
       <div class="page__titles">
-        <Show when={props.title !== undefined}>{renderHeading()}</Show>
+        <Show
+          when={hasTitleExtra()}
+          fallback={<Show when={props.title !== undefined}>{renderHeading()}</Show>}
+        >
+          <div class="page__title-row">
+            <Show when={props.title !== undefined}>{renderHeading()}</Show>
+            {resolvedTitleExtra()}
+          </div>
+        </Show>
         <Show when={hasSub()}>
           <div class="page__sub">{resolvedSub()}</div>
         </Show>

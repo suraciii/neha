@@ -31,12 +31,28 @@ interface BoardTaskLanesProps {
   bots: Bot[];
   deletedBots?: Array<{ bot: string; name: string }>;
   filter: TaskFilter;
+  // The Task whose Thread is open, so the card and the detail share one line.
+  selectedTask?: string | null;
+  // How many verified requests on this Task wait for the reader.
+  requestsByTask?: Record<string, number>;
+  // How many other Tasks directly wait on this one.
+  dependentsByTask?: Record<string, number>;
+  // One reliable, already-authorized attachment hint; never a guess.
+  attachmentOf?: (task: TaskView) => BoardTaskAttachment | null;
   onFilterChange: (filter: TaskFilter) => void;
+  // The Board toolbar owns the one Filter entry; the panel stays with the list.
+  filtersOpen: boolean;
+  onFiltersOpenChange: (open: boolean) => void;
   onOpen: (task: TaskView) => void;
   // The Task the reader came back from. Focus lands on its card, or on the
   // list itself when the Task left the lanes.
   restoreFocus?: string | null;
   onFocusRestored?: () => void;
+}
+
+export interface BoardTaskAttachment {
+  icon: "image" | "file" | "book";
+  label: string;
 }
 
 // The lanes stack when the Board's content area is this narrow. It is the
@@ -75,13 +91,14 @@ interface TaskReason {
 // entry, one assignee, and at most one dependency sentence; the lane count and
 // the cards always describe the same visible set.
 export default function BoardTaskLanes(props: BoardTaskLanesProps) {
-  const [filtersOpen, setFiltersOpen] = createSignal(false);
+  const filtersOpen = () => props.filtersOpen;
   const [canceledOpen, setCanceledOpen] = createSignal(false);
   const [width, setWidth] = createSignal(0);
   const narrowViewport = createNarrowViewport();
   let root: HTMLDivElement | undefined;
   let lastRestored: string | null = null;
   let pendingFocus: string | null = null;
+  const laneElements = new Map<BoardTaskLane, HTMLElement>();
 
   onSettled(() => {
     if (!root) return;
@@ -262,6 +279,15 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return laneTasks().get(lane)?.length ?? 0;
   }
 
+  const sparse = () =>
+    visible().length > 0 &&
+    visible().every((task) => boardTaskLane(task.state) === "todo") &&
+    !stacked();
+
+  function jumpTo(lane: BoardTaskLane): void {
+    laneElements.get(lane)?.scrollIntoView?.({ block: "start" });
+  }
+
   // One Task's Bot: the one working it, then the assignment; an ID this page
   // cannot resolve says so instead of showing the internal ID.
   function TaskPerson(props: { task: TaskView }) {
@@ -285,26 +311,13 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   return (
     <section
-      class={`board-lanes${stacked() ? " board-lanes--stacked" : ""}`}
+      class={`board-lanes${stacked() ? " board-lanes--stacked" : ""}${
+        sparse() ? " board-lanes--sparse" : ""
+      }`}
       ref={root}
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
     >
-      <div class="board-lanes__filters">
-        <button
-          class={`chip chip--button board-lanes__filter-toggle${
-            filtered() || filtersOpen() ? " is-active" : ""
-          }`}
-          type="button"
-          aria-expanded={filtersOpen() ? "true" : "false"}
-          aria-controls="board-task-filter-panel"
-          onClick={() => setFiltersOpen((open) => !open)}
-        >
-          <Icon name="filter" size="sm" />
-          <span>{filtered() ? t("task.filter.active") : t("task.filter.entry")}</span>
-        </button>
-      </div>
-
       <Show when={filtersOpen()}>
         <div class="board-lanes__filter-panel" id="board-task-filter-panel">
           <Show when={tags().length > 0}>
@@ -352,6 +365,19 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         </div>
       </Show>
 
+      <Show when={stacked() && visible().length > 0}>
+        <nav class="board-lanes__jump" aria-label={t("boards.lanes.jump")}>
+          <For each={STACKED_ORDER}>
+            {(lane) => (
+              <button type="button" disabled={count(lane) === 0} onClick={() => jumpTo(lane)}>
+                <span>{t(LANE_LABELS[lane])}</span>
+                <b>{count(lane)}</b>
+              </button>
+            )}
+          </For>
+        </nav>
+      </Show>
+
       <Show
         when={visible().length > 0}
         fallback={
@@ -367,6 +393,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 class="board-lanes__lane"
                 aria-labelledby={`board-lane-${lane}`}
                 data-lane={lane}
+                ref={(element) => {
+                  laneElements.set(lane, element);
+                }}
               >
                 <h2 class="board-lanes__lane-title" id={`board-lane-${lane}`}>
                   <Show when={LANE_ICONS[lane]}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
@@ -378,20 +407,50 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     {(task) => (
                       <li>
                         <button
-                          class="board-lanes__card"
+                          class={`board-lanes__card${
+                            props.selectedTask === task.task ? " is-selected" : ""
+                          }`}
                           type="button"
                           data-task={task.task}
+                          aria-current={props.selectedTask === task.task ? "true" : undefined}
                           onClick={() => props.onOpen(task)}
                         >
                           <span class="board-lanes__card-copy">
-                            <span class="board-lanes__card-name">{titleOf(task)}</span>
+                            <span class="board-lanes__card-head">
+                              <span class="board-lanes__card-name">{titleOf(task)}</span>
+                              <Show when={(props.requestsByTask?.[task.task] ?? 0) > 0}>
+                                <span class="board-lanes__request">
+                                  <Icon name="message" size="sm" />
+                                  <span>{t("boards.task.waitingOnYou")}</span>
+                                </span>
+                              </Show>
+                            </span>
                             <Show when={reasonFor(task)}>
                               {(reason) => (
-                                <span class={`board-lanes__why board-lanes__why--${reason().tone}`}>
-                                  <Show when={reason().icon}>
-                                    {(icon) => <Icon name={icon()} size="sm" />}
-                                  </Show>
-                                  <span>{reason().text}</span>
+                                <Show
+                                  when={
+                                    !(
+                                      (props.requestsByTask?.[task.task] ?? 0) > 0 &&
+                                      reason().tone === "blocked"
+                                    )
+                                  }
+                                >
+                                  <span
+                                    class={`board-lanes__why board-lanes__why--${reason().tone}`}
+                                  >
+                                    <Show when={reason().icon}>
+                                      {(icon) => <Icon name={icon()} size="sm" />}
+                                    </Show>
+                                    <span>{reason().text}</span>
+                                  </span>
+                                </Show>
+                              )}
+                            </Show>
+                            <Show when={props.attachmentOf?.(task)}>
+                              {(attachment) => (
+                                <span class="board-lanes__attachment">
+                                  <Icon name={attachment().icon} size="sm" />
+                                  <span>{attachment().label}</span>
                                 </span>
                               )}
                             </Show>
@@ -401,15 +460,20 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                             <Show when={task.tags.length > 0}>
                               <span class="board-lanes__labels">{task.tags.join(" · ")}</span>
                             </Show>
+                            <Show when={(props.dependentsByTask?.[task.task] ?? 0) > 0}>
+                              <span class="board-lanes__ahead">
+                                <Icon name="branch" size="sm" />
+                                {t("boards.task.dependents", {
+                                  count: props.dependentsByTask?.[task.task] ?? 0,
+                                })}
+                              </span>
+                            </Show>
                           </span>
                           <Icon name="chevron-right" size="sm" class="board-lanes__go" />
                         </button>
                       </li>
                     )}
                   </For>
-                  <Show when={!stacked() && count(lane) === 0}>
-                    <li class="board-lanes__blank">{t("boards.lane.empty")}</li>
-                  </Show>
                 </ul>
               </section>
             )}
@@ -431,9 +495,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 {(task) => (
                   <li>
                     <button
-                      class="board-lanes__card"
+                      class={`board-lanes__card${
+                        props.selectedTask === task.task ? " is-selected" : ""
+                      }`}
                       type="button"
                       data-task={task.task}
+                      aria-current={props.selectedTask === task.task ? "true" : undefined}
                       onClick={() => props.onOpen(task)}
                     >
                       <span class="board-lanes__card-copy">
