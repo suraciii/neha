@@ -188,29 +188,36 @@ impl DeploymentRuntime {
         keep_data: bool,
         epoch: u64,
     ) -> Result<(), HostingError> {
-        if !self.placement.hosts_spaces() {
-            let pool = self.required_space_compute_pool(id).await?;
+        // Local and Standalone deployments host every Space in-process.
+        if !self.placement.is_cluster() {
+            self.stop_space_runtime(id).await;
+            return self
+                .stop_space_workers_at(id, keep_data, epoch)
+                .await
+                .map_err(HostingError::Unavailable);
+        }
+        // A Cluster Pod stops Workers locally only for a Space in its own
+        // pool. A Role::All Pod otherwise would command its own Supervisor
+        // for another pool's Space and report a cleanup it never performed.
+        let pool = self.required_space_compute_pool(id).await?;
+        if !self.placement.hosts_spaces() || pool != self.compute_pool {
             if self.compute_pool_is_local(&pool) {
                 let address = self.healthy_space_node(&pool).await?;
-                self.post_stop_workers(&address, id, keep_data, epoch)
-                    .await?;
-            } else {
-                let gateway = self.gateway_url().ok_or_else(|| {
-                    HostingError::Unavailable(
-                        "the Space compute pool is remote but no Gateway URL is configured"
-                            .to_owned(),
-                    )
-                })?;
-                self.post_stop_workers_through_gateway(gateway, id, keep_data, epoch)
-                    .await?;
+                return self.post_stop_workers(&address, id, keep_data, epoch).await;
             }
-        } else {
-            self.stop_space_runtime(id).await;
-            self.stop_space_workers_at(id, keep_data, epoch)
-                .await
-                .map_err(HostingError::Unavailable)?;
+            let gateway = self.gateway_url().ok_or_else(|| {
+                HostingError::Unavailable(
+                    "the Space compute pool is remote but no Gateway URL is configured".to_owned(),
+                )
+            })?;
+            return self
+                .post_stop_workers_through_gateway(gateway, id, keep_data, epoch)
+                .await;
         }
-        Ok(())
+        self.stop_space_runtime(id).await;
+        self.stop_space_workers_at(id, keep_data, epoch)
+            .await
+            .map_err(HostingError::Unavailable)
     }
 
     /// Selects a live Space Pod in one compute pool, preferring one that is
@@ -1361,8 +1368,10 @@ impl DeploymentRuntime {
             )
         })?;
         let target = Self::internal_target(gateway, &path, None)?;
-        self.post_unfreeze(id, &target, self.gateway_control_timeout)
-            .await
+        // A cross-pool unfreeze traverses both Gateways; the shorter generic
+        // Gateway control budget must not cut the Space's own wait in half.
+        let timeout = self.unfreeze_timeout.max(self.gateway_control_timeout);
+        self.post_unfreeze(id, &target, timeout).await
     }
 
     async fn post_unfreeze(

@@ -536,10 +536,11 @@ archive switch: even when `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
 and is never abandoned; an `active` row produces no deadline while archiving is
 off. Each wake recomputes the deadline from the wake time, so repeated wakes do
 not form a hot loop. An `archived` row adds no wakeup and waits for a real wake
-or operation. When the store opens with archiving enabled, the Space refreshes the ledger
-deadline, restoring an active deadline that a pre-contract migration or a
-disabled period left unwritten; in-flight resume deadlines are maintained by
-every ledger mutation, passivation and rebuild even while archiving is off.
+or operation. When the store opens with archiving enabled, the Space refreshes
+the ledger deadline, restoring an active deadline that a migration into a target
+older than schema 45 or a disabled period left unwritten; in-flight resume
+deadlines are maintained by every ledger mutation, passivation and rebuild even
+while archiving is off.
 
 Waking an archived Computer creates a fresh PVC with
 `volumeBindingMode: WaitForFirstConsumer`, so it can bind in any healthy
@@ -601,29 +602,31 @@ changing the physical Space version or the minimum reader version, so schema 45
 N-1 Space Pods keep serving. A schema 46 Space Pod refuses admission until the
 expand installs the schema 45 and 46 objects.
 
-During the expanded window, a schema 46 Space Pod skips archive scheduling and
-archive writes until the minimum reader version reaches 46. After every N-1
-Space and Host Pod has exited, run `neha migrate-schema --contract`; it verifies
-the expanded objects and active N-1 Pod count, advances Space to 46/46 and
-Host to 15/15, and aligns each Space's `meta.min_reader_version`. Archiving
-becomes active after that contract. A schema 45 Pod refuses the 46/46 database
-as too new, so roll back only to a build that understands schema 46 or restore
-the pre-expand backup.
+The archive wakeup gate is fixed at Space schema 45, not at the build's write
+version: during the expanded v45 to v46 window (Space 45/45 or 46/46), a
+`min_reader_version` of 45 or newer enables archive scheduling and archive
+writes, and a schema 45 reader already preserves archive wakeups. After every
+N-1 Space and Host Pod has exited, run `neha migrate-schema --contract`; it
+verifies the expanded objects and active N-1 Pod count, advances Space to 46/46
+and Host to 15/15, and aligns each Space's `meta.min_reader_version`. Only a
+historical target older than schema 45 needs `--contract` first. A schema 45
+Pod refuses the 46/46 database as too new, so roll back only to a build that
+understands schema 46 or restore the pre-expand backup.
 
 `neha migrate-db` accepts a stopped SQLite Space source at schema 45 or 46. Its
 PostgreSQL target must be a schema 46/46 baseline or an expanded schema 45/45
 baseline with the schema 46 objects present. The migration copies
 `computer_workspace_archives` with the other rows and verifies its sorted
-SHA-256 checksum. It refuses an expanded schema 45/45 target and asks for
-`migrate-schema --contract` first when Workspace archiving is enabled
-(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and
-`NEHA_WORKER_ALWAYS_ON` not set to 1) or when the source ledger contains an
-`active`, `archiving`, or `restoring` row, because an N-1 schema 45 Pod would
-overwrite the archive deadline. Only when archiving is disabled and the source
-ledger is empty or contains only `archived` rows is the expanded 45/45 target
-accepted; `archived` rows schedule no wakeup and wait for demand. The 46/46
-target writes active archive deadlines only while archiving is enabled and
-keeps in-flight `archiving`/`restoring` resume deadlines even when it is off.
+SHA-256 checksum. The archive wakeup gate is fixed at Space schema 45, so both
+the 46/46 and expanded 45/45 targets accept Workspace archiving enabled
+(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and `NEHA_WORKER_ALWAYS_ON`
+not set to 1) and a source ledger containing `active`, `archiving`, or
+`restoring` rows: a schema 45 reader already preserves archive wakeups during
+the v45 to v46 rolling upgrade. Both targets write active archive deadlines
+only while archiving is enabled and keep in-flight `archiving`/`restoring`
+resume deadlines even when it is off; a source ledger containing only
+`archived` rows schedules no wakeup and waits for demand. Only a historical
+target older than schema 45 is refused with `migrate-schema --contract` first.
 The migration rebuilds `space_next_wakeups` from Automations, queued Automation
 Runs, pending expiries, and the archive ledger; the first Space open refreshes
 that deadline from the ledger.
@@ -1318,9 +1321,10 @@ start the new image before the expand Job commits.
 5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
    the retired Space tables (the 7 Space-local identity tables and any
    lingering `space_snapshots` table) and advance the physical and minimum
-   reader versions. The schema 46 contract also enables workspace archiving;
-   see [Archive silent Workspaces](#archive-silent-workspaces). Then clean up
-   the completed migration Jobs:
+   reader versions. Workspace archiving is gated on the fixed Space schema 45
+   baseline, not on the 46/46 contract; see
+   [Archive silent Workspaces](#archive-silent-workspaces). Then clean up the
+   completed migration Jobs:
 
    ```bash
    kubectl -n neha-system delete job neha-schema-contract --ignore-not-found
@@ -1678,15 +1682,15 @@ expanded Host 14/min14 baseline, or an expanded Host 13/min13 baseline that
 already has the Host schema 12, 13, 14, and 15 objects, is also accepted. Other
 version matrices are refused before any row moves. The per-Space
 `meta.min_reader_version` follows the target Space matrix. An expanded 45/45
-target is refused until `migrate-schema --contract` advances it to 46/46 when
-Workspace archiving is enabled or when the source archive ledger contains an
-`active`, `archiving`, or `restoring` row, even with archiving disabled. Only
-when archiving is disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
-`NEHA_WORKER_ALWAYS_ON=1`) and the source ledger is empty or holds only
-`archived` rows is the expanded 45/45 target accepted. A schema 46/46 target
-writes active archive deadlines only while archiving is enabled and keeps
-in-flight `archiving`/`restoring` resume deadlines even when it is off; the
-first Space open refreshes the deadline from the ledger.
+target accepts Workspace archiving enabled and source ledger rows in `active`,
+`archiving`, or `restoring` state; a schema 45 reader already preserves archive
+wakeups during the v45 to v46 rolling upgrade. Both the 46/46 and expanded 45/45
+targets write active archive deadlines only while archiving is enabled and keep
+in-flight `archiving`/`restoring` resume deadlines even when it is off; a
+source ledger holding only `archived` rows schedules no wakeup. Only a
+historical target older than schema 45 is refused with
+`migrate-schema --contract` first. The first Space open refreshes the deadline
+from the ledger.
 
 A source Host with a confirmed Authenticator requires a fresh Host 15/15
 target. Dry-run, migration, and resume refuse expanded Host 13/13 or 14/14

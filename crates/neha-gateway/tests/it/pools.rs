@@ -722,6 +722,44 @@ async fn internal_target_pod_control_is_exact_and_never_fakes_success() {
     gateway.shutdown().await;
 }
 
+/// A newly registered Pod can appear in `cluster_nodes` before the periodic
+/// membership refresh; a `?target_pod` control request refreshes once and
+/// reaches it instead of returning a false 503.
+#[tokio::test(flavor = "multi_thread")]
+async fn internal_target_pod_refreshes_membership_for_a_newly_registered_pod() {
+    let new_pod = backend().await;
+    let space: Id = SPACE.parse().unwrap();
+    let placement = placement_in_pool("default", space, None);
+    let initial = ClusterSnapshot {
+        active: HashMap::from([("space".to_owned(), placement.clone())]),
+        by_id: HashMap::from([(space, placement.clone())]),
+        nodes: Vec::new(),
+    };
+    let mut config = base_config(Vec::new());
+    config.trusted_proxies = vec!["127.0.0.1/32".parse().unwrap()];
+    let (gateway, directory) = gateway_with_config(config, initial).await;
+    let new_node = node(new_pod.addr(), false);
+    directory.set(ClusterSnapshot {
+        active: HashMap::from([("space".to_owned(), placement.clone())]),
+        by_id: HashMap::from([(space, placement)]),
+        nodes: vec![new_node.clone()],
+    });
+
+    let target = format!(
+        "/internal/spaces/{space}/freeze?target_pod={}",
+        new_node.pod_id
+    );
+    assert_eq!(
+        post_internal(gateway.addr, &target).await.0,
+        StatusCode::OK,
+        "the target_pod miss refreshes membership and reaches the new Pod"
+    );
+    assert_eq!(new_pod.hits(), 1);
+    assert_eq!(new_pod.recorded()[0].target, target);
+    assert_eq!(directory.reads(), 2, "startup plus one target_pod refresh");
+    gateway.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cold_stop_workers_member_provision_and_freeze_contracts() {
     let pool_a = wake_backend().await;

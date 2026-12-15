@@ -1801,7 +1801,7 @@ async fn an_expanded_v45_target_keeps_matching_minimum_reader_versions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v45_target_is_refused_while_workspace_archiving_is_enabled() {
+async fn an_expanded_v45_target_accepts_archiving_and_archived_rows() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1813,8 +1813,9 @@ async fn an_expanded_v45_target_is_refused_while_workspace_archiving_is_enabled(
         .execute(&target.admin)
         .await
         .unwrap();
-    // A source with only an archived row schedules no wakeup; with archiving
-    // disabled it can still migrate into an expanded 45/45 target.
+    // A source with only an archived row schedules no wakeup. An expanded
+    // 45/45 target already preserves archive wakeups during the v45 to v46
+    // rolling upgrade, so archiving enabled is accepted too.
     let archived_computer = Id::new();
     let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
     let mut source = open_sqlite(&database).await;
@@ -1835,55 +1836,25 @@ async fn an_expanded_v45_target_is_refused_while_workspace_archiving_is_enabled(
     .unwrap();
     source.close().await.unwrap();
 
-    // An expanded pre-contract target must not receive an archive wakeup an
-    // N-1 Pod could overwrite; both dry-run and real migration refuse.
-    for dry_run in [true, false] {
-        let refused = migrate(
-            &target,
-            &seed.root,
-            dry_run,
-            false,
-            &[(
-                "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
-                "7".to_owned(),
-            )],
-        );
-        assert!(
-            !refused.status.success(),
-            "expanded target accepted archiving dry_run={dry_run}"
-        );
-        assert!(
-            stderr(&refused).contains("migrate-schema --contract"),
-            "dry_run={dry_run}: {}",
-            stderr(&refused)
-        );
-    }
-    for table in ["events", "accounts", "space_cursors"] {
-        let count: i64 =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(count, 0, "a refused target gate left rows in {table}");
-    }
-
-    // With archiving disabled no archive deadline exists to protect, so the
-    // expanded target remains usable.
-    assert_success(&migrate(
-        &target,
-        &seed.root,
-        false,
-        false,
-        &[(
-            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
-            "0".to_owned(),
-        )],
-    ));
+    let env = [(
+        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+        "7".to_owned(),
+    )];
+    assert_success(&migrate(&target, &seed.root, true, false, &env));
+    assert_success(&migrate(&target, &seed.root, false, false, &env));
     let version: (i64, i64) = sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
         .fetch_one(&target.admin)
         .await
         .unwrap();
     assert_eq!(version, (45, 45));
+    let minimum: String = sqlx::query_scalar(
+        "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+    )
+    .bind(*seed.space.as_uuid())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(minimum, "45");
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
         .fetch_one(&target.admin)
         .await
@@ -1916,7 +1887,8 @@ async fn an_expanded_v45_target_is_refused_while_workspace_archiving_is_enabled(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v45_target_is_refused_for_source_rows_needing_a_wakeup() {
+async fn an_expanded_v45_target_writes_archive_wakeups_for_live_rows() {
+    let day = 86_400_000_000_i64;
     for state in ["active", "archiving", "restoring"] {
         let Some(target) = PgTarget::new().await else {
             eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
@@ -1925,6 +1897,8 @@ async fn an_expanded_v45_target_is_refused_for_source_rows_needing_a_wakeup() {
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         let computer = Id::new();
+        let now = Timestamp::now().as_microseconds();
+        let last_awake_at = now - 8 * day;
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let mut source = open_sqlite(&database).await;
         sqlx::query(
@@ -1935,9 +1909,9 @@ async fn an_expanded_v45_target_is_refused_for_source_rows_needing_a_wakeup() {
         )
         .bind(computer.to_string())
         .bind(state)
-        .bind(1_000_i64)
+        .bind(last_awake_at)
         .bind("spaces/s/workspaces/c/gen-1-nonce.tar.gz")
-        .bind(2_000_i64)
+        .bind(now)
         .execute(&mut source)
         .await
         .unwrap();
@@ -1948,42 +1922,57 @@ async fn an_expanded_v45_target_is_refused_for_source_rows_needing_a_wakeup() {
             .await
             .unwrap();
 
-        for dry_run in [true, false] {
-            let refused = migrate(
-                &target,
-                &seed.root,
-                dry_run,
-                false,
-                &[(
-                    "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
-                    "0".to_owned(),
-                )],
-            );
-            assert!(
-                !refused.status.success(),
-                "expanded target accepted source state {state} dry_run={dry_run}"
-            );
-            let stderr = stderr(&refused);
-            assert!(
-                stderr.contains("migrate-schema --contract"),
-                "state {state} dry_run={dry_run}: {stderr}"
-            );
-            assert!(
-                stderr.contains(state),
-                "state {state} dry_run={dry_run} not named: {stderr}"
-            );
-        }
-        for table in ["events", "computer_workspace_archives"] {
-            let count: i64 =
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-                    .fetch_one(&target.admin)
-                    .await
-                    .unwrap();
+        let env = [(
+            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+            "7".to_owned(),
+        )];
+        assert_success(&migrate(&target, &seed.root, true, false, &env));
+        let before_pg: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_success(&migrate(&target, &seed.root, false, false, &env));
+        let after_pg: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        let version: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(version, (45, 45));
+        let next_due: i64 =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        if state == "active" {
             assert_eq!(
-                count, 0,
-                "state {state}: a refused source gate left rows in {table}"
+                next_due,
+                last_awake_at + 7 * day,
+                "an active row keeps its archive deadline on an expanded 45/45 target"
+            );
+        } else {
+            assert!(
+                next_due >= before_pg + 60_000_000 && next_due <= after_pg + 60_000_000,
+                "state {state}: the resume deadline {next_due} must be anchored to migration time \
+                 [{before_pg}, {after_pg}]"
             );
         }
+        let copied: (String, i64) = sqlx::query_as(
+            "SELECT state, last_awake_at FROM computer_workspace_archives \
+             WHERE space_id = $1 AND computer_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(computer.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(copied, (state.to_owned(), last_awake_at));
         target.cleanup().await;
     }
 }

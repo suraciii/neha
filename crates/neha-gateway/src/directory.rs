@@ -33,6 +33,11 @@ pub struct SpacePlacement {
     pub id: Id,
     /// The owner Pod's address when the lease names an active Pod.
     pub owner: Option<SocketAddr>,
+    /// The owner Pod's stable identifier when the lease names one.
+    ///
+    /// Resolved against the live membership snapshot strictly within
+    /// `compute_pool` when the lease address is not (yet) routable.
+    pub owner_pod: Option<Uuid>,
     /// Whether the Space is active and publicly routable.
     pub active: bool,
     /// The compute pool that owns and runs this Space.

@@ -35,7 +35,7 @@ use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
-    V42_TABLES, V44_TABLES, V45_TABLES,
+    V42_TABLES, V44_TABLES, V45_TABLES, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -1496,9 +1496,9 @@ pub async fn count_target_host(
 /// The migration process reads the same `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` and
 /// `NEHA_WORKER_ALWAYS_ON` policy as a running Space; a deployment that
 /// disabled archiving gets no archive deadline, exactly like the online
-/// writers. A pre-contract target never receives an archive deadline: an N-1
-/// Pod would overwrite it, and the online contract gate makes the first Space
-/// open refresh the ledger (`ProjectedStore::open`).
+/// writers. A target older than schema 45 never receives an archive deadline:
+/// an older writer would overwrite it, and the online fixed-baseline gate
+/// makes the first Space open refresh the ledger (`ProjectedStore::open`).
 async fn migrated_archive_due(
     connection: &mut PgConnection,
     space: Id,
@@ -1506,7 +1506,7 @@ async fn migrated_archive_due(
     policy: WorkspaceArchivePolicy,
     target_minimum: i64,
 ) -> Result<Option<Timestamp>, MigrationError> {
-    if target_minimum < SCHEMA_VERSION {
+    if target_minimum < WORKSPACE_ARCHIVES_SCHEMA_VERSION {
         return Ok(None);
     }
     set_space_scope(connection, space).await?;
@@ -1536,21 +1536,23 @@ async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String
     Ok(states)
 }
 
-/// Refuses an expanded pre-contract target when the source ledger has rows
-/// that need a wakeup.
+/// Refuses a target older than schema 45 when the source ledger has rows that
+/// need a wakeup.
 ///
 /// `active`, `archiving`, and `restoring` rows all produce an archive
-/// deadline (or an in-flight resume deadline); an N-1 schema 44 Pod would
-/// overwrite that wakeup and a cold Space would fail to start or finish its
-/// transfer. Only an empty ledger—or one containing just `archived` rows,
-/// which schedule nothing and wait for demand—can migrate into an expanded
-/// target with archiving disabled. Archiving enabled is already refused by
-/// [`verify_archive_target_gate`] regardless of the rows.
+/// deadline (or an in-flight resume deadline); a writer older than schema 45
+/// would overwrite that wakeup and a cold Space would fail to start or finish
+/// its transfer. Only an empty ledger—or one containing just `archived` rows,
+/// which schedule nothing and wait for demand—can migrate into a target older
+/// than schema 45 with archiving disabled. A schema 45 or newer target
+/// preserves archive wakeups, so it accepts every ledger row. Archiving
+/// enabled is already refused by `verify_archive_target_gate` regardless of the
+/// rows.
 pub async fn verify_archive_source_target_gate(
     source: &SourceSpace,
     target_minimum: i64,
 ) -> Result<(), MigrationError> {
-    if target_minimum >= SCHEMA_VERSION {
+    if target_minimum >= WORKSPACE_ARCHIVES_SCHEMA_VERSION {
         return Ok(());
     }
     let policy = migration_archive_policy()?;
@@ -1565,30 +1567,32 @@ pub async fn verify_archive_source_target_gate(
             )
         };
         return Err(invalid(format!(
-            "the PostgreSQL target is an expanded Space {target_minimum}/{target_minimum} baseline and {reason}; run migrate-schema --contract before migrating"
+            "the PostgreSQL target is an expanded Space {target_minimum}/{target_minimum} baseline older than schema {WORKSPACE_ARCHIVES_SCHEMA_VERSION} and cannot preserve archive wakeups; {reason}; run migrate-schema --contract before migrating"
         )));
     }
     Ok(())
 }
 
-/// Refuses an expanded pre-contract PostgreSQL target while Workspace
-/// archiving is enabled.
+/// Refuses a PostgreSQL target older than schema 45 while Workspace archiving
+/// is enabled.
 ///
-/// A schema 44 N-1 Pod can still serve the target after `--expand`, and it
-/// owns only the projection + archive-free wakeup calculation: it would
+/// A reader older than schema 45 can still serve the target after `--expand`,
+/// and it owns only the projection + archive-free wakeup calculation: it would
 /// overwrite the migrated archive deadline with a projection-only value. The
-/// online gate (`workspace_archives_ready`) keeps N-1 Pods from writing
-/// archive rows, but it cannot protect a wakeup written by offline
-/// migration, so the migration itself requires `--contract` first. With
-/// archiving disabled there is no archive deadline to protect and an expanded
-/// 44/44 target remains valid.
+/// online gate (`workspace_archives_ready`) keeps those readers from writing
+/// archive rows, but it cannot protect a wakeup written by offline migration,
+/// so such a target still requires `--contract` first. A schema 45 reader
+/// already preserves archive wakeups, so an expanded 45/45 target is accepted.
+/// With archiving disabled there is no archive deadline to protect and a
+/// target older than schema 45 remains valid for an empty or archived-only
+/// ledger.
 fn verify_archive_target_gate(
     policy: WorkspaceArchivePolicy,
     space_minimum: i64,
 ) -> Result<(), MigrationError> {
-    if policy.is_active() && space_minimum < SCHEMA_VERSION {
+    if policy.is_active() && space_minimum < WORKSPACE_ARCHIVES_SCHEMA_VERSION {
         return Err(invalid(format!(
-            "the PostgreSQL target is an expanded Space {space_minimum}/{space_minimum} baseline; run migrate-schema --contract before migrating while Workspace archiving is enabled, because an N-1 Pod would overwrite the archive wakeup"
+            "the PostgreSQL target is an expanded Space {space_minimum}/{space_minimum} baseline older than schema {WORKSPACE_ARCHIVES_SCHEMA_VERSION}; run migrate-schema --contract before migrating while Workspace archiving is enabled, because a reader older than schema {WORKSPACE_ARCHIVES_SCHEMA_VERSION} would overwrite the archive wakeup"
         )));
     }
     Ok(())
@@ -2451,6 +2455,151 @@ pub fn require(condition: bool, message: impl FnOnce() -> String) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn archive_source(root: &Path, ledger_state: &str) -> SourceSpace {
+        let db = root.join("db");
+        fs::create_dir_all(&db).unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(db.join(DATABASE_FILE))
+            .create_if_missing(true);
+        let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("CREATE TABLE computer_workspace_archives (state TEXT NOT NULL)")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO computer_workspace_archives (state) VALUES (?)")
+            .bind(ledger_state)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        connection.close().await.unwrap();
+        let mut columns = BTreeMap::new();
+        columns.insert(
+            "computer_workspace_archives".to_owned(),
+            BTreeSet::from(["state".to_owned()]),
+        );
+        SourceSpace {
+            root: root.to_path_buf(),
+            id: Id::new(),
+            schema_version: WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+            max_seq: Seq::ZERO,
+            counts: BTreeMap::new(),
+            columns,
+            state: State::default(),
+            rebuild_projections: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_gates_require_the_fixed_schema_45_baseline() {
+        let policy = WorkspaceArchivePolicy {
+            idle_days: 7,
+            enabled: true,
+        };
+        let refused = verify_archive_target_gate(policy, WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
+            .expect_err("a target older than schema 45 cannot preserve archive wakeups");
+        let message = refused.to_string();
+        assert!(message.contains("migrate-schema --contract"), "{message}");
+        assert!(message.contains("schema 45"), "{message}");
+        assert!(
+            verify_archive_target_gate(policy, WORKSPACE_ARCHIVES_SCHEMA_VERSION).is_ok(),
+            "a schema 45 target preserves archive wakeups"
+        );
+        let disabled = WorkspaceArchivePolicy {
+            idle_days: 0,
+            enabled: false,
+        };
+        assert!(
+            verify_archive_target_gate(disabled, WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1).is_ok()
+        );
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = archive_source(directory.path(), "active").await;
+        let refused =
+            verify_archive_source_target_gate(&source, WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
+                .await
+                .expect_err("a target older than schema 45 cannot keep the source wakeup");
+        let message = refused.to_string();
+        assert!(message.contains("migrate-schema --contract"), "{message}");
+        assert!(
+            message.contains("cannot preserve archive wakeups"),
+            "{message}"
+        );
+        assert!(
+            verify_archive_source_target_gate(&source, WORKSPACE_ARCHIVES_SCHEMA_VERSION)
+                .await
+                .is_ok(),
+            "a schema 45 target carries the source archive wakeup"
+        );
+    }
+
+    #[tokio::test]
+    async fn migrated_archive_due_gates_on_the_fixed_schema_45_baseline() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping migrated archive deadline test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let space = Id::new();
+        let now = Timestamp::now();
+        let last_awake_at = 1_000_000_000_000_i64;
+        {
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO computer_workspace_archives \
+                 (space_id, computer_id, state, last_awake_at, unassigned_since, \
+                  archive_generation, object_key, sha256, bytes, updated_at) \
+                 VALUES ($1, $2, 'active', $3, NULL, 0, NULL, NULL, NULL, $3)",
+            )
+            .bind(*space.as_uuid())
+            .bind(Id::new().to_string())
+            .bind(last_awake_at)
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let policy = WorkspaceArchivePolicy {
+            idle_days: 7,
+            enabled: true,
+        };
+        let mut connection = pool.acquire().await.unwrap();
+        // `migrated_archive_due` sets the Space scope transaction-locally, so
+        // it must run inside a transaction exactly like the migration does.
+        let mut tx = connection.begin().await.unwrap();
+        assert_eq!(
+            migrated_archive_due(
+                &mut tx,
+                space,
+                now,
+                policy,
+                WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1,
+            )
+            .await
+            .unwrap(),
+            None,
+            "a target older than schema 45 ignores the archive ledger"
+        );
+        let expected = Timestamp::from_microseconds(last_awake_at + 7 * 86_400_000_000).unwrap();
+        assert_eq!(
+            migrated_archive_due(
+                &mut tx,
+                space,
+                now,
+                policy,
+                WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+            )
+            .await
+            .unwrap(),
+            Some(expected),
+            "a schema 45 target keeps the archive deadline"
+        );
+        tx.rollback().await.unwrap();
+        connection.close().await.unwrap();
+        pool.close().await;
+    }
 
     #[tokio::test]
     async fn postgres_v38_initialize_adds_entity_prefix_index_for_migration_targets() {

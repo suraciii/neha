@@ -697,9 +697,16 @@ impl ControlPlane {
                 .notify_account_frozen(account.id)
                 .await
             {
-                return Err(HostingError::FreezeIncomplete(format!(
-                    "the Account is disabled, but its Spaces could not cancel their Runs; retry the disable request: {error}"
-                )));
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.account.freeze_incomplete",
+                    account = %account.id,
+                    error = %error,
+                    "the Account is disabled, but its Spaces could not cancel their Runs"
+                );
+                return Err(HostingError::FreezeIncomplete(
+                    super::routes::FREEZE_INCOMPLETE_MESSAGE.to_owned(),
+                ));
             }
         } else if self.store.set_account_status(account.id, "active").await? {
             account.status = "active".to_owned();

@@ -28,7 +28,7 @@ use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
 use crate::postgres::{SPACE_TABLES, space_semaphore, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
-use crate::schema::SCHEMA_VERSION;
+use crate::schema::{BACKGROUND_PROCESSES_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION};
 #[cfg(test)]
 use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{State, WakeupState};
@@ -54,11 +54,12 @@ const PAGE_SIZE: usize = 256;
 
 /// The one-way mixed-version gate for background process persistence.
 ///
-/// A Pod that opens a Space before `--contract` raised `min_reader_version`
-/// must not record background processes: an N-1 reader cannot project the
-/// `ProcessEvent` Run origin those processes wake. The gate is observed lazily
-/// and latches open on the first contract-version answer, so the steady state
-/// performs no extra query.
+/// A Pod that opens a Space while `min_reader_version` is below schema 44 must
+/// not record background processes: a reader older than
+/// [`BACKGROUND_PROCESSES_SCHEMA_VERSION`] cannot project the `ProcessEvent`
+/// Run origin those processes wake. The gate is observed lazily and latches
+/// open once the fixed baseline is observed, so the steady state performs no
+/// extra query.
 #[derive(Debug, Default)]
 struct BackgroundProcessesReady(AtomicBool);
 
@@ -82,12 +83,14 @@ impl BackgroundProcessesReady {
 
 /// The one-way mixed-version gate for Workspace archive persistence.
 ///
-/// A Pod that opens a Space before `--contract` raised `min_reader_version`
-/// must not create archive rows or publish an archive deadline into
-/// `space_next_wakeups`: an N-1 reader cannot understand the table and would
-/// overwrite the wakeup with its own projection-only deadline. The gate is
-/// observed lazily and latches open on the first contract-version answer, so
-/// the steady state performs no extra query.
+/// A Pod that opens a Space while `min_reader_version` is below schema 45 must
+/// not create archive rows or publish an archive deadline into
+/// `space_next_wakeups`: a reader older than
+/// [`WORKSPACE_ARCHIVES_SCHEMA_VERSION`] cannot understand the table and would
+/// overwrite the wakeup with its own projection-only deadline. A schema 45
+/// reader already preserves archive wakeups, so the gate stays open during the
+/// v45 to v46 rollout. It is observed lazily and latches open once the fixed
+/// baseline is observed, so the steady state performs no extra query.
 #[derive(Debug, Default)]
 struct WorkspaceArchivesReady(AtomicBool);
 
@@ -502,12 +505,12 @@ impl PostgresStore {
             sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
                 .fetch_optional(&self.pool)
                 .await?;
-        // A missing version row or minimum is pre-contract data: fail closed
-        // instead of publishing an archive wake an N-1 reader cannot preserve.
+        // A missing version row or minimum is pre-baseline data: fail closed
+        // instead of publishing an archive wake an older reader cannot preserve.
         Ok(self.workspace_archives_ready.observe(
             minimum
                 .flatten()
-                .is_some_and(|minimum| minimum >= SCHEMA_VERSION),
+                .is_some_and(|minimum| minimum >= WORKSPACE_ARCHIVES_SCHEMA_VERSION),
         ))
     }
 
@@ -527,16 +530,16 @@ impl PostgresStore {
         Ok(self.workspace_archives_ready.observe(
             minimum
                 .flatten()
-                .is_some_and(|minimum| minimum >= SCHEMA_VERSION),
+                .is_some_and(|minimum| minimum >= WORKSPACE_ARCHIVES_SCHEMA_VERSION),
         ))
     }
 
     /// Merges the earliest archive deadline into an authoritative wakeup.
     ///
     /// This is the single place the archive ledger joins `space_next_wakeups`.
-    /// Before the contract gate opens it returns the projection deadline
-    /// unchanged and never reads the ledger, so an expanded N-1-compatible
-    /// schema cannot schedule an archive wake. With the gate open and
+    /// Before the schema 45 gate opens it returns the projection deadline
+    /// unchanged and never reads the ledger, so a schema older than 45 cannot
+    /// schedule an archive wake. With the gate open and
     /// archiving disabled (`idle_days == 0` or always-on), `active` rows
     /// contribute nothing but `archiving`/`restoring` rows still contribute
     /// their short resume deadline, so a policy switch or rolling restart
@@ -1446,12 +1449,12 @@ impl RecordBackend for PostgresStore {
                 sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
                     .fetch_optional(&self.pool)
                     .await?;
-            // A missing version row or minimum is pre-contract data: fail
-            // closed instead of admitting a wake an N-1 reader cannot project.
+            // A missing version row or minimum is pre-baseline data: fail
+            // closed instead of admitting a wake an older reader cannot project.
             Ok(self.background_processes_ready.observe(
                 minimum
                     .flatten()
-                    .is_some_and(|minimum| minimum >= SCHEMA_VERSION),
+                    .is_some_and(|minimum| minimum >= BACKGROUND_PROCESSES_SCHEMA_VERSION),
             ))
         })
     }
@@ -3076,7 +3079,9 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
-    use crate::schema::SCHEMA_VERSION;
+    use crate::schema::{
+        BACKGROUND_PROCESSES_SCHEMA_VERSION, SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    };
     use neha::record::{Author, EventDraft, EventKind};
     use neha::seq::Seq;
     use serde_json::json;
@@ -5016,9 +5021,9 @@ mod tests {
         assert!(!gate.is_open());
         assert!(
             !gate.observe(false),
-            "a pre-contract answer keeps the gate closed"
+            "a pre-baseline answer keeps the gate closed"
         );
-        assert!(gate.observe(true), "the contract version opens the gate");
+        assert!(gate.observe(true), "the fixed baseline opens the gate");
         assert!(
             gate.observe(false),
             "an opened gate never closes again, so the steady state skips the query"
@@ -5032,9 +5037,9 @@ mod tests {
         assert!(!gate.is_open());
         assert!(
             !gate.observe(false),
-            "a pre-contract answer keeps the archive gate closed"
+            "a pre-baseline answer keeps the archive gate closed"
         );
-        assert!(gate.observe(true), "the contract version opens the gate");
+        assert!(gate.observe(true), "the fixed baseline opens the gate");
         assert!(
             gate.observe(false),
             "an opened gate never closes again, so the steady state skips the query"
@@ -5043,7 +5048,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_archives_skip_until_the_contract_version_opens_the_gate() {
+    async fn workspace_archives_open_at_the_fixed_schema_45_baseline() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL workspace-archive readiness test: \
@@ -5054,11 +5059,13 @@ mod tests {
         // This case mutates `neha_schema`, so it needs a schema of its own.
         let (pool, _schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
-        // An expanded but not yet contracted schema: physical version and
-        // minimum reader are the previous baseline while the archive table
-        // already exists, exactly the rolling N-1 phase.
+        // This build writes schema 46, but archive persistence is gated on the
+        // fixed schema 45 baseline: a reader below 45 cannot preserve an
+        // archive wakeup.
+        // A reader below the fixed baseline while the archive table already
+        // exists: the gate must stay closed and skip every archive write.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(SCHEMA_VERSION - 1)
+            .bind(WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
             .execute(&*pool)
             .await
             .unwrap();
@@ -5068,7 +5075,7 @@ mod tests {
         record.set_workspace_archive_idle_days(7);
         assert!(
             !record.workspace_archives_ready().await.unwrap(),
-            "an expanded schema is not ready before contract"
+            "a reader below schema 45 is not ready for archive wakeups"
         );
         let computer = Id::new();
         let now = Timestamp::now().as_microseconds();
@@ -5085,15 +5092,20 @@ mod tests {
         assert_eq!(
             record.earliest_archive_due_at().await.unwrap(),
             None,
-            "archive wakeups are silently skipped before the gate opens"
+            "archive wakeups are silently skipped before the fixed baseline"
         );
-        // Contract raises the minimum reader version; the gate latches open.
+        // The fixed schema 45 baseline raises the minimum reader version; the
+        // gate latches open during the v45 to v46 rolling upgrade even though
+        // this build writes schema 46.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(SCHEMA_VERSION)
+            .bind(WORKSPACE_ARCHIVES_SCHEMA_VERSION)
             .execute(&*pool)
             .await
             .unwrap();
-        assert!(record.workspace_archives_ready().await.unwrap());
+        assert!(
+            record.workspace_archives_ready().await.unwrap(),
+            "min_reader_version 45 opens the archive gate under SCHEMA_VERSION 46"
+        );
         record.record_workspace_awake(computer, now).await.unwrap();
         record
             .record_computer_unassigned(computer, now)
@@ -5115,7 +5127,7 @@ mod tests {
         );
         // Lowering the stored value again must not close the latched gate.
         sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
-            .bind(SCHEMA_VERSION - 1)
+            .bind(WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
             .execute(&*pool)
             .await
             .unwrap();
@@ -5994,7 +6006,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn background_processes_readiness_latches_after_the_contract_version() {
+    async fn background_processes_readiness_latches_at_the_fixed_schema_44_baseline() {
         let Some(url) = crate::postgres::test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL background-readiness test: NEHA_TEST_DATABASE_URL is not set"
@@ -6019,15 +6031,18 @@ mod tests {
                 tx.commit().await.unwrap();
             }
         };
-        // Before `--contract` the online Pod must not persist background
-        // processes, because an N-1 reader cannot project their wakes.
-        set_minimum_reader(&pool, SCHEMA_VERSION - 1).await;
+        // A reader below the fixed baseline must not receive persisted
+        // background processes, because it cannot project their wakes.
+        set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION - 1).await;
         assert!(!store.background_processes_ready().await.unwrap());
-        // Once the contract version is observed the gate opens, and lowering
-        // the stored value again must not close it.
-        set_minimum_reader(&pool, SCHEMA_VERSION).await;
-        assert!(store.background_processes_ready().await.unwrap());
-        set_minimum_reader(&pool, SCHEMA_VERSION - 1).await;
+        // The fixed schema 44 baseline opens the gate under SCHEMA_VERSION 46,
+        // and lowering the stored value again must not close it.
+        set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION).await;
+        assert!(
+            store.background_processes_ready().await.unwrap(),
+            "min_reader_version 44 opens the background-process gate under SCHEMA_VERSION 46"
+        );
+        set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION - 1).await;
         assert!(store.background_processes_ready().await.unwrap());
         store.close().await.unwrap();
     }
