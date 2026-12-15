@@ -1573,6 +1573,19 @@ async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
         eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
         return;
     };
+    // A mapped-only line first: the terminal client is live and has caught up
+    // with its input before the composed text that makes the Hosted driver
+    // publish keyboard-map generations.
+    desktop
+        .desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "ready\n".to_owned(),
+            }],
+        )
+        .expect("the warm-up line reaches the desktop");
+    assert_eq!(written_line(&desktop.received, 1).await, "ready");
     let before = keyboard_mapping(&desktop.display);
     let spares = spare_keycode_count(&desktop.display, &before);
     let mapped: std::collections::HashSet<u32> = before
@@ -1613,7 +1626,7 @@ async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
             }],
         )
         .expect("the viewer's text reaches the desktop");
-    assert_eq!(written_line(&desktop.received, 1).await, text);
+    assert_eq!(written_line(&desktop.received, 2).await, text);
     assert_eq!(
         keyboard_mapping(&desktop.display),
         before,
@@ -1632,7 +1645,7 @@ async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
             }],
         )
         .expect("mixed text reaches the desktop");
-    assert_eq!(written_line(&desktop.received, 2).await, mixed);
+    assert_eq!(written_line(&desktop.received, 3).await, mixed);
     assert_eq!(
         keyboard_mapping(&desktop.display),
         before,
@@ -1736,9 +1749,19 @@ fn chromium_binary() -> Option<String> {
     .map(str::to_owned)
 }
 
-/// Returns the Chromium top-level window, once its frame is mapped.
-fn chromium_window(connection: &x11rb::rust_connection::RustConnection, root: u32) -> Option<u32> {
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+/// Returns the mapped window whose `_NET_WM_NAME` is `title`.
+///
+/// The page title names the window on every Chromium build: Chromium and
+/// Google Chrome disagree about `WM_CLASS` ("Chromium" against
+/// "Google-chrome"), and the gate's Ubuntu image ships Google Chrome. The
+/// window manager's frame around the client has no title of its own, so the
+/// title match lands on the client window itself.
+fn titled_window(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: u32,
+    title: &str,
+) -> Option<u32> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
 
     let mut queue = vec![root];
     for _ in 0..4 {
@@ -1746,14 +1769,12 @@ fn chromium_window(connection: &x11rb::rust_connection::RustConnection, root: u3
         for window in queue {
             let tree = connection.query_tree(window).ok()?.reply().ok()?;
             for child in tree.children {
-                let class = connection
-                    .get_property(false, child, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+                let mapped = connection
+                    .get_window_attributes(child)
                     .ok()
-                    .and_then(|cookie| cookie.reply().ok());
-                if class
-                    .as_ref()
-                    .is_some_and(|class| String::from_utf8_lossy(&class.value).contains("Chromium"))
-                {
+                    .and_then(|cookie| cookie.reply().ok())
+                    .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE);
+                if mapped && window_title(connection, child).as_deref() == Some(title) {
                     return Some(child);
                 }
                 next.push(child);
@@ -1785,6 +1806,51 @@ fn window_title(
     String::from_utf8(property.value).ok()
 }
 
+/// Lists the windows on a display as `id class=... title=... mapped=...`, so a
+/// timeout reports what the test saw instead of only what it expected.
+fn window_inventory(connection: &x11rb::rust_connection::RustConnection, root: u32) -> String {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, MapState};
+
+    let mut seen = Vec::new();
+    let mut queue = vec![root];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for window in queue {
+            let Ok(tree) = connection
+                .query_tree(window)
+                .map_err(|_| ())
+                .and_then(|cookie| cookie.reply().map_err(|_| ()))
+            else {
+                continue;
+            };
+            for child in tree.children {
+                let class = connection
+                    .get_property(false, child, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .map(|property| String::from_utf8_lossy(&property.value).into_owned())
+                    .unwrap_or_default();
+                let title = window_title(connection, child).unwrap_or_default();
+                let mapped = connection
+                    .get_window_attributes(child)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE);
+                seen.push(format!(
+                    "{child:#x} class={class:?} title={title:?} mapped={mapped}"
+                ));
+                next.push(child);
+            }
+        }
+        queue = next;
+    }
+    if seen.is_empty() {
+        "none".to_owned()
+    } else {
+        seen.join("; ")
+    }
+}
+
 // A real Chromium page receives composed text and the horizontal wheel through
 // the isolated X server, not only a terminal: the page writes its input value
 // into its window title, which the test reads over X11.
@@ -1804,9 +1870,25 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         &page,
         "<!doctype html><meta charset=\"utf-8\"><title>Neha Chromium Input</title>\
          <body style=\"margin:0;background:#fff\">\
-         <input id=\"i\" autofocus style=\"display:block;width:700px;height:50px;margin:20px;font-size:24px\" oninput=\"document.title=this.value\">\
+         <input id=\"i\" autofocus style=\"display:block;width:700px;height:50px;margin:20px;font-size:24px\" oninput=\"scheduleTitle()\">\
          <div id=\"s\" style=\"position:absolute;left:20px;top:100px;width:300px;height:200px;overflow:auto\" onscroll=\"document.title='scroll:'+this.scrollLeft+','+this.scrollTop\">\
-         <div style=\"width:2000px;height:2000px\"></div></div></body>",
+         <div style=\"width:2000px;height:2000px\"></div></div>\
+         <script>\
+         let titleTimer;\
+         function scheduleTitle() {\
+           clearTimeout(titleTimer);\
+           titleTimer = setTimeout(\
+             () => {\
+               document.title = document.getElementById('i').value || 'Neha Chromium Input';\
+             }, 100);\
+         }\
+         addEventListener('load', () => {\
+           requestAnimationFrame(() => requestAnimationFrame(() => {\
+             document.getElementById('i').focus();\
+             document.title = 'Neha Chromium Ready';\
+           }));\
+         });\
+         </script></body>",
     )
     .expect("the Chromium test page is written");
     let profile = root.path().join("chromium-profile");
@@ -1839,15 +1921,19 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     let root_window = connection.setup().roots[screen].root;
     let mut window = None;
     for _ in 0..800 {
-        if let Some(found) = chromium_window(&connection, root_window)
-            && window_title(&connection, found).as_deref() == Some("Neha Chromium Input")
-        {
+        if let Some(found) = titled_window(&connection, root_window, "Neha Chromium Ready") {
             window = Some(found);
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let window = window.expect("the Chromium page maps");
+    let window = window.unwrap_or_else(|| {
+        panic!(
+            "the Chromium page maps as a window titled \"Neha Chromium Ready\" \
+             (browser {chromium}); windows on {display}: {}",
+            window_inventory(&connection, root_window)
+        )
+    });
     connection
         .set_input_focus(
             x11rb::protocol::xproto::InputFocus::PARENT,
@@ -1858,10 +1944,57 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         .check()
         .expect("the Chromium focus is checked");
     connection.flush().expect("the Chromium focus is flushed");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Prove the page is loaded and its input is receiving keys before the
+    // composed text: type a mapped character, wait until the page shows it in
+    // the title, and clear it again. A page still starting up would otherwise
+    // trail the driver's keyboard-map generations.
+    desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "w".to_owned(),
+            }],
+        )
+        .expect("the readiness key reaches the desktop");
+    let mut title = String::new();
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == "w" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        title, "w",
+        "the Chromium page receives a mapped key before composed text"
+    );
+    for pressed in [true, false] {
+        desktops
+            .inject(
+                "bot-1",
+                &[ControlEvent::Key {
+                    keysym: 0xff08,
+                    pressed,
+                }],
+            )
+            .expect("the readiness key is cleared");
+    }
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == "Neha Chromium Input" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        title, "Neha Chromium Input",
+        "the readiness key is cleared before composed text"
+    );
+    let before = keyboard_mapping(&display);
 
     // Enough distinct characters outside the X keyboard map to force the
-    // Hosted driver through more than one spare-keycode batch.
+    // Hosted driver through several spare-keycode remap batches.
     let mut text = String::from("你好世界，测试123 🙂 Hello, World!");
     let mut seen: std::collections::HashSet<char> = text.chars().collect();
     let mut next = 0x4e00u32;
@@ -1875,7 +2008,6 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
     desktops
         .inject("bot-1", &[ControlEvent::Text { text: text.clone() }])
         .expect("the composed text reaches the desktop");
-    let mut title = String::new();
     for _ in 0..800 {
         title = window_title(&connection, window).unwrap_or_default();
         if title == text {
@@ -1884,6 +2016,11 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(title, text, "Chromium keeps every composed character");
+    assert_eq!(
+        keyboard_mapping(&display),
+        before,
+        "composed text leaves the keyboard map as it found it"
+    );
 
     // The horizontal wheel turns into a horizontal scroll in the page.
     let over = connection

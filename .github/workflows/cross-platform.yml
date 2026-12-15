@@ -210,8 +210,8 @@ jobs:
           } finally { $task | Unregister-ScheduledTask -Confirm:$false }
 
   # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
-  # promise with the oldest toolchain the manifest names. Like the Windows
-  # check, it runs after the merge rather than on every pull request.
+  # promise with the oldest toolchain the manifest names, on main and on
+  # platform-sensitive pull requests.
   msrv:
     name: Minimum supported Rust
     needs: preflight
