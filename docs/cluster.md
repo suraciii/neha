@@ -322,33 +322,51 @@ component and its TCP 3128 policy.
 
 ### Option A: explicit HTTP/HTTPS proxy
 
-Compose the optional component to replace the public egress policies with one
-operator-provided Egress Proxy:
+Roll out this design in two phases so no existing Worker loses egress. A
+Worker Pod's environment is immutable: the Supervisor injects the proxy
+variables only when it creates the Pod, so an existing Worker Pod is not
+updated in place and keeps its old environment until it is stopped or rebuilt.
 
-```yaml
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - deploy/k8s/overlays/cluster
-components:
-  - deploy/k8s/overlays/cluster/saas-egress-proxy
-```
+1. **Phase 1, configure the Supervisor:** set `NEHA_WORKER_EGRESS_PROXY` on the
+   `neha-supervisor` Deployment to the proxy's `http://` or `https://` URL, for
+   example `http://neha-egress.neha-egress.svc.cluster.local:3128`, and
+   optionally set `NEHA_WORKER_NO_PROXY` to a comma-separated bypass list. Both
+   settings ship with an empty default, which leaves Worker proxy injection
+   off. Roll the Supervisor, then wait until every existing Worker Pod has been
+   stopped or rebuilt and is running with the proxy environment.
+2. **Phase 2, remove direct public egress:** only after Phase 1 is complete,
+   compose the optional component:
 
-The component deletes `allow-public-ipv4` and `allow-public-ipv6` and adds
-`allow-egress-proxy`, leaving Workers with DNS (TCP/UDP 53), the Gateway (TCP
-7337), and one Egress Proxy on TCP 3128. The proxy is operator-provided; the
-component ships only the NetworkPolicy. Set `NEHA_WORKER_EGRESS_PROXY` on the
-`neha-supervisor` Deployment to the proxy's `http://` or `https://` URL, for
-example `http://neha-egress.neha-egress.svc.cluster.local:3128`, and optionally
-set `NEHA_WORKER_NO_PROXY` to a comma-separated bypass list. Both settings ship
-with an empty default, which leaves Worker proxy injection off. The Supervisor
-injects `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`,
-and `no_proxy` into regular Worker Pods and nowhere else: the shell, managed
-processes, and Chromium in the Worker container use the proxy, while
-`neha-archive-*` and `neha-restore-*` Transfer Jobs never receive the proxy
-environment and keep their direct TCP 443 object-store path. Reverting is
-removing the `components:` entry, clearing `NEHA_WORKER_EGRESS_PROXY`, and
-re-applying the Cluster overlay; the public egress policies come back.
+   ```yaml
+   apiVersion: kustomize.config.k8s.io/v1beta1
+   kind: Kustomization
+   resources:
+     - deploy/k8s/overlays/cluster
+   components:
+     - deploy/k8s/overlays/cluster/saas-egress-proxy
+   ```
+
+   The component deletes `allow-public-ipv4` and `allow-public-ipv6` and adds
+   `allow-egress-proxy`, leaving Workers with DNS (TCP/UDP 53), the Gateway
+   (TCP 7337), and one Egress Proxy on TCP 3128. The proxy is
+   operator-provided; the component ships only the NetworkPolicy. Do not apply
+   the component before Phase 1 or in the same rollout as the Supervisor
+   change: existing Worker Pods would lose direct internet egress before they
+   receive the proxy environment.
+
+The Supervisor injects `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`,
+`https_proxy`, `NO_PROXY`, and `no_proxy` into regular Worker Pods and nowhere
+else: the shell, managed processes, and Chromium in the Worker container use
+the proxy, while `neha-archive-*` and `neha-restore-*` Transfer Jobs never
+receive the proxy environment and keep their direct TCP 443 object-store path.
+
+Roll back in the reverse order: first remove the `components:` entry and
+re-apply the Cluster overlay so public egress is restored, then clear
+`NEHA_WORKER_EGRESS_PROXY` on the Supervisor and roll it. Clearing the
+Supervisor setting first would make newly created Worker Pods lack the proxy
+environment while the NetworkPolicy still denies direct egress. Existing
+Worker Pods still carry the old proxy environment until they are stopped or
+rebuilt, so roll them again to drop it.
 
 The Supervisor validates the proxy URL: it must be an `http://` or `https://`
 URL with a valid host and optional port. Userinfo (`user:pass@host`) is

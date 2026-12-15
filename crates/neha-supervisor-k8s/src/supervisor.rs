@@ -4257,6 +4257,16 @@ impl Supervisor {
             .as_ref()
             .and_then(|annotations| annotations.get(annotation))
             .cloned();
+        if annotation == RESTORE_INTENT_ANNOTATION && expected_value.is_some() {
+            // Record what the restore Job and Pod show before the intent is
+            // cleared, so a legacy PVC (created before `neha.restore-state`
+            // existed) keeps evidence if its Job later disappears. Ignore the
+            // returned PVC: the clear below must keep this call's exact
+            // expected intent value so a newer concurrent intent written
+            // during the state CAS survives.
+            self.reconcile_restore_state(computer, pvc_space(pvc).as_deref(), pvc)
+                .await?;
+        }
         match expected_value {
             Some(value) => {
                 self.patch_pvc_intent(computer, pvc, Some((annotation, None)), Some(&value))
@@ -4383,6 +4393,9 @@ impl Supervisor {
     /// then reports a conflict). A committed terminal Job clears its intent at
     /// once, because the create this intent guarded has already finished. With
     /// no Job yet, the intent stays unresolved until its window expires.
+    /// Clearing a restore intent reconciles `neha.restore-state` first (see
+    /// [`Self::clear_pvc_intent`]), so a legacy PVC from before that annotation
+    /// existed keeps its restore evidence for every write path.
     async fn resolve_transfer_intent(
         &self,
         computer: &str,

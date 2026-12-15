@@ -735,6 +735,11 @@ fn parse_worker_egress_proxy(raw: &str) -> Result<Option<String>, String> {
     if trimmed.is_empty() {
         return Ok(None);
     }
+    if trimmed.contains('\\') {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not contain a backslash"
+        ));
+    }
     if trimmed
         .chars()
         .any(|character| character.is_whitespace() || character.is_control())
@@ -763,6 +768,11 @@ fn parse_worker_egress_proxy(raw: &str) -> Result<Option<String>, String> {
             "{WORKER_EGRESS_PROXY_ENV} must not include userinfo"
         ));
     }
+    if authority.ends_with(':') {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not have an empty port"
+        ));
+    }
     if !tail.is_empty() && tail != "/" {
         return Err(format!(
             "{WORKER_EGRESS_PROXY_ENV} must not include a path, query, or fragment"
@@ -770,13 +780,26 @@ fn parse_worker_egress_proxy(raw: &str) -> Result<Option<String>, String> {
     }
     let parsed =
         Url::parse(trimmed).map_err(|_| format!("{WORKER_EGRESS_PROXY_ENV} is not a valid URL"))?;
-    if parsed.host_str().is_none_or(str::is_empty) {
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must be an http:// or https:// URL"
+        ));
+    }
+    if parsed.host().is_none() || parsed.host_str().is_none_or(str::is_empty) {
         return Err(format!("{WORKER_EGRESS_PROXY_ENV} must include a host"));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(format!(
             "{WORKER_EGRESS_PROXY_ENV} must not include userinfo"
         ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not include a query or fragment"
+        ));
+    }
+    if parsed.path() != "/" {
+        return Err(format!("{WORKER_EGRESS_PROXY_ENV} must not include a path"));
     }
     Ok(Some(parsed.to_string()))
 }
@@ -1158,7 +1181,9 @@ mod tests {
             ("https://proxy.example.com", "https://proxy.example.com/"),
             (" http://127.0.0.1:8080 ", "http://127.0.0.1:8080/"),
             ("http://[::1]:3128", "http://[::1]:3128/"),
+            ("http://[::1]", "http://[::1]/"),
             ("http://proxy/", "http://proxy/"),
+            ("http://proxy:3128/", "http://proxy:3128/"),
         ] {
             assert_eq!(
                 parse_worker_egress_proxy(raw).unwrap().as_deref(),
@@ -1173,19 +1198,29 @@ mod tests {
             "socks5://proxy:1080",
             "HTTP://proxy:3128",
             "http://user:pass@proxy:3128",
+            "http://user:pass@proxy",
             "http://user@proxy:3128",
             "http://@proxy:3128",
             "http://proxy:3128/path",
             "http://proxy:3128//",
             "http://proxy/path/..",
+            "http://proxy:3128\\path",
+            "http://proxy:3128\\",
+            "http://proxy:3128\\\\",
+            "http://proxy\\path",
             "http://proxy:3128?q=1",
+            "http://proxy:3128?x",
             "http://proxy:3128/?",
             "http://proxy:3128#frag",
             "http://proxy:3128/#",
             "http://",
             "http:///path",
             "http://:3128",
+            "http://proxy:",
+            "http://proxy:3128:",
+            "http://[::1]:",
             "http://proxy:notaport",
+            "http://proxy:abc",
             "http://pro\nxy:3128",
             "http://proxy:3128\x00",
         ] {

@@ -230,23 +230,35 @@ def render_hardened_egress() -> list[dict[str, Any]]:
         return render(wrapper, load_restrictor=True)
 
 
+QUANTITY_DECIMAL_EXPONENTS = {
+    "": 0,
+    "n": -9,
+    "u": -6,
+    "m": -3,
+    "k": 3,
+    "M": 6,
+    "G": 9,
+    "T": 12,
+    "P": 15,
+    "E": 18,
+}
+QUANTITY_BINARY_MULTIPLIERS = {
+    "Ki": 1024,
+    "Mi": 1024**2,
+    "Gi": 1024**3,
+    "Ti": 1024**4,
+    "Pi": 1024**5,
+    "Ei": 1024**6,
+}
 QUANTITY_SUFFIXES = {
-    "": Fraction(1),
-    "n": Fraction(1, 1_000_000_000),
-    "u": Fraction(1, 1_000_000),
-    "m": Fraction(1, 1_000),
-    "k": Fraction(1_000),
-    "M": Fraction(1_000_000),
-    "G": Fraction(1_000_000_000),
-    "T": Fraction(1_000_000_000_000),
-    "P": Fraction(1_000_000_000_000_000),
-    "E": Fraction(1_000_000_000_000_000_000),
-    "Ki": Fraction(1024),
-    "Mi": Fraction(1024**2),
-    "Gi": Fraction(1024**3),
-    "Ti": Fraction(1024**4),
-    "Pi": Fraction(1024**5),
-    "Ei": Fraction(1024**6),
+    **{
+        suffix: Fraction(10) ** exponent
+        for suffix, exponent in QUANTITY_DECIMAL_EXPONENTS.items()
+    },
+    **{
+        suffix: Fraction(multiplier)
+        for suffix, multiplier in QUANTITY_BINARY_MULTIPLIERS.items()
+    },
 }
 QUANTITY_RE = re.compile(r"^\+?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)([A-Za-z]*[-+]?[0-9]*)$")
 QUANTITY_EXPONENT = re.compile(r"[+-]?[0-9]+")
@@ -254,6 +266,64 @@ NANOS_PER_UNIT = 1_000_000_000
 QUANTITY_MAX_NANOS = (2**63 - 1) * NANOS_PER_UNIT
 QUANTITY_EXPONENT_MIN = -(2**31)
 QUANTITY_EXPONENT_MAX = 2**31 - 1
+QUANTITY_U128_MAX = 2**128 - 1
+QUANTITY_U128_DIGITS = len(str(QUANTITY_U128_MAX))
+QUANTITY_MAX_POWER_OF_TEN = 38
+
+
+def _quantity_invalid(name: str, text: str) -> str:
+    return f"{name}={text!r} is not a Kubernetes resource quantity"
+
+
+def _quantity_range(name: str, text: str) -> str:
+    return (
+        f"{name}={text!r} is outside the exactly comparable resource range "
+        "(0 <= base units <= i64::MAX at 10^-9 precision)"
+    )
+
+
+def _quantity_precision(name: str, text: str) -> str:
+    return (
+        f"{name}={text!r} has a precision finer than 10^-9 and is outside "
+        "the exactly comparable resource range"
+    )
+
+
+def _quantity_exponent(exponent_text: str, name: str, text: str) -> int:
+    """Parses a scientific exponent like Rust's i32 parse.
+
+    Leading zeros are stripped before the conversion, so a long zero run never
+    reaches Python's integer-string digit limit while `e000...3` keeps the
+    meaning Rust gives it.
+    """
+    assert QUANTITY_EXPONENT.fullmatch(exponent_text), _quantity_invalid(name, text)
+    negative = exponent_text.startswith("-")
+    digits = exponent_text.lstrip("+-").lstrip("0")
+    if not digits:
+        return 0
+    assert len(digits) <= 10, _quantity_invalid(name, text)
+    try:
+        value = int(digits)
+    except (ValueError, OverflowError) as error:
+        raise AssertionError(_quantity_invalid(name, text)) from error
+    if negative:
+        value = -value
+    assert QUANTITY_EXPONENT_MIN <= value <= QUANTITY_EXPONENT_MAX, _quantity_invalid(
+        name, text
+    )
+    return value
+
+
+def _quantity_mantissa(significant: str, name: str, text: str) -> int:
+    """Parses the folded mantissa within Rust's u128 intermediate bound."""
+    if len(significant) > QUANTITY_U128_DIGITS:
+        raise AssertionError(_quantity_range(name, text))
+    try:
+        mantissa = int(significant)
+    except (ValueError, OverflowError) as error:
+        raise AssertionError(_quantity_range(name, text)) from error
+    assert mantissa <= QUANTITY_U128_MAX, _quantity_range(name, text)
+    return mantissa
 
 
 def quantity(name: str, raw: Any) -> int:
@@ -266,51 +336,60 @@ def quantity(name: str, raw: Any) -> int:
     shared upper bound is i64::MAX base units in nanounits (`1Ei` is valid,
     `8Ei`, `1000Ei`, and `1e30` are rejected). The audit still requires a
     configured resource quantity to be positive, like the Rust config path.
+
+    Leading and trailing decimal zeros are folded on the text before any
+    integer conversion, so a long trailing-zero run such as `1` followed by
+    4300 zeros and `e-4300` stays a small exact value and never reaches Python's
+    integer-string digit limit. The Rust parser folds the same trailing zeros
+    and applies the same u128 intermediate bounds.
     """
-    text = str(raw).strip()
+    try:
+        text = str(raw).strip()
+    except (ValueError, OverflowError) as error:
+        raise AssertionError(f"{name} is not a Kubernetes resource quantity") from error
     match = QUANTITY_RE.fullmatch(text)
-    assert match, f"{name}={text!r} is not a Kubernetes resource quantity"
-    number = Fraction(match.group(1))
+    assert match, _quantity_invalid(name, text)
+    number_text = match.group(1)
     suffix = match.group(2)
     if suffix in QUANTITY_SUFFIXES:
-        value = number * QUANTITY_SUFFIXES[suffix] * NANOS_PER_UNIT
+        suffix_exponent = QUANTITY_DECIMAL_EXPONENTS.get(suffix, 0)
+        binary = QUANTITY_BINARY_MULTIPLIERS.get(suffix, 1)
     else:
         exponent_text = suffix[1:] if suffix[:1] in ("e", "E") else ""
         assert exponent_text and QUANTITY_EXPONENT.fullmatch(exponent_text), (
-            f"{name}={text!r} is not a Kubernetes resource quantity"
+            _quantity_invalid(name, text)
         )
-        exponent = int(exponent_text)
-        assert QUANTITY_EXPONENT_MIN <= exponent <= QUANTITY_EXPONENT_MAX, (
-            f"{name}={text!r} is not a Kubernetes resource quantity"
-        )
-        # Combine the nanounit scale with the decimal exponent. The shift is
-        # bounded by the input length before allocating a power of ten so a
-        # huge exponent cannot build a giant integer: outside those bounds a
-        # non-zero value is either finer than 10^-9 or above the maximum.
-        shift = exponent + 9
-        if number == 0:
-            value = Fraction(0)
-        elif shift >= 0:
-            assert shift <= len(text) + 32, (
-                f"{name}={text!r} is outside the exactly comparable resource range "
-                "(0 <= base units <= i64::MAX at 10^-9 precision)"
-            )
-            value = number * (10**shift)
-        else:
-            assert -shift <= len(text), (
-                f"{name}={text!r} has a precision finer than 10^-9 and is outside "
-                "the exactly comparable resource range"
-            )
-            value = number / (10 ** (-shift))
-    assert value.denominator == 1, (
-        f"{name}={text!r} has a precision finer than 10^-9 and cannot be "
-        "compared exactly"
-    )
+        suffix_exponent = _quantity_exponent(exponent_text, name, text)
+        binary = 1
+
+    # Split the fractional digits and fold leading and trailing decimal zeros
+    # on the text. The folded mantissa holds the digits from the first through
+    # the last non-zero digit; the removed trailing zeros become an exact
+    # decimal shift.
+    integer_part, _, fraction_part = number_text.partition(".")
+    digits = integer_part + fraction_part
+    stripped = digits.lstrip("0")
+    fraction_digits = len(fraction_part)
+    if not stripped:
+        value = Fraction(0)
+    else:
+        significant = stripped.rstrip("0")
+        trailing_zeros = len(stripped) - len(significant)
+        mantissa = _quantity_mantissa(significant, name, text)
+        product = mantissa * binary
+        assert product <= QUANTITY_U128_MAX, _quantity_range(name, text)
+        scale = 9 + suffix_exponent + trailing_zeros - fraction_digits
+        if scale > QUANTITY_MAX_POWER_OF_TEN:
+            raise AssertionError(_quantity_range(name, text))
+        if scale < -QUANTITY_MAX_POWER_OF_TEN:
+            raise AssertionError(_quantity_precision(name, text))
+        try:
+            value = Fraction(product) * (Fraction(10) ** scale)
+        except (ValueError, OverflowError) as error:
+            raise AssertionError(_quantity_range(name, text)) from error
+    assert value.denominator == 1, _quantity_precision(name, text)
     nanos = value.numerator
-    assert 0 <= nanos <= QUANTITY_MAX_NANOS, (
-        f"{name}={text!r} is outside the exactly comparable resource range "
-        "(0 <= base units <= i64::MAX at 10^-9 precision)"
-    )
+    assert 0 <= nanos <= QUANTITY_MAX_NANOS, _quantity_range(name, text)
     assert nanos > 0, f"{name}={text!r} must be positive"
     return nanos
 
@@ -333,6 +412,16 @@ def audit_quantity_parser() -> None:
     assert nanos("1.0000000000000000000000000000") == NANOS_PER_UNIT
     assert (
         nanos("10000000000000000000000000000000000000000e-40") == NANOS_PER_UNIT
+    )
+    # Long decimal zero runs fold on the text before Python's integer-string
+    # digit limit can reject an otherwise small exact value.
+    assert quantity("LONG_TAIL", "1" + "0" * 4300 + "e-4300") == NANOS_PER_UNIT
+    assert quantity("LONG_TAIL", "1." + "0" * 4300) == NANOS_PER_UNIT
+    assert quantity("LONG_TAIL", "0." + "0" * 5000 + "1e5001") == NANOS_PER_UNIT
+    assert quantity("LONG_TAIL", "1e" + "0" * 5000 + "3") == 1_000_000_000_000
+    assert (
+        quantity("LONG_TAIL", "9223372036854775807." + "0" * 4300)
+        == QUANTITY_MAX_NANOS
     )
 
     for raw in (
@@ -399,6 +488,15 @@ def audit_quantity_parser() -> None:
         "0.0n",
         "0.0000000000",
         "0e30",
+        # Long zero runs must reject cleanly rather than raise ValueError or
+        # be accepted through a wrapped conversion.
+        "0" * 5000,
+        "1" + "0" * 5000,
+        "1" + "0" * 4300 + "1",
+        "1." + "0" * 4300 + "1",
+        "0." + "0" * 5000 + "1",
+        "1" + "0" * 4300 + "e-4310",
+        "1e" + "9" * 5000,
     ):
         try:
             quantity("TEST_QUANTITY", raw)
@@ -1593,6 +1691,13 @@ def validate_worker_egress_proxy_docs(docs: dict[str, str]) -> None:
         WORKER_NO_PROXY_ENV,
         "neha-supervisor",
         "empty default",
+        "Phase 1",
+        "Phase 2",
+        "immutable",
+        "before Phase 1",
+        "reverse order",
+        "existing Worker Pod",
+        "stopped or rebuilt",
         "TCP 3128",
         "http://",
         "https://",
@@ -1668,6 +1773,15 @@ def validate_worker_egress_proxy_docs(docs: dict[str, str]) -> None:
             normalized,
             flags=re.IGNORECASE,
         ), f"{label} must state that Option B does not set NEHA_WORKER_EGRESS_PROXY"
+        assert re.search(
+            r"roll back in the reverse order.{0,800}existing worker pods still carry"
+            r".{0,160}stopped or rebuilt",
+            normalized,
+            flags=re.IGNORECASE,
+        ), (
+            f"{label} must document the reverse rollback order, including rebuilding "
+            "existing Worker Pods to drop the old proxy environment"
+        )
         for pattern, reason in forbidden:
             assert not re.search(pattern, normalized, flags=re.IGNORECASE), (
                 f"{label} {reason}"
@@ -1683,7 +1797,9 @@ def audit_worker_egress_proxy_docs() -> None:
 
 
 def audit_worker_egress_proxy_negative_controls(
-    cluster: list[dict[str, Any]], egress: list[dict[str, Any]]
+    cluster: list[dict[str, Any]],
+    jobs: list[dict[str, Any]],
+    egress: list[dict[str, Any]],
 ) -> None:
     """Proves the F12 manifest, port, and documentation checks reject regressions."""
 
@@ -1741,6 +1857,30 @@ def audit_worker_egress_proxy_negative_controls(
         "HTTPS_PROXY set directly on the Space Deployment", standard_proxy_on_space
     )
 
+    assert jobs, "the F12 negative-control fixture is missing migration Jobs"
+
+    def migration_job_with_proxy(name: str, value: str) -> list[dict[str, Any]]:
+        mutated = copy.deepcopy(jobs)
+        job = next(document for document in mutated if document["kind"] == "Job")
+        container = job["spec"]["template"]["spec"]["containers"][0]
+        container.setdefault("env", []).append({"name": name, "value": value})
+        return mutated
+
+    assert_rejected(
+        "NEHA_WORKER_EGRESS_PROXY on a migration Job",
+        lambda: validate_worker_egress_proxy_env_absent(
+            migration_job_with_proxy(WORKER_EGRESS_PROXY_ENV, ""),
+            "migration Jobs",
+        ),
+    )
+    assert_rejected(
+        "HTTPS_PROXY on a migration Job",
+        lambda: validate_worker_egress_proxy_env_absent(
+            migration_job_with_proxy("HTTPS_PROXY", "http://neha-egress:3128"),
+            "migration Jobs",
+        ),
+    )
+
     port_policies = copy.deepcopy(
         [document for document in egress if document["kind"] == "NetworkPolicy"]
     )
@@ -1791,14 +1931,24 @@ def audit_worker_egress_proxy_negative_controls(
         + "\n\nFor a NAT Gateway instead of a Pod proxy, replace the peer "
         "below with the gateway's ipBlock and keep TCP 3128.\n",
     )
+    rejects_doc(
+        "doc dropping the two-phase rollout order",
+        lambda text: text.replace("Phase 2", "Step Two"),
+    )
+    rejects_doc(
+        "doc dropping the reverse rollback order",
+        lambda text: re.sub("reverse order", "usual order", text, flags=re.IGNORECASE),
+    )
 
 
 def audit_worker_egress_proxy_configuration(
-    cluster: list[dict[str, Any]], egress: list[dict[str, Any]]
+    cluster: list[dict[str, Any]],
+    jobs: list[dict[str, Any]],
+    egress: list[dict[str, Any]],
 ) -> None:
     """Audits the F12 Worker egress proxy settings and operating docs."""
     audit_worker_egress_proxy_docs()
-    audit_worker_egress_proxy_negative_controls(cluster, egress)
+    audit_worker_egress_proxy_negative_controls(cluster, jobs, egress)
     print(
         "Worker egress proxy audit passed: Supervisor env defaults, placement, "
         "TCP 3128 policy, and the three Option A/Option B operating docs agree."
@@ -2561,6 +2711,39 @@ def validate_supervisor_worker_proxy_env(container: dict[str, Any]) -> None:
         )
 
 
+def validate_worker_egress_proxy_env_absent(
+    documents: list[dict[str, Any]], label: str
+) -> None:
+    """No shipped workload other than the Supervisor configures Worker proxies.
+
+    The Supervisor injects the standard proxy variables into regular Worker
+    Pods at runtime. A static manifest must neither move those settings onto
+    another workload nor set HTTP(S)_PROXY/NO_PROXY directly; migration Jobs
+    are statically rendered and are checked here too.
+    """
+    forbidden = {WORKER_EGRESS_PROXY_ENV, WORKER_NO_PROXY_ENV, *WORKER_PROXY_ENV_NAMES}
+    for document in documents:
+        kind = document.get("kind")
+        if kind not in {"DaemonSet", "Deployment", "Job", "StatefulSet"}:
+            continue
+        name = document["metadata"].get("name")
+        namespace = document["metadata"].get("namespace")
+        if kind == "Deployment" and name == "neha-supervisor" and namespace == SYSTEM:
+            continue
+        pod_spec = pod_template(document)["spec"]
+        for container in [
+            *pod_spec.get("containers", []),
+            *pod_spec.get("initContainers", []),
+        ]:
+            names = {entry.get("name") for entry in container.get("env", [])}
+            leaked = sorted(names & forbidden)
+            assert not leaked, (
+                f"{label}: {namespace}/{name} must not set {leaked}; the "
+                "Supervisor owns Worker egress proxy configuration and injects "
+                "the standard proxy variables into Worker Pods"
+            )
+
+
 def validate_worker_egress_proxy_placement(
     documents: list[dict[str, Any]], label: str
 ) -> None:
@@ -2583,27 +2766,7 @@ def validate_worker_egress_proxy_placement(
         f"{label}: the Supervisor Deployment must carry {WORKER_EGRESS_PROXY_ENV} "
         f"and {WORKER_NO_PROXY_ENV}"
     )
-    forbidden = {WORKER_EGRESS_PROXY_ENV, WORKER_NO_PROXY_ENV, *WORKER_PROXY_ENV_NAMES}
-    for document in documents:
-        kind = document.get("kind")
-        if kind not in {"DaemonSet", "Deployment", "Job", "StatefulSet"}:
-            continue
-        name = document["metadata"].get("name")
-        namespace = document["metadata"].get("namespace")
-        if kind == "Deployment" and name == "neha-supervisor" and namespace == SYSTEM:
-            continue
-        pod_spec = pod_template(document)["spec"]
-        for container in [
-            *pod_spec.get("containers", []),
-            *pod_spec.get("initContainers", []),
-        ]:
-            names = {entry.get("name") for entry in container.get("env", [])}
-            leaked = sorted(names & forbidden)
-            assert not leaked, (
-                f"{label}: {namespace}/{name} must not set {leaked}; the "
-                "Supervisor owns Worker egress proxy configuration and injects "
-                "the standard proxy variables into Worker Pods"
-            )
+    validate_worker_egress_proxy_env_absent(documents, label)
 
 
 def validate_supervisor_availability(
@@ -5006,6 +5169,9 @@ def audit(
         object_store_cidr="192.0.2.21/32",
     )
     workloads = [*deployments.values(), *jobs]
+    validate_worker_egress_proxy_env_absent(
+        workloads, f"Cluster overlay (multi_space={multi_space})"
+    )
     for workload in workloads:
         container = pod_template(workload)["spec"]["containers"][0]
         settings = env(container)
@@ -5170,7 +5336,7 @@ def main() -> None:
     audit(cluster_single, [*expand, *contract], "0")
     audit_single_origin(cluster_single)
     audit_worker_egress_proxy(egress)
-    audit_worker_egress_proxy_configuration(cluster, egress)
+    audit_worker_egress_proxy_configuration(cluster, [*expand, *contract], egress)
 
     base = render(ROOT / "base")
     kind = render(ROOT / "overlays" / "kind")

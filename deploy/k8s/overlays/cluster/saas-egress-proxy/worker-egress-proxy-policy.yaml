@@ -1,12 +1,26 @@
 # Option A (explicit HTTP/HTTPS proxy): routes every regular Worker's public
-# egress through one operator-provided Egress Proxy on TCP 3128. Compose the
-# `saas-egress-proxy` component and set NEHA_WORKER_EGRESS_PROXY (and optional
-# NEHA_WORKER_NO_PROXY) on the neha-supervisor Deployment; both settings ship
-# with an empty default, which leaves proxy injection off. The Supervisor
-# injects HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, NO_PROXY, and
-# no_proxy into regular Worker Pods: the shell, managed processes, and Chromium
-# use the proxy. Transfer Jobs never receive the proxy environment and keep
-# their direct TCP 443 object-store access.
+# egress through one operator-provided Egress Proxy on TCP 3128. Roll out in
+# two phases so no existing Worker loses egress: a Worker Pod's environment is
+# immutable and is injected only when the Supervisor creates the Pod.
+# Phase 1: set NEHA_WORKER_EGRESS_PROXY (and optional NEHA_WORKER_NO_PROXY) on
+# the neha-supervisor Deployment; both settings ship with an empty default,
+# which leaves proxy injection off. Roll the Supervisor, then wait until every
+# existing Worker Pod has been stopped or rebuilt with the proxy environment.
+# Phase 2: only after Phase 1 is complete, compose the `saas-egress-proxy`
+# component, which applies this TCP 3128 NetworkPolicy and removes direct
+# public egress. Do not apply the component before Phase 1 or in the same
+# rollout as the Supervisor change. The Supervisor injects HTTP_PROXY,
+# HTTPS_PROXY, http_proxy, https_proxy, NO_PROXY, and no_proxy into regular
+# Worker Pods: the shell, managed processes, and Chromium use the proxy.
+# Transfer Jobs never receive the proxy environment and keep their direct TCP
+# 443 object-store access.
+#
+# Roll back in the reverse order: first remove the component so public egress
+# is restored, then clear NEHA_WORKER_EGRESS_PROXY on the Supervisor. Existing
+# Worker Pods still carry the old proxy environment until they are stopped or
+# rebuilt, so roll them again to drop it. Clearing the Supervisor setting first
+# would make newly created Worker Pods lack the proxy environment while the
+# NetworkPolicy still denies direct egress.
 #
 # Option B (transparent L3 NAT or CNI egress gateway): does not enable the TCP
 # 3128 policy and does not use this NetworkPolicy. Do not set

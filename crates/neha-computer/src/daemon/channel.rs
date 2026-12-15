@@ -742,10 +742,13 @@ pub(super) async fn serve_channel(
     // profile, and this channel owns every desktop it started, so the end of
     // the channel ends them (Law 7).
     let desktops = desktops_override.unwrap_or_else(|| {
-        Arc::new(Desktops::new(
-            config.workspace.clone(),
-            DesktopSettings::from_environment(),
-        ))
+        Arc::new(
+            Desktops::new(
+                config.workspace.clone(),
+                DesktopSettings::from_environment(),
+            )
+            .with_browser_proxy(worker),
+        )
     });
     let screens: Screens = Arc::new(Mutex::new(HashMap::new()));
     let controls: Controls = Arc::new(Mutex::new(

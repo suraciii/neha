@@ -455,6 +455,49 @@ async fn rapid_empty_watch_eofs_clear_readiness_and_back_off_without_spinning() 
     );
 }
 
+#[tokio::test]
+async fn an_event_with_an_empty_resource_version_keeps_the_resume_point() {
+    let api = WatchApi::new();
+    let supervisor = Arc::new(Supervisor::new(
+        api.client(),
+        Config::new("neha-workers", TOKEN),
+    ));
+    supervisor.start_cache();
+    tokio::time::timeout(Duration::from_secs(5), supervisor.wait_cache_synced())
+        .await
+        .expect("the reflectors synced");
+    assert_eq!(api.watch_versions("pods"), vec!["1".to_owned()]);
+    api.send_event(
+        "pods",
+        json!({
+            "type": "ADDED",
+            "object": pod_version("foreign-pod", "10"),
+        }),
+    );
+    for event_type in ["MODIFIED", "DELETED"] {
+        api.send_event(
+            "pods",
+            json!({
+                "type": event_type,
+                "object": pod_version("foreign-pod", ""),
+            }),
+        );
+    }
+    api.close_watches("pods");
+    wait_until(
+        || api.watch_versions("pods").len() >= 2,
+        "the resumed watch after events with an empty resource version",
+    )
+    .await;
+    assert_eq!(
+        api.watch_versions("pods"),
+        vec!["1".to_owned(), "10".to_owned()],
+        "an empty event resource version must not overwrite the last seen version"
+    );
+    assert!(supervisor.cache_synced());
+    assert_eq!(api.lists("pods"), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_expired_watch_keeps_the_250ms_backoff() {
     let api = WatchApi::new();
@@ -464,42 +507,45 @@ async fn an_expired_watch_keeps_the_250ms_backoff() {
     ));
     supervisor.start_cache();
     supervisor.wait_cache_synced().await;
-    let lists_before = api.lists("pods");
-    api.expire_watches("pods");
-    for _ in 0..200 {
-        settle().await;
-        if !supervisor.cache_synced() {
-            break;
+    for round in 1..=2 {
+        let lists_before = api.lists("pods");
+        api.expire_watches("pods");
+        for _ in 0..200 {
+            settle().await;
+            if !supervisor.cache_synced() {
+                break;
+            }
         }
-    }
-    assert!(
-        !supervisor.cache_synced(),
-        "an expired watch must clear readiness"
-    );
-    assert_eq!(api.lists("pods"), lists_before);
-    tokio::time::advance(Duration::from_millis(100)).await;
-    settle().await;
-    assert_eq!(
-        api.lists("pods"),
-        lists_before,
-        "a 410 watch error must keep the 250ms backoff"
-    );
-    tokio::time::advance(Duration::from_millis(200)).await;
-    settle().await;
-    assert!(
-        api.lists("pods") > lists_before,
-        "the reflector must relist after the 250ms backoff"
-    );
-    for _ in 0..200 {
+        assert!(
+            !supervisor.cache_synced(),
+            "round {round}: an expired watch must clear readiness"
+        );
+        assert_eq!(api.lists("pods"), lists_before);
+        tokio::time::advance(Duration::from_millis(100)).await;
         settle().await;
-        if supervisor.cache_synced() {
-            break;
+        assert_eq!(
+            api.lists("pods"),
+            lists_before,
+            "round {round}: a 410 watch error must keep the 250ms backoff"
+        );
+        tokio::time::advance(Duration::from_millis(200)).await;
+        settle().await;
+        assert_eq!(
+            api.lists("pods"),
+            lists_before + 1,
+            "round {round}: the reflector must relist once after the 250ms backoff"
+        );
+        for _ in 0..200 {
+            settle().await;
+            if supervisor.cache_synced() {
+                break;
+            }
         }
+        assert!(
+            supervisor.cache_synced(),
+            "round {round}: the reflector must recover with a new watch"
+        );
     }
-    assert!(
-        supervisor.cache_synced(),
-        "the reflector must recover with a new watch"
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -517,20 +563,30 @@ async fn a_gone_watch_rejection_keeps_the_backoff_throttle() {
             break;
         }
     }
+    assert_eq!(api.lists("pods"), 1);
     assert_eq!(api.watches("pods"), 1);
     assert!(!supervisor.cache_synced());
-    let lists_before = api.lists("pods");
-    tokio::time::advance(Duration::from_millis(100)).await;
-    settle().await;
-    assert_eq!(
-        api.lists("pods"),
-        lists_before,
-        "a 410 watch rejection must keep the 250ms backoff"
-    );
-    tokio::time::advance(Duration::from_millis(200)).await;
-    settle().await;
-    assert!(
-        api.lists("pods") > lists_before,
-        "the reflector must retry after the 250ms backoff"
-    );
+    for round in 1..=2 {
+        let lists_before = api.lists("pods");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        settle().await;
+        assert_eq!(
+            api.lists("pods"),
+            lists_before,
+            "round {round}: a 410 watch rejection must keep the 250ms backoff"
+        );
+        tokio::time::advance(Duration::from_millis(200)).await;
+        settle().await;
+        assert_eq!(
+            api.lists("pods"),
+            lists_before + 1,
+            "round {round}: the reflector must retry once after the 250ms backoff"
+        );
+        assert_eq!(
+            api.watches("pods"),
+            api.lists("pods"),
+            "round {round}: every relist must attempt a watch"
+        );
+    }
+    assert!(!supervisor.cache_synced());
 }

@@ -488,8 +488,10 @@ async fn run_reflector<K: CachedResource>(
 /// Runs one list + watch epoch, clearing the synced bit before anything else.
 ///
 /// The synced bit becomes true only after the list arrived, the index was
-/// rebuilt from it, and the watch stream was successfully opened. Any error or
-/// stream end clears the bit again before returning.
+/// rebuilt from it, and the watch stream was successfully opened. A healthy
+/// watch ending at its server-side timeout resumes in place and keeps the bit;
+/// any error, or a stream end that cannot resume in place, clears the bit
+/// again before returning.
 async fn sync_once<K: CachedResource>(
     view: &Arc<CacheView>,
     notify: &Arc<Notify>,
@@ -586,7 +588,10 @@ async fn sync_once<K: CachedResource>(
                 }
                 Ok(Some(Ok(WatchEvent::Added(object) | WatchEvent::Modified(object)))) => {
                     segment_saw_event = true;
-                    if let Some(resource_version) = object.resource_version() {
+                    if let Some(resource_version) = object
+                        .resource_version()
+                        .filter(|resource_version| !resource_version.is_empty())
+                    {
                         last_rv = resource_version;
                     }
                     let name = object.name_any();
@@ -599,7 +604,10 @@ async fn sync_once<K: CachedResource>(
                 }
                 Ok(Some(Ok(WatchEvent::Deleted(object)))) => {
                     segment_saw_event = true;
-                    if let Some(resource_version) = object.resource_version() {
+                    if let Some(resource_version) = object
+                        .resource_version()
+                        .filter(|resource_version| !resource_version.is_empty())
+                    {
                         last_rv = resource_version;
                     }
                     let name = object.name_any();

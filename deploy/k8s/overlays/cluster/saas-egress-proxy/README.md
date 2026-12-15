@@ -29,32 +29,44 @@ or `cluster-single` render.
 
 ## Option A: explicit HTTP/HTTPS proxy
 
-Compose the component with the Cluster overlay in the deployment-owned
-kustomization:
+Roll out this design in two phases so no existing Worker loses egress. A
+Worker Pod's environment is immutable: the Supervisor injects the proxy
+variables only when it creates the Pod, so an existing Worker Pod is not
+updated in place and keeps its old environment until it is stopped or rebuilt.
 
-```yaml
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - deploy/k8s/overlays/cluster
-components:
-  - deploy/k8s/overlays/cluster/saas-egress-proxy
-```
+1. **Phase 1, configure the Supervisor:** set `NEHA_WORKER_EGRESS_PROXY` on the
+   `neha-supervisor` Deployment to the proxy's `http://` or `https://` URL, for
+   example `http://neha-egress.neha-egress.svc.cluster.local:3128`, and
+   optionally set `NEHA_WORKER_NO_PROXY` to a comma-separated bypass list. Both
+   settings ship with an empty default, which leaves Worker proxy injection
+   off. Roll the Supervisor, then wait until every existing Worker Pod has been
+   stopped or rebuilt and is running with the proxy environment.
+2. **Phase 2, remove direct public egress:** only after Phase 1 is complete,
+   compose the component with the Cluster overlay in the deployment-owned
+   kustomization:
 
-```bash
-kubectl apply -k <deployment-overlay>
-```
+   ```yaml
+   apiVersion: kustomize.config.k8s.io/v1beta1
+   kind: Kustomization
+   resources:
+     - deploy/k8s/overlays/cluster
+   components:
+     - deploy/k8s/overlays/cluster/saas-egress-proxy
+   ```
 
-Then set `NEHA_WORKER_EGRESS_PROXY` on the `neha-supervisor` Deployment to the
-proxy's `http://` or `https://` URL, for example
-`http://neha-egress.neha-egress.svc.cluster.local:3128`, and optionally set
-`NEHA_WORKER_NO_PROXY` to a comma-separated bypass list. Both settings ship with
-an empty default, which leaves Worker proxy injection off. The Supervisor
-injects `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`,
-and `no_proxy` into regular Worker Pods and nowhere else: the shell, managed
-processes, and Chromium in the Worker container use the proxy. Transfer Jobs
-never receive the proxy environment and keep their direct TCP 443 object-store
-path.
+   ```bash
+   kubectl apply -k <deployment-overlay>
+   ```
+
+   Do not apply the component before Phase 1 or in the same rollout as the
+   Supervisor change: existing Worker Pods would lose direct internet egress
+   before they receive the proxy environment.
+
+The Supervisor injects `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`,
+`NO_PROXY`, and `no_proxy` into regular Worker Pods and nowhere else: the
+shell, managed processes, and Chromium in the Worker container use the proxy.
+Transfer Jobs never receive the proxy environment and keep their direct TCP 443
+object-store path.
 
 The Supervisor validates the proxy URL: it must be an `http://` or `https://`
 URL with a valid host and optional port. Userinfo (`user:pass@host`) is
@@ -75,9 +87,13 @@ anti-abuse policy:
 - Log the Worker identity (the `neha.computer` Pod label) with each connection
   so abuse traces back to one tenant.
 
-Revert by removing the `components:` entry, clearing
-`NEHA_WORKER_EGRESS_PROXY`, and re-applying the Cluster overlay; the public
-egress policies come back with it.
+Roll back in the reverse order: first remove the `components:` entry and
+re-apply the Cluster overlay so public egress is restored, then clear
+`NEHA_WORKER_EGRESS_PROXY` on the Supervisor and roll it. Clearing the
+Supervisor setting first would make newly created Worker Pods lack the proxy
+environment while the NetworkPolicy still denies direct egress. Existing
+Worker Pods still carry the old proxy environment until they are stopped or
+rebuilt, so roll them again to drop it.
 
 ## Option B: transparent L3 NAT or CNI egress gateway
 
