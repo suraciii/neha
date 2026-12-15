@@ -125,6 +125,25 @@ pub(crate) struct LoadedTools {
     pub(crate) model_names: Vec<String>,
 }
 
+/// The search hits one `load_tools` query answers, and how many matched.
+#[derive(Debug, PartialEq, Eq)]
+struct SearchHits {
+    /// At most [`SEARCH_MAX_HITS`] `(name, summary)` entries, ranked and sorted.
+    hits: Vec<(String, String)>,
+    /// The number of tools that matched before the hit bound.
+    total: usize,
+}
+
+/// The JSON answer of one `load_tools` search.
+struct SearchAnswer {
+    /// The match entries the Model reads.
+    matches: Value,
+    /// The number of tools that matched before the hit bound.
+    total: usize,
+    /// Whether more tools matched than the answer shows.
+    truncated: bool,
+}
+
 impl McpCatalog {
     /// Forms every tool's model-facing name, then attaches a hash to any name
     /// more than one tool would receive.
@@ -336,15 +355,18 @@ impl McpCatalog {
             .collect()
     }
 
-    /// Returns the search hits across every group, as `(name, summary)`.
+    /// Returns the search hits across every group, and how many matched.
     ///
     /// A built-in tool matches the `neha` group name, its canonical tool
     /// name, and its description, with the same ranking and tie order an MCP
     /// tool's search uses.
-    pub(crate) fn search_hits(&self, query: &str) -> Vec<(String, String)> {
+    fn search_hits(&self, query: &str) -> SearchHits {
         let terms = query_terms(query);
         if terms.is_empty() {
-            return Vec::new();
+            return SearchHits {
+                hits: Vec::new(),
+                total: 0,
+            };
         }
         let mut hits: Vec<(u8, String, String)> = Vec::new();
         for (rank, name, tool) in self.ranked_hits(&terms) {
@@ -362,10 +384,15 @@ impl McpCatalog {
             }
         }
         hits.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+        let total = hits.len();
         hits.truncate(SEARCH_MAX_HITS);
-        hits.into_iter()
-            .map(|(_, name, summary)| (name, summary))
-            .collect()
+        SearchHits {
+            hits: hits
+                .into_iter()
+                .map(|(_, name, summary)| (name, summary))
+                .collect(),
+            total,
+        }
     }
 
     /// Returns the compact catalog paragraph for the system prompt.
@@ -378,10 +405,16 @@ impl McpCatalog {
     pub(crate) fn prompt_catalog(&self) -> String {
         let neha = self.neha_group_line();
         if self.is_on_demand() {
-            let mut text = self.mcp_prompt_catalog();
-            if let Some(line) = neha {
-                text.push('\n');
-                text.push_str(&line);
+            let section = neha
+                .map(|line| {
+                    // The built-in group is a section of its own: appending its
+                    // line to the last MCP server would read as that server's tool.
+                    format!("\n\n[{NEHA_GROUP}]\n{line}")
+                })
+                .unwrap_or_default();
+            let mut text = self.mcp_prompt_catalog(section.len());
+            if !section.is_empty() {
+                text.push_str(&section);
             }
             return text;
         }
@@ -404,7 +437,7 @@ impl McpCatalog {
     }
 
     /// Returns the compact MCP catalog paragraph, ignoring the built-in group.
-    fn mcp_prompt_catalog(&self) -> String {
+    fn mcp_prompt_catalog(&self, reserved_bytes: usize) -> String {
         if !self.is_on_demand() {
             return String::new();
         }
@@ -423,7 +456,7 @@ impl McpCatalog {
         });
         if tools.len() <= PROMPT_CATALOG_DETAIL_LIMIT {
             let detailed = self.detailed_catalog(&tools);
-            if detailed.len() <= PROMPT_CATALOG_MAX_BYTES {
+            if detailed.len().saturating_add(reserved_bytes) <= PROMPT_CATALOG_MAX_BYTES {
                 return detailed;
             }
         }
@@ -432,9 +465,13 @@ impl McpCatalog {
 
     /// Renders one summary line per tool, grouped by server.
     fn detailed_catalog(&self, tools: &[&ExposedMcpTool]) -> String {
-        let mut text = String::from(
-            "MCP tools (on-demand): call `load_tools` with exact names from below before using them.",
-        );
+        let mut text = if self.has_builtin() {
+            format!(
+                "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search, including the built-in `{NEHA_GROUP}` group, before using them."
+            )
+        } else {
+            "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search before using them.".to_owned()
+        };
         let mut server: Option<&str> = None;
         for tool in tools {
             if server != Some(tool.server_name.as_str()) {
@@ -464,11 +501,19 @@ impl McpCatalog {
                 _ => servers.push((tool.server_name.as_str(), 1)),
             }
         }
-        let mut text = format!(
-            "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load.",
-            tools.len(),
-            servers.len()
-        );
+        let mut text = if self.has_builtin() {
+            format!(
+                "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load, including the built-in `{NEHA_GROUP}` group.",
+                tools.len(),
+                servers.len()
+            )
+        } else {
+            format!(
+                "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load.",
+                tools.len(),
+                servers.len()
+            )
+        };
         for (name, count) in servers {
             text.push_str(&format!("\n- {name} ({count} tools)"));
         }
@@ -508,8 +553,8 @@ impl McpCatalog {
             .as_deref()
             .map(str::trim)
             .filter(|query| !query.is_empty())
-            .map(|query| self.matches_json(query));
-        loaded.text = self.load_text(&loaded.model_names, &not_found, matches);
+            .map(|query| self.search_answer(query));
+        loaded.text = self.load_text(&loaded.model_names, &not_found, matches.as_ref());
 
         loaded
     }
@@ -527,18 +572,19 @@ impl McpCatalog {
         &self,
         model_names: &[String],
         not_found: &[String],
-        matches: Option<Value>,
+        search: Option<&SearchAnswer>,
     ) -> String {
         let mut answer = serde_json::Map::new();
         answer.insert("loaded".to_owned(), serde_json::json!(model_names));
         if !not_found.is_empty() {
             answer.insert("not_found".to_owned(), serde_json::json!(not_found));
         }
-        if let Some(matches) = matches.clone() {
-            answer.insert("matches".to_owned(), matches);
+        if let Some(search) = search {
+            answer.insert("matches".to_owned(), search.matches.clone());
         }
-        let searched = matches.is_some_and(|matches| {
-            matches
+        let searched = search.is_some_and(|search| {
+            search
+                .matches
                 .as_array()
                 .is_some_and(|matches| !matches.is_empty())
         });
@@ -547,14 +593,25 @@ impl McpCatalog {
         if !not_found.is_empty() && model_names.is_empty() && !searched {
             answer.insert("hint".to_owned(), Value::String(self.search_hint()));
         }
+        // A search that hits the answer bound reports the whole match count
+        // and how to narrow it instead of silently dropping the rest.
+        if let Some(search) = search.filter(|search| search.truncated) {
+            answer.insert("total".to_owned(), serde_json::json!(search.total));
+            answer.insert("truncated".to_owned(), serde_json::json!(true));
+            answer.insert(
+                "hint".to_owned(),
+                Value::String(self.truncation_hint(search.total)),
+            );
+        }
 
         Value::Object(answer).to_string()
     }
 
-    /// Renders the search hits of one `load_tools` query.
-    fn matches_json(&self, query: &str) -> Value {
-        let matches: Vec<Value> = self
-            .search_hits(query)
+    /// Renders the search answer of one `load_tools` query.
+    fn search_answer(&self, query: &str) -> SearchAnswer {
+        let SearchHits { hits, total } = self.search_hits(query);
+        let truncated = total > hits.len();
+        let matches: Vec<Value> = hits
             .into_iter()
             .map(|(name, summary)| {
                 serde_json::json!({
@@ -564,7 +621,11 @@ impl McpCatalog {
             })
             .collect();
 
-        Value::Array(matches)
+        SearchAnswer {
+            matches: Value::Array(matches),
+            total,
+            truncated,
+        }
     }
 
     /// Returns a hint that names a few catalog names to search for.
@@ -585,6 +646,18 @@ impl McpCatalog {
                 "No tool matched. Search with `query`, or pass an exact catalog name such as {examples}."
             )
         }
+    }
+
+    /// Returns guidance for a search whose matches exceed [`SEARCH_MAX_HITS`].
+    fn truncation_hint(&self, total: usize) -> String {
+        let narrowing = if self.has_builtin() {
+            "more specific terms (for the built-in `neha` group: \"computer\", \"bot\", \"group\", or \"board\")"
+        } else {
+            "more specific terms"
+        };
+        format!(
+            "{total} tools matched; showing the first {SEARCH_MAX_HITS}. Narrow the query with {narrowing}, or load exact names with `tools`."
+        )
     }
 
     /// Returns the MCP tool the Model named.
@@ -768,7 +841,7 @@ mod tests {
 
     use super::{
         CatalogTool, DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool, LOAD_MAX_PER_CALL, McpCatalog,
-        SEARCH_MAX_HITS, description_summary,
+        PROMPT_CATALOG_MAX_BYTES, SEARCH_MAX_HITS, description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -930,7 +1003,7 @@ mod tests {
         let prompt = catalog.prompt_catalog();
         assert!(
             prompt.starts_with(
-                "MCP tools (on-demand): call `load_tools` with exact names from below before using them."
+                "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search before using them."
             ),
             "{prompt}"
         );
@@ -981,6 +1054,38 @@ mod tests {
         assert!(
             prompt.starts_with("MCP tools (on-demand, 120 tools across 1 servers)"),
             "the byte bound switches to the grouped catalog"
+        );
+    }
+
+    #[test]
+    fn the_built_in_section_counts_toward_the_prompt_byte_budget() {
+        let server = Id::new();
+        let description = "d".repeat(80);
+        let build = |count: usize| {
+            McpCatalog::build(
+                (0..count)
+                    .map(|index| tool(server, "docs", &format!("tool_{index}"), &description))
+                    .collect(),
+            )
+        };
+        let mut switched_to_grouped = false;
+        for count in 21..=120 {
+            let plain = build(count).prompt_catalog();
+            let with_builtin = build(count).with_neha_group().prompt_catalog();
+            assert!(
+                with_builtin.len() <= PROMPT_CATALOG_MAX_BYTES,
+                "the [neha] section must count toward the byte budget (count {count}): {} bytes",
+                with_builtin.len()
+            );
+            if plain.starts_with("MCP tools (on-demand):")
+                && with_builtin.starts_with("MCP tools (on-demand,")
+            {
+                switched_to_grouped = true;
+            }
+        }
+        assert!(
+            switched_to_grouped,
+            "the boundary case where only the built-in section pushes the detailed catalog over budget must exist"
         );
     }
 
@@ -1247,7 +1352,7 @@ mod tests {
         let prompt = catalog.prompt_catalog();
         assert!(
             prompt.starts_with(
-                "MCP tools (on-demand): call `load_tools` with exact names from below before using them."
+                "MCP tools (on-demand): call `load_tools` with `tools` (exact names from below) or `query` to search, including the built-in `neha` group, before using them."
             ),
             "{prompt}"
         );
@@ -1255,10 +1360,111 @@ mod tests {
             prompt.contains("\n- docs/tool_0: Tool 0 description."),
             "{prompt}"
         );
-        assert!(prompt.ends_with(&format!("\n{}", neha_line())), "{prompt}");
+        assert!(
+            prompt.contains(&format!("\n\n[neha]\n{}", neha_line())),
+            "the built-in group is its own section: {prompt}"
+        );
+        assert!(
+            prompt.ends_with(&format!("\n[neha]\n{}", neha_line())),
+            "{prompt}"
+        );
         assert!(
             !prompt.contains("\n- space_info"),
             "the built-in group never lists its tools: {prompt}"
+        );
+    }
+
+    #[test]
+    fn an_on_demand_grouped_catalog_puts_the_neha_group_in_its_own_section() {
+        let first = Id::new();
+        let second = Id::new();
+        let mut tools: Vec<ExposedMcpTool> = (0..61)
+            .map(|index| tool(first, "alpha", &format!("tool_{index}"), "Alpha tool."))
+            .collect();
+        tools.extend(
+            (0..60).map(|index| tool(second, "beta", &format!("tool_{index}"), "Beta tool.")),
+        );
+        let catalog = McpCatalog::build(tools).with_neha_group();
+        let prompt = catalog.prompt_catalog();
+        assert!(
+            prompt.starts_with(
+                "MCP tools (on-demand, 121 tools across 2 servers): call `load_tools` with `query` to search, then with `tools` to load, including the built-in `neha` group."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(&format!("\n\n[neha]\n{}", neha_line())),
+            "the built-in group is its own section: {prompt}"
+        );
+        assert!(
+            prompt.ends_with(&format!("\n[neha]\n{}", neha_line())),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("\n- space_info"),
+            "the built-in group never lists its tools: {prompt}"
+        );
+    }
+
+    #[test]
+    fn a_truncated_search_reports_the_total_and_guides_a_narrower_query() {
+        let builtin = neha_only();
+        let loaded = builtin.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("neha".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).expect("JSON answer");
+        let total = neha_loop::tools::SPACE_MANAGEMENT_NAMES.len();
+        assert_eq!(answer["loaded"], json!([]), "a query loads nothing");
+        assert_eq!(answer["matches"].as_array().unwrap().len(), SEARCH_MAX_HITS);
+        assert_eq!(answer["total"], json!(total), "{answer}");
+        assert_eq!(answer["truncated"], json!(true), "{answer}");
+        let hint = answer["hint"]
+            .as_str()
+            .expect("a truncated search says how to narrow it");
+        for term in ["computer", "bot", "group", "board", "`tools`"] {
+            assert!(
+                hint.contains(term),
+                "the hint guides the Model to {term}: {hint}"
+            );
+        }
+        assert!(
+            hint.contains(&total.to_string()),
+            "the hint repeats the full match count: {hint}"
+        );
+
+        // A narrower search stays untruncated and keeps the answer schema
+        // unchanged for the common case.
+        let narrowed = builtin.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("computer".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&narrowed.text).expect("JSON answer");
+        assert!(
+            answer["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hit| hit["name"] == neha_loop::tools::SPACE_ADD_COMPUTER),
+            "the guided term finds Computer tools: {answer}"
+        );
+        assert!(answer.get("total").is_none(), "{answer}");
+        assert!(answer.get("truncated").is_none(), "{answer}");
+
+        // An MCP search over the hit bound reports the same metadata.
+        let docs = catalog("docs", 21).load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("tool".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&docs.text).expect("JSON answer");
+        assert_eq!(answer["matches"].as_array().unwrap().len(), SEARCH_MAX_HITS);
+        assert_eq!(answer["total"], json!(21), "{answer}");
+        assert_eq!(answer["truncated"], json!(true), "{answer}");
+        assert!(
+            answer["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("Narrow") && hint.contains("`tools`")),
+            "{answer}"
         );
     }
 

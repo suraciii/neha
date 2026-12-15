@@ -452,7 +452,11 @@ async fn the_owner_gets_the_management_offer_and_reads_metadata_without_approval
     let listed: Value = serde_json::from_str(&bots).unwrap();
     let bot = &listed["bots"][0];
     assert_eq!(bot["id"], json!(fixture.bot));
-    assert_eq!(bot["manage_bots"], true);
+    assert_eq!(bot["is_primary"], json!(true));
+    assert!(
+        bot.get("manage_bots").is_none(),
+        "the retired manage_bots stays out of the model's Bot list: {bot}"
+    );
     assert!(bot.get("instructions").is_some());
     assert!(bot.get("owner_rules").is_none());
     for private in ["chat", "messages", "memories", "note", "user"] {
@@ -552,12 +556,10 @@ async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
     let new_row = rows.iter().find(|row| row["id"] == json!(next)).unwrap();
     assert_eq!(old_row["is_primary"], json!(false));
     assert_eq!(new_row["is_primary"], json!(true));
-    assert_eq!(
-        old_row["manage_bots"],
-        json!(true),
-        "the compatibility field stays on the old Bot without granting authority"
+    assert!(
+        old_row.get("manage_bots").is_none() && new_row.get("manage_bots").is_none(),
+        "the retired manage_bots stays out of the model's Bot list: {listed}"
     );
-    assert!(new_row.get("manage_bots").is_some());
 
     // The old Primary Bot lost the tools, and a forged call is refused.
     let start = fixture.recorded.lock().unwrap().len();
@@ -3276,6 +3278,122 @@ async fn space_move_bot_asks_with_both_homes_and_moves_only_after_approval() {
     fixture.shutdown().await;
 }
 
+/// Space management runs in the Space, not on the Run's Home Computer. A
+/// Primary Bot whose Home is a paused Local Computer can still claim another
+/// Computer and move itself off the paused one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_local_computer_does_not_block_approved_space_management() {
+    let (_directory, running, invite) = running().await;
+    let (mut local, _recorded, _gates, script) = local_bot_recording_gated_script(
+        &running,
+        &invite,
+        with_loader_step(vec![
+            tools(&[(SPACE_ADD_COMPUTER, json!({})), (SPACE_MOVE_BOT, json!({}))]),
+            text("done"),
+        ]),
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        user_primary_bot_set(local.bot),
+    )
+    .await;
+    let paused = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::Disabled,
+        },
+    )
+    .await;
+    assert_eq!(paused["execution_policy"], "disabled");
+
+    let (_device, code) = pair_machine(&running).await;
+    let computers = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
+    let space_computer: Id = computers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["space"] == json!(true))
+        .and_then(|row| serde_json::from_value(row["id"].clone()).ok())
+        .expect("the acting User's Space Computer");
+    {
+        let mut script = script.lock().unwrap();
+        let position = script
+            .iter()
+            .position(|reply| {
+                matches!(
+                    reply,
+                    ScriptedReply::Tools(calls)
+                        if calls
+                            .iter()
+                            .any(|(name, _)| name.as_str() == SPACE_ADD_COMPUTER)
+                )
+            })
+            .expect("the scripted management reply");
+        script[position] = tools(&[
+            (
+                SPACE_ADD_COMPUTER,
+                json!({"code": code, "name": "Design Studio"}),
+            ),
+            (
+                SPACE_MOVE_BOT,
+                json!({"bot": local.bot, "computer": space_computer}),
+            ),
+        ]);
+    }
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "manage my Space", None).await);
+    let claimed = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(claimed["reason"], "space_management");
+    assert_eq!(claimed["tool"], SPACE_ADD_COMPUTER);
+    assert_eq!(
+        claimed["computer"],
+        json!(local.computer),
+        "the card names the paused Local Computer as the Run's Home"
+    );
+    let approval: Id = serde_json::from_value(claimed["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    let moved = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(moved["reason"], "space_management");
+    assert_eq!(moved["tool"], SPACE_MOVE_BOT);
+    assert_eq!(moved["computer"], json!(local.computer));
+    let approval: Id = serde_json::from_value(moved["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+
+    let computers = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        computers
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["kind"] == json!("local") && row["name"] == json!("Design Studio") }),
+        "the approved claim created the Local Computer: {computers}"
+    );
+    let shown = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: local.bot },
+    )
+    .await;
+    assert_eq!(
+        shown["bot"]["computer"],
+        json!(space_computer),
+        "the approved move left the paused Local Computer"
+    );
+    local.device.close(None).await.unwrap();
+    local.socket.close(None).await.unwrap();
+    local.provider_task.abort();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn onboarding_summaries_name_no_foreign_object() {
     let mut fixture = Fixture::new(vec![text("unused")]).await;
@@ -3299,6 +3417,22 @@ async fn onboarding_summaries_name_no_foreign_object() {
         }),
     )
     .await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: fixture.bot },
+    )
+    .await;
+    let own_computer: Id = serde_json::from_value(shown["bot"]["computer"].clone()).unwrap();
+    let listed = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    let own_computer_name = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(own_computer))
+        .and_then(|row| row["name"].as_str())
+        .expect("the acting User's own Computer is listed")
+        .to_owned();
     fixture
         .reprovide(vec![
             tool(
@@ -3313,7 +3447,7 @@ async fn onboarding_summaries_name_no_foreign_object() {
             text("still not mine"),
             tool(
                 SPACE_MOVE_BOT,
-                json!({"bot": eve_bot, "computer": eve_computer}),
+                json!({"bot": eve_bot, "computer": own_computer}),
             ),
             text("still not mine either"),
         ])
@@ -3330,13 +3464,29 @@ async fn onboarding_summaries_name_no_foreign_object() {
         assert_eq!(card["tool"], json!(tool_name));
         let summary = card["summary"].as_str().unwrap();
         assert!(
-            summary.contains(&eve_bot.to_string()) && summary.contains(&eve_computer.to_string()),
-            "a shared-but-unowned Bot and a foreign Computer fall back to identifiers: {summary}"
+            summary.contains(&eve_bot.to_string()),
+            "a shared-but-unowned Bot falls back to its identifier: {summary}"
         );
         assert!(
             !summary.contains("Eve Secret") && !summary.contains("laptop"),
             "the card names no object the acting User cannot manage or own: {summary}"
         );
+        if tool_name == SPACE_MOVE_BOT {
+            assert!(
+                summary.contains("its current Computer")
+                    && !summary.contains(&eve_computer.to_string()),
+                "the move names no foreign Home Computer of the other Bot: {summary}"
+            );
+            assert!(
+                summary.contains(&own_computer_name),
+                "the move names the acting User's own target Computer: {summary}"
+            );
+        } else {
+            assert!(
+                summary.contains(&eve_computer.to_string()),
+                "a foreign Computer falls back to its identifier: {summary}"
+            );
+        }
         let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
         decide_approval(&mut fixture.socket, approval, allow, false).await;
         assert_eq!(

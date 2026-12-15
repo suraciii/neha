@@ -201,7 +201,7 @@ impl Pairings {
     }
 
     /// Returns the one pairing, refusing a document that holds several.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     fn one(&self) -> Result<Config> {
         match self.spaces.as_slice() {
             [config] => Ok(config.clone()),
@@ -1896,7 +1896,7 @@ pub(super) fn refuse_workspaces(config_directory: &Path, workspaces: &[PathBuf])
 ///
 /// A path that does not exist yet compares as if its missing tail stayed where
 /// it was named, which is enough for a containment check before creation.
-fn resolved_path(path: &Path) -> PathBuf {
+pub(super) fn resolved_path(path: &Path) -> PathBuf {
     let path = if path.is_absolute() {
         path.to_path_buf()
     } else {

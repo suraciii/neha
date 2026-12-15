@@ -324,7 +324,7 @@ describe("ComputersSection confirmations", () => {
     const view = renderSection();
     expect(
       view.getByText(
-        "Run a Bot in the Space (Hosted), on this computer (Local), or on a server you reach over SSH.",
+        "Choose a Computer for a Bot: Hosted runs in a Space-managed sandbox; Local runs on a machine you control and pair (this computer or a dev server), with full tools and background terminals; SSH runs remote commands without installing anything, but has no background terminal.",
       ),
     ).toBeTruthy();
   });
