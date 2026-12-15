@@ -208,30 +208,41 @@ impl PostgresDirectory {
         Ok(())
     }
 
-    async fn cluster_nodes_search_path(&self) -> Result<String, DirectoryError> {
-        if !self.cluster_nodes_compute_pool.load(Ordering::SeqCst)
-            || !self.host_spaces_compute_pool.load(Ordering::SeqCst)
-        {
+    /// Chooses the membership query and reports whether it binds the local
+    /// compute-pool filter.
+    ///
+    /// The flag is read once so `read_nodes` never binds `$1` for one query
+    /// text and then runs another after an expand-time flag flip.
+    async fn cluster_nodes_search_path(&self) -> Result<(String, bool), DirectoryError> {
+        let mut has_compute_pool = self.cluster_nodes_compute_pool.load(Ordering::SeqCst);
+        if !has_compute_pool || !self.host_spaces_compute_pool.load(Ordering::SeqCst) {
             self.detect_compute_pool_columns().await?;
+            has_compute_pool = self.cluster_nodes_compute_pool.load(Ordering::SeqCst);
         }
-        if self.cluster_nodes_compute_pool.load(Ordering::SeqCst) {
-            Ok(format!(
-                "SELECT pod_id, pod_addr, draining, compute_pool FROM cluster_nodes \
-                 WHERE compute_pool = ANY($1) \
-                 AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'"
+        if has_compute_pool {
+            Ok((
+                format!(
+                    "SELECT pod_id, pod_addr, draining, compute_pool FROM cluster_nodes \
+                     WHERE compute_pool = ANY($1) \
+                     AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'"
+                ),
+                true,
             ))
         } else {
-            Ok(format!(
-                "SELECT pod_id, pod_addr, draining, 'default' AS compute_pool FROM cluster_nodes \
-                 WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'"
+            Ok((
+                format!(
+                    "SELECT pod_id, pod_addr, draining, 'default' AS compute_pool FROM cluster_nodes \
+                     WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'"
+                ),
+                false,
             ))
         }
     }
 
     async fn read_nodes(&self) -> Result<Vec<ClusterNode>, DirectoryError> {
-        let sql = self.cluster_nodes_search_path().await?;
+        let (sql, has_compute_pool) = self.cluster_nodes_search_path().await?;
         let query = sqlx::query(sqlx::AssertSqlSafe(sql));
-        let node_rows = if self.cluster_nodes_compute_pool.load(Ordering::SeqCst) {
+        let node_rows = if has_compute_pool {
             query
                 .bind(&self.local_compute_pools)
                 .fetch_all(&self.pool)
@@ -337,6 +348,7 @@ impl PostgresDirectory {
         Ok(Some(SpacePlacement {
             id,
             owner,
+            owner_pod,
             active: deleted_at.is_none() && status == "active",
             compute_pool,
         }))

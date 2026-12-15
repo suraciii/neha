@@ -4,7 +4,8 @@ use super::{
     VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS,
     VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS,
     VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS,
-    VERSION_TWO_STATEMENTS, migrate,
+    VERSION_TWO_STATEMENTS, build_schema_version, migrate, parse_schema_build_label,
+    schema_build_label,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -2927,5 +2928,38 @@ async fn an_existing_projection_gains_the_automation_column() {
             .iter()
             .any(|column| column == "automation_json"),
         "opening an older projection adds the Automation attribution column"
+    );
+}
+
+#[test]
+fn schema_build_labels_parse_only_positive_schema_suffixes() {
+    for (label, expected) in [
+        ("2026.12.1-schema46", Some(46)),
+        ("0.1.0-rc.1-schema47", Some(47)),
+    ] {
+        assert_eq!(parse_schema_build_label(label), expected, "{label}");
+    }
+    for label in [
+        "",
+        "-schema46",
+        "2026.12.1-schema",
+        "2026.12.1-schema0",
+        "x-schema-1",
+        "x-schema9223372036854775808",
+        "garbage",
+        "x-schema46x",
+    ] {
+        assert_eq!(parse_schema_build_label(label), None, "{label}");
+    }
+}
+
+#[test]
+fn the_current_build_label_parses_within_the_supported_schema_range() {
+    let label = schema_build_label();
+    let parsed = parse_schema_build_label(&label).expect("the build label carries its schema");
+    assert_eq!(parsed, build_schema_version(), "{label}");
+    assert!(
+        (1..=SCHEMA_VERSION).contains(&parsed),
+        "{label} parsed to {parsed}, outside 1..={SCHEMA_VERSION}"
     );
 }

@@ -31,6 +31,7 @@ const NEVER: u64 = u64::MAX;
 pub(crate) struct InputActivity {
     origin: tokio::time::Instant,
     last_input_ms: AtomicU64,
+    last_capture_ms: AtomicU64,
     wake: Notify,
 }
 
@@ -39,6 +40,7 @@ impl InputActivity {
         Self {
             origin: tokio::time::Instant::now(),
             last_input_ms: AtomicU64::new(NEVER),
+            last_capture_ms: AtomicU64::new(NEVER),
             wake: Notify::new(),
         }
     }
@@ -50,6 +52,11 @@ impl InputActivity {
         self.wake.notify_waiters();
     }
 
+    /// Records that a capture completed, setting the floor for the next one.
+    pub(crate) fn note_capture(&self) {
+        self.last_capture_ms.store(self.now_ms(), Ordering::Release);
+    }
+
     /// Milliseconds since this handle was created.
     pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(NEVER - 1)
@@ -58,6 +65,12 @@ impl InputActivity {
     /// When input last reached a Local desktop, if any has.
     pub(crate) fn last_input_ms(&self) -> Option<u64> {
         let last = self.last_input_ms.load(Ordering::Acquire);
+        (last != NEVER).then_some(last)
+    }
+
+    /// When the last capture finished, if any has.
+    pub(crate) fn last_capture_ms(&self) -> Option<u64> {
+        let last = self.last_capture_ms.load(Ordering::Acquire);
         (last != NEVER).then_some(last)
     }
 
@@ -75,8 +88,18 @@ impl InputActivity {
         active(self.now_ms(), self.last_input_ms())
     }
 
+    /// How long remains before [`ACTIVE_INTERVAL`] has passed since the last
+    /// capture.
+    fn active_floor(&self) -> Duration {
+        let Some(last) = self.last_capture_ms() else {
+            return Duration::ZERO;
+        };
+        ACTIVE_INTERVAL.saturating_sub(Duration::from_millis(self.now_ms().saturating_sub(last)))
+    }
+
     /// Waits out the current capture interval, returning early when viewer
-    /// input arrives.
+    /// input arrives, but never sooner than [`ACTIVE_INTERVAL`] after the
+    /// previous capture.
     pub(crate) async fn wait_for_capture(&self, identical_frames: u32) {
         loop {
             let notified = self.wake.notified();
@@ -89,8 +112,11 @@ impl InputActivity {
                 () = tokio::time::sleep(delay) => return,
                 () = notified => {
                     // Input makes the desktop active again; capture now rather
-                    // than serving the remainder of a viewing or static wait.
+                    // than serving the remainder of a viewing or static wait,
+                    // but wait out the active interval since the last capture
+                    // so an idle-to-active wake cannot capture twice in a row.
                     if self.is_active() {
+                        tokio::time::sleep(self.active_floor()).await;
                         return;
                     }
                 }
@@ -214,5 +240,37 @@ mod tests {
             activity.wait_for_capture(frames).await;
             assert_eq!(start.elapsed(), expected);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_waking_an_idle_wait_waits_out_the_active_interval_since_the_last_capture() {
+        let activity = Arc::new(InputActivity::new());
+        activity.note_capture();
+        let start = tokio::time::Instant::now();
+        tokio::join!(activity.wait_for_capture(5), async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            activity.note_input();
+        });
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_millis(60),
+            "input 10ms after a capture waits out the 60ms active interval"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_waking_an_idle_wait_after_the_active_interval_captures_at_once() {
+        let activity = Arc::new(InputActivity::new());
+        activity.note_capture();
+        let start = tokio::time::Instant::now();
+        tokio::join!(activity.wait_for_capture(5), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            activity.note_input();
+        });
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_millis(100),
+            "input after the active interval ends a static wait immediately"
+        );
     }
 }

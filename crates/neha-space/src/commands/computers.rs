@@ -1835,12 +1835,97 @@ pub(crate) async fn computer_update(
     // screen takes the per-Computer gate. A screen action takes the same gate,
     // so an in-flight action finishes before the resize starts and a waiting
     // action observes the new generation after this update commits. The gate
-    // ranks below the Computer-assignment lock taken next.
+    // ranks below the Computer-assignment lock, which is taken only after the
+    // resize's network acknowledgement: the ten-second RPC must not block every
+    // Computer assignment in the Space.
     let _geometry = if geometry_change.is_some() {
         Some(context.locks.screen_geometry(arguments.computer).await)
     } else {
         None
     };
+    let mut geometry_guard = None;
+    let mut resized_geometry = None;
+    if _geometry.is_some() {
+        // Validate under the per-Computer gate before the RPC. The assignment
+        // lock is deliberately not held yet.
+        if let Some(outcome) =
+            replay_owned_computer(context.store, command_id, &fingerprint, account).await?
+        {
+            return Ok(outcome);
+        }
+        let (current, pending_geometry) = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            validate_computer_update(context, account, &state, &arguments)?
+        };
+        // The change is recorded only after the Computer acknowledges that it
+        // applied the size: an offline Computer, an older channel that cannot
+        // decode the request, a refused resize, or a lost answer all leave the
+        // record and every screen's generation as they were.
+        if let Some(geometry) = pending_geometry {
+            let link = context.links.link(current.id).ok_or_else(|| {
+                ApiError::invalid_argument(
+                    "this Computer is offline; wake the Computer, then try again to change its screen size",
+                )
+            })?;
+            if link.channel_version() < neha_computer::channel::SCREEN_GEOMETRY_VERSION {
+                return Err(ApiError::invalid_argument(
+                    "this Computer speaks an older channel version and cannot change its screen resolution; update the Computer, then try again",
+                ));
+            }
+            let link_guard = GeometryLinkGuard {
+                links: context.links,
+                link: Arc::clone(&link),
+                armed: true,
+            };
+            let request = context.links.next_id();
+            let answer = match tokio::time::timeout(
+                SCREEN_GEOMETRY_TIMEOUT,
+                link.set_screen_geometry(request, geometry),
+            )
+            .await
+            {
+                Ok(answer) => answer,
+                Err(_) => {
+                    return Err(ApiError::unavailable(
+                        "the Computer did not answer the screen size change in time; wake the Computer, then try again",
+                    ));
+                }
+            };
+            match answer {
+                Answer::ScreenGeometryApplied { error: None } => {}
+                Answer::ScreenGeometryApplied {
+                    error: Some(reason),
+                } => {
+                    return Err(ApiError::conflict(format!(
+                        "the Computer could not change its screen size: {reason}"
+                    )));
+                }
+                Answer::Gone(_) => {
+                    return Err(ApiError::invalid_argument(
+                        "the Computer went offline before it changed its screen size; wake the Computer, then try again",
+                    ));
+                }
+                Answer::Failed(reason) => {
+                    return Err(ApiError::conflict(format!(
+                        "the Computer refused the screen size change: {reason}"
+                    )));
+                }
+                _ => {
+                    return Err(ApiError::internal(
+                        "the Computer answered the screen size change with an unexpected frame",
+                    ));
+                }
+            }
+            resized_geometry = Some(geometry);
+            geometry_guard = Some(link_guard);
+        }
+    }
+    // The network RPC is done. Briefly take the global assignment lock to
+    // validate ownership and any conflict against the current projection, then
+    // append the event; the lock never covers the RPC.
     let _assignment = context.locks.computer_assignments().await;
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
@@ -1896,67 +1981,15 @@ pub(crate) async fn computer_update(
             "the Computer's screen size changed while this update was waiting; try again",
         ));
     }
-    let mut geometry_guard = None;
-    // The change is recorded only after the Computer acknowledges that it
-    // applied the size: an offline Computer, an older channel that cannot
-    // decode the request, a refused resize, or a lost answer all leave the
-    // record and every screen's generation as they were.
-    if let Some(geometry) = geometry_change {
-        let link = context.links.link(current.id).ok_or_else(|| {
-            ApiError::invalid_argument(
-                "this Computer is offline; wake the Computer, then try again to change its screen size",
-            )
-        })?;
-        if link.channel_version() < neha_computer::channel::SCREEN_GEOMETRY_VERSION {
-            return Err(ApiError::invalid_argument(
-                "this Computer speaks an older channel version and cannot change its screen resolution; update the Computer, then try again",
-            ));
-        }
-        let link_guard = GeometryLinkGuard {
-            links: context.links,
-            link: Arc::clone(&link),
-            armed: true,
-        };
-        let request = context.links.next_id();
-        let answer = match tokio::time::timeout(
-            SCREEN_GEOMETRY_TIMEOUT,
-            link.set_screen_geometry(request, geometry),
-        )
-        .await
-        {
-            Ok(answer) => answer,
-            Err(_) => {
-                return Err(ApiError::unavailable(
-                    "the Computer did not answer the screen size change in time; wake the Computer, then try again",
-                ));
-            }
-        };
-        match answer {
-            Answer::ScreenGeometryApplied { error: None } => {}
-            Answer::ScreenGeometryApplied {
-                error: Some(reason),
-            } => {
-                return Err(ApiError::conflict(format!(
-                    "the Computer could not change its screen size: {reason}"
-                )));
-            }
-            Answer::Gone(_) => {
-                return Err(ApiError::invalid_argument(
-                    "the Computer went offline before it changed its screen size; wake the Computer, then try again",
-                ));
-            }
-            Answer::Failed(reason) => {
-                return Err(ApiError::conflict(format!(
-                    "the Computer refused the screen size change: {reason}"
-                )));
-            }
-            _ => {
-                return Err(ApiError::internal(
-                    "the Computer answered the screen size change with an unexpected frame",
-                ));
-            }
-        }
-        geometry_guard = Some(link_guard);
+    // The acknowledgement names the geometry this update asked for. If the
+    // final validation sees a different pending change, refuse rather than
+    // record a size the Computer did not acknowledge.
+    if let Some(resized) = resized_geometry
+        && geometry_change != Some(resized)
+    {
+        return Err(ApiError::conflict(
+            "the Computer's screen size changed while this update was waiting; try again",
+        ));
     }
     let mut updated = current.clone();
     updated.sharing = if local { current.sharing } else { sharing };
@@ -6789,6 +6822,100 @@ mod tests {
             state.computers[&computer].sharing,
             ComputerSharing::Shared,
             "the refused update changed nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_size_change_rpc_does_not_hold_the_computer_assignment_lock() {
+        let space = TestSpace::open().await;
+        let links = crate::computer_link::ComputerLinks::with_hosted_workers();
+        let (context, owner) = hosted_update_context(&space, &links);
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "computer-setup-resize-lock",
+                vec![EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/resize-lock",
+                        "name": "Resizable",
+                        "sharing": "exclusive",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
+        let link = links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        let command = Id::new();
+        let mut update = Box::pin(computer_update(
+            &context,
+            &owner,
+            command,
+            "resize-lock".to_owned(),
+            neha::surface::ComputerUpdate {
+                computer,
+                sharing: Some(ComputerSharing::Exclusive),
+                default_working_dir: None,
+                clear_default_working_dir: false,
+                screen_geometry: Some(ScreenGeometry::Hd),
+            },
+        ));
+        let request = tokio::select! {
+            frame = outgoing.recv() => match frame {
+                Some(neha_computer::channel::HostFrame::SetScreenGeometry { id, geometry }) => {
+                    assert_eq!(geometry, ScreenGeometry::Hd);
+                    id
+                }
+                other => panic!("expected the size request, got {other:?}"),
+            },
+            result = &mut update => {
+                panic!("the update ended before its size request: ok={}", result.is_ok())
+            }
+        };
+
+        // The ten-second RPC is waiting for its acknowledgement. The global
+        // Computer-assignment lock must be free for other writers, while the
+        // per-Computer screen-geometry gate stays held against screen actions.
+        assert!(
+            !space.plane.locks.computer_assignments_held_for_test(),
+            "the size RPC must not hold the Computer-assignment lock"
+        );
+        let assignment = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            space.plane.locks.computer_assignments(),
+        )
+        .await;
+        assert!(
+            assignment.is_ok(),
+            "another Computer writer can take the assignment lock during the size RPC"
+        );
+        drop(assignment);
+
+        link.deliver(
+            request,
+            crate::computer_link::Answer::ScreenGeometryApplied { error: None },
+        );
+        update.await.expect("the acknowledged resize commits");
+        let state = space.plane.state.read().unwrap();
+        assert_eq!(
+            state.computers[&computer].screen_geometry,
+            Some(ScreenGeometry::Hd),
+            "the acknowledged size is recorded after the assignment lock is taken"
         );
     }
 }

@@ -1558,6 +1558,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
     let placement = neha_gateway::SpacePlacement {
         id: space_id,
         owner: None,
+        owner_pod: None,
         active: true,
         compute_pool: "default".to_owned(),
     };
@@ -1682,6 +1683,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
             neha_gateway::SpacePlacement {
                 id: space_id,
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -1691,6 +1693,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
             neha_gateway::SpacePlacement {
                 id: space_id,
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -1872,6 +1875,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     let placement = neha_gateway::SpacePlacement {
         id: space_id,
         owner: None,
+        owner_pod: None,
         active: true,
         compute_pool: "default".to_owned(),
     };
@@ -2136,6 +2140,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
     let placement = neha_gateway::SpacePlacement {
         id: space_id,
         owner: Some(owner.running.addr),
+        owner_pod: None,
         active: true,
         compute_pool: "default".to_owned(),
     };

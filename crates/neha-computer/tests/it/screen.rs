@@ -10,7 +10,9 @@ use std::time::Duration;
 use neha::record::ScreenGeometry;
 use neha_computer::channel::ControlEvent;
 use neha_computer::screen::{DesktopSettings, Desktops, ScreenAddress};
-use neha_computer::screen_backend::{LocalScreen, ScreenBackend, ScreenOutput};
+use neha_computer::screen_backend::{
+    InjectCancel, InjectError, InjectOutcome, LocalScreen, ScreenBackend, ScreenOutput,
+};
 use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::screen_driver::keysym_of;
 use neha_computer::{Pointer, ScreenDriver};
@@ -21,6 +23,133 @@ fn present(program: &str) -> bool {
         .args(["-c", &format!("command -v {program}")])
         .output()
         .is_ok_and(|output| output.status.success())
+}
+
+/// A block of display numbers the host is not using, reserved for one test.
+///
+/// A fixed number such as `:40` turns a test red on a machine that already
+/// runs an X server there, so tests scan high numbers whose lock, X11 socket,
+/// and private RFB socket are absent, and reserve them until the guard drops.
+struct TestDisplays {
+    range: std::ops::RangeInclusive<u16>,
+    reservations: Vec<std::path::PathBuf>,
+}
+
+impl TestDisplays {
+    fn new(width: u16) -> Self {
+        assert!(width > 0, "a display block has at least one number");
+        let mut start = 200u16;
+        while let Some(end) = start.checked_add(width - 1) {
+            let mut reservations = Vec::new();
+            let mut available = true;
+            for display in start..=end {
+                match reserve_display(display) {
+                    Some(path) => reservations.push(path),
+                    None => {
+                        available = false;
+                        break;
+                    }
+                }
+            }
+            if available {
+                return Self {
+                    range: start..=end,
+                    reservations,
+                };
+            }
+            for path in reservations {
+                let _ = std::fs::remove_file(path);
+            }
+            let Some(next) = end.checked_add(1) else {
+                break;
+            };
+            start = next;
+        }
+        panic!("the host has no free block of {width} display numbers");
+    }
+
+    fn range(&self) -> std::ops::RangeInclusive<u16> {
+        self.range.clone()
+    }
+}
+
+impl Drop for TestDisplays {
+    fn drop(&mut self) {
+        for path in &self.reservations {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Reserves one display number, or returns `None` when the host or another
+/// test already holds it.
+fn reserve_display(display: u16) -> Option<std::path::PathBuf> {
+    if host_lock_held(display)
+        || std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists()
+        || std::path::Path::new(&format!("/tmp/neha-vnc-{display}.sock")).exists()
+    {
+        return None;
+    }
+    let path = std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
+    match std::fs::read_to_string(&path) {
+        Ok(contents) => match contents.trim().parse::<i32>() {
+            Ok(pid) if process_alive(pid) => return None,
+            Ok(_) => {
+                let _ = std::fs::remove_file(&path);
+            }
+            // A reservation file that exists but names no pid is another
+            // test writing it: treat it as held instead of stealing it.
+            Err(_) => return None,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .ok()?;
+    let _ = write!(file, "{}", std::process::id());
+    Some(path)
+}
+
+/// Whether a host `/tmp/.X*-lock` names a live server.
+fn host_lock_held(display: u16) -> bool {
+    match std::fs::read_to_string(format!("/tmp/.X{display}-lock")) {
+        Ok(contents) => match contents.trim().parse::<i32>() {
+            Ok(pid) => process_alive(pid),
+            Err(_) => true,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn process_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Returns the reason of one unsupported-event refusal.
+fn unsupported(error: InjectError) -> String {
+    match error {
+        InjectError::Unsupported(reason) => reason,
+        other => panic!("expected an unsupported event, got {other:?}"),
+    }
+}
+
+/// Returns the reason of one protected-target refusal.
+fn protected(error: InjectError) -> String {
+    match error {
+        InjectError::Protected(reason) => reason,
+        other => panic!("expected a protected target, got {other:?}"),
+    }
 }
 
 /// Writes an executable script and returns its path.
@@ -63,12 +192,12 @@ fn desktop_programs(root: &Path) -> Option<(String, String, String)> {
     })
 }
 
-fn settings(display: u16, programs: &(String, String, String)) -> DesktopSettings {
+fn settings(displays: &TestDisplays, programs: &(String, String, String)) -> DesktopSettings {
     DesktopSettings {
         server: programs.0.clone(),
         window_manager: programs.1.clone(),
         browser: programs.2.clone(),
-        displays: display..=display,
+        displays: displays.range(),
         geometry: "640x480".to_owned(),
         frame_rate: 5,
         ..DesktopSettings::default()
@@ -82,9 +211,14 @@ async fn a_desktop_serves_a_view_only_vnc_screen() {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
-    let desktops = Desktops::new(root.path(), settings(93, &programs));
+    let displays = TestDisplays::new(2);
+    let desktops = Desktops::new(root.path(), settings(&displays, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
-    assert_eq!(address, ScreenAddress::of(93));
+    assert!(displays.range().contains(&address.display));
+    assert_eq!(
+        address.vnc_socket,
+        ScreenAddress::of(address.display).vnc_socket
+    );
 
     // The screen is a private Unix socket, not a network port: only this
     // user's process can connect, and nothing listens on the display's old
@@ -173,12 +307,12 @@ async fn a_hosted_desktop_resizes_without_restarting() {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
+    let displays = TestDisplays::new(2);
     let desktops = Desktops::new(
         root.path(),
         DesktopSettings {
             geometry: "1280x800".to_owned(),
-            displays: 97..=97,
-            ..settings(97, &programs)
+            ..settings(&displays, &programs)
         },
     );
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
@@ -236,13 +370,8 @@ async fn local_control_verifies_the_receiving_x11_application() {
         eprintln!("skipped: this machine has no xterm");
         return;
     }
-    let desktops = Desktops::new(
-        root.path(),
-        DesktopSettings {
-            displays: 180..=189,
-            ..settings(180, &programs)
-        },
-    );
+    let displays = TestDisplays::new(2);
+    let desktops = Desktops::new(root.path(), settings(&displays, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     let display = format!(":{}", address.display);
     let local = LocalScreen::new(Some(display.clone()));
@@ -489,7 +618,8 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("a held button with a destroyed recipient keeps cleanup pending");
-    assert!(error.starts_with("unsupported:"), "{error}");
+    let reason = protected(error);
+    assert!(reason.contains("owning process"), "{reason}");
     driver
         .pointer(Pointer::Move { x: 600, y: 50 })
         .expect("the pointer moves to the empty root before the local release");
@@ -553,8 +683,8 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("an unknown keysym is not injected");
-    assert!(error.starts_with("unsupported:"), "{error}");
-    assert!(error.contains("keysym"), "{error}");
+    let reason = unsupported(error);
+    assert!(reason.contains("keysym"), "{reason}");
     let mapped: std::collections::HashSet<u32> = before.iter().copied().collect();
     let unmapped = (0x0100_0000..=0x0110_ffff)
         .find(|keysym| !mapped.contains(keysym))
@@ -568,8 +698,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("a valid but unmapped keysym is not injected");
-    assert!(error.starts_with("unsupported:"), "{error}");
-    assert!(error.contains("keysym"), "{error}");
+    assert!(unsupported(error).contains("keysym"));
     assert_eq!(keyboard_mapping(&display), before);
 
     // The viewer only sends left, middle and right. Wheel buttons and higher
@@ -584,8 +713,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
                 }],
             )
             .expect_err("an unsupported pointer button is rejected before injection");
-        assert!(error.starts_with("unsupported:"), "{error}");
-        assert!(error.contains("button"), "{error}");
+        assert!(unsupported(error).contains("button"));
     }
 
     // A grab held by another X client makes the route unverifyable. The test
@@ -618,7 +746,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("a grabbed pointer route is refused");
-    assert!(error.contains("pointer grab"), "{error}");
+    assert!(protected(error).contains("pointer grab"));
     assert_eq!(
         driver.pointer_position().expect("the pointer is read"),
         pointer_before,
@@ -651,7 +779,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("a grabbed keyboard route is refused");
-    assert!(error.contains("keyboard grab"), "{error}");
+    assert!(protected(error).contains("keyboard grab"));
     grab_connection
         .ungrab_keyboard(x11rb::CURRENT_TIME)
         .expect("the keyboard grab is released")
@@ -678,7 +806,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("Neha's own window is protected");
-    assert!(error.contains("Neha"), "{error}");
+    assert!(protected(error).contains("Neha"));
     connection
         .set_input_focus(InputFocus::PARENT, own, x11rb::CURRENT_TIME)
         .expect("the own-window focus is asked for")
@@ -694,7 +822,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
                 }],
             )
             .expect_err("Neha's own window refuses key down and key up");
-        assert!(error.contains("Neha"), "{error}");
+        assert!(protected(error).contains("Neha"));
     }
     driver
         .pointer(Pointer::Move {
@@ -726,7 +854,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("a release into Neha's own window is also refused");
-    assert!(error.contains("Neha"), "{error}");
+    assert!(protected(error).contains("Neha"));
     driver
         .pointer(Pointer::Move {
             x: u32::from(point.0),
@@ -751,15 +879,15 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("a release without a verified press is refused");
-    assert!(error.starts_with("unsupported:"), "{error}");
+    assert!(unsupported(error).contains("verified press"));
 
     // A window without ownership cannot be distinguished from Neha and fails
-    // closed with the unsupported error class.
+    // closed with the protected error class.
     let _unknown = test_window(&connection, root_window, pid_atom, 150, 20, None);
     let error = local
         .inject("bot-1", &[ControlEvent::Pointer { x: 200, y: 70 }])
         .expect_err("an unowned window is not a verified target");
-    assert!(error.starts_with("unsupported:"), "{error}");
+    assert!(protected(error).contains("owning process"));
     let _ = std::process::Command::new("kill")
         .arg(helper_pid.trim())
         .status();
@@ -798,8 +926,7 @@ async fn local_control_verifies_the_receiving_x11_application() {
             }],
         )
         .expect_err("an unmapped character is one unsupported event");
-    assert!(error.starts_with("unsupported:"), "{error}");
-    assert!(error.contains("text"), "{error}");
+    assert!(unsupported(error).contains("text"));
     assert_eq!(keyboard_mapping(&display), before);
 
     desktops.stop("bot-1").await;
@@ -816,13 +943,8 @@ async fn local_linux_text_and_keys_never_rewrite_the_keyboard_map() {
         eprintln!("skipped: this machine has no xterm");
         return;
     }
-    let desktops = Desktops::new(
-        root.path(),
-        DesktopSettings {
-            displays: 100..=119,
-            ..settings(100, &programs)
-        },
-    );
+    let displays = TestDisplays::new(4);
+    let desktops = Desktops::new(root.path(), settings(&displays, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
     let display = format!(":{}", address.display);
     let local = LocalScreen::new(Some(display.clone()));
@@ -922,8 +1044,7 @@ async fn local_linux_text_and_keys_never_rewrite_the_keyboard_map() {
             }],
         )
         .expect_err("an XKB-unknown character is one unsupported event");
-    assert!(error.starts_with("unsupported:"), "{error}");
-    assert!(error.contains("text"), "{error}");
+    assert!(unsupported(error).contains("text"));
     assert_eq!(keyboard_mapping(&display), before);
     assert_eq!(
         std::fs::read_to_string(&received).expect("the receiver output is read"),
@@ -1058,7 +1179,8 @@ async fn a_screenshot_waits_for_its_browser_window() {
             gate.display()
         ),
     );
-    let mut settings = settings(92, &programs);
+    let displays = TestDisplays::new(2);
+    let mut settings = settings(&displays, &programs);
     settings.browser = browser.to_string_lossy().into_owned();
     let desktops = Desktops::new(root.path(), settings);
 
@@ -1105,7 +1227,8 @@ async fn a_bot_reads_its_screen_and_moves_the_pointer_on_it() {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
-    let desktops = Desktops::new(root.path(), settings(89, &programs));
+    let displays = TestDisplays::new(2);
+    let desktops = Desktops::new(root.path(), settings(&displays, &programs));
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
 
     // The Bot reads the desktop as a picture: a JPEG of the display's size.
@@ -1176,13 +1299,8 @@ async fn one_computer_serves_two_bots_on_two_displays() {
         eprintln!("skipped: this machine has no Xvnc and window manager");
         return;
     };
-    let desktops = Desktops::new(
-        root.path(),
-        DesktopSettings {
-            displays: 94..=95,
-            ..settings(94, &programs)
-        },
-    );
+    let displays = TestDisplays::new(3);
+    let desktops = Desktops::new(root.path(), settings(&displays, &programs));
     let first = desktops.ensure("bot-1").await.expect("the first desktop");
     let second = desktops.ensure("bot-2").await.expect("the second desktop");
     assert_ne!(first.display, second.display);
@@ -1199,11 +1317,12 @@ async fn a_desktop_that_cannot_start_is_reported_and_serves_nothing() {
     std::fs::write(&missing, "#!/bin/sh\nexit 0\n").expect("the script is written");
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&missing, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    let displays = TestDisplays::new(2);
     let settings = DesktopSettings {
         server: missing.to_string_lossy().into_owned(),
         window_manager: missing.to_string_lossy().into_owned(),
         browser: missing.to_string_lossy().into_owned(),
-        displays: 96..=96,
+        displays: displays.range(),
         ready_limit: Duration::from_millis(300),
         ..DesktopSettings::default()
     };
@@ -1449,7 +1568,8 @@ async fn written_line(path: &Path, count: usize) -> String {
 #[tokio::test]
 async fn a_typing_client_receives_the_text_and_keeps_its_keyboard_map() {
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let Some(desktop) = typing_desktop(root.path(), 60..=79).await else {
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
         eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
         return;
     };
@@ -1489,7 +1609,8 @@ async fn a_typing_client_receives_the_text_and_keeps_its_keyboard_map() {
 #[tokio::test]
 async fn viewer_input_reaches_the_desktop_and_keeps_its_keyboard_map() {
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let Some(desktop) = typing_desktop(root.path(), 40..=59).await else {
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
         eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
         return;
     };
@@ -1570,9 +1691,250 @@ async fn viewer_input_reaches_the_desktop_and_keeps_its_keyboard_map() {
 }
 
 #[tokio::test]
+async fn hosted_text_puts_up_held_modifiers_and_restores_them() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    // A viewer holds Shift while a text submission arrives. Typing the text
+    // under Shift would turn it into upper case and break passwords/CJK, so
+    // the held modifier goes up for the text and back afterwards.
+    desktop
+        .driver
+        .key_sym(0xffe1, true)
+        .expect("Shift goes down");
+    assert_eq!(desktop.driver.type_text("abc").expect("the text types"), 3);
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "abc");
+
+    // Shift was restored: the next letter is still shifted.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop
+        .driver
+        .key_sym(0xffe1, false)
+        .expect("Shift goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 2).await, "A");
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn a_cancelled_injection_sends_no_keys_clicks_wheel_or_modifier_changes() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    // Hold Shift so a text path that released modifiers before checking
+    // cancellation would leave it up.
+    desktop
+        .driver
+        .key_sym(0xffe1, true)
+        .expect("Shift goes down");
+    let pointer_before = desktop
+        .driver
+        .pointer_position()
+        .expect("the pointer is read");
+    let cancel = InjectCancel::new();
+    cancel.cancel();
+    for event in [
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: false,
+        },
+        ControlEvent::Text {
+            text: "abc".to_owned(),
+        },
+        ControlEvent::Pointer { x: 300, y: 200 },
+        ControlEvent::Button {
+            button: 1,
+            pressed: true,
+        },
+        ControlEvent::Button {
+            button: 1,
+            pressed: false,
+        },
+        ControlEvent::Wheel { delta: -3, dx: 2 },
+        ControlEvent::Text {
+            text: "你好".to_owned(),
+        },
+    ] {
+        desktop
+            .driver
+            .inject_cancellable_for_test(event, &cancel)
+            .expect("a cancelled event is a no-op");
+    }
+    assert_eq!(
+        desktop
+            .driver
+            .pointer_position()
+            .expect("the pointer is read"),
+        pointer_before,
+        "a cancelled pointer, click, or wheel moved nothing"
+    );
+
+    // Shift is still down and the cancelled events typed nothing: the next
+    // un-cancelled letter is shifted, and only it reaches the receiver.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop
+        .driver
+        .key_sym(0xffe1, false)
+        .expect("Shift goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "A");
+    assert_eq!(
+        std::fs::read_to_string(&desktop.received)
+            .expect("the receiver output is read")
+            .lines()
+            .count(),
+        1,
+        "the cancelled events typed nothing into the terminal"
+    );
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn a_release_after_route_verification_cancels_the_send() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    desktop
+        .driver
+        .key_sym(0xffe1, true)
+        .expect("Shift goes down");
+    let pointer_before = desktop
+        .driver
+        .pointer_position()
+        .expect("the pointer is read");
+
+    // The token is cancelled by the route verification itself: the backend
+    // must recheck before sending any discrete event or releasing modifiers.
+    let pointer_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Pointer { x: 300, y: 200 },
+            &pointer_cancel,
+        )
+        .expect("a cancelled pointer is a no-op");
+    assert_eq!(
+        desktop
+            .driver
+            .pointer_position()
+            .expect("the pointer is read"),
+        pointer_before,
+        "the pointer did not move after verification was cancelled"
+    );
+    let click_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Button {
+                button: 1,
+                pressed: true,
+            },
+            &click_cancel,
+        )
+        .expect("a cancelled click is a no-op");
+    let wheel_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Wheel { delta: -3, dx: 2 },
+            &wheel_cancel,
+        )
+        .expect("a cancelled wheel is a no-op");
+    let text_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Text {
+                text: "abc".to_owned(),
+            },
+            &text_cancel,
+        )
+        .expect("a cancelled text is a no-op");
+
+    // Shift is still down and the cancelled text typed nothing.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop
+        .driver
+        .key_sym(0xffe1, false)
+        .expect("Shift goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "A");
+    assert_eq!(
+        std::fs::read_to_string(&desktop.received)
+            .expect("the receiver output is read")
+            .lines()
+            .count(),
+        1,
+        "no cancelled event reached the terminal"
+    );
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn a_cancelled_button_press_is_reported_cancelled_and_later_input_works() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    // The backend must report `Cancelled` for a press it never sent, so the
+    // worker does not synthesize an impossible release for a button with no
+    // verified target.
+    let cancel = InjectCancel::new();
+    cancel.cancel();
+    assert_eq!(
+        desktop
+            .driver
+            .inject_cancellable_for_test(
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                },
+                &cancel,
+            )
+            .expect("a cancelled press is a no-op"),
+        InjectOutcome::Cancelled
+    );
+
+    // The same desktop keeps accepting input afterwards.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "a");
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
 async fn viewer_text_and_horizontal_wheel_reach_the_desktop_without_a_remap() {
     let root = tempfile::tempdir().expect("a temporary workspace");
-    let Some(desktop) = typing_desktop(root.path(), 120..=139).await else {
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
         eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
         return;
     };
@@ -1903,13 +2265,14 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
             page.display()
         ),
     );
+    let displays = TestDisplays::new(4);
     let desktops = Desktops::new(
         root.path(),
         DesktopSettings {
             server: "Xvnc".to_owned(),
             window_manager: "openbox".to_owned(),
             browser: browser.to_string_lossy().into_owned(),
-            displays: 140..=159,
+            displays: displays.range(),
             geometry: "800x600".to_owned(),
             frame_rate: 5,
             ..DesktopSettings::default()

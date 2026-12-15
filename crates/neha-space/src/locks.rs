@@ -22,12 +22,17 @@
 //! uploads, standing decisions) keep their own order and are not ranked here.
 //!
 //! A Hosted screen-size change takes `screen_geometry` before
-//! `computer_assignments` and holds it through the acknowledgement, record, and
-//! generation notice. A Run's screen action takes the same per-Computer gate
-//! around its final generation check and Worker dispatch, and may take the
-//! Bot's gate inside it for a Vault audit. The screen control guard
-//! (`screens.lock_control`) is outside this table but is always taken after
-//! the geometry gate, never before it.
+//! `computer_assignments` and holds the per-Computer gate across its network
+//! acknowledgement, record, and generation notice; it takes
+//! `computer_assignments` only after the acknowledgement, for the final
+//! ownership/conflict check and append, so the slow RPC never blocks every
+//! Computer assignment in the Space. A Computer handshake also takes
+//! `screen_geometry` before `computer_assignments`, so it reads and restates
+//! only a size that has finished changing. A Run's screen action takes the
+//! same per-Computer gate around its final generation check and Worker
+//! dispatch, and may take the Bot's gate inside it for a Vault audit. The
+//! screen control guard (`screens.lock_control`) is outside this table but is
+//! always taken after the geometry gate, never before it.
 //!
 //! Under `debug_assertions` every acquisition records its key in the root
 //! stack of its task and panics when the key is not strictly above the highest
@@ -85,9 +90,9 @@ pub(crate) enum Rank {
     Revocations,
     /// A Hosted Computer's screen-size change against every screen action it
     /// would fence. It sits above `revocations` and below `gate`: a size
-    /// change takes it before `computer_assignments`, while a screen action
-    /// may take its Bot's gate (through a Vault audit or record append) while
-    /// holding it.
+    /// change holds it across its RPC and takes `computer_assignments` only
+    /// after the acknowledgement, while a screen action may take its Bot's
+    /// gate (through a Vault audit or record append) while holding it.
     ScreenGeometry,
     /// A change to a Run's life and the events that record it.
     Gate,

@@ -97,7 +97,15 @@ async fn stopping_the_managed_daemon_releases_a_held_key_and_disconnects_its_vie
         send(&mut channel, json!({"type":"control","session":"viewer","bot":"bot","event":{"kind":"key","keysym":0xffe3,"pressed":true}})).await;
         send(&mut channel, json!({"type":"ping"})).await;
         assert_eq!(receive(&mut channel).await["type"], "pong");
-        assert_ne!(keys(), idle, "the remote Control_L press reached the display");
+        // Ping is deliberately answered off the injection worker, so Pong
+        // proves the channel is responsive, not that the key has reached X.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while keys() == idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the remote Control_L press reached the display");
 
         drop(daemon.stdin.take());
         assert!(daemon.wait().await.unwrap().success());

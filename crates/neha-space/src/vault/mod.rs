@@ -42,6 +42,7 @@ use neha::vault::{
     VaultVariable, decode_secret_values, entry_variables,
 };
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::secrets::{Secrets, SecretsError};
 use crate::state::State;
@@ -84,7 +85,7 @@ pub(super) struct UnreadableSecret {
 /// nor as unreadable.
 pub(super) enum VaultRead {
     /// The value the record names.
-    Value(String),
+    Value(Zeroizing<String>),
     /// The entry is gone, or this Bot may no longer use it: there is nothing to
     /// deliver and nothing the Space could not read.
     Unavailable,
@@ -567,7 +568,7 @@ where
         }
 
         return Ok(match opened {
-            Ok(value) => VaultRead::Value(value),
+            Ok(value) => VaultRead::Value(Zeroizing::new(value)),
             Err(_) => VaultRead::Unreadable(attempted),
         });
     }
@@ -768,8 +769,9 @@ pub(crate) struct ResolvedVaultField {
     pub(crate) entry: Id,
     /// The resolved field key.
     pub(crate) field: String,
-    /// The value to type into the screen.
-    pub(crate) value: String,
+    /// The value to type into the screen; clearing it on drop keeps the
+    /// plaintext from lingering after the fill.
+    pub(crate) value: Zeroizing<String>,
 }
 
 impl std::fmt::Debug for ResolvedVaultField {
@@ -858,7 +860,7 @@ fn public_field_text(
     key: &str,
     field_type: VaultFieldType,
     value: &Value,
-) -> Result<String, String> {
+) -> Result<Zeroizing<String>, String> {
     let text = match (field_type, value) {
         (VaultFieldType::String, Value::String(text)) => text.clone(),
         (VaultFieldType::Integer | VaultFieldType::Number, Value::Number(number)) => {
@@ -870,7 +872,8 @@ fn public_field_text(
             ));
         }
     };
-    check_fill_text(entry_name, key, text)
+    check_fill_text(entry_name, key, &text)?;
+    Ok(Zeroizing::new(text))
 }
 
 /// Checks one resolved value may be typed into a screen as one text event.
@@ -878,7 +881,7 @@ fn public_field_text(
 /// The value is one non-empty single line within the typing bound: a control
 /// character would be refused at the text input boundary, and a value over
 /// the bound cannot be sent as one event.
-fn check_fill_text(entry_name: &str, field: &str, value: String) -> Result<String, String> {
+fn check_fill_text(entry_name: &str, field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!(
             "the Vault entry \"{entry_name}\" has no value for field \"{field}\""
@@ -894,7 +897,7 @@ fn check_fill_text(entry_name: &str, field: &str, value: String) -> Result<Strin
             "the Vault field \"{field}\" on \"{entry_name}\" is too long to type into a screen"
         ));
     }
-    Ok(value)
+    Ok(())
 }
 
 /// The current projection of one owner's persistent entry, for a fill read.
@@ -1002,17 +1005,24 @@ pub(crate) async fn resolve_owner_vault_field(
                     ));
                 }
             };
-            let Some(mut decoded) = decode_secret_values(schema.as_ref(), &plaintext) else {
+            let Some(decoded) = decode_secret_values(schema.as_ref(), &plaintext) else {
                 return Err(format!(
                     "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
                 ));
             };
+            // Every decoded field is cleared on drop, including the fields
+            // this fill does not type.
+            let mut decoded: HashMap<String, Zeroizing<String>> = decoded
+                .into_iter()
+                .map(|(key, value)| (key, Zeroizing::new(value)))
+                .collect();
             let Some(value) = decoded.remove(&key) else {
                 return Err(format!(
                     "the Vault entry \"{entry_name}\" has no value for field \"{key}\""
                 ));
             };
-            check_fill_text(entry_name, &key, value)?
+            check_fill_text(entry_name, &key, &value)?;
+            value
         }
     };
     Ok(ResolvedVaultField {
@@ -1581,7 +1591,7 @@ mod tests {
         let resolved = resolve(&space, owner, "bank", "password").await.unwrap();
         assert_eq!(resolved.entry, entry);
         assert_eq!(resolved.field, "password");
-        assert_eq!(resolved.value, secret);
+        assert_eq!(resolved.value.as_str(), secret);
         assert!(
             !format!("{resolved:?}").contains(secret),
             "the resolver result redacts its value: {resolved:?}"
@@ -1589,7 +1599,7 @@ mod tests {
 
         // The public field comes from the projection.
         let public = resolve(&space, owner, "bank", "username").await.unwrap();
-        assert_eq!(public.value, "ada@example.test");
+        assert_eq!(public.value.as_str(), "ada@example.test");
 
         // Another owner cannot reach the entry, and an unknown field is not
         // resolved.
@@ -1653,14 +1663,19 @@ mod tests {
         .await;
 
         assert_eq!(
-            resolve(&space, owner, "shape", "port").await.unwrap().value,
+            resolve(&space, owner, "shape", "port")
+                .await
+                .unwrap()
+                .value
+                .as_str(),
             "22"
         );
         assert_eq!(
             resolve(&space, owner, "shape", "ratio")
                 .await
                 .unwrap()
-                .value,
+                .value
+                .as_str(),
             "1.5"
         );
         assert!(
@@ -1671,7 +1686,8 @@ mod tests {
             resolve(&space, owner, "shape", "password")
                 .await
                 .unwrap()
-                .value,
+                .value
+                .as_str(),
             "Shape-Pass-654!"
         );
     }

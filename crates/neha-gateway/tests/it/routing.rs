@@ -15,12 +15,13 @@ use axum::response::Response;
 use futures_util::StreamExt as _;
 use neha::cluster::GatewaySignature;
 use neha::id::Id;
-use neha_gateway::{ClusterSnapshot, SpacePlacement};
+use neha_gateway::{ClusterNode, ClusterSnapshot, SpacePlacement};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::{Message as ClientMessage, Role};
+use uuid::Uuid;
 
 use crate::support::*;
 
@@ -840,6 +841,7 @@ async fn internal_control_by_id_refreshes_missing_nodes_for_a_disabled_space() {
             SpacePlacement {
                 id: disabled,
                 owner: None,
+                owner_pod: None,
                 active: false,
                 compute_pool: "default".to_owned(),
             },
@@ -879,6 +881,7 @@ async fn internal_control_by_id_refreshes_missing_nodes_for_a_disabled_space() {
             SpacePlacement {
                 id: disabled,
                 owner: Some(backend.addr),
+                owner_pod: None,
                 active: false,
                 compute_pool: "default".to_owned(),
             },
@@ -1812,6 +1815,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                 SpacePlacement {
                     id: disabled,
                     owner: None,
+                    owner_pod: None,
                     active: false,
                     compute_pool: "default".to_owned(),
                 },
@@ -1821,6 +1825,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                 SpacePlacement {
                     id: deleted,
                     owner: None,
+                    owner_pod: None,
                     active: false,
                     compute_pool: "default".to_owned(),
                 },
@@ -1870,6 +1875,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                 SpacePlacement {
                     id: disabled,
                     owner: Some(backend.addr),
+                    owner_pod: None,
                     active: false,
                     compute_pool: "default".to_owned(),
                 },
@@ -1879,6 +1885,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                 SpacePlacement {
                     id: deleted,
                     owner: Some(backend.addr),
+                    owner_pod: None,
                     active: false,
                     compute_pool: "default".to_owned(),
                 },
@@ -1930,6 +1937,7 @@ async fn cold_internal_activation_forwards_the_original_request_once() {
             SpacePlacement {
                 id,
                 owner: None,
+                owner_pod: None,
                 active: false,
                 compute_pool: "default".to_owned(),
             },
@@ -2295,11 +2303,15 @@ async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
     .await;
     let live_requests = Arc::new(Mutex::new(Vec::new()));
     let live_state = Arc::clone(&live_requests);
+    let live_wakes = Arc::new(AtomicUsize::new(0));
+    let live_wake_state = Arc::clone(&live_wakes);
     let live = server(Router::new().fallback(move |request: Request<Body>| {
         let state = Arc::clone(&live_state);
+        let wakes = Arc::clone(&live_wake_state);
         async move {
             let recorded = record(&state, request).await;
             if recorded.target.ends_with("/wake") {
+                wakes.fetch_add(1, Ordering::SeqCst);
                 StatusCode::NO_CONTENT.into_response()
             } else {
                 (StatusCode::OK, "live").into_response()
@@ -2324,6 +2336,12 @@ async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
         .await
         .unwrap();
     assert_eq!(warm.status(), StatusCode::OK);
+    // The lease now names the replacement owner; the warm request cached the
+    // stale placement, so the storm still hits the old owner first.
+    directory.set(snapshot(
+        vec![node(stale.addr, false), node(live.addr, false)],
+        vec![placement(id, Some(live.addr))],
+    ));
     let reads = directory.reads();
     let address_reads = directory.address_reads();
 
@@ -2355,6 +2373,40 @@ async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
         address_reads + 1,
         "a 421 storm shares one placement lookup"
     );
+    assert_eq!(
+        live_wakes.load(Ordering::SeqCst),
+        0,
+        "a fresh cached placement with the replacement owner needs no live wake"
+    );
+    {
+        let requests = live_requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests.iter().all(|request| request.target == "/api/me"));
+    }
+
+    // The refreshed owner stays cached: the follow-up neither reads the
+    // directory nor wakes the new owner.
+    let follow_up = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(follow_up.status(), StatusCode::OK);
+    assert_eq!(follow_up.text().await.unwrap(), "live");
+    assert_eq!(
+        directory.address_reads(),
+        address_reads + 1,
+        "the healed cache owner serves the follow-up without another address lookup"
+    );
+    assert_eq!(
+        directory.reads(),
+        reads + 1,
+        "the follow-up needs no membership refresh"
+    );
+    assert_eq!(live_wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(live_requests.lock().unwrap().len(), 5);
+    assert_eq!(stale_requests.load(Ordering::SeqCst), 4);
     gateway.shutdown().await;
 }
 
@@ -3224,6 +3276,459 @@ async fn root_delete_does_not_retry_after_connection_closed_before_response() {
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     root_task.abort();
+    gateway.shutdown().await;
+}
+
+/// A cold wake records the authoritative owner in both caches, so a follow-up
+/// after the short remembered-owner TTL still reaches the owner without
+/// another `/wake`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_wake_owner_survives_the_remembered_owner_ttl() {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let forwards = Arc::new(AtomicUsize::new(0));
+    let wake_state = Arc::clone(&wakes);
+    let forward_state = Arc::clone(&forwards);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let wakes = Arc::clone(&wake_state);
+        let forwards = Arc::clone(&forward_state);
+        async move {
+            if request.uri().path().ends_with("/wake") {
+                wakes.fetch_add(1, Ordering::SeqCst);
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                forwards.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, "cold owner").into_response()
+            }
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let snapshot = snapshot(vec![node(backend.addr, false)], vec![placement(id, None)]);
+    let mut config = base_config(Vec::new());
+    config.refresh_interval = Duration::from_millis(50);
+    let (gateway, _directory) = gateway_with_config(config, snapshot).await;
+    assert_eq!(
+        get_response(gateway.addr, "space.neha.example", "/api/me").await,
+        (StatusCode::OK, "cold owner".to_owned())
+    );
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(forwards.load(Ordering::SeqCst), 1);
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        get_response(gateway.addr, "space.neha.example", "/api/me").await,
+        (StatusCode::OK, "cold owner".to_owned())
+    );
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        1,
+        "the cached Space placement keeps the owner past the 2x refresh_interval owner TTL"
+    );
+    assert_eq!(forwards.load(Ordering::SeqCst), 2);
+    gateway.shutdown().await;
+}
+
+/// A newly registered owner Pod recorded only as `owner_pod` is resolved after
+/// the owner refresh and reached directly, with no misdirected `/wake` + `421`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_pod_owner_pod_is_reached_without_a_misdirected_wake() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let request_state = Arc::clone(&requests);
+    let backend = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&request_state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "owner").into_response()
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let pod_id = Uuid::new_v4();
+    let initial = snapshot(Vec::new(), vec![placement_with_pod(id, None, Some(pod_id))]);
+    let (gateway, directory, _roots) = gateway(vec![], initial).await;
+    directory.set(snapshot(
+        vec![ClusterNode {
+            pod_id,
+            addr: backend.addr,
+            draining: false,
+            compute_pool: "default".to_owned(),
+        }],
+        vec![placement_with_pod(id, None, Some(pod_id))],
+    ));
+
+    assert_eq!(
+        get_response(gateway.addr, "space.neha.example", "/api/me").await,
+        (StatusCode::OK, "owner".to_owned())
+    );
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "the owner Pod needs no wake");
+        assert_eq!(requests[0].target, "/api/me");
+    }
+    assert_eq!(directory.reads(), 2, "startup plus one owner refresh");
+    assert_eq!(
+        directory.address_reads(),
+        2,
+        "one lookup plus one fresh lookup"
+    );
+    gateway.shutdown().await;
+}
+
+/// A 421 inside the shared misdirected-refresh cooldown must not turn a live
+/// Space into 404 after the failing request invalidated its cached placement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_misdirected_request_inside_cooldown_never_becomes_404() {
+    let owner = server(
+        Router::new().fallback(|| async { StatusCode::MISDIRECTED_REQUEST.into_response() }),
+    )
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let initial = snapshot(
+        vec![node(owner.addr, false)],
+        vec![placement(id, Some(owner.addr))],
+    );
+    let (gateway, directory, _roots) = gateway(vec![], initial).await;
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let client = reqwest::Client::new();
+    let request = || {
+        let client = client.clone();
+        let addr = gateway.addr;
+        async move {
+            client
+                .get(format!("http://{addr}/api/me"))
+                .header("host", "space.neha.example")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(request().await, StatusCode::SERVICE_UNAVAILABLE);
+    let address_reads = directory.address_reads();
+    assert_eq!(
+        request().await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a live Space inside the 421 cooldown must not become a cache-miss 404"
+    );
+    assert_eq!(
+        directory.address_reads(),
+        address_reads,
+        "the cooldown still shares the failed placement refresh"
+    );
+    gateway.shutdown().await;
+}
+
+/// A directory whose Space placement can be deleted and whose membership read
+/// can be held, making the owner-refresh reuse race deterministic.
+struct DeletableDirectory {
+    placements: Mutex<HashMap<String, SpacePlacement>>,
+    nodes: Mutex<Vec<ClusterNode>>,
+    gate_armed: AtomicBool,
+    started: Notify,
+    release: tokio::sync::watch::Sender<bool>,
+    address_reads: AtomicUsize,
+    nodes_reads: AtomicUsize,
+}
+
+impl DeletableDirectory {
+    fn new(placements: Vec<(&str, SpacePlacement)>, nodes: Vec<ClusterNode>) -> Arc<Self> {
+        let (release, _receiver) = tokio::sync::watch::channel(false);
+        Arc::new(Self {
+            placements: Mutex::new(
+                placements
+                    .into_iter()
+                    .map(|(address, placement)| (address.to_owned(), placement))
+                    .collect(),
+            ),
+            nodes: Mutex::new(nodes),
+            gate_armed: AtomicBool::new(false),
+            started: Notify::new(),
+            release,
+            address_reads: AtomicUsize::new(0),
+            nodes_reads: AtomicUsize::new(0),
+        })
+    }
+
+    fn remove(&self, address: &str) {
+        self.placements.lock().unwrap().remove(address);
+    }
+
+    fn set(&self, address: &str, placement: SpacePlacement) {
+        self.placements
+            .lock()
+            .unwrap()
+            .insert(address.to_owned(), placement);
+    }
+
+    fn set_nodes(&self, nodes: Vec<ClusterNode>) {
+        *self.nodes.lock().unwrap() = nodes;
+    }
+
+    fn arm_gate(&self) {
+        self.gate_armed.store(true, Ordering::SeqCst);
+    }
+
+    fn release(&self) {
+        let _ = self.release.send(true);
+    }
+}
+
+impl neha_gateway::ClusterDirectory for DeletableDirectory {
+    fn nodes_snapshot(
+        &self,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<ClusterNode>, neha_gateway::DirectoryError>>
+    {
+        self.nodes_reads.fetch_add(1, Ordering::SeqCst);
+        let armed = self.gate_armed.swap(false, Ordering::SeqCst);
+        let nodes = self.nodes.lock().unwrap().clone();
+        let started = &self.started;
+        let mut release = self.release.subscribe();
+        Box::pin(async move {
+            if armed {
+                started.notify_one();
+                let _ = release.wait_for(|released| *released).await;
+            }
+            Ok(nodes)
+        })
+    }
+
+    fn lookup_space_by_address<'a>(
+        &'a self,
+        address: &'a str,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<Option<SpacePlacement>, neha_gateway::DirectoryError>,
+    > {
+        self.address_reads.fetch_add(1, Ordering::SeqCst);
+        let placement = self.placements.lock().unwrap().get(address).cloned();
+        Box::pin(async move { Ok(placement) })
+    }
+
+    fn lookup_space_by_id(
+        &self,
+        id: Id,
+    ) -> futures_util::future::BoxFuture<
+        '_,
+        Result<Option<SpacePlacement>, neha_gateway::DirectoryError>,
+    > {
+        let placement = self
+            .placements
+            .lock()
+            .unwrap()
+            .values()
+            .find(|placement| placement.id == id)
+            .cloned();
+        Box::pin(async move { Ok(placement) })
+    }
+}
+
+/// Two concurrent requests for a deleted Space share one owner refresh; the
+/// second enters `Decision::Reuse` with an empty placement cache and must still
+/// answer 404 instead of resurrecting the stale placement through its fallback.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_space_is_not_resurrected_by_a_concurrent_owner_refresh_reuse() {
+    let wake_backend = server(Router::new().fallback(|request: Request<Body>| async move {
+        if request.uri().path().ends_with("/wake") {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            (StatusCode::OK, "resurrected").into_response()
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let directory = DeletableDirectory::new(
+        vec![("space", placement_with_pod(id, None, Some(Uuid::new_v4())))],
+        Vec::new(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway =
+        neha_gateway::serve_with_directory(base_config(Vec::new()), listener, directory.clone())
+            .await
+            .unwrap();
+    gateway.set_owner_refresh_cooldown_for_test(Duration::ZERO);
+    // Prime the address cache while the Space exists; no Pod is in the
+    // snapshot yet, so the cold forward fails 503 without remembering an owner.
+    assert_eq!(
+        get_response(gateway.addr, "space.neha.example", "/api/me")
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(directory.address_reads.load(Ordering::SeqCst), 2);
+
+    directory.remove("space");
+    directory.set_nodes(vec![node(wake_backend.addr, false)]);
+    directory.arm_gate();
+    let client = reqwest::Client::new();
+    let request = || {
+        let client = client.clone();
+        let addr = gateway.addr;
+        async move {
+            client
+                .get(format!("http://{addr}/api/me"))
+                .header("host", "space.neha.example")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let first = tokio::spawn(request());
+    let second = tokio::spawn(request());
+    tokio::time::timeout(Duration::from_secs(5), directory.started.notified())
+        .await
+        .expect("the first refresh enters nodes_snapshot");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gateway.refresh_waiters_for_test() != 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the second request waits for the owner refresh");
+    directory.release();
+    assert_eq!(first.await.unwrap(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        second.await.unwrap(),
+        StatusCode::NOT_FOUND,
+        "the reused decision must not resurrect an authoritatively deleted Space"
+    );
+    assert_eq!(
+        directory.nodes_reads.load(Ordering::SeqCst),
+        3,
+        "startup plus the priming refresh and the shared refresh"
+    );
+    assert_eq!(
+        directory.address_reads.load(Ordering::SeqCst),
+        3,
+        "the second request reuses the shared refresh"
+    );
+    gateway.shutdown().await;
+}
+
+/// Space A's slow owner refresh holds the single-flight lock and installs the
+/// cooldown; a 421 from Space B's old owner clears B's placement cache while it
+/// waits. B's request must reuse its already-resolved placement instead of
+/// answering 404 for a live Space.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_refresh_cooldown_does_not_hide_an_invalidated_live_space() {
+    let old_owner = server(Router::new().fallback(|request: Request<Body>| async move {
+        let path = request.uri().path();
+        if path.ends_with("/wake") {
+            StatusCode::NO_CONTENT.into_response()
+        } else if path.ends_with("/stop-workers") {
+            StatusCode::MISDIRECTED_REQUEST.into_response()
+        } else {
+            (StatusCode::OK, "ok").into_response()
+        }
+    }))
+    .await;
+    let space_a = Id::new();
+    let space_b = Id::new();
+    let placement_a = placement_with_pod(space_a, None, Some(Uuid::new_v4()));
+    let placement_b_old = placement(space_b, Some(old_owner.addr));
+    let placement_b_new = placement_with_pod(space_b, None, Some(Uuid::new_v4()));
+    let mut config = base_config(Vec::new());
+    config.trusted_proxies = vec!["127.0.0.1/32".parse().unwrap()];
+    let directory = DeletableDirectory::new(
+        vec![("alpha", placement_a), ("beta", placement_b_old.clone())],
+        vec![node(old_owner.addr, false)],
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = neha_gateway::serve_with_directory(config, listener, directory.clone())
+        .await
+        .unwrap();
+    gateway.set_owner_refresh_cooldown_for_test(Duration::from_secs(300));
+    let client = reqwest::Client::new();
+    let internal_host = "gateway.internal:7337";
+
+    // Prime Space B's by-id cache with the old owner; its address entry stays empty.
+    let prime_target = format!("/internal/spaces/{space_b}/freeze");
+    let prime = client
+        .post(format!("http://{}{prime_target}", gateway.addr))
+        .header("host", internal_host)
+        .header(
+            "x-neha-gateway-signature",
+            GatewaySignature::new(SECRET).sign("POST", &prime_target, internal_host),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prime.status(), StatusCode::OK);
+
+    // Space B's lease now names only the new owner_pod identity.
+    directory.set("beta", placement_b_new);
+    directory.arm_gate();
+    let a_request = {
+        let client = client.clone();
+        let addr = gateway.addr;
+        tokio::spawn(async move {
+            client
+                .get(format!("http://{addr}/api/me"))
+                .header("host", "alpha.neha.example")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), directory.started.notified())
+        .await
+        .expect("Space A's owner refresh enters nodes_snapshot");
+    // The 421-triggered refresh from Space B's old owner queues for the lock.
+    let moved_target = format!("/internal/spaces/{space_b}/stop-workers");
+    let b_moved = {
+        let client = client.clone();
+        let addr = gateway.addr;
+        let signature = GatewaySignature::new(SECRET).sign("POST", &moved_target, internal_host);
+        let host = internal_host.to_owned();
+        tokio::spawn(async move {
+            client
+                .post(format!("http://{addr}{moved_target}"))
+                .header("host", host)
+                .header("x-neha-gateway-signature", signature)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gateway.refresh_waiters_for_test() != 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the 421-triggered refresh waits for the same lock");
+    // Space B's public request caches the new placement, then queues behind it.
+    let b_request = {
+        let client = client.clone();
+        let addr = gateway.addr;
+        tokio::spawn(async move {
+            client
+                .get(format!("http://{addr}/api/me"))
+                .header("host", "beta.neha.example")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gateway.refresh_waiters_for_test() != 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("Space B waits for the owner refresh");
+    directory.release();
+
+    assert_eq!(a_request.await.unwrap(), StatusCode::OK);
+    assert_eq!(
+        b_request.await.unwrap(),
+        StatusCode::OK,
+        "a live Space whose cache was invalidated by 421 must not become 404 inside the owner-refresh cooldown"
+    );
+    assert_eq!(b_moved.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
     gateway.shutdown().await;
 }
 

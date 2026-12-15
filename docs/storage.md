@@ -254,10 +254,10 @@ row keeps a 60-second resume deadline even while archiving is disabled
 in-flight transfer is never abandoned; an `active` row contributes a deadline
 only while archiving is enabled, and an `archived` row contributes nothing.
 When the store opens with archiving enabled, the Space refreshes the ledger
-deadline, restoring an active deadline left unwritten by a pre-contract
-migration or a disabled period; in-flight resume deadlines are maintained by
-every ledger mutation, Space passivation and projection rebuild even while
-archiving is disabled.
+deadline, restoring an active deadline left unwritten by a migration into a
+target older than schema 45 or a disabled period; in-flight resume deadlines
+are maintained by every ledger mutation, Space passivation and projection
+rebuild even while archiving is disabled.
 
 Bucket versioning keeps deleted objects as noncurrent versions until a
 lifecycle rule expires them, so account for those copies when sizing the
@@ -363,8 +363,8 @@ Set these variables for the migration:
 | `NEHA_PG_RUNTIME_ROLE` | Name of the runtime role. |
 | `NEHA_KEK` or `NEHA_KEK_FILE` | Target deployment KEK, when the target uses one. |
 | `NEHA_SOURCE_KEK` or `NEHA_SOURCE_KEK_FILE` | Source envelope KEK when it differs from the target KEK. |
-| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer Workspace is archived; default `0` disables archiving, and `0` through `3650` is accepted. `migrate-db` reads it to include active archive deadlines in `space_next_wakeups` for a contracted 46/46 target. |
-| `NEHA_WORKER_ALWAYS_ON` | `1` disables new archive candidates for the migration too: active rows get no wakeup, but in-flight `archiving`/`restoring` rows keep their 60-second resume deadline, and the pre-contract source-ledger refusal below still applies. |
+| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer Workspace is archived; default `0` disables archiving, and `0` through `3650` is accepted. `migrate-db` reads it to include active archive deadlines in `space_next_wakeups` for a target at the fixed Space schema 45 baseline (`min_reader_version >= 45`; an expanded 45/45 target already qualifies). |
+| `NEHA_WORKER_ALWAYS_ON` | `1` disables new archive candidates for the migration too: active rows get no wakeup, but in-flight `archiving`/`restoring` rows keep their 60-second resume deadline, and the source-ledger refusal for targets older than schema 45 below still applies. |
 
 `NEHA_SOURCE_KEK` defaults to `NEHA_KEK`. Set only the source override when you rotate the KEK. Do not put either key on the command line.
 
@@ -390,9 +390,9 @@ A single Space uses its Home directly. A multi-Space deployment uses the Hosting
 
 For a single Space, the command also writes the source `meta.space_scope` to `state/postgres-space-id`. The first PostgreSQL start then reuses the migrated identity instead of generating a different one.
 
-After the full replay, the command rebuilds `space_next_wakeups` from Automations, queued Automation Runs, pending expiries, and, for a contracted 46/46 target, the Workspace archive ledger. An active archive row contributes `min(last_awake_at + NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS, unassigned_since)` only while archiving is enabled; an in-flight `archiving` or `restoring` row contributes a 60-second resume deadline from the migration time even when archiving is disabled or always-on; an `archived` row contributes nothing. A pre-contract 45/45 target receives no archive wakeup; the first Space open after contract (or after a disabled period) refreshes the ledger deadline. A Space with no due work has no row.
+After the full replay, the command rebuilds `space_next_wakeups` from Automations, queued Automation Runs, pending expiries, and, for a target at the fixed Space schema 45 baseline (`min_reader_version >= 45`; an expanded 45/45 target already qualifies), the Workspace archive ledger. An active archive row contributes `min(last_awake_at + NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS, unassigned_since)` only while archiving is enabled; an in-flight `archiving` or `restoring` row contributes a 60-second resume deadline from the migration time even when archiving is disabled or always-on; an `archived` row contributes nothing. The archive wakeup gate is fixed at Space schema 45, not at the build's write version. An expanded `45/45` target supports archive wakeups during the v45 to v46 rolling upgrade, and the first Space open after a disabled period refreshes the ledger deadline. A target older than schema 45 receives no archive wakeup. A Space with no due work has no row.
 
-An expanded pre-contract Space 45/45 target is refused with `migrate-schema --contract` when Workspace archiving is enabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is greater than `0` and `NEHA_WORKER_ALWAYS_ON` is not `1`) or when the source archive ledger contains an `active`, `archiving`, or `restoring` row, even if archiving is disabled. An N-1 schema 45 Pod could otherwise overwrite the migrated archive wakeup or a cold Space could miss the transfer's resume deadline. Only an empty source ledger, or one containing only `archived` rows, can migrate into an expanded 45/45 target with archiving disabled; `archived` rows need no wakeup and wait for demand. Run `migrate-schema --contract` first to migrate the same source into a 46/46 target, which writes in-flight resume deadlines even with archiving off. A Host schema 13, 14, or 15 source copies `host_spaces.compute_pool` after validation; a source without the column defaults each Space to `default`.
+An expanded Space target older than schema 45 is refused with `migrate-schema --contract` when Workspace archiving is enabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is greater than `0` and `NEHA_WORKER_ALWAYS_ON` is not `1`) or when the source archive ledger contains an `active`, `archiving`, or `restoring` row, even if archiving is disabled. A reader older than schema 45 could otherwise overwrite the migrated archive wakeup or a cold Space could miss the transfer's resume deadline. An expanded `45/45` target is at the fixed archive baseline and accepts both archiving and every source ledger row, writing the same active and in-flight deadlines as a `46/46` target. Only targets older than schema 45 need `migrate-schema --contract` first. A Host schema 13, 14, or 15 source copies `host_spaces.compute_pool` after validation; a source without the column defaults each Space to `default`.
 
 The target must be empty on the first run. `--resume` deletes and recopies the source Space identifiers and all Host tables inside their transactions. It refuses unknown target Spaces and refuses a target that has lease or snapshot rows, because that target has already served. Do not start the target until every Space has migrated.
 

@@ -12,6 +12,30 @@ use crate::search::normalize_search_character;
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = 46;
 
+/// Schema version that introduced the `background_processes` wakeup projection.
+///
+/// Online background-process persistence is gated on this fixed baseline, not
+/// on [`SCHEMA_VERSION`]: a rolling upgrade between newer schema baselines can
+/// still share the wakeup projection an N-1 schema 44 reader understands.
+pub const BACKGROUND_PROCESSES_SCHEMA_VERSION: i64 = 44;
+
+/// Schema version that introduced `computer_workspace_archives` and archive wakeups.
+///
+/// Online archive persistence is gated on this fixed baseline, not on
+/// [`SCHEMA_VERSION`]: a schema 45 reader already preserves archive wakeups,
+/// so an expanded 45/45 target stays safe during the v45 to v46 rollout.
+pub const WORKSPACE_ARCHIVES_SCHEMA_VERSION: i64 = 45;
+
+/// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
+///
+/// Cluster pool routing is gated on this fixed baseline, not on
+/// [`SCHEMA_VERSION`], so a later schema rollout keeps serving both pools.
+pub const COMPUTE_POOLS_SPACE_SCHEMA_VERSION: i64 = 46;
+
+const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
+
 /// The dead Space-local identity tables retired by schema 39.
 ///
 /// SQLite drops them in the schema 39 migration; PostgreSQL keeps them across
@@ -142,6 +166,17 @@ pub fn schema_build_label() -> String {
         env!("CARGO_PKG_VERSION"),
         build_schema_version()
     )
+}
+
+/// Extracts the schema version from a `cluster_nodes.app_version` build label
+/// formatted by [`schema_build_label`] (`"<pkg>-schema<N>"`).
+#[must_use]
+pub fn parse_schema_build_label(label: &str) -> Option<i64> {
+    let (prefix, suffix) = label.rsplit_once("-schema")?;
+    if prefix.is_empty() || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse::<i64>().ok().filter(|&v| v > 0)
 }
 
 /// The statements that create the tables of schema version 1.

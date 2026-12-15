@@ -58,6 +58,13 @@ const MAX_BUFFERED_VIEWER_FRAMES: usize = 64;
 /// spend none of it.
 const MAX_BUFFERED_VIEWER_BYTES: usize = 256 * 1024;
 
+/// How long the Space waits to tell a hard-lagged viewer to reconnect.
+///
+/// The socket is already lagging or stalled, so this notice uses a short
+/// budget instead of holding the watch open for the ordinary ten-second write
+/// limit before teardown.
+const FLOW_RECONNECT_WRITE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Serves one Bot's screen to a viewer.
 ///
 /// Only the Bot's owner watches it. The session exists for as long as this
@@ -314,6 +321,7 @@ async fn serve_viewer(
         account,
         to_computer,
         mut to_viewer,
+        mut control_events,
         mut cancelled,
         inherited_control,
         ..
@@ -480,7 +488,7 @@ async fn serve_viewer(
     // its screen can receive before any control state arrives. The Computer
     // already has this session's ScreenOpen, so the capabilities describe the
     // channel that will serve it; a daemon that declared none reports false.
-    let capabilities = viewer_capabilities(&link);
+    let capabilities = viewer_capabilities(&link, is_local);
     if write_viewer(&mut sink, Message::Text(capabilities.into()))
         .await
         .is_err()
@@ -568,6 +576,49 @@ async fn serve_viewer(
             break;
         }
         tokio::select! {
+            // Control events outrank pictures: a full picture queue must never
+            // delay a takeover, refusal, error, or stop notice behind it.
+            biased;
+            event = control_events.recv() => match event {
+                Some(crate::screens::ScreenEvent::Failed(reason)) => {
+                    let text = serde_json::json!({ "error": reason }).to_string();
+                    let _ = watch.write_bounded(Message::Text(text.into())).await;
+                    break;
+                }
+                Some(crate::screens::ScreenEvent::InputRejected(reason)) => {
+                    // One event the Computer refused leaves the screen and its
+                    // control in place: the viewer reads the reason and keeps
+                    // its watch.
+                    let text = serde_json::json!({
+                        "error": reason,
+                        "code": "input_rejected",
+                    })
+                    .to_string();
+                    let _ = watch.write_bounded(Message::Text(text.into())).await;
+                }
+                Some(crate::screens::ScreenEvent::Moved) => {
+                    let text = serde_json::json!({
+                        "error": "the Bot moved",
+                        "code": "moved",
+                    })
+                    .to_string();
+                    let _ = watch.write_bounded(Message::Text(text.into())).await;
+                    break;
+                }
+                Some(crate::screens::ScreenEvent::Stopped) | None => {
+                    if is_local && !link.supports_local_control() {
+                        watch
+                            .refuse("the Local screen is unavailable", Some("no_screen"))
+                            .await;
+                    }
+                    break;
+                }
+                Some(crate::screens::ScreenEvent::ControlReleased) => {
+                    if watch.control_released().await.is_err() {
+                        break;
+                    }
+                }
+            },
             _ = liveness.tick() => {
                 if watch.refuse_if_ended(account).await {
                     break;
@@ -682,9 +733,10 @@ async fn serve_viewer(
                 }
                 break;
             }
-            event = to_viewer.recv() => match event {
-                Some(crate::screens::ScreenEvent::Bytes(bytes)) => {
+            bytes = to_viewer.recv() => match bytes {
+                Some(bytes) => {
                     attaching = false;
+                    let bytes_len = bytes.len();
                     // Time the write to the viewer. A chunk the viewer's
                     // socket cannot take promptly is the Space's only lag
                     // signal, because the RFB bytes must be relayed whole and
@@ -696,8 +748,8 @@ async fn serve_viewer(
                         Err(()) => break,
                     };
                     if let Some(flow) = flow.as_mut() {
-                        let took = picture_write_latency(bot, took);
-                        match flow.observe_write(took) {
+                        let took = picture_write_latency(bot, bytes_len, took);
+                        match flow.observe_chunk(bytes_len, took) {
                             crate::screens::FlowAction::None => {}
                             crate::screens::FlowAction::LowerQuality { quality } => {
                                 // The watch stays alive: the viewer lowers the
@@ -715,50 +767,18 @@ async fn serve_viewer(
                                 // so control grace and ScreenClose are
                                 // unchanged.
                                 let text = crate::screens::flow_reconnect("lagging");
-                                let _ = watch.write_bounded(Message::Text(text.into())).await;
+                                let _ = watch
+                                    .write_bounded_within(
+                                        FLOW_RECONNECT_WRITE_LIMIT,
+                                        Message::Text(text.into()),
+                                    )
+                                    .await;
                                 break;
                             }
                         }
                     }
                 }
-                Some(crate::screens::ScreenEvent::Failed(reason)) => {
-                    let text = serde_json::json!({ "error": reason }).to_string();
-                    let _ = watch.write_bounded(Message::Text(text.into())).await;
-                    break;
-                }
-                Some(crate::screens::ScreenEvent::InputRejected(reason)) => {
-                    // One event the Computer refused leaves the screen and its
-                    // control in place: the viewer reads the reason and keeps
-                    // its watch.
-                    let text = serde_json::json!({
-                        "error": reason,
-                        "code": "input_rejected",
-                    })
-                    .to_string();
-                    let _ = watch.write_bounded(Message::Text(text.into())).await;
-                }
-                Some(crate::screens::ScreenEvent::Moved) => {
-                    let text = serde_json::json!({
-                        "error": "the Bot moved",
-                        "code": "moved",
-                    })
-                    .to_string();
-                    let _ = watch.write_bounded(Message::Text(text.into())).await;
-                    break;
-                }
-                Some(crate::screens::ScreenEvent::Stopped) | None => {
-                    if is_local && !link.supports_local_control() {
-                        watch
-                            .refuse("the Local screen is unavailable", Some("no_screen"))
-                            .await;
-                    }
-                    break;
-                },
-                Some(crate::screens::ScreenEvent::ControlReleased) => {
-                    if watch.control_released().await.is_err() {
-                        break;
-                    }
-                }
+                None => break,
             },
         }
     }
@@ -853,13 +873,20 @@ async fn forward_control(
 /// The fields are the daemon's greeting, not a guess: a daemon that declared
 /// no text input or horizontal axis reports false, and a daemon that named no
 /// operating system leaves the field out. A Vault fill is typed as a text
-/// event, so the daemon's text capability decides it too.
-fn viewer_capabilities(link: &crate::computer_link::ComputerLink) -> String {
+/// event into a controlled screen, so it also needs the daemon's text
+/// capability and, on a Local screen, local control.
+fn viewer_capabilities(link: &crate::computer_link::ComputerLink, is_local: bool) -> String {
+    let text = link.supports_text_input();
+    // A Vault fill is typed as a text event into the controlled screen: it
+    // needs a daemon that takes text input and a screen the viewer may
+    // control. A read-only Local screen cannot be controlled, so it reports
+    // no Vault fill even when its daemon accepts text.
+    let vault_fill = (!is_local || link.supports_local_control()) && text;
     let mut frame = serde_json::json!({
         "type": "capabilities",
-        "text": link.supports_text_input(),
+        "text": text,
         "wheel_x": link.supports_horizontal_wheel(),
-        "vault_fill": link.supports_text_input(),
+        "vault_fill": vault_fill,
     });
     if let Some(os) = link.platform_os() {
         frame["os"] = serde_json::json!(os);
@@ -1141,7 +1168,9 @@ impl ViewerSession {
             return;
         }
         let forwarded = self
-            .forward_ordered(neha_computer::channel::ControlEvent::Text { text })
+            .forward_ordered(neha_computer::channel::ControlEvent::Text {
+                text: text.to_string(),
+            })
             .await;
         if matches!(forwarded, Forwarded::NotControlling) {
             // Control ended while the Vault field was being read: the text was
@@ -1291,6 +1320,15 @@ impl ViewerSession {
     /// without waiting.
     async fn write_bounded(&mut self, message: Message) -> Result<(), ()> {
         let limit = viewer_write_limit(self.bot);
+        self.write_bounded_within(limit, message).await
+    }
+
+    /// Writes one message to the viewer within `limit`.
+    async fn write_bounded_within(
+        &mut self,
+        limit: std::time::Duration,
+        message: Message,
+    ) -> Result<(), ()> {
         let bot = self.bot;
         let sink = &mut self.sink;
         let send = async {
@@ -1717,12 +1755,18 @@ async fn pause_viewer_teardown(bot: Id) {
 ///
 /// A test can script this duration for one Bot, so the lag policy is checked
 /// without a slow socket or a real wait.
-fn picture_write_latency(bot: Id, measured: std::time::Duration) -> std::time::Duration {
+fn picture_write_latency(
+    bot: Id,
+    bytes: usize,
+    measured: std::time::Duration,
+) -> std::time::Duration {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(scripted) = crate::screens::take_flow_latency_for_test(bot) {
+    if bytes >= crate::screens::FLOW_MIN_CHUNK_BYTES
+        && let Some(scripted) = crate::screens::take_flow_latency_for_test(bot)
+    {
         return scripted;
     }
-    let _ = bot;
+    let _ = (bot, bytes);
     measured
 }
 

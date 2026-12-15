@@ -168,7 +168,7 @@ The served browser client loads no third-party scripts or fonts, and it sends no
 - A Page created in a Group starts with Group access. The viewer and `neha page share` offer Private, People, and Space only, so the owner cannot choose or restore Group access from the client.
 - A member who leaves a Group does not cause its Tasks or Threads to be reassigned.
 - Search answers one bounded page: the newest 20 matches per kind, and up to 100 after a widening. It offers no further page.
-- Nothing carries the clipboard between your machine and a Screen.
+- The clipboard is not synchronized. **Paste** or Ctrl/Cmd+Shift+V sends text from your clipboard to a Screen only when you trigger it, and nothing returns from the Screen to your clipboard.
 - A Vault entry reaches a Bot's shell and skill scripts on a Local Computer and a Hosted Computer. The file tools receive no Vault value.
 - A process-local Hosted Computer cannot be started, stopped, or deleted on demand; that lifecycle belongs to a Worker-backed Computer.
 - The Android shell has no native push notifications.

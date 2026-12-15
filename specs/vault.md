@@ -8,9 +8,10 @@ Bots need API tokens, logins, SSH keys, and database credentials for real work, 
 
 - **Write-once secret isolation**: Separating public metadata (label, hint, non-secret fields) from write-only secret fields lets Bots know *when* a credential applies without ever seeing its secret bytes.
 - **User-owned and Bot-scoped**: Credentials belong to one User and explicitly target all, chosen, or no Bots—keeping personal logins private even inside shared Spaces and Groups.
-- **Templates plus custom shapes**: Built-in shapes cover common secrets (single secret, login, SSH, database, contact) while flat custom schemas handle arbitrary structured credentials without custom backend code.
-- **Inline secure forms & blind fill**: Bots request logins or Run-only codes via compact Chat Cards opening focused secure forms, delivered to shells or blindly typed into Screens and apps.
-- **User-initiated Vault fill**: While the User controls a Screen, the panel's Vault button types a saved entry's allowed single-line field into the focused field as the User's own action. The value never returns to the browser, Bot, or Record, and the fill writes no `neha.vault.used` event.
+- **Templates plus custom shapes**: Built-in templates cover single-secret, login, SSH, database, and contact entries; custom schemas handle arbitrary structured credentials without custom backend code.
+- **Inline secure forms & blind fill**: Bots request logins or Run-only codes in Chat, and the User answers in a secure form. The value reaches shells or is blindly typed into Screens and apps.
+- **User-initiated Screen fill**: While the User controls a Screen, the User MAY fill a saved entry's allowed field into the focused field as their own action. Only single-line text, integer, and number fields fill; multiline file fields and booleans are refused.
+- **Blind fill leaves no audit Event**: A Screen fill's value never returns to the browser, Bot, or Record, and the fill records no audit Event.
 
 ## Principles
 

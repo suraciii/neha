@@ -80,6 +80,15 @@ pub mod deployment {
 /// The Control Plane Host schema version this build writes.
 pub const HOST_SCHEMA_VERSION: i64 = 15;
 
+/// The Control Plane Host schema version that introduced compute pools.
+///
+/// Non-default pool allocation is gated on this fixed baseline, not on
+/// [`HOST_SCHEMA_VERSION`], so a later Host schema rollout can keep creating
+/// Spaces across pools.
+pub const COMPUTE_POOLS_HOST_SCHEMA_VERSION: i64 = 15;
+
+const _: () = assert!(COMPUTE_POOLS_HOST_SCHEMA_VERSION <= HOST_SCHEMA_VERSION);
+
 pub use auth::passkey::MAX_PASSKEYS;
 pub use auth::password::MIN_PASSWORD_BYTES;
 pub use neha_host_api::RegistrationMode;
