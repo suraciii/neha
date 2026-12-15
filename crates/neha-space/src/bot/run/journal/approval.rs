@@ -172,7 +172,7 @@ pub(super) async fn plan_approval_async(
             if let Err(reason) = crate::vault::resolve_secret_field(
                 &log.store().record(),
                 log.state(),
-                &log.plane.secrets,
+                log.plane.secrets.as_ref(),
                 crate::vault::SecretFieldTarget {
                     owner: log.acting,
                     bot: log.bot,

@@ -239,7 +239,7 @@ async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
     super::super::vault_list_json(
         listing,
         space.plane.store.as_ref(),
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         &space.plane.state,
     )
     .await
@@ -829,7 +829,7 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
     let read = super::super::read_selected_vault_value(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         bot,
         None,
@@ -1102,7 +1102,7 @@ async fn an_unreadable_value_carries_the_generation_it_could_not_open() {
     let read = super::super::read_selected_vault_value(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         _bot,
         None,
@@ -1159,7 +1159,7 @@ async fn a_final_replacement_does_not_hide_the_unreadable_generation() {
     let read = super::super::read_selected_vault_value_bounded(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         bot,
         None,
@@ -1450,7 +1450,7 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
         .unwrap();
     let readable = super::super::vault_entry_readable(
         space.plane.store.as_ref(),
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         &space.plane.state,
         listed_entry.entry,
         listed_entry.owner,
@@ -2435,7 +2435,7 @@ async fn an_unreadable_value_is_left_out_of_the_delivery() {
     let (environment, unreadable) = super::super::secret_environment(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         bot,
         None,
@@ -4076,7 +4076,7 @@ async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
     let (environment, unreadable) = super::super::secret_environment(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner,
         bot,
         None,
@@ -4113,7 +4113,7 @@ async fn a_corrupt_stored_value_is_unreadable_not_fatal() {
     let (environment, unreadable) = super::super::secret_environment(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner,
         bot,
         None,
@@ -5238,7 +5238,7 @@ async fn a_legacy_value_that_starts_with_a_brace_is_not_read_as_structured() {
     let (environment, unreadable) = super::super::secret_environment(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         bot,
         Some(run),
@@ -5413,7 +5413,7 @@ async fn a_one_off_entry_is_dropped_when_its_run_finishes() {
         let (environment, unreadable) = super::super::secret_environment(
             space.plane.store.as_ref(),
             &space.plane.state,
-            &space.plane.secrets,
+            space.plane.secrets.as_ref(),
             owner.id,
             bot,
             Some(run),
@@ -5600,7 +5600,7 @@ async fn a_structured_card_saves_defaults_and_delivers_a_file() {
     let (environment, unreadable) = super::super::secret_environment(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         bot,
         Some(run),
@@ -5754,7 +5754,7 @@ async fn an_unrelated_append_keeps_a_one_off_value_and_the_run_end_removes_it() 
     let (environment, unreadable) = super::super::secret_environment(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         bot,
         Some(run),
@@ -6775,7 +6775,7 @@ async fn a_legacy_entry_whose_delivery_names_collide_is_skipped() {
     let (environment, unreadable) = super::super::secret_environment(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         owner.id,
         bot,
         None,
@@ -6844,7 +6844,8 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
     let auth = crate::vault::ssh_auth_from_credential(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
+        &crate::vault::VaultSshKeyValidator,
         owner.id,
         bot,
         run,
@@ -6962,7 +6963,8 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
     let auth = crate::vault::ssh_auth_from_credential(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
+        &crate::vault::VaultSshKeyValidator,
         owner.id,
         bot,
         run,
@@ -7058,7 +7060,8 @@ async fn a_one_off_ssh_entry_shadows_the_persistent_entry_of_the_same_name() {
     let auth = crate::vault::ssh_auth_from_credential(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
+        &crate::vault::VaultSshKeyValidator,
         owner.id,
         bot,
         run,
@@ -7077,7 +7080,8 @@ async fn a_one_off_ssh_entry_shadows_the_persistent_entry_of_the_same_name() {
     let auth = crate::vault::ssh_auth_from_credential(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
+        &crate::vault::VaultSshKeyValidator,
         owner.id,
         bot,
         run,
@@ -7301,7 +7305,8 @@ async fn only_ssh_shaped_vault_entries_can_back_an_ssh_computer() {
     let error = crate::vault::ssh_auth_from_credential(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
+        &crate::vault::VaultSshKeyValidator,
         owner.id,
         bot,
         run,

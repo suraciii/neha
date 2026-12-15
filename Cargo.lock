@@ -3300,6 +3300,7 @@ dependencies = [
  "neha-ssh",
  "neha-supervisor-client",
  "neha-telemetry",
+ "neha-vault",
  "opentelemetry",
  "opentelemetry_sdk",
  "p256",
@@ -3448,6 +3449,20 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-opentelemetry",
+]
+
+[[package]]
+name = "neha-vault"
+version = "2026.12.1"
+dependencies = [
+ "futures-util",
+ "neha",
+ "neha-record",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]

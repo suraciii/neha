@@ -30,6 +30,12 @@ pub const MAX_WRITE_BYTES: usize = 64 * 1024;
 /// its wait bound is distinct from the process session's longer bound.
 pub const MAX_WAIT: Duration = Duration::from_secs(25);
 
+/// The most characters one `type` or `type_secret` action types into a screen.
+///
+/// The Vault's blind typing and the loop's own screen action share this bound,
+/// so a value the Vault resolves can never exceed what the Computer accepts.
+pub const MAX_TYPE_CHARS: usize = 2000;
+
 /// One action a Bot asks its Computer to run.
 ///
 /// The channel's wire spelling is the Computer's own `WireAction`; this type's

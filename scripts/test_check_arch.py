@@ -77,14 +77,18 @@ def test_clean_repo_and_ignores_tests_comments_strings() -> None:
             root,
             "crates/neha-space/src/ssh.rs",
             '// crate::vault::secret()\n'
+            '// neha_vault::secret()\n'
             '/* crate::board::x */\n'
+            '/* neha_vault::VaultSelection */\n'
             '#[deprecated(note = "use crate::commands::foo]bar")]\n'
             'pub const MSG: &str = "crate::commands::foo";\n'
+            'pub const VAULT_PATH: &str = "neha_vault::VaultSelection";\n'
             'pub const RAW: &str = r#"crate::vault::bar"#;\n'
             '#[cfg(test)]\n'
             'mod inline_tests {\n'
             '    use crate::vault;\n'
             '    use crate::commands;\n'
+            '    use neha_vault::VaultSelection;\n'
             '}\n'
             '#[cfg(all(test, feature = "test-support"))]\n'
             'mod contract;\n',
@@ -92,7 +96,7 @@ def test_clean_repo_and_ignores_tests_comments_strings() -> None:
         write(
             root,
             "crates/neha-space/src/ssh/contract.rs",
-            "use crate::commands;\nuse crate::vault;\n",
+            "use crate::commands;\nuse crate::vault;\nuse neha_vault::VaultSelection;\n",
         )
         problems = check_arch.run_checks(root, frozenset(), frozenset())
         assert problems == [], problems
@@ -662,6 +666,90 @@ def test_record_domain_and_sql_adapter_dependency_boundaries() -> None:
         ), joined
 
 
+def test_vault_domain_and_space_external_import_boundaries() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        for crate, layer in (
+            ("neha-ssh", "infra"),
+            ("neha-computer", "infra"),
+            ("neha-record", "domain"),
+            ("neha-record-sql", "infra"),
+        ):
+            write(
+                root,
+                f"crates/{crate}/Cargo.toml",
+                f'[package]\nname = "{crate}"\n'
+                f'[package.metadata.arch]\nlayer = "{layer}"\n'
+                "[dependencies]\n"
+                'neha-vault = { path = "../neha-vault" }\n',
+            )
+        write(
+            root,
+            "crates/neha-vault/Cargo.toml",
+            '[package]\nname = "neha-vault"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            "[dependencies]\n"
+            'neha = { path = "../neha" }\n'
+            'neha-record = { path = "../neha-record" }\n'
+            'neha-space = { path = "../neha-space" }\n'
+            'neha-record-sql = { path = "../neha-record-sql" }\n'
+            'neha-ssh = { path = "../neha-ssh" }\n'
+            'neha-computer = { path = "../neha-computer" }\n',
+        )
+        # Every forbidden adapter and the Record domain stay below the Vault;
+        # only Tier 5 commands may call the external Vault crate from Space.
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            "use neha_vault::VaultSelection;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/workers.rs",
+            "use neha_vault::VaultSelection;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/board.rs",
+            "use crate::bot;\nuse neha_vault::VaultSelection;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/commands.rs",
+            "use crate::board;\nuse neha_vault::VaultSelection;\n",
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        for crate in ("neha-ssh", "neha-computer", "neha-record", "neha-record-sql"):
+            assert (
+                f"crates/{crate}/Cargo.toml: forbidden dependency `neha-vault`" in joined
+            ), joined
+        for crate in ("neha-space", "neha-record-sql", "neha-ssh", "neha-computer"):
+            assert (
+                f"crates/neha-vault/Cargo.toml: forbidden dependency `{crate}`" in joined
+            ), joined
+        assert (
+            "crates/neha-vault/Cargo.toml: forbidden dependency `neha`" not in joined
+        ), joined
+        assert (
+            "crates/neha-vault/Cargo.toml: forbidden dependency `neha-record`" not in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/store.rs:1: `store` must not import `neha_vault`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/workers.rs:1: `workers` must not import `neha_vault`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/board.rs:2: `board` must not import `neha_vault`"
+            in joined
+        ), joined
+        assert "crates/neha-space/src/commands.rs" not in joined, joined
+
+
 def test_cli_entry_passes_on_real_repo() -> None:
     result = subprocess.run(
         [sys.executable, str(CHECKER)],
@@ -687,6 +775,7 @@ def main() -> int:
         test_workspace_layer_metadata_naming_and_matrix,
         test_workspace_layer_ratchet_and_transitive_metadata_graph,
         test_record_domain_and_sql_adapter_dependency_boundaries,
+        test_vault_domain_and_space_external_import_boundaries,
         test_cli_entry_passes_on_real_repo,
     )
     for test in tests:
