@@ -688,6 +688,13 @@ impl State {
                 &view.arguments,
                 view.path_style.unwrap_or_default(),
             );
+            // A lasting scope or legacy folder grant can name the same Local
+            // directory the summary and cwd just dropped. None of them belong
+            // to a viewer who may not see that machine's folder.
+            visible.lasting_scope = None;
+            visible.lasting_scope_display = None;
+            visible.grant_folder = None;
+            visible.read_grant_folder = None;
         }
         visible
     }
@@ -776,7 +783,7 @@ impl State {
             reason: view.reason,
             review_reason: view.review_reason.clone(),
             cautions: view.cautions.clone(),
-            lasting_scope: view.lasting_scope.clone(),
+            lasting_scope: visible.lasting_scope,
             cwd: visible.cwd,
             waiting_on: view.acting,
             decided: view.decided,

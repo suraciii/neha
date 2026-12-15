@@ -2303,6 +2303,16 @@ pub(crate) fn project_for_viewer(
             if let Some(data) = event.data.as_object_mut() {
                 data.insert("cwd".to_owned(), Value::Null);
                 data.insert("summary".to_owned(), summary);
+                // A lasting scope or legacy folder grant may carry the same
+                // private Local directory: clear them with the cwd.
+                for key in [
+                    "lasting_scope",
+                    "lasting_scope_display",
+                    "grant_folder",
+                    "read_grant_folder",
+                ] {
+                    data.insert(key.to_owned(), Value::Null);
+                }
             }
         }
     }
@@ -2412,7 +2422,7 @@ fn approval_audience_data(
             "reason": field("reason"),
             "review_reason": field("review_reason"),
             "cautions": field("cautions"),
-            "lasting_scope": field("lasting_scope"),
+            "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
             "cwd": if hide_path { Value::Null } else { field("cwd") },
             "path_style": field("path_style"),
             "waiting_on": field("acting"),

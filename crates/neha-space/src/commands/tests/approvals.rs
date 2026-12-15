@@ -70,14 +70,14 @@ fn approval(
         "reason": "rule",
         "ambiguous": false,
         "rule": null,
-        "lasting_scope": null,
-        "lasting_scope_display": null,
+        "lasting_scope": {"files": {"path": PRIVATE}},
+        "lasting_scope_display": {"files": {"path": PRIVATE}},
         "server": null,
         "skill": null,
         "script": null,
         "script_sha256": null,
-        "grant_folder": null,
-        "read_grant_folder": null,
+        "grant_folder": PRIVATE,
+        "read_grant_folder": PRIVATE,
         "cwd": PRIVATE,
         "path_style": "posix",
         "cautions": [],
@@ -290,6 +290,17 @@ fn assert_hidden(card: &Value, context: &str) {
         card.get("cwd").is_none_or(Value::is_null),
         "{context}: the hidden directory is absent from cwd: {card}"
     );
+    for field in [
+        "lasting_scope",
+        "lasting_scope_display",
+        "grant_folder",
+        "read_grant_folder",
+    ] {
+        assert!(
+            card.get(field).is_none_or(Value::is_null),
+            "{context}: the hidden directory is absent from {field}: {card}"
+        );
+    }
     assert!(
         !card.to_string().contains(PRIVATE),
         "{context}: no field carries the private path: {card}"
@@ -299,6 +310,12 @@ fn assert_hidden(card: &Value, context: &str) {
 fn assert_visible(card: &Value, context: &str) {
     assert_eq!(card["summary"], json!(STORED_SUMMARY), "{context}: {card}");
     assert_eq!(card["cwd"], json!(PRIVATE), "{context}: {card}");
+    assert_eq!(
+        card["lasting_scope"],
+        json!({"files": {"path": PRIVATE}}),
+        "{context}: {card}"
+    );
+    assert_eq!(card["grant_folder"], json!(PRIVATE), "{context}: {card}");
 }
 
 #[tokio::test]

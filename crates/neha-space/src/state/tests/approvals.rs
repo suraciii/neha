@@ -1411,6 +1411,10 @@ fn a_local_computers_approval_is_answered_by_its_owner() {
     asked["summary"] =
         serde_json::json!("write_file: /home/ada/private/notes.txt (in /home/ada/private)");
     asked["cwd"] = serde_json::json!("/home/ada/private");
+    asked["lasting_scope"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["lasting_scope_display"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["grant_folder"] = serde_json::json!("/home/ada/private");
+    asked["read_grant_folder"] = serde_json::json!("/home/ada/private");
     state
         .apply(&acted_event(
             EventKind::ApprovalRequested,
@@ -1525,6 +1529,10 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
     asked["summary"] =
         serde_json::json!("write_file: /home/ada/private/notes.txt (in /home/ada/private)");
     asked["cwd"] = serde_json::json!("/home/ada/private");
+    asked["lasting_scope"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["lasting_scope_display"] = serde_json::json!({"files": {"path": "/home/ada/private"}});
+    asked["grant_folder"] = serde_json::json!("/home/ada/private");
+    asked["read_grant_folder"] = serde_json::json!("/home/ada/private");
     state
         .apply(&acted_event(
             EventKind::ApprovalRequested,
@@ -1544,9 +1552,26 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
         "a known Local Computer hides its directory from a non-owner"
     );
     assert_eq!(member_card.summary, hidden_summary);
+    assert_eq!(
+        member_card.lasting_scope, None,
+        "a hidden card clears its lasting Files scope too"
+    );
+    assert_eq!(member_card.lasting_scope_display, None);
+    assert_eq!(member_card.grant_folder, None);
+    assert_eq!(member_card.read_grant_folder, None);
     let owner_card = state.approval_for_viewer(&live, owner);
     assert_eq!(owner_card.cwd.as_deref(), Some("/home/ada/private"));
     assert_eq!(owner_card.summary, stored_summary);
+    assert_eq!(
+        owner_card.lasting_scope,
+        Some(neha::record::ApprovalScope::Files {
+            path: "/home/ada/private".to_owned()
+        })
+    );
+    assert_eq!(
+        owner_card.grant_folder.as_deref(),
+        Some("/home/ada/private")
+    );
     state.bots.get_mut(&bot).expect("the Bot").computer = Id::new();
     state
         .apply(&acted_event(
@@ -1570,9 +1595,19 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
         "a deleted Local Computer's directory fails closed for a non-owner"
     );
     assert_eq!(member_view.summary, hidden_summary);
+    assert_eq!(member_view.lasting_scope, None);
+    let text = serde_json::to_string(&member_view).unwrap();
+    assert!(
+        !text.contains("/home/ada/private"),
+        "the audience view carries no hidden directory: {text}"
+    );
     let member_card = state.approval_for_viewer(&stale, member);
     assert_eq!(member_card.cwd, None);
     assert_eq!(member_card.summary, hidden_summary);
+    assert_eq!(member_card.lasting_scope, None);
+    assert_eq!(member_card.lasting_scope_display, None);
+    assert_eq!(member_card.grant_folder, None);
+    assert_eq!(member_card.read_grant_folder, None);
     assert!(
         !member_card.summary.contains("/home/ada/private"),
         "the full card's summary drops the hidden directory"
@@ -1586,6 +1621,12 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
         "the Bot's owner still reads its recorded directory"
     );
     assert_eq!(owner_view.summary, stored_summary);
+    assert_eq!(
+        owner_view.lasting_scope,
+        Some(neha::record::ApprovalScope::Files {
+            path: "/home/ada/private".to_owned()
+        })
+    );
     let owner_card = state.approval_for_viewer(&stale, owner);
     assert_eq!(owner_card.cwd.as_deref(), Some("/home/ada/private"));
     assert_eq!(owner_card.summary, stored_summary);
@@ -1615,6 +1656,13 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
     let shown = state.approval_for_viewer(&hosted_card, member);
     assert_eq!(shown.cwd.as_deref(), Some("/home/ada/private"));
     assert_eq!(shown.summary, stored_summary);
+    assert_eq!(
+        shown.lasting_scope,
+        Some(neha::record::ApprovalScope::Files {
+            path: "/home/ada/private".to_owned()
+        })
+    );
+    assert_eq!(shown.grant_folder.as_deref(), Some("/home/ada/private"));
 }
 
 #[test]

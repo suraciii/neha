@@ -2765,6 +2765,10 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
             "reason": "rule",
             "cautions": [],
             "cwd": "/home/ada/private",
+            "lasting_scope": {"files": {"path": "/home/ada/private"}},
+            "lasting_scope_display": {"files": {"path": "/home/ada/private"}},
+            "grant_folder": "/home/ada/private",
+            "read_grant_folder": "/home/ada/private",
             "path_style": "posix",
         }),
     );
@@ -2785,12 +2789,11 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     .expect("the Acting User reads the card");
     assert_eq!(actor.data["cwd"], Value::Null);
     assert_eq!(actor.data["summary"], json!(hidden_summary));
-    assert!(
-        !actor.data["summary"]
-            .as_str()
-            .unwrap()
-            .contains("/home/ada/private")
-    );
+    assert_eq!(actor.data["lasting_scope"], Value::Null);
+    assert_eq!(actor.data["lasting_scope_display"], Value::Null);
+    assert_eq!(actor.data["grant_folder"], Value::Null);
+    assert_eq!(actor.data["read_grant_folder"], Value::Null);
+    assert!(!actor.data.to_string().contains("/home/ada/private"));
     assert!(
         actor.data.get("can_answer").is_none(),
         "the actor reads the complete card without the hint"
@@ -2807,6 +2810,8 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     assert_eq!(other.data["can_answer"], json!(false));
     assert_eq!(other.data["cwd"], Value::Null);
     assert_eq!(other.data["summary"], json!(hidden_summary));
+    assert_eq!(other.data["lasting_scope"], Value::Null);
+    assert!(!other.data.to_string().contains("/home/ada/private"));
 
     // The Local Computer's owner may answer and sees the directory.
     let owner = full_projection(
@@ -2819,7 +2824,10 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     assert_eq!(owner.data["can_answer"], json!(true));
     assert_eq!(owner.data["cwd"], json!("/home/ada/private"));
     assert_eq!(owner.data["summary"], json!(stored_summary));
-
+    assert_eq!(
+        owner.data["lasting_scope"],
+        json!({"files": {"path": "/home/ada/private"}})
+    );
     // Once the Local Computer is gone, the recorded Computer is unknown: the
     // historical directory fails closed for everyone but the Bot's owner.
     fixture.state.computers.remove(&local);
@@ -2836,6 +2844,9 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
         "a deleted Local Computer hides its directory from a non-owner"
     );
     assert_eq!(actor.data["summary"], json!(hidden_summary));
+    assert_eq!(actor.data["lasting_scope"], Value::Null);
+    assert_eq!(actor.data["grant_folder"], Value::Null);
+    assert!(!actor.data.to_string().contains("/home/ada/private"));
     let other = full_projection(
         &fixture.state,
         fixture.admin,
@@ -2845,6 +2856,8 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     .expect("a Group writer still reads the bounded card");
     assert_eq!(other.data["cwd"], Value::Null);
     assert_eq!(other.data["summary"], json!(hidden_summary));
+    assert_eq!(other.data["lasting_scope"], Value::Null);
+    assert!(!other.data.to_string().contains("/home/ada/private"));
     let owner = full_projection(&fixture.state, fixture.owner, requested, &capabilities)
         .expect("the Bot owner still reads the card");
     assert_eq!(
@@ -2853,6 +2866,10 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
         "the Bot owner keeps the historical directory"
     );
     assert_eq!(owner.data["summary"], json!(stored_summary));
+    assert_eq!(
+        owner.data["lasting_scope"],
+        json!({"files": {"path": "/home/ada/private"}})
+    );
 
     // A known non-Local Computer keeps its directory visible: only Local
     // ownership (and an unknown Computer) hides a path.
