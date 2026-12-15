@@ -23,6 +23,12 @@
 //! security boundary for Wayland input. Do not describe Wayland control as
 //! keeping the X11 process-target check; it does not.
 //!
+//! Because that boundary cannot verify the target, the Local Wayland screen is
+//! **read-only by default**: [`control_available`] answers false and no input
+//! is injected. Only when the machine's owner explicitly accepts the unfenced
+//! risk with `NEHA_WAYLAND_UNFENCED_CONTROL=1` in the daemon's environment does
+//! the portal remote-control session open.
+//!
 //! # Session bridge
 //!
 //! `LocalScreen` is synchronous and created per call, while portal calls are
@@ -32,13 +38,20 @@
 //! callers hand it commands and wait with a bounded timeout, so a stuck portal
 //! or an unanswered dialog cannot hold a caller forever.
 //!
-//! The granted remote-control session stays cached for the process lifetime
-//! and is not closed when control ends: the synchronous hooks available here
-//! are `release_held`, which also runs before ordinary input, and viewer
-//! stream teardown, which can race a later held-input release. The portal
-//! grant therefore remains with the daemon until the portal revokes it or the
-//! daemon exits, and a later control lease in the same process reuses it
-//! without another dialog.
+//! A granted remote-control session belongs to one control period, not to the
+//! process: [`close_input_session`] closes it and clears the cache when
+//! control releases, the viewer departs, or the daemon's channel ends, so the
+//! system grant is never retained until the daemon exits.
+//!
+//! # Capture and pointer coordinates
+//!
+//! This build does not link the PipeWire client libraries, so frames come from
+//! the portal's `Screenshot` request. Pointer coordinates come from the
+//! `ScreenCast` stream's logical size. The two only describe the same display
+//! when their shapes agree: a screenshot of a joined multi-monitor desktop has
+//! a different aspect ratio from the single-monitor stream. Capture and
+//! pointer mapping therefore refuse a shape mismatch instead of clicking at a
+//! scaled coordinate.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -57,6 +70,7 @@ use ashpd::desktop::{PersistMode, Session};
 
 use crate::Picture;
 use crate::channel::ControlEvent;
+use crate::screen_backend::{InjectCancel, InjectError};
 use crate::screen_driver::text_keysym_of;
 
 /// How long the bridge waits for one portal screenshot before reporting it.
@@ -87,6 +101,8 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
 const INIT_RETRY: Duration = Duration::from_secs(10);
 /// How long one portal input notification may take.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a caller waits for the portal session to close.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 /// Largest screenshot file read from the portal.
 const MAX_SCREENSHOT_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest edge a portal screenshot may have before it is refused.
@@ -148,24 +164,71 @@ pub(crate) fn probe() -> Result<(), String> {
 /// The probe checks that `RemoteDesktop` (version 2 or later, which has keysym
 /// input) and `ScreenCast` answer on the session bus without opening the
 /// consent dialog. It is therefore optimistic: the user's approval is requested
-/// by the portal when control first injects an input.
+/// by the portal when control first injects an input. It is also gated on the
+/// owner's explicit unfenced-control opt-in: Wayland cannot verify the input
+/// target, so the Local screen is read-only unless
+/// `NEHA_WAYLAND_UNFENCED_CONTROL=1` is set.
 pub(crate) fn control_available() -> bool {
-    bridge()
-        .and_then(|bridge| bridge.probe())
-        .is_ok_and(|status| status.control)
+    unfenced_control_enabled()
+        && bridge()
+            .and_then(|bridge| bridge.probe())
+            .is_ok_and(|status| status.control)
+}
+
+/// Whether the machine's owner explicitly accepted unfenced Wayland control.
+///
+/// Wayland cannot verify which window or process input reaches, so control is
+/// off by default. `NEHA_WAYLAND_UNFENCED_CONTROL=1` (or `true`) in the
+/// daemon's environment is the owner's explicit acceptance of that risk.
+pub(crate) fn unfenced_control_enabled() -> bool {
+    enabled(
+        std::env::var("NEHA_WAYLAND_UNFENCED_CONTROL")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true"))
 }
 
 /// Injects one viewer event through the portal's remote-control session.
 ///
-/// Failures are reported as `unsupported: ...` so the daemon keeps the control
-/// route alive. A release that could not be delivered stays in the daemon's
-/// held input and is retried rather than dropped.
-pub(crate) fn inject(event: ControlEvent) -> Result<(), String> {
-    validate_event(&event).map_err(unsupported)?;
+/// An event the portal cannot name, or a session still waiting for consent, is
+/// [`InjectError::Unsupported`] so the control route stays alive for the next
+/// event. A screenshot/stream shape mismatch is [`InjectError::Protected`]:
+/// coordinates cannot be mapped safely, so control ends instead of clicking at
+/// a guessed position. A release that could not be delivered stays in the
+/// daemon's held input and is retried rather than dropped.
+pub(crate) fn inject(event: ControlEvent, cancel: &InjectCancel) -> Result<(), InjectError> {
+    if !unfenced_control_enabled() {
+        return Err(InjectError::Protected(
+            "Wayland Local control is read-only; the machine's owner must set NEHA_WAYLAND_UNFENCED_CONTROL=1 to accept unfenced input"
+                .to_owned(),
+        ));
+    }
+    validate_event(&event)?;
     if is_noop(&event) {
         return Ok(());
     }
-    bridge()?.inject(event).map_err(unsupported)
+    bridge()
+        .map_err(InjectError::Protected)?
+        .inject(event, cancel)
+}
+
+/// Closes the cached portal remote-control session and forgets it.
+///
+/// Called when control releases, the viewer departs, or the daemon's channel
+/// ends. A process that never opened the portal has nothing to close and does
+/// not start the bridge thread.
+pub(crate) fn close_input_session() -> Result<(), String> {
+    let Some(bridge) = BRIDGE.get() else {
+        return Ok(());
+    };
+    match bridge {
+        Ok(bridge) => bridge.close_input_session(),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Whether an event asks for no input at all.
@@ -175,13 +238,18 @@ fn is_noop(event: &ControlEvent) -> bool {
 }
 
 /// Refuses an event that no portal could inject, before touching the session.
-fn validate_event(event: &ControlEvent) -> Result<(), String> {
+fn validate_event(event: &ControlEvent) -> Result<(), InjectError> {
     match event {
-        ControlEvent::Button { button, .. } => evdev_button(*button).map(|_| ()),
-        ControlEvent::Key { keysym, .. } => portal_keysym(*keysym).map(|_| ()),
+        ControlEvent::Button { button, .. } => evdev_button(*button)
+            .map(|_| ())
+            .map_err(InjectError::Unsupported),
+        ControlEvent::Key { keysym, .. } => portal_keysym(*keysym)
+            .map(|_| ())
+            .map_err(InjectError::Unsupported),
         ControlEvent::Text { text } => text
             .chars()
-            .try_for_each(|character| portal_keysym(text_keysym_of(character)).map(|_| ())),
+            .try_for_each(|character| portal_keysym(text_keysym_of(character)).map(|_| ()))
+            .map_err(InjectError::Unsupported),
         ControlEvent::Pointer { .. } | ControlEvent::Wheel { .. } => Ok(()),
     }
 }
@@ -202,6 +270,10 @@ enum Command {
     Inject {
         sent_at: Instant,
         event: ControlEvent,
+        cancel: InjectCancel,
+        reply: Sender<Result<(), InjectError>>,
+    },
+    CloseSession {
         reply: Sender<Result<(), String>>,
     },
 }
@@ -257,17 +329,34 @@ impl Bridge {
         )
     }
 
-    fn inject(&self, event: ControlEvent) -> Result<(), String> {
+    fn inject(&self, event: ControlEvent, cancel: &InjectCancel) -> Result<(), InjectError> {
         let (reply, response) = mpsc::channel();
         self.send(Command::Inject {
             sent_at: Instant::now(),
             event,
+            cancel: cancel.clone(),
             reply,
-        })?;
+        })
+        .map_err(InjectError::Protected)?;
+        match response.recv_timeout(INPUT_WAIT) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(InjectError::Unsupported(
+                "the desktop portal is waiting for remote-control permission; approve its dialog and try again"
+                    .to_owned(),
+            )),
+            Err(RecvTimeoutError::Disconnected) => Err(InjectError::Protected(
+                "the Wayland portal bridge stopped".to_owned(),
+            )),
+        }
+    }
+
+    fn close_input_session(&self) -> Result<(), String> {
+        let (reply, response) = mpsc::channel();
+        self.send(Command::CloseSession { reply })?;
         wait(
             &response,
-            INPUT_WAIT,
-            "the desktop portal is waiting for remote-control permission; approve its dialog and try again",
+            CLOSE_WAIT,
+            "the desktop portal did not close the remote-control session in time",
         )
     }
 
@@ -293,15 +382,18 @@ fn wait<T>(
 /// The bridge thread's cached portal state.
 #[derive(Default)]
 struct Portal {
-    /// The granted remote-control session. It is cached for the process
-    /// lifetime rather than closed on control release (see the module
-    /// documentation), so the portal grant lasts until the portal revokes it
-    /// or the daemon exits.
+    /// The granted remote-control session for the current control period.
+    /// `close_input_session` clears it when control ends, the viewer departs,
+    /// or the channel closes.
     session: Option<InputSession>,
     /// When the cached input session became usable.
     ready_at: Option<Instant>,
     /// Until when input waits before asking the portal for a session again.
     retry_after: Option<Instant>,
+    /// The pixel size of the most recent portal screenshot, when one was
+    /// taken, so pointer input is refused when it no longer has the shape of
+    /// the screen-cast stream.
+    captured: Option<(u32, u32)>,
     probe: Option<PortalStatus>,
     screenshot: Option<ScreenshotProxy>,
 }
@@ -340,9 +432,28 @@ impl Portal {
             Command::Inject {
                 sent_at,
                 event,
+                cancel,
                 reply,
             } => {
-                let result = self.inject(sent_at, event).await;
+                let result = self.inject(sent_at, event, &cancel).await;
+                let _ = reply.send(result);
+            }
+            Command::CloseSession { reply } => {
+                let result = match self.session.take() {
+                    Some(session) => {
+                        match tokio::time::timeout(NOTIFY_TIMEOUT, session.session.close()).await {
+                            Ok(Ok(())) => Ok(()),
+                            Ok(Err(error)) => Err(portal(error)),
+                            Err(_) => Err(
+                                "the desktop portal did not close the remote-control session in time"
+                                    .to_owned(),
+                            ),
+                        }
+                    }
+                    None => Ok(()),
+                };
+                self.ready_at = None;
+                self.retry_after = None;
                 let _ = reply.send(result);
             }
         }
@@ -370,23 +481,40 @@ impl Portal {
                 let _ = std::fs::remove_file(&path);
                 decode_screenshot(&bytes)
             });
-        if result.is_err() {
-            // The proxy may name a portal that went away; the next frame asks
-            // for a fresh one instead of keeping a stale connection.
-            self.screenshot = None;
+        match result {
+            Ok(picture) => {
+                let shape = (picture.display_width, picture.display_height);
+                self.captured = Some(shape);
+                if let Some(session) = &self.session
+                    && let Some(error) = capture_shape_error(shape, session.size)
+                {
+                    return Err(error);
+                }
+                Ok(picture)
+            }
+            Err(error) => {
+                // The proxy may name a portal that went away; the next frame
+                // asks for a fresh one instead of keeping a stale connection.
+                self.screenshot = None;
+                Err(error)
+            }
         }
-        result
     }
 
-    async fn inject(&mut self, sent_at: Instant, event: ControlEvent) -> Result<(), String> {
+    async fn inject(
+        &mut self,
+        sent_at: Instant,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<(), InjectError> {
         if self.session.is_none() {
             // Do not reopen the consent dialog on every pointer move after it
             // was refused or did not answer.
             if self.retry_after.is_some_and(|retry| sent_at < retry) {
-                return Err(
+                return Err(InjectError::Unsupported(
                     "the desktop portal's remote-control session is not available yet; approve its dialog and try again"
                         .to_owned(),
-                );
+                ));
             }
             let started = tokio::time::timeout(SESSION_TIMEOUT, open_input_session()).await;
             return match started {
@@ -396,39 +524,49 @@ impl Portal {
                     self.retry_after = None;
                     // The event that opened the dialog is not replayed: the
                     // viewer repeats it once permission is granted.
-                    Err(
+                    Err(InjectError::Unsupported(
                         "the desktop portal's remote-control session was started; repeat the input"
                             .to_owned(),
-                    )
+                    ))
                 }
                 Ok(Err(error)) => {
                     self.retry_after = Some(Instant::now() + INIT_RETRY);
-                    Err(format!(
+                    Err(InjectError::Unsupported(format!(
                         "the desktop portal's remote-control session is unavailable: {error}"
-                    ))
+                    )))
                 }
                 Err(_) => {
                     self.retry_after = Some(Instant::now() + INIT_RETRY);
-                    Err(
+                    Err(InjectError::Unsupported(
                         "the desktop portal did not answer the remote-control request in time"
                             .to_owned(),
-                    )
+                    ))
                 }
             };
         }
         if self.ready_at.is_some_and(|ready| sent_at < ready) {
-            return Err(
+            return Err(InjectError::Unsupported(
                 "the desktop portal's remote-control session was still starting; repeat the input"
                     .to_owned(),
-            );
+            ));
         }
+        if let Some(captured) = self.captured
+            && let Some(session) = &self.session
+            && let Some(error) = capture_shape_error(captured, session.size)
+        {
+            return Err(InjectError::Protected(error));
+        }
+        let captured = self.captured;
         let outcome = {
             let session = self.session.as_ref().expect("a session exists");
-            send_event(session, event).await
+            send_event(session, event, captured, cancel).await
         };
         match outcome {
             Ok(()) => Ok(()),
-            Err(EventFailure::Refused(reason)) => Err(reason),
+            Err(EventFailure::Refused(reason)) => Err(InjectError::Unsupported(reason)),
+            // A screenshot/stream shape mismatch is not one bad event: every
+            // pointer coordinate would land at a scaled position.
+            Err(EventFailure::Protected(reason)) => Err(InjectError::Protected(reason)),
             Err(EventFailure::Portal(reason)) => {
                 // A refused event may mean the portal closed the session. Drop
                 // it so the next input asks again instead of failing forever
@@ -436,7 +574,7 @@ impl Portal {
                 self.session = None;
                 self.ready_at = None;
                 self.retry_after = None;
-                Err(reason)
+                Err(InjectError::Unsupported(reason))
             }
         }
     }
@@ -592,14 +730,26 @@ async fn notify<T>(future: impl Future<Output = Result<T, ashpd::Error>>) -> Res
 enum EventFailure {
     /// The event itself is outside what this backend injects.
     Refused(String),
+    /// The screenshot and the screen-cast stream no longer describe the same
+    /// display shape, so coordinates cannot be mapped safely.
+    Protected(String),
     /// The portal refused or failed the call; the session may be gone.
     Portal(String),
 }
 
-async fn send_event(session: &InputSession, event: ControlEvent) -> Result<(), EventFailure> {
+async fn send_event(
+    session: &InputSession,
+    event: ControlEvent,
+    captured: Option<(u32, u32)>,
+    cancel: &InjectCancel,
+) -> Result<(), EventFailure> {
     match event {
         ControlEvent::Pointer { x, y } => {
-            let (x, y) = map_pointer(x, y, session.size).map_err(EventFailure::Refused)?;
+            let (x, y) =
+                map_pointer(x, y, session.size, captured).map_err(|error| match error {
+                    InjectError::Unsupported(reason) => EventFailure::Refused(reason),
+                    InjectError::Protected(reason) => EventFailure::Protected(reason),
+                })?;
             session
                 .pointer_motion_absolute(x, y)
                 .await
@@ -637,6 +787,12 @@ async fn send_event(session: &InputSession, event: ControlEvent) -> Result<(), E
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(EventFailure::Refused)?;
             for keysym in keysyms {
+                // Control may end in the middle of a long submission: never
+                // type another character after the viewer no longer holds the
+                // screen.
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let press = session.keysym(keysym, true).await;
                 // A failed press still gets a release attempt: a press whose
                 // reply was lost must not leave the character held down.
@@ -782,10 +938,45 @@ fn decode_screenshot(bytes: &[u8]) -> Result<Picture, String> {
 /// The viewer's frame is the captured screenshot fitted by
 /// [`crate::picture::fit`]; [`super::frame_point`] applies the same fit to the
 /// stream's logical size and maps the point into it. Portal absolute pointer
-/// motion is relative to that stream.
-fn map_pointer(x: u16, y: u16, stream: (u32, u32)) -> Result<(f64, f64), String> {
-    let (x, y) = super::frame_point(x, y, stream.0, stream.1)?;
+/// motion is relative to that stream. A captured screenshot whose shape is not
+/// the stream's is refused before any coordinate is computed: joining two
+/// monitors into one screenshot would otherwise click at the wrong position.
+fn map_pointer(
+    x: u16,
+    y: u16,
+    stream: (u32, u32),
+    captured: Option<(u32, u32)>,
+) -> Result<(f64, f64), InjectError> {
+    if let Some(captured) = captured
+        && let Some(error) = capture_shape_error(captured, stream)
+    {
+        return Err(InjectError::Protected(error));
+    }
+    let (x, y) = super::frame_point(x, y, stream.0, stream.1).map_err(InjectError::Unsupported)?;
     Ok((f64::from(x), f64::from(y)))
+}
+
+/// Whether two pixel sizes describe the same display shape, allowing one
+/// percent for rounding between a scaled screenshot and logical stream size.
+fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
+    if a.0 == 0 || a.1 == 0 || b.0 == 0 || b.1 == 0 {
+        return false;
+    }
+    let lhs = u64::from(a.0) * u64::from(b.1);
+    let rhs = u64::from(b.0) * u64::from(a.1);
+    lhs.abs_diff(rhs) * 100 <= lhs.max(rhs)
+}
+
+/// Returns the refusal for a screenshot and stream that do not describe the
+/// same display shape.
+fn capture_shape_error(capture: (u32, u32), stream: (u32, u32)) -> Option<String> {
+    if same_shape(capture, stream) {
+        return None;
+    }
+    Some(format!(
+        "the desktop portal screenshot is {}x{} but the screen-cast stream is {}x{}; coordinates cannot be mapped safely across different display shapes (multi-monitor capture is not supported)",
+        capture.0, capture.1, stream.0, stream.1
+    ))
 }
 
 /// The portal's keyboard symbol for one keysym, as its signed argument.
@@ -830,12 +1021,6 @@ fn portal(error: ashpd::Error) -> String {
     format!("the desktop portal request failed: {error}")
 }
 
-/// The error prefix that keeps a Local control route alive for one refused
-/// event instead of ending control.
-fn unsupported(error: impl std::fmt::Display) -> String {
-    format!("unsupported: {error}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,10 +1041,44 @@ mod tests {
 
     #[test]
     fn a_fitted_frame_point_maps_into_the_streams_logical_size() {
-        assert_eq!(map_pointer(640, 360, (2560, 1440)), Ok((1280.0, 720.0)));
-        assert_eq!(map_pointer(1279, 719, (1920, 1080)), Ok((1919.0, 1079.0)));
-        assert!(map_pointer(1280, 720, (2560, 1440)).is_err());
-        assert!(map_pointer(640, 721, (2560, 1440)).is_err());
+        assert_eq!(
+            map_pointer(640, 360, (2560, 1440), None),
+            Ok((1280.0, 720.0))
+        );
+        assert_eq!(
+            map_pointer(1279, 719, (1920, 1080), None),
+            Ok((1919.0, 1079.0))
+        );
+        assert!(map_pointer(1280, 720, (2560, 1440), None).is_err());
+        assert!(map_pointer(640, 721, (2560, 1440), None).is_err());
+        // A HiDPI screenshot and its logical stream have the same shape.
+        assert_eq!(
+            map_pointer(640, 360, (2560, 1440), Some((5120, 2880))),
+            Ok((1280.0, 720.0))
+        );
+    }
+
+    #[test]
+    fn a_screenshot_whose_shape_differs_from_the_stream_refuses_coordinates() {
+        // Two 1920x1080 monitors joined into one 3840x1080 screenshot do not
+        // describe the single-monitor stream pointer motion is relative to.
+        let error = map_pointer(640, 360, (1920, 1080), Some((3840, 1080))).unwrap_err();
+        assert!(matches!(error, InjectError::Protected(_)), "{error}");
+        assert!(error.message().contains("multi-monitor"), "{error}");
+        assert!(capture_shape_error((3840, 1080), (1920, 1080)).is_some());
+        assert!(capture_shape_error((3840, 2160), (1920, 1080)).is_none());
+        assert!(capture_shape_error((1366, 768), (1366, 768)).is_none());
+        assert!(capture_shape_error((0, 1080), (1920, 1080)).is_some());
+    }
+
+    #[test]
+    fn wayland_control_is_read_only_until_the_owner_opts_in() {
+        assert!(!enabled(None));
+        assert!(!enabled(Some("")));
+        assert!(!enabled(Some("0")));
+        assert!(!enabled(Some("yes")));
+        assert!(enabled(Some("1")));
+        assert!(enabled(Some(" TRUE ")));
     }
 
     #[test]
@@ -939,20 +1158,30 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_events_are_refused_without_touching_a_portal() {
-        let button = inject(ControlEvent::Button {
+    fn unsupported_events_are_refused_before_a_portal_is_opened() {
+        let button = validate_event(&ControlEvent::Button {
             button: 9,
             pressed: true,
         })
         .unwrap_err();
-        assert!(button.starts_with("unsupported:"));
-        assert!(button.contains("buttons 1 through 3"));
-        let key = inject(ControlEvent::Key {
+        assert!(matches!(button, InjectError::Unsupported(_)), "{button}");
+        assert!(button.message().contains("buttons 1 through 3"));
+        let key = validate_event(&ControlEvent::Key {
             keysym: 0,
             pressed: true,
         })
         .unwrap_err();
-        assert!(key.starts_with("unsupported:"));
+        assert!(matches!(key, InjectError::Unsupported(_)), "{key}");
+        let text = validate_event(&ControlEvent::Text {
+            text: "\0".to_owned(),
+        })
+        .unwrap_err();
+        assert!(matches!(text, InjectError::Unsupported(_)), "{text}");
+    }
+
+    #[test]
+    fn closing_without_an_open_session_is_a_no_op() {
+        assert!(close_input_session().is_ok());
     }
 
     #[test]

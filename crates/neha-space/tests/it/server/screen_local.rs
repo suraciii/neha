@@ -72,9 +72,10 @@ async fn local_bot(socket: &mut Socket, computer: Id, name: &str) -> (Id, Id) {
     )
 }
 
-// A viewer, even one watching a read-only Local screen, learns once what its
-// daemon can receive: text input, Vault fill, the horizontal wheel axis, and
-// the platform it runs on.
+// A viewer learns once what its daemon can receive: text input, the horizontal
+// wheel axis, and the platform it runs on. A read-only Local screen reports no
+// Vault fill even when its daemon takes text, because the viewer cannot control
+// that screen to type into it.
 #[tokio::test]
 async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
     let (_dir, running, invite) = running().await;
@@ -91,6 +92,54 @@ async fn a_viewer_learns_what_its_daemons_channel_can_receive() {
         "supports_screen": true,
         "supports_local_viewing": true,
         "supports_local_control": false,
+        "supports_text_input": true,
+        "supports_horizontal_wheel": true,
+        "os": "linux",
+        "permissions": [],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    assert_eq!(
+        next_viewer_capabilities(&mut viewer).await,
+        json!({
+            "type": "capabilities",
+            "text": true,
+            "wheel_x": true,
+            "vault_fill": false,
+            "os": "linux",
+        })
+    );
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A controllable Local screen whose daemon accepts text reports the Vault fill
+// capability truthfully.
+#[tokio::test]
+async fn a_controllable_local_daemon_with_text_reports_vault_fill() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
         "supports_text_input": true,
         "supports_horizontal_wheel": true,
         "os": "linux",

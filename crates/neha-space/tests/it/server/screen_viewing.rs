@@ -3,8 +3,8 @@
 use super::*;
 
 use neha_space::screens::{
-    FLOW_HARD_WRITE_LATENCY, FLOW_QUALITY_START, FLOW_QUALITY_STEP, FLOW_SOFT_WRITE_COUNT,
-    FLOW_SOFT_WRITE_LATENCY,
+    FLOW_HARD_WRITE_LATENCY, FLOW_MIN_CHUNK_BYTES, FLOW_QUALITY_START, FLOW_QUALITY_STEP,
+    FLOW_SOFT_WRITE_COUNT, FLOW_SOFT_WRITE_LATENCY,
 };
 
 /// Takes the Computer's screen request and connects the picture for it.
@@ -48,6 +48,27 @@ async fn next_viewer_binary(viewer: &mut Socket) -> Vec<u8> {
     }
 }
 
+/// Returns the next control text a viewer receives while pictures may still
+/// be arriving ahead of it.
+async fn next_viewer_control_text(viewer: &mut Socket) -> serde_json::Value {
+    loop {
+        match viewer.next().await.unwrap().unwrap() {
+            Message::Binary(_) => continue,
+            Message::Text(text) => {
+                let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                if matches!(
+                    value.get("type").and_then(serde_json::Value::as_str),
+                    Some("phase" | "capabilities")
+                ) {
+                    continue;
+                }
+                return value;
+            }
+            _ => continue,
+        }
+    }
+}
+
 // A viewer whose picture writes back up is asked for lower quality in steps,
 // while the Space keeps relaying the opaque RFB chunks whole and in order.
 #[tokio::test(flavor = "multi_thread")]
@@ -66,7 +87,11 @@ async fn a_lagging_viewer_is_asked_for_lower_quality_without_touching_the_pictur
         bot,
         vec![FLOW_SOFT_WRITE_LATENCY; FLOW_SOFT_WRITE_COUNT as usize],
     );
-    let chunks = [vec![1, 2, 3], vec![0xAB; 64 * 1024], vec![4, 5, 6]];
+    let chunks = [
+        vec![1u8; FLOW_MIN_CHUNK_BYTES],
+        vec![0xAB; 64 * 1024],
+        vec![4u8; FLOW_MIN_CHUNK_BYTES],
+    ];
     for chunk in &chunks {
         picture
             .send(Message::Binary(chunk.clone().into()))
@@ -112,7 +137,7 @@ async fn a_lagging_viewer_is_asked_for_lower_quality_without_touching_the_pictur
         vec![FLOW_SOFT_WRITE_LATENCY; FLOW_SOFT_WRITE_COUNT as usize],
     );
     for index in 0..FLOW_SOFT_WRITE_COUNT {
-        let chunk = vec![index as u8, 0xCD];
+        let chunk = vec![index as u8; FLOW_MIN_CHUNK_BYTES];
         picture
             .send(Message::Binary(chunk.clone().into()))
             .await
@@ -338,6 +363,83 @@ async fn a_stalled_viewer_write_ends_the_watch_through_the_write_limit() {
     finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
 }
 
+// A full picture queue never hides a same-account takeover: the old session
+// still receives the control frame that its keyboard and mouse no longer reach
+// the desktop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_picture_queue_never_drops_a_same_account_takeover_notice() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+    let mut controller = open_viewer(&running, bot, &account_token).await;
+    let (session, mut picture) = attach_picture(&running, &tokens, computer, &mut device).await;
+    assert_eq!(next_viewer_phase(&mut controller).await, "starting_desktop");
+    claim(&mut controller).await;
+    expect_control_state(&mut controller, true).await;
+    assert!(matches!(
+        next_control_mode(&mut device).await,
+        HostFrame::ControlMode {
+            controlled: true,
+            ..
+        }
+    ));
+
+    // Hold the next picture write so the viewer loop is not draining its
+    // picture channel while the Computer fills all 32 slots.
+    let (reached, release) = neha_space::test_support::server::stall_viewer_write_for_test(bot);
+    picture
+        .send(Message::Binary(vec![1u8; 64].into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the Space is writing the first picture chunk");
+    for _ in 0..neha_space::screens::SCREEN_QUEUE {
+        picture
+            .send(Message::Binary(vec![2u8; 64].into()))
+            .await
+            .unwrap();
+    }
+    let screens = running.test_fields().screens;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while screens.picture_backlog_for_test(&session) < neha_space::screens::SCREEN_QUEUE {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the 32-slot picture queue fills");
+
+    // Another tab of the same account takes the live lease over while the old
+    // tab's picture queue is full.
+    let mut replacement = open_viewer(&running, bot, &account_token).await;
+    next_screen_open(&mut device).await;
+    claim(&mut replacement).await;
+    assert!(matches!(
+        next_control_mode(&mut device).await,
+        HostFrame::ControlMode {
+            controlled: true,
+            ..
+        }
+    ));
+
+    // Let the stalled picture write finish. The takeover notice is consumed
+    // before the 32 queued picture chunks and reaches the old viewer.
+    release.notify_one();
+    let told = tokio::time::timeout(
+        Duration::from_secs(5),
+        next_viewer_control_text(&mut controller),
+    )
+    .await
+    .expect("the old viewer learns its control ended behind a full picture queue");
+    assert_eq!(told, json!({"type": "control", "controlled": false}));
+
+    replacement.close(None).await.ok();
+    controller.close(None).await.ok();
+    picture.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 // The Space starts the account's control grace while it tears the old watch
 // down and closes the old viewer only after that. The old socket staying open
 // until teardown finishes is what lets a replacement opened after the close
@@ -368,7 +470,7 @@ async fn a_replacement_viewer_inherits_control_after_a_delayed_teardown() {
         bot,
         vec![FLOW_HARD_WRITE_LATENCY],
     );
-    let chunk = vec![1, 2, 3];
+    let chunk = vec![1u8; FLOW_MIN_CHUNK_BYTES];
     picture
         .send(Message::Binary(chunk.clone().into()))
         .await

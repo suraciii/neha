@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::channel::{MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS};
+#[cfg(test)]
+use crate::screen_backend::InjectError;
 use crate::screen_backend::{ScreenBackend, ScreenOutput};
 use crate::{
     ActionResult, ActionStatus, ControlEvent, Desktops, DeviceFrame, HeldInput,
@@ -33,6 +35,9 @@ use super::channel::{
     CANCEL_GRACE, FrameContext, OUTBOUND_QUEUE_BYTES, release_bytes, socket_url, socket_url_worker,
     within_byte_budget,
 };
+
+mod inject;
+pub(super) use inject::{Injector, ScreenInput, hosted_input, local_input};
 
 /// What keeps one Bot's desktop alive: its viewers and screen actions.
 #[derive(Default)]
@@ -524,6 +529,11 @@ pub(super) struct ControlState {
     /// that controlled it, so a watcher that closes cannot change the desktop
     /// another session is using.
     held: HashMap<String, (String, HeldInput)>,
+    /// The screen input worker a real channel routes control through.
+    ///
+    /// `None` for a control state a test drives synchronously; the channel
+    /// attaches one so its reader never blocks on an injection or a portal.
+    inject: Option<inject::InjectHandle>,
 }
 
 impl ControlState {
@@ -561,6 +571,16 @@ impl ControlState {
     pub(super) fn with_machine(mut self, machine: Option<MachineControls>) -> Self {
         self.machine = machine;
         self
+    }
+
+    /// Attaches the channel's screen input worker.
+    pub(super) fn attach_injector(&mut self, handle: inject::InjectHandle) {
+        self.inject = Some(handle);
+    }
+
+    /// Whether no session controls a screen on this channel.
+    pub(super) fn sessions_empty(&self) -> bool {
+        self.sessions.is_empty()
     }
 
     /// Claims the machine for this Space, or reports another owner.
@@ -665,17 +685,26 @@ impl ControlState {
         Some(actions.lock_owned().await)
     }
 
-    fn inject(
-        &self,
-        desktops: &Desktops,
-        bot: &str,
-        events: &[ControlEvent],
-    ) -> Result<(), String> {
-        if self.local {
-            crate::screen_backend::LocalScreen::from_environment().inject(bot, events)
-        } else {
-            desktops.inject(bot, events)
-        }
+    /// Holds the same local action ordering as [`order_local_action`] from a
+    /// blocking thread.
+    ///
+    /// The screen input worker is a plain OS thread, so it drives the async
+    /// lock through the channel's runtime handle. Without a runtime (a unit
+    /// test with no machine gate) there is nothing to order.
+    pub(super) fn order_local_action_blocking(
+        controls: &Controls,
+        runtime: Option<&tokio::runtime::Handle>,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let actions = {
+            let state = controls.lock().expect("control state");
+            if !state.local {
+                return None;
+            }
+            let machine = state.machine.as_ref()?;
+            let gate = machine.lock().expect("machine control");
+            Arc::clone(&gate.actions)
+        };
+        runtime.map(|runtime| runtime.block_on(actions.lock_owned()))
     }
 
     /// Records what the Space said about one session's screen.
@@ -1479,30 +1508,11 @@ pub(super) fn close_screen(screens: &Screens, session: &str) {
 
 /// Why one viewer input event did not reach a desktop.
 ///
-/// The backend reports both kinds as plain text. A refusal whose message starts
-/// with `unsupported:` names one event the screen cannot take while the target
-/// stays safe; every other refusal is a target that must no longer receive
-/// input from this session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum InjectFailure {
-    /// The event would reach Neha's own process tree or a route that can no
-    /// longer be verified. The Local screen session ends and held input goes
-    /// up.
-    Protected(String),
-    /// This event cannot be injected into the current screen, but the session
-    /// is still safe to use: only this event is refused.
-    Unsupported(String),
-}
-
-impl InjectFailure {
-    fn classify(reason: String) -> Self {
-        if reason.starts_with("unsupported:") {
-            Self::Unsupported(reason)
-        } else {
-            Self::Protected(reason)
-        }
-    }
-}
+/// The backend decides the class in [`InjectError`]; the daemon never guesses
+/// it from the message. Kept as an alias so control helpers and tests speak
+/// the same vocabulary as the backend.
+#[cfg(test)]
+pub(super) type InjectFailure = InjectError;
 
 /// Applies the consequence of one refused viewer input event.
 ///
@@ -1510,15 +1520,19 @@ impl InjectFailure {
 /// untouched so the viewer keeps controlling the screen. A protected target
 /// ends the Local route and puts up everything held; a Hosted screen keeps its
 /// old behavior of silently dropping an event it refused.
+///
+/// The channel's input worker applies this same rule off the reader thread; a
+/// test drives it synchronously here.
+#[cfg(test)]
 fn refuse_injection(
     state: &mut ControlState,
     session: &str,
-    reason: String,
+    failure: InjectFailure,
     release: impl FnOnce(HeldInput),
 ) -> Result<(), InjectFailure> {
-    match InjectFailure::classify(reason) {
-        failure @ InjectFailure::Unsupported(_) => Err(failure),
-        failure @ InjectFailure::Protected(_) => {
+    match failure {
+        failure @ InjectError::Unsupported(_) => Err(failure),
+        failure @ InjectError::Protected(_) => {
             if state.local {
                 if let Some((_, held)) = state.release_input(session) {
                     release(held);
@@ -1533,84 +1547,114 @@ fn refuse_injection(
     }
 }
 
-/// Injects one viewer input event into one Bot's desktop.
+/// Queues one viewer input event for the channel's screen input worker.
 ///
-/// Only a session the Space named as controlled reaches a desktop, and input
-/// never starts one: a desktop that is not running takes nothing. Injection
-/// runs in the channel's reader, so a long shell command does not hold a
-/// User's click behind it. A refusal that names one unsupported event reaches
-/// the Space as a rejected event while the screen session stays usable; a
-/// protected refusal ends a Local route as it did before.
-///
-/// Every key and button that reached the desktop is tracked, so the screen can
-/// be given back with a matching release.
-pub(super) fn inject_control(
-    desktops: &Desktops,
+/// The reader never injects synchronously: even a long text submission is
+/// handled by the worker, which checks its cancellation flag between batches
+/// or characters. Returns the refusal reason when the queue is full or
+/// stopped; the reader reports that as one rejected event.
+pub(super) fn submit_control_event(
     controls: &Controls,
     session: &str,
     bot: &str,
     event: ControlEvent,
-) -> Result<(), InjectFailure> {
-    let mut state = controls
-        .lock()
-        .map_err(|_| InjectFailure::Protected("control state unavailable".to_owned()))?;
-    if !state.routes(session, bot) {
-        return Ok(());
-    }
-    // Another Space's User may own the machine's physical screen; a session
-    // that has not been admitted must not inject anything.
-    if !state.may_inject() {
-        return Ok(());
-    }
+) -> Result<(), String> {
     if let ControlEvent::Text { text } = &event
         && (text.chars().count() > MAX_CONTROL_TEXT_CHARS || text.len() > MAX_CONTROL_TEXT_BYTES)
     {
         // The bounds keep one submission from pinning the input path. The
         // event is refused whole; its text is never echoed in the reason.
-        return Err(InjectFailure::Unsupported(
-            "unsupported: text input exceeds the channel limit".to_owned(),
-        ));
+        return Err("text input exceeds the channel limit".to_owned());
     }
-    // Keep the cross-process lock for the injection too. The owner already
-    // holds it for the whole control lease, so this is the same guard in the
-    // ordinary case; a non-owner that slipped through fails closed.
-    let _physical = if state.local {
-        match state.physical_action() {
-            Ok(guard) => Some(guard),
-            Err(_) => return Ok(()),
+    let injector = controls
+        .lock()
+        .ok()
+        .and_then(|state| state.inject.clone())
+        .ok_or_else(|| "the screen input executor is not attached".to_owned())?;
+    injector.event(session.to_owned(), bot.to_owned(), event)
+}
+
+/// The sessions whose in-flight input a control notice must cancel now.
+///
+/// A release or a move cancels the session it names; a newer session taking a
+/// Bot over also cancels the session it replaced. A restatement of the same
+/// session's control (a generation update after a resolution change) changes
+/// no holder and cancels nothing, so typing is not interrupted.
+fn control_notice_cancels(
+    controls: &Controls,
+    session: &str,
+    bot: &str,
+    controlled: bool,
+) -> Vec<String> {
+    let Ok(state) = controls.lock() else {
+        return vec![session.to_owned()];
+    };
+    let mut cancelled = Vec::new();
+    if controlled {
+        match state.bots.get(bot) {
+            Some(holder) if holder == session => {}
+            Some(holder) => {
+                cancelled.push(holder.clone());
+                cancelled.push(session.to_owned());
+            }
+            None => cancelled.push(session.to_owned()),
         }
     } else {
-        None
-    };
-    match state.inject(desktops, bot, std::slice::from_ref(&event)) {
-        Ok(()) => {
-            state.record_input(session, bot, event);
-            if state.local {
-                crate::screen_backend::pacing::note_input();
-            }
-        }
-        Err(reason) => {
-            return refuse_injection(&mut state, session, reason, |mut held| {
-                // A refused motion must never turn the next button into a
-                // click at the previous position. Put up what this session
-                // holds while this Space still owns the machine, then end the
-                // route.
-                let _ =
-                    crate::screen_backend::LocalScreen::from_environment().release_held(&mut held);
-            });
-        }
+        cancelled.push(session.to_owned());
     }
-    Ok(())
+    cancelled
 }
 
 /// Applies one control notice from the Space to the state input is injected
 /// from.
 ///
+/// On a real channel the notice is queued for the screen input worker after
+/// the reader raises cancellation for the sessions it ends; the reader never
+/// waits behind an injection or a portal call. A test's control state with no
+/// worker applies the notice in place and returns the releases it put up.
+///
 /// Returns the releases the screen is owed when the notice ends its control: a
 /// release, an expiry, a move, or a newer session taking the screen over. The
-/// channel's reader drops them; a test sees what went up.
+/// channel's worker drops them; a test sees what went up.
 pub(super) fn apply_control_mode(
     desktops: &Desktops,
+    controls: &Controls,
+    session: &str,
+    bot: &str,
+    controlled: bool,
+    held: bool,
+    generation: u64,
+) -> Vec<ControlEvent> {
+    let injector = controls.lock().ok().and_then(|state| state.inject.clone());
+    if let Some(injector) = injector {
+        for cancelled in control_notice_cancels(controls, session, bot, controlled) {
+            injector.cancel(&cancelled);
+        }
+        if let Err(reason) = injector.control_mode(
+            session.to_owned(),
+            bot.to_owned(),
+            controlled,
+            held,
+            generation,
+        ) {
+            tracing::debug!(%reason, "a control notice could not be queued");
+        }
+        return Vec::new();
+    }
+    let ended = controls
+        .lock()
+        .ok()
+        .and_then(|mut controls| controls.set(session, bot, controlled, held, generation));
+    match ended {
+        Some(ended) => release_session(desktops, controls, &ended),
+        None => Vec::new(),
+    }
+}
+
+/// Applies one control notice inside the input worker and returns the releases
+/// it put up.
+pub(super) fn apply_control_notice_now(
+    input: &dyn ScreenInput,
     controls: &Controls,
     session: &str,
     bot: &str,
@@ -1621,9 +1665,9 @@ pub(super) fn apply_control_mode(
     let ended = controls
         .lock()
         .ok()
-        .and_then(|mut controls| controls.set(session, bot, controlled, held, generation));
+        .and_then(|mut state| state.set(session, bot, controlled, held, generation));
     match ended {
-        Some(ended) => release_session(desktops, controls, &ended),
+        Some(ended) => release_session_with(input, controls, &ended),
         None => Vec::new(),
     }
 }
@@ -1655,16 +1699,17 @@ fn screen_input_is_stale(controls: &Controls, bot: &str, screen_generation: Opti
 /// Returns the releases it put up, so a caller — and a test — can see what was
 /// still down.
 fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> Vec<ControlEvent> {
-    let Ok(mut state) = controls.lock() else {
-        return Vec::new();
+    let (released, local) = match controls.lock() {
+        Ok(mut state) => {
+            state.end_route(session);
+            let released = state.release_input(session);
+            (released, state.local)
+        }
+        Err(_) => return Vec::new(),
     };
-    state.end_route(session);
-    let released = state.release_input(session);
     let releases = match released {
         Some((bot, mut held)) => {
-            if state.local {
-                // Still the machine's owner here: the keys go up before
-                // `refresh_machine` can release the physical screen.
+            if local {
                 if let Err(reason) =
                     crate::screen_backend::LocalScreen::from_environment().release_held(&mut held)
                 {
@@ -1674,7 +1719,7 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
             } else {
                 let releases = held.releases();
                 if !releases.is_empty()
-                    && let Err(reason) = state.inject(desktops, &bot, &releases)
+                    && let Err(reason) = desktops.inject(&bot, &releases)
                 {
                     tracing::warn!(%reason, "screen releases refused");
                 }
@@ -1686,7 +1731,54 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
     // The route and any held input are gone; end the lease's ownership only
     // after the releases above, so a new owner never starts while an old key
     // is still down.
-    state.refresh_machine();
+    let close = match controls.lock() {
+        Ok(state) => {
+            state.refresh_machine();
+            state.local && state.sessions_empty()
+        }
+        Err(_) => false,
+    };
+    if close
+        && let Err(reason) =
+            crate::screen_backend::LocalScreen::from_environment().close_input_session()
+    {
+        tracing::warn!(%reason, "Wayland input session close failed");
+    }
+    releases
+}
+
+/// Puts up what one ended session still holds down through the screen input
+/// worker's backend.
+///
+/// The control state is never held across the injection: the lock is taken to
+/// take the held input, released for the physical release, and taken again to
+/// settle machine ownership.
+fn release_session_with(
+    input: &dyn ScreenInput,
+    controls: &Controls,
+    session: &str,
+) -> Vec<ControlEvent> {
+    let released = match controls.lock() {
+        Ok(mut state) => {
+            state.end_route(session);
+            state.release_input(session)
+        }
+        Err(_) => return Vec::new(),
+    };
+    let releases = match released {
+        Some((bot, mut held)) => input.release(&bot, &mut held),
+        None => Vec::new(),
+    };
+    let close = match controls.lock() {
+        Ok(state) => {
+            state.refresh_machine();
+            state.local && state.sessions_empty()
+        }
+        Err(_) => false,
+    };
+    if close {
+        input.close_input_session();
+    }
     releases
 }
 
@@ -1697,26 +1789,39 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
 /// that was aborted before it could, so no desktop outlives the channel still
 /// holding a key or button.
 fn release_all_control(desktops: &Desktops, controls: &Controls) {
-    if let Ok(mut state) = controls.lock() {
-        // Put up what this channel still holds while it is the machine's
-        // owner, then release ownership; another Space may claim only after
-        // the physical keys are up.
-        for (bot, mut held) in state.release_all_input() {
-            if state.local {
-                if let Err(reason) =
-                    crate::screen_backend::LocalScreen::from_environment().release_held(&mut held)
-                {
-                    tracing::warn!(%reason, "Local releases pending");
-                }
-                continue;
+    let (released, local) = match controls.lock() {
+        Ok(mut state) => (state.release_all_input(), state.local),
+        Err(_) => return,
+    };
+    // Put up what this channel still holds while it is the machine's owner,
+    // then release ownership; another Space may claim only after the physical
+    // keys are up. The state lock is not held across the blocking injection.
+    for (bot, mut held) in released {
+        if local {
+            if let Err(reason) =
+                crate::screen_backend::LocalScreen::from_environment().release_held(&mut held)
+            {
+                tracing::warn!(%reason, "Local releases pending");
             }
-            if let Err(reason) = state.inject(desktops, &bot, &held.releases()) {
-                tracing::warn!(%reason, "screen releases refused");
-            }
+            continue;
         }
+        let releases = held.releases();
+        if !releases.is_empty()
+            && let Err(reason) = desktops.inject(&bot, &releases)
+        {
+            tracing::warn!(%reason, "screen releases refused");
+        }
+    }
+    if let Ok(state) = controls.lock() {
         // A channel that ends releases the machine even when its Space never
         // sent the release notice.
         state.release_machine();
+    }
+    if local
+        && let Err(reason) =
+            crate::screen_backend::LocalScreen::from_environment().close_input_session()
+    {
+        tracing::warn!(%reason, "Wayland input session close failed");
     }
 }
 
@@ -1730,7 +1835,35 @@ pub(super) fn viewer_departed(
     controls: &Controls,
     session: &str,
 ) -> Vec<ControlEvent> {
+    let injector = controls.lock().ok().and_then(|state| state.inject.clone());
+    if let Some(injector) = injector {
+        injector.cancel(session);
+        if let Err(reason) = injector.release(session.to_owned()) {
+            tracing::debug!(%reason, "a viewer release could not be queued");
+        }
+        return Vec::new();
+    }
     release_session(desktops, controls, session)
+}
+
+/// Queues one observation frame toward the Space without waiting.
+///
+/// Used by the screen input worker for a rejected event or a protected
+/// refusal; the channel's reader uses the same frame contract for its own
+/// observations.
+pub(super) fn observe(
+    answers: &mpsc::Sender<(String, usize)>,
+    outbound: &AtomicUsize,
+    frame: &DeviceFrame,
+) -> Result<()> {
+    let text = serde_json::to_string(frame)?;
+    let size = text.len();
+    if within_byte_budget(outbound, OUTBOUND_QUEUE_BYTES, size)
+        && answers.try_send((text, size)).is_err()
+    {
+        release_bytes(outbound, size);
+    }
+    Ok(())
 }
 
 /// Ends every screen and desktop one channel owns.
@@ -2718,7 +2851,9 @@ mod tests {
         let failure = super::refuse_injection(
             &mut local,
             "session-1",
-            "unsupported: no keycode can produce this input".into(),
+            crate::screen_backend::InjectError::Unsupported(
+                "no keycode can produce this input".into(),
+            ),
             |_| panic!("an unsupported event must not release held input"),
         )
         .expect_err("an unsupported event is reported to the Space");
@@ -2745,7 +2880,7 @@ mod tests {
         let failure = super::refuse_injection(
             &mut local,
             "session-1",
-            "refused: target belongs to Neha".into(),
+            crate::screen_backend::InjectError::Protected("target belongs to Neha".into()),
             |mut held| released = held.releases(),
         )
         .expect_err("a protected refusal is reported to the Space");
@@ -2768,7 +2903,7 @@ mod tests {
             super::refuse_injection(
                 &mut hosted,
                 "session-1",
-                "refused: target belongs to Neha".into(),
+                crate::screen_backend::InjectError::Protected("target belongs to Neha".into()),
                 |_| panic!("a Hosted protected refusal releases nothing here"),
             )
             .is_ok()
@@ -2778,7 +2913,7 @@ mod tests {
             super::refuse_injection(
                 &mut hosted,
                 "session-1",
-                "unsupported: no keysym".into(),
+                crate::screen_backend::InjectError::Unsupported("no keysym".into()),
                 |_| panic!("a Hosted unsupported event releases nothing"),
             ),
             Err(super::InjectFailure::Unsupported(_))

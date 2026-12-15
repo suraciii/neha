@@ -1,7 +1,10 @@
 //! Screens a resident Computer can provide. A Hosted desktop is isolated per
 //! Bot. A Local desktop belongs to the person at the machine.
 
+use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::channel::{ControlEvent, PlatformPermission};
@@ -14,6 +17,82 @@ use crate::{Desktops, Picture, ScreenDriver};
 /// limit stays below the shell's default timeout so a remote answer can arrive
 /// before the Space stops waiting for it.
 pub use neha::computer::MAX_WAIT;
+
+/// Why one viewer input event did not reach a desktop.
+///
+/// The backend decides the class where the knowledge lives: whether the event
+/// itself has no expression on this screen, or whether the route it would
+/// reach can no longer be verified. The daemon never guesses this from the
+/// message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InjectError {
+    /// This event cannot be expressed on the current screen. Only this event
+    /// is refused; the control session and its route stay usable.
+    Unsupported(String),
+    /// The target or route can no longer be verified, or the event would reach
+    /// Neha's own process tree. The caller ends control and releases what the
+    /// session still holds down.
+    Protected(String),
+}
+
+impl InjectError {
+    /// Returns the human-readable reason.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Unsupported(reason) | Self::Protected(reason) => reason,
+        }
+    }
+
+    /// Returns the owned human-readable reason.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Unsupported(reason) | Self::Protected(reason) => reason,
+        }
+    }
+
+    /// Whether the control route is still safe to use after this refusal.
+    #[must_use]
+    pub fn is_unsupported(&self) -> bool {
+        matches!(self, Self::Unsupported(_))
+    }
+}
+
+impl fmt::Display for InjectError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for InjectError {}
+
+/// A shared stop flag for one in-flight screen input injection.
+///
+/// The channel's reader cancels the flag as soon as control ends, so a long
+/// text submission stops between batches (Hosted) or characters (Wayland)
+/// instead of continuing to type after the screen was given back.
+#[derive(Clone, Debug, Default)]
+pub struct InjectCancel(Arc<AtomicBool>);
+
+impl InjectCancel {
+    /// Returns a flag that has not been cancelled.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the in-flight injection to stop as soon as it reaches a boundary.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether cancellation was requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// The result of one desktop action, before channel encoding.
 pub enum ScreenOutput {
@@ -41,7 +120,7 @@ pub trait ScreenBackend {
         command: &ScreenCommand,
     ) -> impl Future<Output = Result<ScreenOutput, String>> + Send;
     /// Injects viewer events in order, without starting a desktop.
-    fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), String>;
+    fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), InjectError>;
     /// Opens the authenticated, view-only picture stream for a Bot.
     fn watch(&self, bot: &str) -> impl Future<Output = Result<Self::Stream, String>> + Send;
 }
@@ -92,15 +171,17 @@ impl ScreenBackend for Desktops {
         text.map(ScreenOutput::Text).map_err(|e| e.to_string())
     }
 
-    fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), String> {
-        let address = self.address(bot).ok_or("the desktop is not running")?;
-        let driver =
-            ScreenDriver::open(&format!(":{}", address.display)).map_err(|e| e.to_string())?;
+    fn inject(&self, bot: &str, events: &[ControlEvent]) -> Result<(), InjectError> {
+        let address = self
+            .address(bot)
+            .ok_or_else(|| InjectError::Protected("the desktop is not running".to_owned()))?;
+        let driver = ScreenDriver::open(&format!(":{}", address.display))
+            .map_err(|error| InjectError::Protected(error.to_string()))?;
         // A failed release must not prevent the remaining held keys going up.
         let mut result = Ok(());
         for event in events {
             if let Err(error) = driver.inject(event.clone()) {
-                result = Err(error.to_string());
+                result = Err(InjectError::Protected(error.to_string()));
             }
         }
         result
@@ -111,6 +192,26 @@ impl ScreenBackend for Desktops {
             .await
             .map(|(_, stream)| stream)
             .map_err(|e| e.to_string())
+    }
+}
+
+impl Desktops {
+    /// Injects one viewer event into one Bot's isolated desktop, stopping a
+    /// long text submission at a cancellation boundary.
+    pub(crate) fn inject_cancellable(
+        &self,
+        bot: &str,
+        event: &ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<(), InjectError> {
+        let address = self
+            .address(bot)
+            .ok_or_else(|| InjectError::Protected("the desktop is not running".to_owned()))?;
+        let driver = ScreenDriver::open(&format!(":{}", address.display))
+            .map_err(|error| InjectError::Protected(error.to_string()))?;
+        driver
+            .inject_cancellable(event, cancel)
+            .map_err(|error| InjectError::Protected(error.to_string()))
     }
 }
 
@@ -177,7 +278,23 @@ impl LocalScreen {
             .lock()
             .map_err(|_| "Local input state unavailable")?;
         pending.extend(held.releases());
-        settle_releases(&mut pending, |event| self.inject_event(event))
+        settle_releases(&mut pending, |event| {
+            self.inject_event(event, &InjectCancel::new())
+                .map_err(InjectError::into_message)
+        })
+    }
+
+    /// Closes any cached portal remote-control session for this screen.
+    ///
+    /// A Wayland portal grant is process-wide, so letting it live until the
+    /// daemon exits would keep remote control authorized after the viewer
+    /// gave control back. The other platforms hold no such session.
+    pub fn close_input_session(&self) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if self.wayland {
+            return wayland::close_input_session();
+        }
+        Ok(())
     }
 
     /// Selects the session's screen: the desktop portal on Wayland, otherwise
@@ -272,19 +389,47 @@ impl LocalScreen {
         false
     }
 
-    fn inject_event(&self, event: ControlEvent) -> Result<(), String> {
+    /// Injects one viewer event, stopping at a cancellation boundary.
+    pub(crate) fn inject_event(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<(), InjectError> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = cancel;
         #[cfg(target_os = "linux")]
         if self.wayland {
-            return wayland::inject(event);
+            return wayland::inject(event, cancel);
         }
         #[cfg(target_os = "linux")]
-        return linux::inject(self.display.as_deref().ok_or("no X11 display")?, event);
+        return linux::inject(
+            self.display.as_deref().ok_or_else(|| {
+                InjectError::Protected("this Computer has no X11 display".to_owned())
+            })?,
+            event,
+            cancel,
+        );
         #[cfg(windows)]
         return windows::inject(event);
         #[cfg(target_os = "macos")]
         return macos::inject(event);
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        Err("Local input is unavailable".into())
+        {
+            Err(InjectError::Protected(
+                "Local input is unavailable".to_owned(),
+            ))
+        }
+    }
+
+    /// Injects one viewer control event, settling any pending release first.
+    pub(crate) fn inject_control_event(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<(), InjectError> {
+        self.release_held(&mut crate::HeldInput::default())
+            .map_err(InjectError::Protected)?;
+        self.inject_event(event, cancel)
     }
 }
 
@@ -341,10 +486,11 @@ impl ScreenBackend for LocalScreen {
         }
     }
 
-    fn inject(&self, _: &str, events: &[ControlEvent]) -> Result<(), String> {
-        self.release_held(&mut crate::HeldInput::default())?;
+    fn inject(&self, _: &str, events: &[ControlEvent]) -> Result<(), InjectError> {
+        self.release_held(&mut crate::HeldInput::default())
+            .map_err(InjectError::Protected)?;
         for event in events {
-            self.inject_event(event.clone())?;
+            self.inject_event(event.clone(), &InjectCancel::new())?;
         }
         Ok(())
     }

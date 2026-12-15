@@ -3,7 +3,7 @@
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::record::{ComputerSharing, LocalExecutionPolicy};
+use neha::record::{ComputerSharing, LocalExecutionPolicy, ScreenGeometry};
 use neha::surface::{
     CommandCall, ComputerCreate, ComputerUpdate, ProcessSessionInspect, ProcessSessionItem,
     ProcessSessionList, ProcessSessionListResult, ProcessSessionSnapshot, ProcessSessionStatus,
@@ -44,6 +44,24 @@ impl From<PolicyValue> for LocalExecutionPolicy {
             PolicyValue::AskFirst => Self::AskFirst,
             PolicyValue::AskEvery => Self::AskEvery,
             PolicyValue::Disabled => Self::Disabled,
+        }
+    }
+}
+
+/// One Hosted Computer desktop resolution named on the command line.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub(super) enum GeometryValue {
+    /// The standard 1280×800 desktop.
+    Standard,
+    /// The HD 1920×1080 desktop.
+    Hd,
+}
+
+impl From<GeometryValue> for ScreenGeometry {
+    fn from(value: GeometryValue) -> Self {
+        match value {
+            GeometryValue::Standard => Self::Standard,
+            GeometryValue::Hd => Self::Hd,
         }
     }
 }
@@ -152,6 +170,9 @@ pub(super) enum ComputerCommand {
         /// Remove the Local Computer's default working folder.
         #[arg(long)]
         clear_default_working_dir: bool,
+        /// Set a Hosted Computer's desktop resolution.
+        #[arg(long, value_enum, value_name = "TIER")]
+        screen_geometry: Option<GeometryValue>,
     },
     /// Check, add, or change an SSH Computer.
     Ssh {
@@ -400,14 +421,19 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             exclusive,
             default_working_dir,
             clear_default_working_dir,
+            screen_geometry,
         } => {
             if shared && exclusive {
                 bail!("a Computer update names at most one of --shared or --exclusive");
             }
-            if !shared && !exclusive && default_working_dir.is_none() && !clear_default_working_dir
+            if !shared
+                && !exclusive
+                && screen_geometry.is_none()
+                && default_working_dir.is_none()
+                && !clear_default_working_dir
             {
                 bail!(
-                    "a Computer update names --shared, --exclusive, --default-working-dir, or --clear-default-working-dir"
+                    "a Computer update names --shared, --exclusive, --screen-geometry, --default-working-dir, or --clear-default-working-dir"
                 );
             }
             if default_working_dir.is_some() && clear_default_working_dir {
@@ -421,6 +447,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             } else {
                 None
             };
+            let requested_geometry = screen_geometry.is_some();
+            let screen_geometry = screen_geometry.map(ScreenGeometry::from);
             let result: ComputerView = client::command_typed(
                 &credential,
                 CommandCall::ComputerUpdate(ComputerUpdate {
@@ -428,7 +456,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                     sharing,
                     default_working_dir,
                     clear_default_working_dir,
-                    screen_geometry: None,
+                    screen_geometry,
                 }),
             )
             .await?;
@@ -442,6 +470,13 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 println!("  Default working folder: {}", visible_text(directory));
             } else if clear_default_working_dir {
                 println!("  Default working folder: none");
+            }
+            if requested_geometry && let Some(geometry) = result.screen_geometry {
+                let label = match geometry {
+                    ScreenGeometry::Standard => "standard (1280×800)",
+                    ScreenGeometry::Hd => "hd (1920×1080)",
+                };
+                println!("  Screen resolution: {label}");
             }
         }
         ComputerCommand::Policy { computer, policy } => {

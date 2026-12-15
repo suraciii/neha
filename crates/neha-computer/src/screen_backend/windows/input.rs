@@ -6,6 +6,7 @@ use windows_sys::Win32::{
 use super::super::{frame_point, local::verify_input_pid};
 use super::{check_desktop, physical_pixels};
 use crate::channel::ControlEvent;
+use crate::screen_backend::InjectError;
 
 const UNKNOWN_TARGET: &str = "refused: the input target cannot be verified";
 
@@ -37,14 +38,16 @@ impl Display {
             || !(1..=65536).contains(&display.virtual_width)
             || !(1..=65536).contains(&display.virtual_height)
         {
-            return Err("unsupported: desktop dimensions cannot be mapped to mouse input".into());
+            return Err("desktop dimensions cannot be mapped to mouse input".into());
         }
         Ok(display)
     }
 
-    fn absolute(&self, point: POINT) -> Result<(i32, i32), String> {
+    fn absolute(&self, point: POINT) -> Result<(i32, i32), InjectError> {
         if !(0..self.width).contains(&point.x) || !(0..self.height).contains(&point.y) {
-            return Err("refused: the pointer is outside the shared primary display".into());
+            return Err(InjectError::Unsupported(
+                "the pointer is outside the shared primary display".to_owned(),
+            ));
         }
         // Windows selects floor(absolute * extent / 65536). Round up in
         // the inverse, so the event lands on the pixel we hit-tested.
@@ -53,7 +56,7 @@ impl Display {
             (0..i64::from(extent))
                 .contains(&offset)
                 .then(|| ((offset * 65536 + i64::from(extent) - 1) / i64::from(extent)) as i32)
-                .ok_or_else(|| "refused: display geometry changed".to_owned())
+                .ok_or_else(|| InjectError::Protected("display geometry changed".to_owned()))
         };
         Ok((
             axis(point.x, self.left, self.virtual_width)?,
@@ -107,7 +110,7 @@ fn key(keysym: u32) -> Result<Key, String> {
             return scalar
                 .and_then(char::from_u32)
                 .map(Key::Unicode)
-                .ok_or_else(|| format!("unsupported: Windows keysym {keysym:#x}"));
+                .ok_or_else(|| format!("Windows keysym {keysym:#x}"));
         }
     };
     Ok(Key::Vk(vk.0, vk.1))
@@ -162,33 +165,59 @@ fn key_inputs(keysym: u32, pressed: bool) -> Result<Vec<INPUT>, String> {
     })
 }
 
-/// The keyboard inputs one submitted text types.
+/// The keyboard inputs one submitted character types.
 ///
 /// Every UTF-16 code unit becomes a `KEYEVENTF_UNICODE` down and up pair, and
-/// newline and tab use the real Return and Tab keys. Each character's pair
-/// stays adjacent so a batch boundary never leaves a key down.
-fn text_inputs(text: &str) -> Vec<INPUT> {
-    let mut inputs = Vec::new();
-    for character in text.chars() {
-        match character {
-            '\n' => {
-                inputs.push(keyboard_packet(VK_RETURN, 0, 0, true));
-                inputs.push(keyboard_packet(VK_RETURN, 0, 0, false));
+/// newline and tab use the real Return and Tab keys. A non-BMP character is
+/// two UTF-16 units and therefore four packets that must stay together.
+fn char_inputs(character: char) -> Vec<INPUT> {
+    match character {
+        '\n' => vec![
+            keyboard_packet(VK_RETURN, 0, 0, true),
+            keyboard_packet(VK_RETURN, 0, 0, false),
+        ],
+        '\t' => vec![
+            keyboard_packet(VK_TAB, 0, 0, true),
+            keyboard_packet(VK_TAB, 0, 0, false),
+        ],
+        _ => {
+            let mut units = [0; 2];
+            let mut inputs = Vec::with_capacity(4);
+            for &unit in character.encode_utf16(&mut units).iter() {
+                inputs.push(keyboard_packet(0, unit, KEYEVENTF_UNICODE, true));
+                inputs.push(keyboard_packet(0, unit, KEYEVENTF_UNICODE, false));
             }
-            '\t' => {
-                inputs.push(keyboard_packet(VK_TAB, 0, 0, true));
-                inputs.push(keyboard_packet(VK_TAB, 0, 0, false));
-            }
-            _ => {
-                let mut units = [0; 2];
-                for &unit in character.encode_utf16(&mut units).iter() {
-                    inputs.push(keyboard_packet(0, unit, KEYEVENTF_UNICODE, true));
-                    inputs.push(keyboard_packet(0, unit, KEYEVENTF_UNICODE, false));
-                }
-            }
+            inputs
         }
     }
-    inputs
+}
+
+/// The keyboard inputs one submitted text types, in order.
+#[cfg(test)]
+fn text_inputs(text: &str) -> Vec<INPUT> {
+    text.chars().flat_map(char_inputs).collect()
+}
+
+/// Splits submitted text into `SendInput` batches of complete characters.
+///
+/// Each batch fits [`TEXT_INPUT_BATCH`] and is cut only between characters, so
+/// the two UTF-16 units of a non-BMP character always share one batch and one
+/// key event sequence. Empty text yields no batch; the caller still checks the
+/// route once.
+fn text_batches(text: &str) -> Vec<Vec<INPUT>> {
+    let mut batches = Vec::new();
+    let mut current: Vec<INPUT> = Vec::new();
+    for character in text.chars() {
+        let inputs = char_inputs(character);
+        if !current.is_empty() && current.len() + inputs.len() > TEXT_INPUT_BATCH {
+            batches.push(std::mem::take(&mut current));
+        }
+        current.extend(inputs);
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
 }
 
 /// The mouse packets for one two-axis wheel event.
@@ -287,18 +316,31 @@ pub(in super::super) fn control_available() -> bool {
     check_desktop().is_ok() && Display::current().is_ok() && Target::Key.pids().is_ok()
 }
 
-pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
-    let _dpi = physical_pixels().map_err(|e| e.to_string())?;
-    let (target, inputs, batched) = match &event {
-        ControlEvent::Key { keysym, pressed } => {
-            (Target::Key, key_inputs(*keysym, *pressed)?, false)
-        }
-        ControlEvent::Text { text } => (Target::Key, text_inputs(text), true),
+pub(in super::super) fn inject(event: ControlEvent) -> Result<(), InjectError> {
+    let _dpi = physical_pixels().map_err(|error| InjectError::Protected(error.to_string()))?;
+    if let ControlEvent::Text { text } = &event {
+        let check_route = || {
+            verify_route(
+                || {
+                    check_desktop().map_err(|error| error.to_string())?;
+                    Target::Key.pids()
+                },
+                verify_input_pid,
+            )
+        };
+        return send_text(text, check_route, send_inputs).map_err(InjectError::Protected);
+    }
+    let (target, inputs) = match &event {
+        ControlEvent::Key { keysym, pressed } => (
+            Target::Key,
+            key_inputs(*keysym, *pressed).map_err(InjectError::Unsupported)?,
+        ),
         other => {
-            let display = Display::current()?;
+            let display = Display::current().map_err(InjectError::Unsupported)?;
             let point = match other {
                 ControlEvent::Pointer { x, y } => {
-                    let (x, y) = frame_point(*x, *y, display.width as u32, display.height as u32)?;
+                    let (x, y) = frame_point(*x, *y, display.width as u32, display.height as u32)
+                        .map_err(InjectError::Unsupported)?;
                     POINT {
                         x: x as i32,
                         y: y as i32,
@@ -307,7 +349,7 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
                 ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
                     let mut point = POINT::default();
                     if unsafe { GetCursorPos(&mut point) } == 0 {
-                        return Err(UNKNOWN_TARGET.into());
+                        return Err(InjectError::Protected(UNKNOWN_TARGET.to_owned()));
                     }
                     point
                 }
@@ -326,7 +368,11 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
                         (2, false) => MOUSEEVENTF_MIDDLEUP,
                         (3, true) => MOUSEEVENTF_RIGHTDOWN,
                         (3, false) => MOUSEEVENTF_RIGHTUP,
-                        _ => return Err(format!("unsupported: Windows pointer button {button}")),
+                        _ => {
+                            return Err(InjectError::Unsupported(format!(
+                                "Windows pointer button {button}"
+                            )));
+                        }
                     };
                     (false, vec![mouse_packet(position.0, position.1, flags, 0)])
                 }
@@ -340,7 +386,6 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
                     wheel,
                 },
                 inputs,
-                false,
             )
         }
     };
@@ -354,11 +399,8 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
             verify_input_pid,
         )
     };
-    if batched {
-        return send_text(&inputs, check_route);
-    }
-    check_route()?;
-    send_inputs(&inputs)
+    check_route().map_err(InjectError::Protected)?;
+    send_inputs(&inputs).map_err(InjectError::Protected)
 }
 
 /// Sends one batch of input events and refuses a partial acceptance.
@@ -383,8 +425,16 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 
 /// Sends submitted text in bounded batches so a long submission fits
 /// `SendInput`'s per-call budget.
-fn send_text(inputs: &[INPUT], verify: impl FnMut() -> Result<(), String>) -> Result<(), String> {
-    send_text_batches(inputs, verify, send_inputs)
+fn send_text(
+    text: &str,
+    mut verify: impl FnMut() -> Result<(), String>,
+    send: impl FnMut(&[INPUT]) -> Result<(), String>,
+) -> Result<(), String> {
+    let batches = text_batches(text);
+    if batches.is_empty() {
+        return verify();
+    }
+    send_text_batches(&batches, verify, send)
 }
 
 /// Sends text batches, checking the desktop and route before each one.
@@ -392,14 +442,11 @@ fn send_text(inputs: &[INPUT], verify: impl FnMut() -> Result<(), String>) -> Re
 /// A long submission is several `SendInput` calls; focus and the process tree
 /// can change between them. The first refusal stops every later batch.
 fn send_text_batches(
-    inputs: &[INPUT],
+    batches: &[Vec<INPUT>],
     mut verify: impl FnMut() -> Result<(), String>,
     mut send: impl FnMut(&[INPUT]) -> Result<(), String>,
 ) -> Result<(), String> {
-    if inputs.is_empty() {
-        return verify();
-    }
-    for batch in inputs.chunks(TEXT_INPUT_BATCH) {
+    for batch in batches {
         verify()?;
         send(batch)?;
     }
@@ -513,14 +560,20 @@ mod tests {
 
     #[test]
     fn every_text_batch_rechecks_the_route_and_stops_after_a_refusal() {
-        // 200 ASCII characters are 400 packets: three full batches and 16.
-        let inputs = text_inputs(&"a".repeat(200));
-        assert_eq!(inputs.len(), 400);
+        // 200 ASCII characters are 400 packets: three full batches of 64
+        // characters and a last one of 8.
+        let batches = text_batches(&"a".repeat(200));
+        assert_eq!(
+            batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![128, 128, 128, 16]
+        );
+        let total: usize = batches.iter().map(Vec::len).sum();
+        assert_eq!(total, 400);
 
         let mut verified = 0;
         let mut sent = Vec::new();
         let refused = send_text_batches(
-            &inputs,
+            &batches,
             || {
                 verified += 1;
                 if verified == 3 {
@@ -545,7 +598,7 @@ mod tests {
         let mut verified = 0;
         let mut sent = 0;
         send_text_batches(
-            &inputs,
+            &batches,
             || {
                 verified += 1;
                 Ok(())
@@ -557,12 +610,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verified, 4);
-        assert_eq!(sent, inputs.len());
+        assert_eq!(sent, total);
 
         // Empty text still checks the route once and sends nothing.
         let mut verified = 0;
-        send_text_batches(
-            &[],
+        send_text(
+            "",
             || {
                 verified += 1;
                 Ok(())
@@ -571,6 +624,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verified, 1);
+    }
+
+    #[test]
+    fn a_batch_never_splits_a_surrogate_pair() {
+        // 63 ASCII characters fill 126 of 128 packets. The 64th character is
+        // an Emoji whose four packets must stay together, so it starts the
+        // next batch instead of being cut after its high surrogate.
+        let mut text = "a".repeat(63);
+        text.push('🙂');
+        let batches = text_batches(&text);
+        assert_eq!(
+            batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![126, 4]
+        );
+        let emoji = batches.last().expect("the emoji batch exists");
+        let units: Vec<u16> = emoji
+            .iter()
+            .map(|input| unsafe { input.Anonymous.ki.wScan })
+            .collect();
+        assert_eq!(units, vec![0xd83d, 0xd83d, 0xde42, 0xde42]);
+        assert_eq!(text_inputs(&text).len(), 130);
+
+        // A full batch of 64 ASCII characters still fits, and the next
+        // character is not cut into it.
+        let mut boundary = "b".repeat(64);
+        boundary.push('🙂');
+        let batches = text_batches(&boundary);
+        assert_eq!(
+            batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![128, 4]
+        );
     }
 
     #[test]

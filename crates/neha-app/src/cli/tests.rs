@@ -3067,6 +3067,7 @@ fn working_folder_flags_parse_on_bot_and_computer_commands() {
                 exclusive,
                 default_working_dir,
                 clear_default_working_dir,
+                screen_geometry,
             },
     } = parse(&[
         "computer",
@@ -3082,6 +3083,54 @@ fn working_folder_flags_parse_on_bot_and_computer_commands() {
     assert!(!shared && !exclusive);
     assert_eq!(default_working_dir.as_deref(), Some("/home/ada/project"));
     assert!(!clear_default_working_dir);
+    assert!(screen_geometry.is_none());
+
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Update {
+                screen_geometry: Some(super::computer::GeometryValue::Hd),
+                ..
+            },
+    } = parse(&[
+        "computer",
+        "update",
+        &computer_text,
+        "--screen-geometry",
+        "hd",
+    ])
+    else {
+        panic!("expected a Hosted Computer screen-geometry update");
+    };
+    assert!(
+        matches!(
+            parse(&[
+                "computer",
+                "update",
+                &computer_text,
+                "--screen-geometry",
+                "standard",
+            ]),
+            Top::Computer {
+                command: super::computer::ComputerCommand::Update {
+                    screen_geometry: Some(super::computer::GeometryValue::Standard),
+                    ..
+                },
+            }
+        ),
+        "the standard tier is accepted"
+    );
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "computer",
+            "update",
+            &computer_text,
+            "--screen-geometry",
+            "4k",
+        ])
+        .is_err(),
+        "an unknown resolution tier is refused"
+    );
 
     let Top::Computer {
         command:

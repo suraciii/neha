@@ -3,7 +3,7 @@
 //! Virtual key values are defined by HIToolbox/Events.h.
 
 pub(super) fn key(sym: u32) -> Result<(u16, Option<char>), String> {
-    let unsupported = || format!("unsupported: X11 keysym 0x{sym:x}");
+    let unsupported = || format!("X11 keysym 0x{sym:x}");
     let code = match sym {
         0xff08 => 0x33,          // Backspace
         0xff09 | 0xfe20 => 0x30, // Tab, ISO Left Tab

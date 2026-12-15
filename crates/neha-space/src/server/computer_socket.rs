@@ -39,14 +39,15 @@ use neha::record::ScreenGeometry;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
-    CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION,
-    MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
+    CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, DeviceFrame, HostFrame,
+    LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
     PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION,
     SECRET_FILES_VERSION, WRITE_WORKING_DIR_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tracing::Instrument as _;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::proxy::computer_origin;
 use super::{
@@ -204,7 +205,12 @@ async fn serve_screen_line(
     session: String,
     socket: WebSocket,
 ) {
-    let Some((to_viewer, mut from_viewer)) = server.screens.attach(&session, computer) else {
+    let Some(crate::screens::ScreenRelay {
+        bytes_tx,
+        control_tx,
+        mut from_viewer,
+    }) = server.screens.attach(&session, computer)
+    else {
         // No viewer waits for this session, or it belongs to another Computer.
         return;
     };
@@ -213,24 +219,16 @@ async fn serve_screen_line(
         tokio::select! {
             message = stream.next() => match message {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if to_viewer
-                        .send(crate::screens::ScreenEvent::Bytes(bytes.to_vec()))
-                        .await
-                        .is_err()
-                    {
+                    if bytes_tx.send(bytes.to_vec()).await.is_err() {
                         break;
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => {
-                    let _ = to_viewer
-                        .send(crate::screens::ScreenEvent::Stopped)
-                        .await;
+                    let _ = control_tx.send(crate::screens::ScreenEvent::Stopped);
                     break;
                 }
                 Some(Err(_)) => {
-                    let _ = to_viewer
-                        .send(crate::screens::ScreenEvent::Stopped)
-                        .await;
+                    let _ = control_tx.send(crate::screens::ScreenEvent::Stopped);
                     break;
                 }
                 Some(Ok(_)) => {}
@@ -462,6 +460,77 @@ fn screen_geometry_reaches(version: u32, frame: &HostFrame) -> bool {
         frame,
         HostFrame::ScreenGeometry { .. } | HostFrame::SetScreenGeometry { .. }
     ) || version >= SCREEN_GEOMETRY_VERSION
+}
+
+/// What the final wire boundary does with one screen control frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlGate {
+    /// The frame travels as written.
+    Send,
+    /// The frame has nothing an older daemon can use: drop it.
+    Drop,
+    /// The daemon cannot take text: drop the frame and tell its viewer.
+    RefuseText,
+}
+
+/// Enforces the pre-`CONTROL_INPUT_VERSION` wire boundary on screen input.
+///
+/// A daemon older than version 20 rejects a `ControlEvent::Text` or a nonzero
+/// `Wheel.dx` and drops its whole channel. The Space checks the daemon's
+/// greeting earlier, and this final guard keeps a frame from a caller that
+/// bypassed that check from reaching the wire: a wheel's horizontal axis is
+/// zeroed (and a horizontal-only wheel is dropped), while text is refused
+/// without closing the channel so the viewer keeps its watch.
+fn guard_control_frame_for_version(frame: &mut HostFrame, version: u32) -> ControlGate {
+    if version >= CONTROL_INPUT_VERSION {
+        return ControlGate::Send;
+    }
+    let HostFrame::Control { event, .. } = frame else {
+        return ControlGate::Send;
+    };
+    match event {
+        neha_computer::channel::ControlEvent::Text { .. } => ControlGate::RefuseText,
+        neha_computer::channel::ControlEvent::Wheel { delta, dx } => {
+            *dx = 0;
+            if *delta == 0 {
+                ControlGate::Drop
+            } else {
+                ControlGate::Send
+            }
+        }
+        _ => ControlGate::Send,
+    }
+}
+
+/// Serializes one Host Frame for a Computer.
+///
+/// A text control event can carry typed text or a Vault fill's plaintext, so
+/// the serialization buffer is cleared on drop and the frame's own text is
+/// cleared as soon as it has been serialized. The socket keeps a copy until it
+/// is sent; no Space-side buffer holds the plaintext past this call.
+fn serialize_host_frame(frame: &mut HostFrame) -> Option<Message> {
+    let control_text = matches!(
+        frame,
+        HostFrame::Control {
+            event: neha_computer::channel::ControlEvent::Text { .. },
+            ..
+        }
+    );
+    if !control_text {
+        return serde_json::to_string(frame)
+            .ok()
+            .map(|text| Message::Text(text.into()));
+    }
+    let serialized = serde_json::to_string(frame);
+    if let HostFrame::Control {
+        event: neha_computer::channel::ControlEvent::Text { text },
+        ..
+    } = frame
+    {
+        text.zeroize();
+    }
+    let serialized = Zeroizing::new(serialized.ok()?);
+    Some(Message::Text(serialized.as_str().into()))
 }
 
 /// Whether a Computer of `version` may run with the Hosted size the Space
@@ -898,6 +967,14 @@ async fn handle_computer_socket(
     // Worker that predates the size frames: it would run standard desktops
     // while the Space names HD in its UI and screen generations. Standard and
     // an unset size are what that Worker already uses, so it connects normally.
+    // The screen-geometry gate comes before the assignment lock: a resize
+    // holds it across its request and commit, so this handshake reads and
+    // restates only a size that has finished changing.
+    let geometry_guard = if hosted {
+        Some(server.locks.screen_geometry(computer).await)
+    } else {
+        None
+    };
     let assignments = server.locks.computer_assignments().await;
     let recorded_geometry = if hosted {
         server.state.read().ok().and_then(|state| {
@@ -963,6 +1040,7 @@ async fn handle_computer_socket(
         .process_sessions()
         .connected(computer, generation.clone());
     drop(assignments);
+    drop(geometry_guard);
     drop(revoking);
     // When a Computer reconnects, it replaces its old link and this handler
     // must stop: the Space already failed the old link's requests, and two
@@ -1187,6 +1265,35 @@ async fn handle_computer_socket(
                             link.deliver(id, crate::computer_link::Answer::Failed(reason));
                             continue;
                         }
+                        // Final wire-boundary guard: an older daemon closes
+                        // its channel on text or a horizontal wheel axis it
+                        // cannot decode. Strip the axis, drop a no-op wheel,
+                        // and refuse text to its viewer without dropping the
+                        // channel.
+                        match guard_control_frame_for_version(&mut frame, version) {
+                            ControlGate::Send => {}
+                            ControlGate::Drop => continue,
+                            ControlGate::RefuseText => {
+                                if let HostFrame::Control {
+                                    session,
+                                    event: neha_computer::channel::ControlEvent::Text { text },
+                                    ..
+                                } = &mut frame
+                                {
+                                    let session = session.clone();
+                                    text.zeroize();
+                                    writer_server.screens.report(
+                                        &session,
+                                        computer,
+                                        crate::screens::ScreenEvent::InputRejected(
+                                            "this Computer cannot type text; update the Computer to send text input"
+                                                .to_owned(),
+                                        ),
+                                    );
+                                }
+                                continue;
+                            }
+                        }
                         if !computer_member_active(&writer_server, link.computer).await {
                             link.close();
                             break;
@@ -1204,7 +1311,9 @@ async fn handle_computer_socket(
                         if !stamp_current_grants(&writer_server, computer, &mut frame) {
                             break;
                         }
-                        let Ok(text) = serde_json::to_string(&frame) else { break; };
+                        let Some(message) = serialize_host_frame(&mut frame) else {
+                            break;
+                        };
                         let deadline =
                             tokio::time::Instant::now() + computer_link::FRAME_TIMEOUT;
                         // `feed` accepts the frame into the sink's buffer but
@@ -1212,7 +1321,7 @@ async fn handle_computer_socket(
                         // must drop the socket without flushing: a buffered
                         // Action must not leave after a revoke reports success.
                         let fed = {
-                            let feed = sink.feed(Message::Text(text.into()));
+                            let feed = sink.feed(message);
                             tokio::pin!(feed);
                             tokio::select! {
                                 biased;
@@ -2094,15 +2203,17 @@ mod tests {
 #[cfg(test)]
 mod version_tests {
     use super::{
-        PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
-        guard_process_frame_for_version, guard_write_frame_for_version, process_frame_reaches,
-        screen_geometry_reaches, strip_unsupported_secret_files, supported_channel_version,
+        ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
+        guard_control_frame_for_version, guard_process_frame_for_version,
+        guard_write_frame_for_version, process_frame_reaches, screen_geometry_reaches,
+        serialize_host_frame, strip_unsupported_secret_files, supported_channel_version,
         version_accepts_recorded_geometry,
     };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
-        CANCEL_VERSION, CHANNEL_VERSION, HostFrame, MIN_CHANNEL_VERSION, PROCESS_CWD_WAIT_VERSION,
-        PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
+        CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, ControlEvent, HostFrame,
+        MIN_CHANNEL_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
+        SCREEN_GEOMETRY_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
     };
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
@@ -2135,6 +2246,107 @@ mod version_tests {
         assert!(
             !cancel_reaches(CANCEL_VERSION - 1),
             "a Computer older than the version that introduced Cancel never gets it"
+        );
+    }
+
+    #[test]
+    fn a_v19_computer_gets_no_text_or_horizontal_wheel_axis() {
+        assert!(
+            supported_channel_version(19),
+            "the rolling-upgrade window still accepts a v19 daemon: {MIN_CHANNEL_VERSION}..={CHANNEL_VERSION}"
+        );
+        assert!(supported_channel_version(CONTROL_INPUT_VERSION - 1));
+
+        let mut text = HostFrame::Control {
+            session: "s".to_owned(),
+            bot: "b".to_owned(),
+            event: ControlEvent::Text {
+                text: "secret".to_owned(),
+            },
+        };
+        assert_eq!(
+            guard_control_frame_for_version(&mut text, CONTROL_INPUT_VERSION - 1),
+            ControlGate::RefuseText,
+            "older daemons never receive a text event"
+        );
+        assert_eq!(
+            guard_control_frame_for_version(&mut text, CONTROL_INPUT_VERSION),
+            ControlGate::Send,
+            "a v20 daemon accepts text"
+        );
+
+        let mut wheel = HostFrame::Control {
+            session: "s".to_owned(),
+            bot: "b".to_owned(),
+            event: ControlEvent::Wheel { delta: 5, dx: 3 },
+        };
+        assert_eq!(
+            guard_control_frame_for_version(&mut wheel, CONTROL_INPUT_VERSION - 1),
+            ControlGate::Send
+        );
+        let HostFrame::Control {
+            event: ControlEvent::Wheel { delta, dx },
+            ..
+        } = &wheel
+        else {
+            panic!("the frame stayed a wheel");
+        };
+        assert_eq!((*delta, *dx), (5, 0), "the horizontal axis is zeroed");
+        let serialized = serde_json::to_value(&wheel).unwrap();
+        assert!(
+            serialized["event"].get("dx").is_none(),
+            "the old daemon never sees the dx field: {serialized}"
+        );
+
+        let mut horizontal_only = HostFrame::Control {
+            session: "s".to_owned(),
+            bot: "b".to_owned(),
+            event: ControlEvent::Wheel { delta: 0, dx: 4 },
+        };
+        assert_eq!(
+            guard_control_frame_for_version(&mut horizontal_only, CONTROL_INPUT_VERSION - 1),
+            ControlGate::Drop,
+            "a horizontal-only wheel has nothing the old daemon can take"
+        );
+        let mut current_wheel = HostFrame::Control {
+            session: "s".to_owned(),
+            bot: "b".to_owned(),
+            event: ControlEvent::Wheel { delta: 0, dx: 4 },
+        };
+        assert_eq!(
+            guard_control_frame_for_version(&mut current_wheel, CONTROL_INPUT_VERSION),
+            ControlGate::Send,
+            "a v20 daemon keeps the horizontal wheel"
+        );
+    }
+
+    #[test]
+    fn a_text_control_frame_serializes_then_clears_its_plaintext() {
+        let mut frame = HostFrame::Control {
+            session: "s".to_owned(),
+            bot: "b".to_owned(),
+            event: ControlEvent::Text {
+                text: "vault-secret".to_owned(),
+            },
+        };
+        let message = serialize_host_frame(&mut frame).expect("the frame serializes");
+        let axum::extract::ws::Message::Text(text) = message else {
+            panic!("a Host Frame serializes as a text message");
+        };
+        assert!(
+            text.as_str().contains("vault-secret"),
+            "the wire frame carries the typed text"
+        );
+        let HostFrame::Control {
+            event: ControlEvent::Text { text },
+            ..
+        } = &frame
+        else {
+            panic!("the frame stayed a text control");
+        };
+        assert!(
+            text.is_empty(),
+            "the source plaintext is cleared once the frame is serialized"
         );
     }
 
