@@ -502,6 +502,20 @@ mod tests {
         assert_eq!(read_bytes(client, expected.len()).await, expected);
     }
 
+    /// Lets the server consume pending messages and fails if it already wrote
+    /// an update nobody requested.
+    async fn assert_no_update_sent(client: &mut DuplexStream, message: &str) {
+        for _ in 0..2 {
+            tokio::select! {
+                biased;
+                byte = client.read_u8() => {
+                    panic!("{message}: received byte {:?}", byte.unwrap());
+                }
+                () = tokio::task::yield_now() => {}
+            }
+        }
+    }
+
     fn framebuffer_update_bytes(rects: &[Vec<u8>]) -> Vec<u8> {
         let mut update = vec![0, 0];
         update.extend(u16::try_from(rects.len()).unwrap().to_be_bytes());
@@ -1122,6 +1136,7 @@ mod tests {
         client.write_all(&[4, 1, 0, 0, 0, 0, 0, 65]).await.unwrap();
         // The refused resize and the non-incremental screen configuration share
         // the one response to this request; nothing was sent before it.
+        assert_no_update_sent(&mut client, "SetDesktopSize alone must not send an update").await;
         request(&mut client, false, 0, 0, 3, 2).await;
         read_update(
             &mut client,
@@ -1149,6 +1164,11 @@ mod tests {
         negotiate(&mut client, 3, 2, &[JPEG]).await;
         set_desktop_size(&mut client, 100, 80, &[(1, 0, 0, 100, 80, 0)]).await;
         client.write_all(&[4, 1, 0, 0, 0, 0, 0, 65]).await.unwrap();
+        assert_no_update_sent(
+            &mut client,
+            "SetDesktopSize without -308 must not send an update",
+        )
+        .await;
         request(&mut client, false, 0, 0, 3, 2).await;
         read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
         drop(client);
@@ -1172,6 +1192,7 @@ mod tests {
         // SetDesktopSize alone sends nothing; the next request carries the
         // refusal as its one response.
         set_desktop_size(&mut client, 100, 80, &[(1, 0, 0, 100, 80, 0)]).await;
+        assert_no_update_sent(&mut client, "SetDesktopSize alone must not send an update").await;
         let start = tokio::time::Instant::now();
         request(&mut client, true, 0, 0, 3, 2).await;
         read_update(&mut client, &extended_desktop_update(1, 1, 3, 2)).await;

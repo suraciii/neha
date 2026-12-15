@@ -689,23 +689,74 @@ impl ScreenDriver {
         event: &ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<(), DriverError> {
+        // A release that landed before the backend started must not produce
+        // any key, button, wheel, or modifier change.
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         match event {
-            ControlEvent::Pointer { x, y } => self.fake_motion(*x, *y),
-            ControlEvent::Button { button, pressed } => self.button(*button, *pressed),
-            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx),
-            ControlEvent::Key { keysym, pressed } => self.key_sym(*keysym, *pressed),
+            ControlEvent::Pointer { x, y } => {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                self.fake_motion(*x, *y)
+            }
+            ControlEvent::Button { button, pressed } => {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                self.button(*button, *pressed)
+            }
+            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx, cancel),
+            ControlEvent::Key { keysym, pressed } => {
+                self.key_sym_inner(*keysym, *pressed, Some(cancel))
+            }
             ControlEvent::Text { text } => self.type_text_cancellable(text, cancel).map(|_| ()),
         }
+    }
+
+    /// Exposes the cancellable injection path to the integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn inject_cancellable_for_test(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<(), DriverError> {
+        self.inject_cancellable(&event, cancel)
+    }
+
+    /// Runs the Local route verification and cancels the token during it, so
+    /// a test can prove nothing reaches the display after verification.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn inject_cancelled_after_verification_for_test(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<(), DriverError> {
+        self.inject_with_route(&event, cancel, |_| {
+            cancel.cancel();
+            Ok(())
+        })
     }
 
     /// Turns both wheel axes into X wheel-button steps.
     ///
     /// The vertical axis uses buttons 4 and 5 and the horizontal axis buttons
     /// 6 and 7; each axis is capped independently at ten steps.
-    fn wheel(&self, delta: i32, dx: i32) -> Result<(), DriverError> {
+    fn wheel(&self, delta: i32, dx: i32, cancel: &InjectCancel) -> Result<(), DriverError> {
         for (button, steps) in [scroll_steps(delta), horizontal_scroll_steps(dx)] {
             for _ in 0..steps {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
                 self.button(button, true)?;
+                if cancel.is_cancelled() {
+                    // The button is already down; put it up before stopping.
+                    let _ = self.button(button, false);
+                    return Ok(());
+                }
                 self.button(button, false)?;
             }
         }
@@ -756,24 +807,53 @@ impl ScreenDriver {
         event: &ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<(), DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         match event {
-            ControlEvent::Pointer { x, y } => self.fake_motion(*x, *y),
-            ControlEvent::Button { button, pressed } => self.button(*button, *pressed),
-            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx),
-            ControlEvent::Key { keysym, pressed } => self.key_sym_without_remap(*keysym, *pressed),
+            ControlEvent::Pointer { x, y } => {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                self.fake_motion(*x, *y)
+            }
+            ControlEvent::Button { button, pressed } => {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                self.button(*button, *pressed)
+            }
+            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx, cancel),
+            ControlEvent::Key { keysym, pressed } => {
+                self.key_sym_without_remap(*keysym, *pressed, cancel)
+            }
             ControlEvent::Text { text } => self.type_text_without_remap(text, cancel).map(|_| ()),
         }
     }
 
     /// Injects one key event named by a keysym the map's first two levels
     /// produce, without touching the keyboard map.
-    fn key_sym_without_remap(&self, keysym: u32, pressed: bool) -> Result<(), DriverError> {
+    fn key_sym_without_remap(
+        &self,
+        keysym: u32,
+        pressed: bool,
+        cancel: &InjectCancel,
+    ) -> Result<(), DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         let Some(stroke) = self.key_strokes.get(&keysym).copied() else {
             return Err(DriverError::Refused(
                 "the display's keyboard map does not support this keysym".to_owned(),
             ));
         };
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         if stroke.shift && !self.shift_is_down()? {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             return self.with_shift(|| self.key(stroke.keycode, pressed));
         }
         self.key(stroke.keycode, pressed)
@@ -791,8 +871,14 @@ impl ScreenDriver {
         text: &str,
         cancel: &InjectCancel,
     ) -> Result<usize, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(0);
+        }
         let keysyms: Vec<u32> = text.chars().map(text_keysym_of).collect();
         if keysyms.is_empty() {
+            return Ok(0);
+        }
+        if cancel.is_cancelled() {
             return Ok(0);
         }
         let strokes: Vec<KeyStroke> = keysyms
@@ -814,6 +900,9 @@ impl ScreenDriver {
         let mut released = Vec::new();
         let mut failure = None;
         for keycode in &held_shifts {
+            if cancel.is_cancelled() {
+                break;
+            }
             match self.key(*keycode, false) {
                 Ok(()) => released.push(*keycode),
                 Err(error) => {
@@ -826,11 +915,15 @@ impl ScreenDriver {
             Some(error) => Err(error),
             None => self.type_strokes_without_remap(&strokes, cancel),
         };
-        for keycode in released.iter().rev() {
-            if let Err(error) = self.key(*keycode, true)
-                && result.is_ok()
-            {
-                result = Err(error);
+        // A cancelled submission came from control ending: leave the keys up
+        // and let the release path put up whatever the viewer still holds.
+        if !cancel.is_cancelled() {
+            for keycode in released.iter().rev() {
+                if let Err(error) = self.key(*keycode, true)
+                    && result.is_ok()
+                {
+                    result = Err(error);
+                }
             }
         }
         result
@@ -862,6 +955,9 @@ impl ScreenDriver {
                     break;
                 }
                 shift_down = stroke.shift;
+            }
+            if cancel.is_cancelled() {
+                break;
             }
             if let Err(error) = self.tap_keycode(stroke.keycode) {
                 failure = Some(error);
@@ -976,7 +1072,24 @@ impl ScreenDriver {
     /// keycode for this event alone, remapped and restored by the same rules
     /// [`type_text`](Self::type_text) uses for a whole string.
     pub fn key_sym(&self, keysym: u32, pressed: bool) -> Result<(), DriverError> {
+        self.key_sym_inner(keysym, pressed, None)
+    }
+
+    /// Presses or releases one keysym, stopping before sending when cancelled.
+    fn key_sym_inner(
+        &self,
+        keysym: u32,
+        pressed: bool,
+        cancel: Option<&InjectCancel>,
+    ) -> Result<(), DriverError> {
+        if cancel.is_some_and(InjectCancel::is_cancelled) {
+            return Ok(());
+        }
         let keyboard = self.keyboard_for(&[keysym])?;
+        if cancel.is_some_and(InjectCancel::is_cancelled) {
+            let _ = self.release_remap(&keyboard.borrowed);
+            return Ok(());
+        }
         let Some(keycode) = keyboard.keycodes.first().copied() else {
             return Err(DriverError::Refused(
                 "no keycode can produce this input".to_owned(),
@@ -1041,6 +1154,9 @@ impl ScreenDriver {
         text: &str,
         cancel: &InjectCancel,
     ) -> Result<usize, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(0);
+        }
         let keysyms: Vec<u32> = text.chars().map(text_keysym_of).collect();
         if keysyms.is_empty() {
             return Ok(0);
@@ -1049,6 +1165,9 @@ impl ScreenDriver {
         let mut released = Vec::with_capacity(held.len());
         let mut failure = None;
         for keycode in &held {
+            if cancel.is_cancelled() {
+                break;
+            }
             match self.key(*keycode, false) {
                 Ok(()) => released.push(*keycode),
                 Err(error) => {
@@ -1082,9 +1201,16 @@ impl ScreenDriver {
         keysyms: &[u32],
         cancel: &InjectCancel,
     ) -> Result<usize, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(0);
+        }
         if self.spare_keycodes.is_empty() {
             let mut settle_budget = REMAP_SETTLE_BUDGET;
             let keyboard = self.keyboard_for(keysyms)?;
+            if cancel.is_cancelled() {
+                self.release_remap(&keyboard.borrowed)?;
+                return Ok(0);
+            }
             return self.type_keycodes_cancellable(&keyboard, cancel, &mut settle_budget);
         }
         let mut typed = 0;
@@ -1094,6 +1220,10 @@ impl ScreenDriver {
                 break;
             }
             let keyboard = self.keyboard_for(batch)?;
+            if cancel.is_cancelled() {
+                self.release_remap(&keyboard.borrowed)?;
+                break;
+            }
             typed += self.type_keycodes_cancellable(&keyboard, cancel, &mut settle_budget)?;
         }
         Ok(typed)

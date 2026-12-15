@@ -13,8 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::channel::{MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS};
-#[cfg(test)]
-use crate::screen_backend::InjectError;
 use crate::screen_backend::{ScreenBackend, ScreenOutput};
 use crate::{
     ActionResult, ActionStatus, ControlEvent, Desktops, DeviceFrame, HeldInput,
@@ -1091,7 +1089,12 @@ pub(super) fn open_screen(
             // keys and buttons that viewer still holds go up before the
             // desktop keeps serving in the grace. A watcher holds none, so
             // this cannot release the controller's chord.
-            viewer_departed(&desktops, &controls, &session);
+            if let Err(reason) = viewer_departed(&desktops, &controls, &session) {
+                // The input worker already raised its fatal signal for the
+                // channel; the reader will stop and release this viewer's
+                // held input during teardown.
+                tracing::warn!(%reason, "a viewer release could not be queued");
+            }
             let frame = screen_finished(session.clone(), outcome);
             // The viewer's departure is the desktop's last activity, and it is
             // recorded before the viewer leaves the map: an idle check that is
@@ -1506,47 +1509,6 @@ pub(super) fn close_screen(screens: &Screens, session: &str) {
     }
 }
 
-/// Why one viewer input event did not reach a desktop.
-///
-/// The backend decides the class in [`InjectError`]; the daemon never guesses
-/// it from the message. Kept as an alias so control helpers and tests speak
-/// the same vocabulary as the backend.
-#[cfg(test)]
-pub(super) type InjectFailure = InjectError;
-
-/// Applies the consequence of one refused viewer input event.
-///
-/// An unsupported event leaves the route, held keys, and machine ownership
-/// untouched so the viewer keeps controlling the screen. A protected target
-/// ends the Local route and puts up everything held; a Hosted screen keeps its
-/// old behavior of silently dropping an event it refused.
-///
-/// The channel's input worker applies this same rule off the reader thread; a
-/// test drives it synchronously here.
-#[cfg(test)]
-fn refuse_injection(
-    state: &mut ControlState,
-    session: &str,
-    failure: InjectFailure,
-    release: impl FnOnce(HeldInput),
-) -> Result<(), InjectFailure> {
-    match failure {
-        failure @ InjectError::Unsupported(_) => Err(failure),
-        failure @ InjectError::Protected(_) => {
-            if state.local {
-                if let Some((_, held)) = state.release_input(session) {
-                    release(held);
-                }
-                state.end_route(session);
-                state.refresh_machine();
-                Err(failure)
-            } else {
-                Ok(())
-            }
-        }
-    }
-}
-
 /// Queues one viewer input event for the channel's screen input worker.
 ///
 /// The reader never injects synchronously: even a long text submission is
@@ -1615,7 +1577,9 @@ fn control_notice_cancels(
 ///
 /// Returns the releases the screen is owed when the notice ends its control: a
 /// release, an expiry, a move, or a newer session taking the screen over. The
-/// channel's worker drops them; a test sees what went up.
+/// channel's worker drops them; a test sees what went up. An error means the
+/// notice could not be queued: the channel must stop instead of continuing
+/// with a stale control route.
 pub(super) fn apply_control_mode(
     desktops: &Desktops,
     controls: &Controls,
@@ -1624,30 +1588,28 @@ pub(super) fn apply_control_mode(
     controlled: bool,
     held: bool,
     generation: u64,
-) -> Vec<ControlEvent> {
+) -> Result<Vec<ControlEvent>, String> {
     let injector = controls.lock().ok().and_then(|state| state.inject.clone());
     if let Some(injector) = injector {
         for cancelled in control_notice_cancels(controls, session, bot, controlled) {
             injector.cancel(&cancelled);
         }
-        if let Err(reason) = injector.control_mode(
+        injector.control_mode(
             session.to_owned(),
             bot.to_owned(),
             controlled,
             held,
             generation,
-        ) {
-            tracing::debug!(%reason, "a control notice could not be queued");
-        }
-        return Vec::new();
+        )?;
+        return Ok(Vec::new());
     }
     let ended = controls
         .lock()
         .ok()
         .and_then(|mut controls| controls.set(session, bot, controlled, held, generation));
     match ended {
-        Some(ended) => release_session(desktops, controls, &ended),
-        None => Vec::new(),
+        Some(ended) => Ok(release_session(desktops, controls, &ended)),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -1776,8 +1738,8 @@ fn release_session_with(
         }
         Err(_) => false,
     };
-    if close {
-        input.close_input_session();
+    if close && let Err(reason) = input.close_input_session() {
+        tracing::warn!(%reason, "Wayland input session close failed");
     }
     releases
 }
@@ -1834,16 +1796,14 @@ pub(super) fn viewer_departed(
     desktops: &Desktops,
     controls: &Controls,
     session: &str,
-) -> Vec<ControlEvent> {
+) -> Result<Vec<ControlEvent>, String> {
     let injector = controls.lock().ok().and_then(|state| state.inject.clone());
     if let Some(injector) = injector {
         injector.cancel(session);
-        if let Err(reason) = injector.release(session.to_owned()) {
-            tracing::debug!(%reason, "a viewer release could not be queued");
-        }
-        return Vec::new();
+        injector.release(session.to_owned())?;
+        return Ok(Vec::new());
     }
-    release_session(desktops, controls, session)
+    Ok(release_session(desktops, controls, session))
 }
 
 /// Queues one observation frame toward the Space without waiting.
@@ -2107,9 +2067,10 @@ mod tests {
             let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
             let _first = super::LocalViewer::opened(&controls);
             let second = super::LocalViewer::opened(&controls);
-            super::apply_control_mode(&desktops, &controls, "session", "bot", true, true, 1);
+            let _ =
+                super::apply_control_mode(&desktops, &controls, "session", "bot", true, true, 1);
             drop(second);
-            super::viewer_departed(&desktops, &controls, "session");
+            let _ = super::viewer_departed(&desktops, &controls, "session");
         });
         let records = std::fs::read_to_string(log.path()).unwrap();
         let events: Vec<_> = records
@@ -2639,7 +2600,7 @@ mod tests {
             !super::screen_input_is_stale(&controls, "bot-1", Some(3)),
             "a generation the worker never heard cannot judge the action"
         );
-        super::apply_control_mode(
+        let _ = super::apply_control_mode(
             &Desktops::new(std::env::temp_dir(), DesktopSettings::default()),
             &controls,
             "session-1",
@@ -2671,6 +2632,7 @@ mod tests {
         let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
         assert!(
             super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", true, true, 0)
+                .expect("taking control applies")
                 .is_empty(),
             "taking control owes no release"
         );
@@ -2700,7 +2662,8 @@ mod tests {
         // The desktop never started in this test, so the releases are only
         // returned; a running desktop receives the same events.
         assert_eq!(
-            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, true, 0),
+            super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, true, 0)
+                .expect("the release applies"),
             [
                 ControlEvent::Key {
                     keysym: 0xffe1,
@@ -2715,6 +2678,7 @@ mod tests {
         );
         assert!(
             super::apply_control_mode(&desktops, &controls, "session-1", "bot-1", false, true, 0)
+                .expect("a second release applies")
                 .is_empty(),
             "one release is owed and sent once"
         );
@@ -2741,11 +2705,14 @@ mod tests {
             },
         );
         assert!(
-            super::viewer_departed(&desktops, &controls, "watcher").is_empty(),
+            super::viewer_departed(&desktops, &controls, "watcher")
+                .expect("the watcher departure applies")
+                .is_empty(),
             "a watcher never injected input, so its departure owes no release"
         );
         assert_eq!(
-            super::viewer_departed(&desktops, &controls, "controller"),
+            super::viewer_departed(&desktops, &controls, "controller")
+                .expect("the controller departure applies"),
             [ControlEvent::Key {
                 keysym: 0xffe1,
                 pressed: false,
@@ -2771,14 +2738,17 @@ mod tests {
         // A newer session takes the screen: only the session it replaced owes
         // its held input, and the new session starts with nothing down.
         assert_eq!(
-            super::apply_control_mode(&desktops, &controls, "session-2", "bot-1", true, true, 0),
+            super::apply_control_mode(&desktops, &controls, "session-2", "bot-1", true, true, 0)
+                .expect("the takeover applies"),
             [ControlEvent::Button {
                 button: 1,
                 pressed: false,
             }]
         );
         assert!(
-            super::viewer_departed(&desktops, &controls, "session-1").is_empty(),
+            super::viewer_departed(&desktops, &controls, "session-1")
+                .expect("the replaced session departure applies")
+                .is_empty(),
             "the replaced session already released its input"
         );
         controls.lock().unwrap().record_input(
@@ -2790,7 +2760,8 @@ mod tests {
             },
         );
         assert_eq!(
-            super::viewer_departed(&desktops, &controls, "session-2"),
+            super::viewer_departed(&desktops, &controls, "session-2")
+                .expect("the new session departure applies"),
             [ControlEvent::Key {
                 keysym: 0x41,
                 pressed: false,
@@ -2834,91 +2805,6 @@ mod tests {
             state.release_input("session-2").is_none(),
             "session-2 owes no release"
         );
-    }
-
-    #[test]
-    fn an_unsupported_event_keeps_the_route_while_a_protected_target_ends_it() {
-        let mut local = super::ControlState::new(true);
-        let _ = local.set("session-1", "bot-1", true, true, 0);
-        local.record_input(
-            "session-1",
-            "bot-1",
-            ControlEvent::Key {
-                keysym: 0xffe1,
-                pressed: true,
-            },
-        );
-        let failure = super::refuse_injection(
-            &mut local,
-            "session-1",
-            crate::screen_backend::InjectError::Unsupported(
-                "no keycode can produce this input".into(),
-            ),
-            |_| panic!("an unsupported event must not release held input"),
-        )
-        .expect_err("an unsupported event is reported to the Space");
-        assert!(matches!(failure, super::InjectFailure::Unsupported(_)));
-        assert!(local.routes("session-1", "bot-1"));
-        assert!(
-            local.held.contains_key("session-1"),
-            "the held key stays down for the next event"
-        );
-
-        // A protected target still puts up what the session held and ends its
-        // route, as it did before unsupported events were told apart.
-        let mut local = super::ControlState::new(true);
-        let _ = local.set("session-1", "bot-1", true, true, 0);
-        local.record_input(
-            "session-1",
-            "bot-1",
-            ControlEvent::Key {
-                keysym: 0xffe1,
-                pressed: true,
-            },
-        );
-        let mut released = Vec::new();
-        let failure = super::refuse_injection(
-            &mut local,
-            "session-1",
-            crate::screen_backend::InjectError::Protected("target belongs to Neha".into()),
-            |mut held| released = held.releases(),
-        )
-        .expect_err("a protected refusal is reported to the Space");
-        assert!(matches!(failure, super::InjectFailure::Protected(_)));
-        assert!(!local.routes("session-1", "bot-1"));
-        assert!(!local.held.contains_key("session-1"));
-        assert_eq!(
-            released,
-            [ControlEvent::Key {
-                keysym: 0xffe1,
-                pressed: false,
-            }]
-        );
-
-        // A Hosted screen keeps its old silence for a protected refusal while
-        // an unsupported event still reaches the Space.
-        let mut hosted = super::ControlState::new(false);
-        let _ = hosted.set("session-1", "bot-1", true, true, 0);
-        assert!(
-            super::refuse_injection(
-                &mut hosted,
-                "session-1",
-                crate::screen_backend::InjectError::Protected("target belongs to Neha".into()),
-                |_| panic!("a Hosted protected refusal releases nothing here"),
-            )
-            .is_ok()
-        );
-        assert!(hosted.routes("session-1", "bot-1"));
-        assert!(matches!(
-            super::refuse_injection(
-                &mut hosted,
-                "session-1",
-                crate::screen_backend::InjectError::Unsupported("no keysym".into()),
-                |_| panic!("a Hosted unsupported event releases nothing"),
-            ),
-            Err(super::InjectFailure::Unsupported(_))
-        ));
-        assert!(hosted.routes("session-1", "bot-1"));
     }
 
     #[tokio::test]

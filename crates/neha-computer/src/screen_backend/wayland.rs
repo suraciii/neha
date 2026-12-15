@@ -41,7 +41,10 @@
 //! A granted remote-control session belongs to one control period, not to the
 //! process: [`close_input_session`] closes it and clears the cache when
 //! control releases, the viewer departs, or the daemon's channel ends, so the
-//! system grant is never retained until the daemon exits.
+//! system grant is never retained until the daemon exits. If the portal does
+//! not confirm the close in time, the session is retained in a closing state:
+//! new input and a replacement session are refused, and the next release,
+//! departure, or channel end retries the close.
 //!
 //! # Capture and pointer coordinates
 //!
@@ -201,6 +204,11 @@ fn enabled(value: Option<&str>) -> bool {
 /// a guessed position. A release that could not be delivered stays in the
 /// daemon's held input and is retried rather than dropped.
 pub(crate) fn inject(event: ControlEvent, cancel: &InjectCancel) -> Result<(), InjectError> {
+    // A release that landed before the backend started must not open a
+    // consent dialog, touch the portal, or send input.
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     if !unfenced_control_enabled() {
         return Err(InjectError::Protected(
             "Wayland Local control is read-only; the machine's owner must set NEHA_WAYLAND_UNFENCED_CONTROL=1 to accept unfenced input"
@@ -384,8 +392,9 @@ fn wait<T>(
 struct Portal {
     /// The granted remote-control session for the current control period.
     /// `close_input_session` clears it when control ends, the viewer departs,
-    /// or the channel closes.
-    session: Option<InputSession>,
+    /// or the channel closes; a failed close keeps it here in the closing
+    /// state so input is refused and the next close retries.
+    session: CachedSession<InputSession>,
     /// When the cached input session became usable.
     ready_at: Option<Instant>,
     /// Until when input waits before asking the portal for a session again.
@@ -439,18 +448,34 @@ impl Portal {
                 let _ = reply.send(result);
             }
             Command::CloseSession { reply } => {
-                let result = match self.session.take() {
+                let outcome = match self.session.begin_close() {
                     Some(session) => {
-                        match tokio::time::timeout(NOTIFY_TIMEOUT, session.session.close()).await {
-                            Ok(Ok(())) => Ok(()),
-                            Ok(Err(error)) => Err(portal(error)),
-                            Err(_) => Err(
-                                "the desktop portal did not close the remote-control session in time"
-                                    .to_owned(),
-                            ),
-                        }
+                        Some(tokio::time::timeout(NOTIFY_TIMEOUT, session.session.close()).await)
                     }
-                    None => Ok(()),
+                    None => None,
+                };
+                let result = match outcome {
+                    Some(Ok(Ok(()))) => {
+                        self.session.close_succeeded();
+                        Ok(())
+                    }
+                    Some(Ok(Err(error))) => {
+                        // The portal still owns the grant: retain the session
+                        // and refuse new input until a later close succeeds.
+                        self.session.close_failed();
+                        Err(portal(error))
+                    }
+                    Some(Err(_)) => {
+                        self.session.close_failed();
+                        Err(
+                            "the desktop portal did not close the remote-control session in time"
+                                .to_owned(),
+                        )
+                    }
+                    None => {
+                        self.session.close_succeeded();
+                        Ok(())
+                    }
                 };
                 self.ready_at = None;
                 self.retry_after = None;
@@ -485,7 +510,7 @@ impl Portal {
             Ok(picture) => {
                 let shape = (picture.display_width, picture.display_height);
                 self.captured = Some(shape);
-                if let Some(session) = &self.session
+                if let Some(session) = self.session.session.as_ref()
                     && let Some(error) = capture_shape_error(shape, session.size)
                 {
                     return Err(error);
@@ -507,7 +532,19 @@ impl Portal {
         event: ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<(), InjectError> {
-        if self.session.is_none() {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        // A close that failed or timed out keeps the old grant alive inside
+        // the portal: refuse new input and never open a replacement session
+        // until the close succeeds.
+        if !self.session.accepts_input() {
+            return Err(InjectError::Protected(
+                "the desktop portal's remote-control session is closing; wait for it to close before controlling again"
+                    .to_owned(),
+            ));
+        }
+        if self.session.session.is_none() {
             // Do not reopen the consent dialog on every pointer move after it
             // was refused or did not answer.
             if self.retry_after.is_some_and(|retry| sent_at < retry) {
@@ -519,7 +556,7 @@ impl Portal {
             let started = tokio::time::timeout(SESSION_TIMEOUT, open_input_session()).await;
             return match started {
                 Ok(Ok(session)) => {
-                    self.session = Some(session);
+                    self.session.session = Some(session);
                     self.ready_at = Some(Instant::now());
                     self.retry_after = None;
                     // The event that opened the dialog is not replayed: the
@@ -551,14 +588,14 @@ impl Portal {
             ));
         }
         if let Some(captured) = self.captured
-            && let Some(session) = &self.session
+            && let Some(session) = self.session.session.as_ref()
             && let Some(error) = capture_shape_error(captured, session.size)
         {
             return Err(InjectError::Protected(error));
         }
         let captured = self.captured;
         let outcome = {
-            let session = self.session.as_ref().expect("a session exists");
+            let session = self.session.session.as_ref().expect("a session exists");
             send_event(session, event, captured, cancel).await
         };
         match outcome {
@@ -568,10 +605,10 @@ impl Portal {
             // pointer coordinate would land at a scaled position.
             Err(EventFailure::Protected(reason)) => Err(InjectError::Protected(reason)),
             Err(EventFailure::Portal(reason)) => {
-                // A refused event may mean the portal closed the session. Drop
-                // it so the next input asks again instead of failing forever
-                // on a session the desktop no longer knows.
-                self.session = None;
+                // A refused event may mean the portal closed the session. Keep
+                // it in the closing state so no replacement opens before the
+                // old grant is closed; a later close request retries.
+                self.session.close_failed();
                 self.ready_at = None;
                 self.retry_after = None;
                 Err(InjectError::Unsupported(reason))
@@ -587,6 +624,53 @@ struct InputSession {
     session: Session<RemoteDesktop>,
     stream: u32,
     size: (u32, u32),
+}
+
+/// One cached portal session and whether its close is pending.
+///
+/// A failed or timed-out close retains the session instead of dropping it:
+/// the portal may still hold the grant, so new input is refused
+/// ([`accepts_input`](Self::accepts_input)) and the next close retries it.
+struct CachedSession<T> {
+    session: Option<T>,
+    closing: bool,
+}
+
+impl<T> Default for CachedSession<T> {
+    fn default() -> Self {
+        Self {
+            session: None,
+            closing: false,
+        }
+    }
+}
+
+impl<T> CachedSession<T> {
+    /// Begins a close attempt, marking the session closing while it is tried.
+    fn begin_close(&mut self) -> Option<&T> {
+        if self.session.is_none() {
+            self.closing = false;
+            return None;
+        }
+        self.closing = true;
+        self.session.as_ref()
+    }
+
+    /// The portal confirmed the session is closed.
+    fn close_succeeded(&mut self) {
+        self.session = None;
+        self.closing = false;
+    }
+
+    /// The close failed or timed out: retain the session and keep it closing.
+    fn close_failed(&mut self) {
+        self.closing = true;
+    }
+
+    /// Whether new input may use the cached session.
+    fn accepts_input(&self) -> bool {
+        !self.closing
+    }
 }
 
 async fn open_input_session() -> Result<InputSession, String> {
@@ -743,20 +827,35 @@ async fn send_event(
     captured: Option<(u32, u32)>,
     cancel: &InjectCancel,
 ) -> Result<(), EventFailure> {
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     match event {
         ControlEvent::Pointer { x, y } => {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             let (x, y) =
                 map_pointer(x, y, session.size, captured).map_err(|error| match error {
                     InjectError::Unsupported(reason) => EventFailure::Refused(reason),
                     InjectError::Protected(reason) => EventFailure::Protected(reason),
                 })?;
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             session
                 .pointer_motion_absolute(x, y)
                 .await
                 .map_err(EventFailure::Portal)
         }
         ControlEvent::Button { button, pressed } => {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             let button = evdev_button(button).map_err(EventFailure::Refused)?;
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             session
                 .pointer_button(button, pressed)
                 .await
@@ -764,6 +863,9 @@ async fn send_event(
         }
         ControlEvent::Wheel { delta, dx } => {
             for (axis, steps) in wheel_axes(delta, dx) {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
                 session
                     .pointer_axis_discrete(axis, steps)
                     .await
@@ -772,7 +874,13 @@ async fn send_event(
             Ok(())
         }
         ControlEvent::Key { keysym, pressed } => {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             let keysym = portal_keysym(keysym).map_err(EventFailure::Refused)?;
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
             session
                 .keysym(keysym, pressed)
                 .await
@@ -1182,6 +1290,65 @@ mod tests {
     #[test]
     fn closing_without_an_open_session_is_a_no_op() {
         assert!(close_input_session().is_ok());
+    }
+
+    #[test]
+    fn a_failed_close_keeps_the_session_and_refuses_reuse_until_retry_succeeds() {
+        let mut cached = CachedSession::<u8>::default();
+        assert!(!cached.closing);
+        assert!(cached.accepts_input());
+        cached.session = Some(7);
+
+        // The first close times out: the session stays cached and closing,
+        // and no input may use it.
+        assert!(cached.begin_close().is_some());
+        assert!(!cached.accepts_input());
+        cached.close_failed();
+        assert_eq!(cached.session, Some(7), "the session is retained");
+        assert!(cached.closing, "the failed close stays pending");
+        assert!(
+            !cached.accepts_input(),
+            "a pending close refuses new input and a replacement session"
+        );
+
+        // A later close retries the same session and succeeds.
+        assert_eq!(cached.begin_close(), Some(&7));
+        cached.close_succeeded();
+        assert!(cached.session.is_none());
+        assert!(!cached.closing);
+        assert!(cached.accepts_input());
+        assert!(cached.begin_close().is_none());
+        assert!(!cached.closing);
+    }
+
+    #[tokio::test]
+    async fn a_pending_close_refuses_new_input_without_touching_the_portal() {
+        let mut portal = Portal::default();
+        portal.session.closing = true;
+        let error = portal
+            .inject(
+                Instant::now(),
+                ControlEvent::Pointer { x: 1, y: 1 },
+                &InjectCancel::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, InjectError::Protected(_)), "{error}");
+        assert!(error.message().contains("closing"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_event_never_touches_the_portal() {
+        let cancel = InjectCancel::new();
+        cancel.cancel();
+        assert!(
+            inject(ControlEvent::Pointer { x: 4, y: 4 }, &cancel).is_ok(),
+            "a cancelled event returns before opening a session or reading policy"
+        );
+        assert!(
+            BRIDGE.get().is_none(),
+            "a cancelled event does not start the portal bridge"
+        );
     }
 
     #[test]

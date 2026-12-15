@@ -68,6 +68,9 @@ pub(super) fn inject(
     event: ControlEvent,
     cancel: &InjectCancel,
 ) -> Result<(), InjectError> {
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
     if let ControlEvent::Button { button, .. } = &event
         && !(1..=3).contains(button)
     {
@@ -735,6 +738,8 @@ fn protected(error: impl std::fmt::Display) -> InjectError {
 #[cfg(test)]
 mod tests {
     use super::{map_pointer, text_keysyms};
+    use crate::channel::ControlEvent;
+    use crate::screen_backend::InjectCancel;
 
     #[test]
     fn a_frame_point_is_mapped_to_the_display_once() {
@@ -752,6 +757,24 @@ mod tests {
         assert_eq!(
             text_keysyms("a\n\t世"),
             vec![0x61, 0xff0d, 0xff09, 0x0100_4e16]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_event_never_opens_the_display() {
+        let cancel = InjectCancel::new();
+        cancel.cancel();
+        assert!(
+            super::inject(
+                ":99",
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                },
+                &cancel,
+            )
+            .is_ok(),
+            "a cancelled event returns before opening the X display"
         );
     }
 }

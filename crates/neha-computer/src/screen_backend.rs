@@ -204,6 +204,9 @@ impl Desktops {
         event: &ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<(), InjectError> {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         let address = self
             .address(bot)
             .ok_or_else(|| InjectError::Protected("the desktop is not running".to_owned()))?;
@@ -395,6 +398,9 @@ impl LocalScreen {
         event: ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<(), InjectError> {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         #[cfg(not(target_os = "linux"))]
         let _ = cancel;
         #[cfg(target_os = "linux")]
@@ -427,6 +433,11 @@ impl LocalScreen {
         event: ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<(), InjectError> {
+        // A release that already landed must not even settle pending input:
+        // the release job owns what is still down.
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         self.release_held(&mut crate::HeldInput::default())
             .map_err(InjectError::Protected)?;
         self.inject_event(event, cancel)

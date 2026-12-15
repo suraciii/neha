@@ -48,27 +48,6 @@ async fn next_viewer_binary(viewer: &mut Socket) -> Vec<u8> {
     }
 }
 
-/// Returns the next control text a viewer receives while pictures may still
-/// be arriving ahead of it.
-async fn next_viewer_control_text(viewer: &mut Socket) -> serde_json::Value {
-    loop {
-        match viewer.next().await.unwrap().unwrap() {
-            Message::Binary(_) => continue,
-            Message::Text(text) => {
-                let value: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
-                if matches!(
-                    value.get("type").and_then(serde_json::Value::as_str),
-                    Some("phase" | "capabilities")
-                ) {
-                    continue;
-                }
-                return value;
-            }
-            _ => continue,
-        }
-    }
-}
-
 // A viewer whose picture writes back up is asked for lower quality in steps,
 // while the Space keeps relaying the opaque RFB chunks whole and in order.
 #[tokio::test(flavor = "multi_thread")]
@@ -423,15 +402,30 @@ async fn a_full_picture_queue_never_drops_a_same_account_takeover_notice() {
         }
     ));
 
-    // Let the stalled picture write finish. The takeover notice is consumed
-    // before the 32 queued picture chunks and reaches the old viewer.
+    // Let the stalled picture write finish. Its own binary frame is sent
+    // first; the takeover notice must be the very next frame, ahead of every
+    // one of the 32 queued picture chunks.
     release.notify_one();
-    let told = tokio::time::timeout(
-        Duration::from_secs(5),
-        next_viewer_control_text(&mut controller),
-    )
-    .await
-    .expect("the old viewer learns its control ended behind a full picture queue");
+    let first = tokio::time::timeout(Duration::from_secs(5), controller.next())
+        .await
+        .expect("the stalled picture write finishes")
+        .expect("the viewer stream stays open")
+        .expect("the stalled picture frame arrives");
+    assert!(
+        matches!(first, Message::Binary(_)),
+        "the stalled picture is the only frame sent before the takeover notice: {first:?}"
+    );
+    let next = tokio::time::timeout(Duration::from_secs(5), controller.next())
+        .await
+        .expect("the takeover notice arrives behind a full picture queue")
+        .expect("the viewer stream stays open")
+        .expect("the takeover notice arrives");
+    let Message::Text(text) = next else {
+        panic!(
+            "a full picture queue must not put a queued picture ahead of the takeover notice: {next:?}"
+        );
+    };
+    let told: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
     assert_eq!(told, json!({"type": "control", "controlled": false}));
 
     replacement.close(None).await.ok();

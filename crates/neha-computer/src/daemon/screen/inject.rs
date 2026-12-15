@@ -18,7 +18,7 @@
 //! between characters (Wayland text, Hosted `type_text`) so no input is typed
 //! after the screen was given back.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
@@ -35,6 +35,14 @@ use super::{Controls, Screens};
 /// so the queue only fills from an unusual burst of key, button, or wheel
 /// events during a long submission.
 const INJECT_QUEUE: usize = 256;
+
+/// How many control changes and viewer releases may wait.
+///
+/// These run on their own queue that the worker drains before input, so a long
+/// text submission can never fill it. The bound is a safety stop for a flood:
+/// a control notice is never dropped, and a full control queue stops the
+/// channel instead.
+const CONTROL_QUEUE: usize = 64;
 
 /// One screen's input backend.
 ///
@@ -55,7 +63,12 @@ pub(crate) trait ScreenInput: Send + Sync {
     fn release(&self, bot: &str, held: &mut HeldInput) -> Vec<ControlEvent>;
 
     /// Closes any cached input session once no session controls the screen.
-    fn close_input_session(&self) {}
+    ///
+    /// An error is logged by the caller and the cached session is retained by
+    /// the backend, so the next close request retries it.
+    fn close_input_session(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The Local physical desktop's input.
@@ -78,10 +91,8 @@ impl ScreenInput for LocalInput {
         Vec::new()
     }
 
-    fn close_input_session(&self) {
-        if let Err(reason) = LocalScreen::from_environment().close_input_session() {
-            tracing::warn!(%reason, "Wayland input session close failed");
-        }
+    fn close_input_session(&self) -> Result<(), String> {
+        LocalScreen::from_environment().close_input_session()
     }
 }
 
@@ -144,7 +155,11 @@ enum InjectJob {
     Release { session: String },
 }
 
-/// The bounded, ordered queue the reader pushes into and the worker pops from.
+/// The bounded, ordered queues the reader pushes into and the worker pops from.
+///
+/// Control changes and releases have their own queue, drained before input.
+/// That makes a ControlMode change independent of how much input is waiting
+/// behind a slow submission; it can never be lost to an input-queue bound.
 #[derive(Default)]
 struct InjectQueue {
     state: Mutex<QueueState>,
@@ -153,12 +168,15 @@ struct InjectQueue {
 
 #[derive(Default)]
 struct QueueState {
-    jobs: VecDeque<InjectJob>,
+    input: VecDeque<InjectJob>,
+    control: VecDeque<InjectJob>,
+    /// Sessions that already have a release waiting in `control`.
+    pending_releases: HashSet<String>,
     closed: bool,
 }
 
 impl InjectQueue {
-    fn push(&self, job: InjectJob) -> Result<(), String> {
+    fn push_input(&self, job: InjectJob) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.closed {
             return Err("the screen input executor stopped".to_owned());
@@ -173,7 +191,7 @@ impl InjectQueue {
             // Two consecutive motions before anything else: only the latest
             // position matters to whoever receives the next event.
             let coalesce = matches!(
-                state.jobs.back(),
+                state.input.back(),
                 Some(InjectJob::Event {
                     session: last_session,
                     bot: last_bot,
@@ -184,14 +202,38 @@ impl InjectQueue {
                     && last_generation == generation
             );
             if coalesce {
-                state.jobs.pop_back();
+                state.input.pop_back();
             }
         }
-        let release = matches!(job, InjectJob::Release { .. });
-        if !release && state.jobs.len() >= INJECT_QUEUE {
+        if state.input.len() >= INJECT_QUEUE {
             return Err("the screen input queue is full; retry".to_owned());
         }
-        state.jobs.push_back(job);
+        state.input.push_back(job);
+        drop(state);
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    fn push_control(&self, job: InjectJob) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.closed {
+            return Err("the screen input executor stopped".to_owned());
+        }
+        if let InjectJob::Release { session } = &job {
+            // A release is idempotent: one waiting release already puts up
+            // everything that session holds, so repeated departures coalesce
+            // instead of growing the queue per frame.
+            if !state.pending_releases.insert(session.clone()) {
+                return Ok(());
+            }
+        }
+        if state.control.len() >= CONTROL_QUEUE {
+            if let InjectJob::Release { session } = &job {
+                state.pending_releases.remove(session);
+            }
+            return Err("the screen control queue is full".to_owned());
+        }
+        state.control.push_back(job);
         drop(state);
         self.ready.notify_one();
         Ok(())
@@ -200,11 +242,19 @@ impl InjectQueue {
     fn pop(&self) -> Option<InjectJob> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(job) = state.jobs.pop_front() {
-                return Some(job);
-            }
             if state.closed {
                 return None;
+            }
+            // Control changes and releases are drained first: they can never
+            // wait behind a slow or queued input event.
+            if let Some(job) = state.control.pop_front() {
+                if let InjectJob::Release { session } = &job {
+                    state.pending_releases.remove(session);
+                }
+                return Some(job);
+            }
+            if let Some(job) = state.input.pop_front() {
+                return Some(job);
             }
             state = self
                 .ready
@@ -216,6 +266,9 @@ impl InjectQueue {
     fn close(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.closed = true;
+        state.input.clear();
+        state.control.clear();
+        state.pending_releases.clear();
         drop(state);
         self.ready.notify_all();
     }
@@ -328,6 +381,9 @@ impl Drop for InjectGuard {
 pub(crate) struct InjectHandle {
     queue: Arc<InjectQueue>,
     gate: Arc<InjectGate>,
+    /// Set when a control change or release cannot be queued: the channel must
+    /// stop rather than continue with a stale control route.
+    fatal: tokio::sync::watch::Sender<Option<String>>,
 }
 
 impl InjectHandle {
@@ -340,7 +396,7 @@ impl InjectHandle {
         event: ControlEvent,
     ) -> Result<(), String> {
         let generation = self.gate.generation(&session);
-        self.queue.push(InjectJob::Event {
+        self.queue.push_input(InjectJob::Event {
             session,
             bot,
             event,
@@ -357,18 +413,26 @@ impl InjectHandle {
         held: bool,
         generation: u64,
     ) -> Result<(), String> {
-        self.queue.push(InjectJob::ControlMode {
+        let result = self.queue.push_control(InjectJob::ControlMode {
             session,
             bot,
             controlled,
             held,
             generation,
-        })
+        });
+        if let Err(reason) = &result {
+            self.fail(reason.clone());
+        }
+        result
     }
 
     /// Queues the release owed to one ended session.
     pub(crate) fn release(&self, session: String) -> Result<(), String> {
-        self.queue.push(InjectJob::Release { session })
+        let result = self.queue.push_control(InjectJob::Release { session });
+        if let Err(reason) = &result {
+            self.fail(reason.clone());
+        }
+        result
     }
 
     /// Cancels one session's in-flight input and makes its queued events
@@ -381,6 +445,11 @@ impl InjectHandle {
     pub(crate) fn cancel_all(&self) {
         self.gate.cancel_all();
     }
+
+    /// Makes the channel stop because a control change could not be queued.
+    fn fail(&self, reason: String) {
+        self.fatal.send_replace(Some(reason));
+    }
 }
 
 /// The dedicated blocking worker and the state needed to stop it.
@@ -389,6 +458,7 @@ pub(crate) struct Injector {
     queue: Arc<InjectQueue>,
     input: Arc<dyn ScreenInput>,
     thread: Option<std::thread::JoinHandle<()>>,
+    fatal: tokio::sync::watch::Receiver<Option<String>>,
 }
 
 impl Injector {
@@ -404,6 +474,7 @@ impl Injector {
     ) -> Self {
         let queue = Arc::new(InjectQueue::default());
         let gate = Arc::new(InjectGate::default());
+        let (fatal, fatal_signal) = tokio::sync::watch::channel::<Option<String>>(None);
         let worker = Worker {
             queue: Arc::clone(&queue),
             gate: Arc::clone(&gate),
@@ -424,10 +495,12 @@ impl Injector {
             handle: InjectHandle {
                 queue: queue_for_handle,
                 gate,
+                fatal,
             },
             queue,
             input,
             thread: Some(thread),
+            fatal: fatal_signal,
         }
     }
 
@@ -439,6 +512,11 @@ impl Injector {
     /// Cancels every in-flight injection without stopping the worker.
     pub(crate) fn cancel_all(&self) {
         self.handle.cancel_all();
+    }
+
+    /// A signal that becomes set when a control change could not be queued.
+    pub(crate) fn fatal_signal(&self) -> tokio::sync::watch::Receiver<Option<String>> {
+        self.fatal.clone()
     }
 
     /// Stops the worker and closes any portal input session.
@@ -458,7 +536,15 @@ impl Injector {
             let _ = tokio::time::timeout(crate::daemon::channel::CANCEL_GRACE, join).await;
         }
         let input = Arc::clone(&self.input);
-        let _ = tokio::task::spawn_blocking(move || input.close_input_session()).await;
+        match tokio::task::spawn_blocking(move || input.close_input_session()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                tracing::warn!(%reason, "Wayland input session close failed");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the Wayland input session close task failed");
+            }
+        }
     }
 }
 
@@ -538,6 +624,11 @@ impl Worker {
         let Some(guard) = self.gate.begin(&session, generation) else {
             return;
         };
+        // A release can land between registering the token and reaching the
+        // backend; check again here and immediately before the backend call.
+        if guard.cancel().is_cancelled() {
+            return;
+        }
         let physical = {
             let Ok(mut state) = self.controls.lock() else {
                 self.fail_protected(&session, "control state unavailable".to_owned());
@@ -559,6 +650,9 @@ impl Worker {
         // protected refusal releases held input before another physical action
         // can start.
         let _physical = physical;
+        if guard.cancel().is_cancelled() {
+            return;
+        }
         let result = self.input.inject(&bot, &event, guard.cancel());
         match result {
             Ok(()) => {
@@ -646,8 +740,8 @@ impl Worker {
             }
             Err(_) => false,
         };
-        if idle {
-            self.input.close_input_session();
+        if idle && let Err(reason) = self.input.close_input_session() {
+            tracing::warn!(%reason, "Wayland input session close failed");
         }
         let _ = super::observe(
             &self.answers,
@@ -658,5 +752,304 @@ impl Worker {
             },
         );
         super::close_screen(&self.screens, session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A scripted backend that blocks text on a permit and records what
+    /// reaches it.
+    struct SlowInput {
+        progress: tokio::sync::mpsc::UnboundedSender<char>,
+        permits: Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>,
+        received: Mutex<Vec<ControlEvent>>,
+        released: Mutex<Vec<ControlEvent>>,
+        released_notice: tokio::sync::mpsc::UnboundedSender<Vec<ControlEvent>>,
+        controls: Controls,
+        route_seen: Mutex<Vec<bool>>,
+    }
+
+    impl ScreenInput for SlowInput {
+        fn inject(
+            &self,
+            bot: &str,
+            event: &ControlEvent,
+            cancel: &InjectCancel,
+        ) -> Result<(), InjectError> {
+            self.route_seen
+                .lock()
+                .unwrap()
+                .push(self.controls.lock().unwrap().routes("s1", bot));
+            if let ControlEvent::Text { text } = event {
+                for character in text.chars() {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let _ = self.progress.send(character);
+                    if self.permits.lock().unwrap().blocking_recv().is_none() {
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+            self.received.lock().unwrap().push(event.clone());
+            Ok(())
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            let releases = held.releases();
+            self.released.lock().unwrap().extend(releases.clone());
+            let _ = self.released_notice.send(releases.clone());
+            releases
+        }
+    }
+
+    fn scripted(
+        controls: &Controls,
+    ) -> (
+        Arc<SlowInput>,
+        tokio::sync::mpsc::UnboundedReceiver<char>,
+        tokio::sync::mpsc::UnboundedSender<()>,
+        tokio::sync::mpsc::UnboundedReceiver<Vec<ControlEvent>>,
+    ) {
+        let (progress, progress_rx) = tokio::sync::mpsc::unbounded_channel::<char>();
+        let (permit_tx, permit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (released_tx, released_rx) =
+            tokio::sync::mpsc::unbounded_channel::<Vec<ControlEvent>>();
+        (
+            Arc::new(SlowInput {
+                progress,
+                permits: Mutex::new(permit_rx),
+                received: Mutex::new(Vec::new()),
+                released: Mutex::new(Vec::new()),
+                released_notice: released_tx,
+                controls: Arc::clone(controls),
+                route_seen: Mutex::new(Vec::new()),
+            }),
+            progress_rx,
+            permit_tx,
+            released_rx,
+        )
+    }
+
+    fn start(controls: &Controls, input: Arc<SlowInput>) -> (Injector, InjectHandle) {
+        let (answers, _answers_rx) = mpsc::channel(64);
+        let injector = Injector::start(
+            false,
+            Arc::clone(controls),
+            input,
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle = injector.handle();
+        (injector, handle)
+    }
+
+    async fn wait_for_empty_input(injector: &Injector) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if injector.queue.state.lock().unwrap().input.is_empty() {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the worker drains the input queue"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_input_queue_never_loses_a_control_release_or_injects_stale_events() {
+        let controls: Controls = Default::default();
+        let (input, mut progress, permit, mut released) = scripted(&controls);
+        let (injector, handle) = start(&controls, Arc::clone(&input));
+
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Key {
+                    keysym: 0x41,
+                    pressed: true,
+                },
+            )
+            .expect("the held key queues");
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Text {
+                    text: "abcdef".into(),
+                },
+            )
+            .expect("the text queues");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), progress.recv())
+                .await
+                .expect("the text starts"),
+            Some('a')
+        );
+
+        // Fill the input queue while the worker is blocked in the text. Every
+        // slot is bounded; the overflow is refused per event.
+        let mut admitted = 0;
+        for _ in 0..INJECT_QUEUE + 10 {
+            match handle.event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Key {
+                    keysym: 0x42,
+                    pressed: true,
+                },
+            ) {
+                Ok(()) => admitted += 1,
+                Err(reason) => {
+                    assert!(reason.contains("full"), "{reason}");
+                    break;
+                }
+            }
+        }
+        assert_eq!(admitted, INJECT_QUEUE, "the input queue bound holds");
+        {
+            let state = injector.queue.state.lock().unwrap();
+            assert_eq!(state.input.len(), INJECT_QUEUE);
+            assert!(state.control.is_empty());
+        }
+
+        // The release goes on the control queue and is never refused by the
+        // full input queue; the reader raises cancellation first.
+        handle.cancel("s1");
+        handle
+            .control_mode("s1".into(), "bot-1".into(), false, false, 2)
+            .expect("a control release is never refused by a full input queue");
+        permit.send(()).expect("the text loop is woken");
+        let releases = tokio::time::timeout(Duration::from_secs(5), released.recv())
+            .await
+            .expect("the held key is released")
+            .expect("the release arrives");
+        assert_eq!(
+            releases,
+            [ControlEvent::Key {
+                keysym: 0x41,
+                pressed: false,
+            }]
+        );
+        assert_eq!(
+            input.released.lock().unwrap().as_slice(),
+            &[ControlEvent::Key {
+                keysym: 0x41,
+                pressed: false,
+            }],
+            "the release ran once"
+        );
+        assert_eq!(
+            progress.try_recv().ok(),
+            None,
+            "no character typed after control ended"
+        );
+        assert!(
+            !controls.lock().unwrap().routes("s1", "bot-1"),
+            "the route ended"
+        );
+        assert!(
+            !controls.lock().unwrap().held.contains_key("s1"),
+            "the held key was cleared"
+        );
+
+        // The worker drains the stale input without injecting any of it.
+        wait_for_empty_input(&injector).await;
+        assert_eq!(
+            input.received.lock().unwrap().as_slice(),
+            &[ControlEvent::Key {
+                keysym: 0x41,
+                pressed: true,
+            }],
+            "only the key sent before the text reached the backend"
+        );
+        {
+            let state = injector.queue.state.lock().unwrap();
+            assert!(
+                state.input.is_empty() && state.control.is_empty(),
+                "both queues stay bounded and drain"
+            );
+        }
+
+        // A later event cannot revive the ended route.
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Pointer { x: 1, y: 1 },
+            )
+            .expect("the later event queues");
+        wait_for_empty_input(&injector).await;
+        assert_eq!(
+            input.received.lock().unwrap().len(),
+            1,
+            "an event after the release is not injected"
+        );
+        injector.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_control_grant_is_applied_before_following_events() {
+        let controls: Controls = Default::default();
+        let (input, _progress, _permit, _released) = scripted(&controls);
+        let (injector, handle) = start(&controls, Arc::clone(&input));
+
+        handle.cancel("s1");
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Key {
+                    keysym: 0x43,
+                    pressed: true,
+                },
+            )
+            .expect("the following event queues");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if !input.received.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the following event is injected"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            input.route_seen.lock().unwrap().as_slice(),
+            &[true],
+            "the grant was applied before the following event reached the backend"
+        );
+        injector.shutdown().await;
+    }
+
+    #[test]
+    fn a_cancelled_generation_refuses_queued_work_and_cancels_its_token() {
+        let gate = Arc::new(InjectGate::default());
+        let guard = gate.begin("s1", 0).expect("generation zero is current");
+        assert!(gate.is_current("s1", 0));
+        gate.cancel("s1");
+        assert!(!gate.is_current("s1", 0));
+        assert!(guard.cancel().is_cancelled());
+        assert!(gate.begin("s1", 0).is_none());
     }
 }

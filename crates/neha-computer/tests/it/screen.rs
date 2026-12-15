@@ -10,7 +10,9 @@ use std::time::Duration;
 use neha::record::ScreenGeometry;
 use neha_computer::channel::ControlEvent;
 use neha_computer::screen::{DesktopSettings, Desktops, ScreenAddress};
-use neha_computer::screen_backend::{InjectError, LocalScreen, ScreenBackend, ScreenOutput};
+use neha_computer::screen_backend::{
+    InjectCancel, InjectError, LocalScreen, ScreenBackend, ScreenOutput,
+};
 use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::screen_driver::keysym_of;
 use neha_computer::{Pointer, ScreenDriver};
@@ -1717,6 +1719,176 @@ async fn hosted_text_puts_up_held_modifiers_and_restores_them() {
         .expect("Shift goes up");
     desktop.driver.key_chord("Enter").expect("Enter presses");
     assert_eq!(written_line(&desktop.received, 2).await, "A");
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn a_cancelled_injection_sends_no_keys_clicks_wheel_or_modifier_changes() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    // Hold Shift so a text path that released modifiers before checking
+    // cancellation would leave it up.
+    desktop
+        .driver
+        .key_sym(0xffe1, true)
+        .expect("Shift goes down");
+    let pointer_before = desktop
+        .driver
+        .pointer_position()
+        .expect("the pointer is read");
+    let cancel = InjectCancel::new();
+    cancel.cancel();
+    for event in [
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: true,
+        },
+        ControlEvent::Key {
+            keysym: 0x61,
+            pressed: false,
+        },
+        ControlEvent::Text {
+            text: "abc".to_owned(),
+        },
+        ControlEvent::Pointer { x: 300, y: 200 },
+        ControlEvent::Button {
+            button: 1,
+            pressed: true,
+        },
+        ControlEvent::Button {
+            button: 1,
+            pressed: false,
+        },
+        ControlEvent::Wheel { delta: -3, dx: 2 },
+        ControlEvent::Text {
+            text: "你好".to_owned(),
+        },
+    ] {
+        desktop
+            .driver
+            .inject_cancellable_for_test(event, &cancel)
+            .expect("a cancelled event is a no-op");
+    }
+    assert_eq!(
+        desktop
+            .driver
+            .pointer_position()
+            .expect("the pointer is read"),
+        pointer_before,
+        "a cancelled pointer, click, or wheel moved nothing"
+    );
+
+    // Shift is still down and the cancelled events typed nothing: the next
+    // un-cancelled letter is shifted, and only it reaches the receiver.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop
+        .driver
+        .key_sym(0xffe1, false)
+        .expect("Shift goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "A");
+    assert_eq!(
+        std::fs::read_to_string(&desktop.received)
+            .expect("the receiver output is read")
+            .lines()
+            .count(),
+        1,
+        "the cancelled events typed nothing into the terminal"
+    );
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn a_release_after_route_verification_cancels_the_send() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    desktop
+        .driver
+        .key_sym(0xffe1, true)
+        .expect("Shift goes down");
+    let pointer_before = desktop
+        .driver
+        .pointer_position()
+        .expect("the pointer is read");
+
+    // The token is cancelled by the route verification itself: the backend
+    // must recheck before sending any discrete event or releasing modifiers.
+    let pointer_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Pointer { x: 300, y: 200 },
+            &pointer_cancel,
+        )
+        .expect("a cancelled pointer is a no-op");
+    assert_eq!(
+        desktop
+            .driver
+            .pointer_position()
+            .expect("the pointer is read"),
+        pointer_before,
+        "the pointer did not move after verification was cancelled"
+    );
+    let click_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Button {
+                button: 1,
+                pressed: true,
+            },
+            &click_cancel,
+        )
+        .expect("a cancelled click is a no-op");
+    let wheel_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Wheel { delta: -3, dx: 2 },
+            &wheel_cancel,
+        )
+        .expect("a cancelled wheel is a no-op");
+    let text_cancel = InjectCancel::new();
+    desktop
+        .driver
+        .inject_cancelled_after_verification_for_test(
+            ControlEvent::Text {
+                text: "abc".to_owned(),
+            },
+            &text_cancel,
+        )
+        .expect("a cancelled text is a no-op");
+
+    // Shift is still down and the cancelled text typed nothing.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop
+        .driver
+        .key_sym(0xffe1, false)
+        .expect("Shift goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "A");
+    assert_eq!(
+        std::fs::read_to_string(&desktop.received)
+            .expect("the receiver output is read")
+            .lines()
+            .count(),
+        1,
+        "no cancelled event reached the terminal"
+    );
 
     desktop.desktops.stop("bot-1").await;
 }

@@ -773,6 +773,7 @@ pub(super) async fn serve_channel(
     if let Ok(mut state) = controls.lock() {
         state.attach_injector(injector.handle());
     }
+    let fatal = injector.fatal_signal();
     let draining: Draining = Arc::new(Mutex::new(Vec::new()));
     let activities: Activities = Arc::new(Mutex::new(HashMap::new()));
     // One lock per channel: every viewer and screen action on this Computer
@@ -842,6 +843,7 @@ pub(super) async fn serve_channel(
         let process_manager = Arc::clone(&processes);
         let stop = stop.clone();
         let flush_tx = flush_tx.clone();
+        let mut fatal = fatal;
         let mut stopped = stop.subscribe();
         let writer_failed = Arc::clone(&writer_failed);
         async move {
@@ -867,6 +869,18 @@ pub(super) async fn serve_channel(
                             break Err(anyhow::anyhow!("the channel writer failed"));
                         }
                         break Err(ChannelStopped.into());
+                    }
+                    changed = fatal.changed() => {
+                        // A control change or release could not be queued. The
+                        // channel must not keep a stale control route: stop
+                        // here and let teardown release every held key.
+                        let reason = match changed {
+                            Ok(()) => fatal.borrow().clone().unwrap_or_else(|| {
+                                "the screen control queue stopped".to_owned()
+                            }),
+                            Err(_) => "the screen control queue stopped".to_owned(),
+                        };
+                        break Err(anyhow::anyhow!(reason));
                     }
                     permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
                         probe = None;
@@ -940,8 +954,11 @@ pub(super) async fn serve_channel(
                                 // desktop outlives it in the grace. Another
                                 // session's held input is not this viewer's to
                                 // release.
-                                viewer_departed(&desktops, &controls, &session);
+                                let released = viewer_departed(&desktops, &controls, &session);
                                 close_screen(&screens, &session);
+                                if let Err(reason) = released {
+                                    break Err(anyhow::anyhow!(reason));
+                                }
                             }
                             Ok(HostFrame::ScreenGeometry { geometry }) if worker => {
                                 // Sizing runs here, before any control notice
@@ -1027,10 +1044,12 @@ pub(super) async fn serve_channel(
                                 held,
                                 generation,
                             }) => {
-                                apply_control_mode(
+                                if let Err(reason) = apply_control_mode(
                                     &desktops, &controls, &session, &bot, controlled, held,
                                     generation,
-                                );
+                                ) {
+                                    break Err(anyhow::anyhow!(reason));
+                                }
                             }
                             Ok(HostFrame::Control {
                                 session,
@@ -2759,6 +2778,89 @@ mod background_channel_tests {
             .unwrap();
     }
 
+    /// Reserves a block of display numbers the host is not using.
+    ///
+    /// The same reservation files the screen tests use keep two tests in
+    /// parallel from picking the same display.
+    fn reserve_displays(width: u16) -> (std::ops::RangeInclusive<u16>, Vec<std::path::PathBuf>) {
+        use std::io::Write as _;
+        fn alive(pid: i32) -> bool {
+            if pid <= 0 {
+                return false;
+            }
+            if unsafe { libc::kill(pid, 0) } == 0 {
+                return true;
+            }
+            std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+        let mut start = 200u16;
+        while let Some(end) = start.checked_add(width - 1) {
+            let mut reservations = Vec::new();
+            let mut available = true;
+            for display in start..=end {
+                let lock = format!("/tmp/.X{display}-lock");
+                let held = match std::fs::read_to_string(&lock) {
+                    Ok(contents) => match contents.trim().parse::<i32>() {
+                        Ok(pid) => alive(pid),
+                        Err(_) => true,
+                    },
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(_) => true,
+                };
+                if held
+                    || std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists()
+                    || std::path::Path::new(&format!("/tmp/neha-vnc-{display}.sock")).exists()
+                {
+                    available = false;
+                    break;
+                }
+                let path =
+                    std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
+                match std::fs::read_to_string(&path) {
+                    Ok(contents) => match contents.trim().parse::<i32>() {
+                        Ok(pid) if alive(pid) => {
+                            available = false;
+                            break;
+                        }
+                        Ok(_) => {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                        Err(_) => {
+                            available = false;
+                            break;
+                        }
+                    },
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        available = false;
+                        break;
+                    }
+                }
+                let Ok(mut file) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                else {
+                    available = false;
+                    break;
+                };
+                let _ = write!(file, "{}", std::process::id());
+                reservations.push(path);
+            }
+            if available {
+                return (start..=end, reservations);
+            }
+            for path in reservations {
+                let _ = std::fs::remove_file(path);
+            }
+            let Some(next) = end.checked_add(1) else {
+                break;
+            };
+            start = next;
+        }
+        panic!("the host has no free block of {width} display numbers");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn slow_text_does_not_hold_ping_and_control_release_aborts_the_rest() {
         let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
@@ -3050,6 +3152,7 @@ mod background_channel_tests {
         std::fs::write(&idle, "#!/bin/sh\nsleep 60\n").expect("the script is written");
         std::fs::set_permissions(&idle, std::fs::Permissions::from_mode(0o755))
             .expect("the script is executable");
+        let (displays, _reservations) = reserve_displays(2);
         let desktops = Arc::new(
             Desktops::new_with_ready(
                 root.path(),
@@ -3057,7 +3160,7 @@ mod background_channel_tests {
                     server: idle.to_string_lossy().into_owned(),
                     window_manager: idle.to_string_lossy().into_owned(),
                     browser: idle.to_string_lossy().into_owned(),
-                    displays: 400..=499,
+                    displays,
                     ready_limit: Duration::from_millis(300),
                     ..DesktopSettings::default()
                 },
