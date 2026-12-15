@@ -24,6 +24,7 @@ import {
   MAX_CUSTOM_FIELDS,
   newCustomField,
 } from "../model/custom";
+import { vaultCreateTitle } from "../model/display";
 import { validVaultName, vaultNameFromLabel } from "../model/templates";
 import BotAccessFields from "./BotAccessFields";
 import VaultPageHead from "./VaultPageHead";
@@ -290,7 +291,7 @@ export default function CreateCredentialPage(props: {
 
   return (
     <>
-      <VaultPageHead title={t("vault.create.title")} onBack={props.onBack} />
+      <VaultPageHead title={vaultCreateTitle(template())} onBack={props.onBack} />
       <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
         <div class="vault-page__body vault-form" data-vault-create>
           <div class="vault-form__details">

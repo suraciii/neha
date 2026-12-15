@@ -8,25 +8,11 @@
 import type { VaultEntry, VaultSchema, VaultTemplate } from "@/shared/api";
 import { isSecretField, vaultEntrySchema } from "@/shared/lib/vault";
 
-/** The templates the add menu offers, the everyday ones first. */
-export const VAULT_TEMPLATES: VaultTemplate[] = [
-  "login",
-  "contact",
-  "secret",
-  "ssh",
-  "database",
-  "custom",
-];
-
-/** The templates a User starts from without opening the technical group. */
-export const VAULT_EVERYDAY_TEMPLATES: VaultTemplate[] = ["login", "contact"];
-
-/**
- * The group a listing files one entry under. Logins and contact details are
- * the everyday entries; every other template is a technical credential, which
- * keeps its own group instead of competing with them.
- */
-export type VaultCategory = "all" | "login" | "contact" | "other";
+/** The first menu choices each have their own filter and empty-state action. */
+export const PRIMARY_TEMPLATES = ["login", "contact", "secret"] as const satisfies VaultTemplate[];
+export const OTHER_TEMPLATES = ["ssh", "database", "custom"] as const satisfies VaultTemplate[];
+export const VAULT_CATEGORIES = ["all", ...PRIMARY_TEMPLATES, "other"] as const;
+export type VaultCategory = (typeof VAULT_CATEGORIES)[number];
 
 /** The template a row acts as. A record written before templates holds a single
  * secret value, which the secret template now names. */
@@ -37,14 +23,8 @@ export function effectiveTemplate(entry: VaultEntry): VaultTemplate | null {
 
 /** The group one entry belongs to. */
 export function vaultCategoryOf(entry: VaultEntry): Exclude<VaultCategory, "all"> {
-  switch (effectiveTemplate(entry)) {
-    case "login":
-      return "login";
-    case "contact":
-      return "contact";
-    default:
-      return "other";
-  }
+  const template = effectiveTemplate(entry);
+  return PRIMARY_TEMPLATES.find((item) => item === template) ?? "other";
 }
 
 /** The longest entry name the Space accepts, in UTF-8 bytes. */

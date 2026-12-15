@@ -1,16 +1,18 @@
 // The Vault listing: one group row, the entries the User holds, and the search
 // that narrows them. A row names what the entry is for; its granted Bots and
 // every action live on the entry's own page.
-import { For, Show } from "solid-js";
-import type { Bot, VaultEntry } from "@/shared/api";
+import type { JSX } from "@solidjs/web";
+import { createEffect, For, Show } from "solid-js";
+import type { Bot, VaultEntry, VaultTemplate } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { vaultBotsLabel, vaultShownValues, vaultTemplateLabel } from "@/shared/lib/vault";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Input, Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
-import { effectiveTemplate, type VaultCategory } from "../model/templates";
+import { vaultCreateTitle } from "../model/display";
+import { effectiveTemplate, VAULT_CATEGORIES, type VaultCategory } from "../model/templates";
 import type { createVaultWorkspace } from "../model/workspace";
 
 import { templateIcon } from "./VaultAddMenu";
@@ -19,6 +21,7 @@ const CATEGORY_LABEL: Record<VaultCategory, MessageKey> = {
   all: "vault.category.all",
   login: "vault.category.login",
   contact: "vault.category.contact",
+  secret: "vault.category.secret",
   other: "vault.category.other",
 };
 
@@ -55,50 +58,54 @@ export default function VaultList(props: {
   workspace: ReturnType<typeof createVaultWorkspace>;
   bots: Bot[];
   botNames: ReadonlyMap<string, string>;
-  searchOpen: boolean;
+  tools?: JSX.Element;
+  addLabel: string;
+  onCreate: (template: VaultTemplate) => void;
   onCloseSearch: () => void;
   onOpen: (entry: VaultEntry) => void;
 }) {
   const w = props.workspace;
-  const searching = () => props.searchOpen || w.query().trim() !== "";
+  const ready = () => w.status() === "ready";
+  const emptyTemplate = () => {
+    const group = w.category();
+    return group === "all" || group === "other" ? null : group;
+  };
   const unavailableScope = () => {
     const id = w.botScope();
     return id && id !== "none" && !props.botNames.has(id) ? id : null;
   };
 
-  function groups(): VaultCategory[] {
-    const list: VaultCategory[] = ["all", "login", "contact"];
-    if (w.hasOther()) list.push("other");
-    return list;
-  }
+  createEffect(w.searchOpen, (open) => {
+    if (open) return openShortcutLayer({ id: "vault-search", close: props.onCloseSearch });
+  });
 
   return (
     <div class="vault-list-pane">
-      {/* Groups count personal credentials only. With none to count, a row of
-          zeroes would describe filters rather than the Vault, so it stays out
-          until there is something to narrow. */}
-      <Show when={w.entries().length > 0}>
-        <div class="vault-groups">
-          <For each={groups()}>
-            {(group) => (
-              <button
-                type="button"
-                class="vault-group"
-                data-group={group}
-                aria-pressed={w.category() === group ? "true" : "false"}
-                onClick={() => w.setCategory(group)}
-              >
-                {t(CATEGORY_LABEL[group])}
-                <span class="vault-group__count">{w.counts()[group]}</span>
-              </button>
-            )}
-          </For>
-        </div>
-      </Show>
+      <div class="vault-toolbar">
+        {/* A failed first read is not a Vault with zero credentials. */}
+        <Show when={ready() || w.entries().length > 0}>
+          <fieldset class="vault-groups" aria-label={t("vault.filter.template")}>
+            <For each={VAULT_CATEGORIES}>
+              {(group) => (
+                <button
+                  type="button"
+                  class="vault-group"
+                  data-group={group}
+                  aria-pressed={w.category() === group ? "true" : "false"}
+                  onClick={() => w.setCategory(group)}
+                >
+                  {t(CATEGORY_LABEL[group])}
+                  <span class="vault-group__count">{w.counts()[group]}</span>
+                </button>
+              )}
+            </For>
+          </fieldset>
+        </Show>
+        {props.tools}
+      </div>
 
-      <Show when={searching()}>
+      <Show when={w.searchOpen()}>
         <div class="vault-search">
-          <Icon name="search" size="sm" />
           <Input
             type="search"
             class="vault-search__input"
@@ -107,7 +114,10 @@ export default function VaultList(props: {
             autocomplete="off"
             value={w.query()}
             onInput={(event) => w.setQuery(event.currentTarget.value)}
-            ref={(element) => queueMicrotask(() => element.focus())}
+            ref={(element) => {
+              // Returning to filtered results shouldn't summon the phone keyboard.
+              if (!w.hasSearch()) queueMicrotask(() => element.focus());
+            }}
           />
           <Show when={props.bots.length > 0 || w.botScope() !== null}>
             <Select
@@ -134,7 +144,14 @@ export default function VaultList(props: {
               </For>
             </Select>
           </Show>
-          <IconButton icon="x" label={t("common.close")} onClick={props.onCloseSearch} />
+          <button
+            type="button"
+            class="btn btn--ghost btn--sm"
+            aria-label={t("search.close")}
+            onClick={props.onCloseSearch}
+          >
+            {t("common.close")}
+          </button>
         </div>
       </Show>
 
@@ -176,13 +193,34 @@ export default function VaultList(props: {
         </ul>
       </Show>
 
-      <Show when={entriesReady() && w.visible().length === 0}>
+      <Show when={ready() && w.visible().length === 0}>
         <Show
-          when={w.entries().length > 0 && (w.query().trim() !== "" || w.botScope() !== null)}
+          when={w.hasSearch()}
           fallback={
             <EmptyState
               class="vault-empty"
-              title={w.entries().length > 0 ? t("vault.empty.group") : t("vault.empty.list")}
+              live
+              title={w.category() === "all" ? t("vault.empty.list") : t("vault.empty.group")}
+              description={
+                emptyTemplate()
+                  ? undefined
+                  : t(w.category() === "other" ? "vault.empty.other" : "vault.empty.text", {
+                      add: props.addLabel,
+                    })
+              }
+              action={
+                <Show when={emptyTemplate()} keyed>
+                  {(template) => (
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      onClick={() => props.onCreate(template)}
+                    >
+                      {vaultCreateTitle(template)}
+                    </button>
+                  )}
+                </Show>
+              }
             />
           }
         >
@@ -196,7 +234,7 @@ export default function VaultList(props: {
                 type="button"
                 class="btn btn--quiet"
                 onClick={() => {
-                  w.clearNarrowing();
+                  w.setCategory("all");
                   props.onCloseSearch();
                 }}
               >
@@ -206,15 +244,11 @@ export default function VaultList(props: {
           />
         </Show>
       </Show>
-      <Show when={!entriesReady() && w.visible().length === 0}>
+      <Show when={(w.status() === "idle" || w.status() === "loading") && w.entries().length === 0}>
         <p class="vault-empty__line" role="status">
           {t("vault.loading")}
         </p>
       </Show>
     </div>
   );
-
-  function entriesReady(): boolean {
-    return w.status() === "ready";
-  }
 }
