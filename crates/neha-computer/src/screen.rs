@@ -54,6 +54,21 @@ const BROWSER_LIVENESS: Duration = Duration::from_millis(75);
 const DESKTOP_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// The locale a desktop's browser gets when the Worker process carries none.
 const DESKTOP_LANG: &str = "C.UTF-8";
+/// The standard proxy variables a Worker container's Chromium reads.
+///
+/// Only a Worker desktop inherits them: the Supervisor configures
+/// `NEHA_WORKER_EGRESS_PROXY` and `saas-egress-proxy` denies direct public
+/// egress, so Chromium needs the same six non-empty proxy variables as the
+/// Worker's shell. A Local Computer's browser keeps its existing fixed
+/// environment and does not inherit daemon proxy variables.
+const BROWSER_PROXY_ENV: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
 /// The displays one Computer hands out by default.
 const DISPLAYS: std::ops::RangeInclusive<u16> = 10..=99;
 /// What a Hosted desktop reports where this platform cannot run one.
@@ -212,6 +227,13 @@ struct Desktop {
 pub struct Desktops {
     root: PathBuf,
     settings: DesktopSettings,
+    /// Whether desktop browsers inherit the Worker egress proxy variables.
+    ///
+    /// Only a Worker container channel sets this: its Supervisor injects the
+    /// proxy environment and `saas-egress-proxy` denies direct public egress.
+    /// A Local Computer keeps its existing fixed environment and does not
+    /// inherit daemon proxy variables.
+    browser_proxy: bool,
     /// The size a desktop starts at, and the size a running desktop is resized
     /// to when the Space changes the Computer's screen size.
     ///
@@ -241,12 +263,25 @@ impl Desktops {
             root: root.into(),
             geometry: Mutex::new(settings.geometry.clone()),
             settings,
+            browser_proxy: false,
             inner: Mutex::new(HashMap::new()),
             starting: tokio::sync::Mutex::new(()),
             closed: std::sync::atomic::AtomicBool::new(false),
             ready_override: None,
             resize_override: None,
         }
+    }
+
+    /// Makes every desktop browser inherit the Worker egress proxy variables.
+    ///
+    /// A Worker container's Supervisor injects the proxy environment, so its
+    /// Chromium needs the same proxy to reach the internet. A Local Computer
+    /// leaves this off even when its daemon process carries proxy variables;
+    /// its browser keeps its existing fixed environment.
+    #[must_use]
+    pub fn with_browser_proxy(mut self, browser_proxy: bool) -> Self {
+        self.browser_proxy = browser_proxy;
+        self
     }
 
     /// Makes a manager whose desktops are ready when a probe says so.
@@ -506,7 +541,7 @@ impl Desktops {
             kill_group(browser_pid);
             let folder = self.root.join(bot);
             let mut browser = start(
-                browser_command(&self.settings, &display, &folder),
+                browser_command(&self.settings, &display, &folder, self.browser_proxy),
                 "the browser",
             )?;
             // A browser that quits at once is not a repair: let the caller
@@ -811,7 +846,7 @@ impl Desktops {
             }
         };
 
-        let browser = browser_command(&self.settings, &display, folder);
+        let browser = browser_command(&self.settings, &display, folder, self.browser_proxy);
         let mut browser = match start(browser, "the browser") {
             Ok(child) => {
                 guard.watch(&child);
@@ -1059,7 +1094,16 @@ fn manager_command(settings: &DesktopSettings, display: &str, number: u16) -> Co
 /// files, so a desktop keeps its cookies and cache for as long as the folder
 /// lives. The container is the fence: Chromium's own sandbox cannot start
 /// inside it, and its shared memory is small by default.
-fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> Command {
+///
+/// `proxy` is true only for a Worker container desktop; a Local Computer's
+/// browser keeps its existing fixed environment and never receives the
+/// daemon's proxy environment.
+fn browser_command(
+    settings: &DesktopSettings,
+    display: &str,
+    folder: &Path,
+    proxy: bool,
+) -> Command {
     let profile = folder.join(".browser");
     // A worker restart reuses the Bot's profile, but Chromium leaves a
     // SingletonLock naming the old container. A stale lock makes the new
@@ -1081,7 +1125,20 @@ fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> 
             std::env::var_os("LANG")
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| std::ffi::OsString::from(DESKTOP_LANG)),
-        )
+        );
+    if proxy {
+        // Under the `saas-egress-proxy` hardening a containerized Worker has no
+        // direct internet egress, so Chromium needs the same proxy environment
+        // the Supervisor injects into the Worker container. Only non-empty
+        // standard proxy variables follow; no other Worker process variable
+        // does.
+        for name in BROWSER_PROXY_ENV {
+            if let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) {
+                browser.env(name, value);
+            }
+        }
+    }
+    browser
         // Debian's chromium wrapper reorders unknown flags and their separate
         // values, so the profile must be one argument.
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -1558,7 +1615,7 @@ mod tests {
     #[test]
     fn the_browser_keeps_its_profile_in_the_bot_folder() {
         let folder = std::path::Path::new("/workspace/bot-1");
-        let command = super::browser_command(&settings("x"), ":90", folder);
+        let command = super::browser_command(&settings("x"), ":90", folder, false);
         let command = command.as_std();
         let args: Vec<String> = command
             .get_args()
@@ -1606,6 +1663,7 @@ mod tests {
             &settings("x"),
             ":90",
             std::path::Path::new("/workspace/bot-1"),
+            true,
         );
         assert_eq!(
             language(&command),
@@ -1619,6 +1677,7 @@ mod tests {
             &settings("x"),
             ":90",
             std::path::Path::new("/workspace/bot-1"),
+            true,
         );
         assert_eq!(
             language(&command),
@@ -1632,6 +1691,209 @@ mod tests {
         }
     }
 
+    /// A Worker container's Chromium reaches the internet through the Worker
+    /// egress proxy and inherits the six standard proxy variables. A Local
+    /// Computer's desktop never inherits them from the daemon environment.
+    #[cfg(unix)]
+    #[test]
+    fn the_browser_passes_the_worker_proxy_environment_only_for_a_worker_desktop() {
+        const PROXIES: [(&str, &str); 6] = [
+            (
+                "HTTP_PROXY",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "HTTPS_PROXY",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "http_proxy",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "https_proxy",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "NO_PROXY",
+                "localhost,127.0.0.1,::1,neha-space.neha-system.svc.cluster.local",
+            ),
+            (
+                "no_proxy",
+                "localhost,127.0.0.1,::1,neha-space.neha-system.svc.cluster.local",
+            ),
+        ];
+        const SECRET: &str = "NEHA_MASTER_KEY_SCREEN_TEST";
+        const HOST_ONLY: &str = "HTTPS_PROXY_SCREEN_TEST";
+        let mut touched: Vec<&str> = PROXIES.iter().map(|(key, _)| *key).collect();
+        touched.push(SECRET);
+        touched.push(HOST_ONLY);
+        let restore: Vec<(&str, Option<std::ffi::OsString>)> = touched
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+
+        // SAFETY: nextest runs each test in its own process, and every
+        // variable set here is restored before the test returns.
+        unsafe {
+            for (key, value) in PROXIES {
+                std::env::set_var(key, value);
+            }
+            std::env::set_var(SECRET, "daemon-master-secret");
+            std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
+        }
+        let command = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+            true,
+        );
+        let environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = command
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_os_string(),
+                    value.map(std::ffi::OsStr::to_os_string),
+                )
+            })
+            .collect();
+        let value_of = |name: &str| {
+            environment
+                .iter()
+                .find(|(key, _)| key == std::ffi::OsStr::new(name))
+                .and_then(|(_, value)| value.as_deref())
+        };
+        for (key, value) in PROXIES {
+            assert_eq!(
+                value_of(key),
+                Some(std::ffi::OsStr::new(value)),
+                "{key} must reach Chromium"
+            );
+        }
+        let expected: std::collections::BTreeSet<&str> = std::iter::once("PATH")
+            .chain(["DISPLAY", "HOME", "LANG"])
+            .chain(PROXIES.iter().map(|(key, _)| *key))
+            .collect();
+        let actual: std::collections::BTreeSet<String> = environment
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            actual,
+            expected.iter().map(|key| (*key).to_owned()).collect(),
+            "only the desktop environment and the proxy variables reach Chromium"
+        );
+        for (key, _) in &environment {
+            assert!(
+                !key.to_string_lossy().starts_with("NEHA_"),
+                "{key:?} leaked a Worker process variable into Chromium"
+            );
+        }
+        assert_eq!(value_of(SECRET), None, "a daemon credential must not leak");
+        assert_eq!(
+            value_of(HOST_ONLY),
+            None,
+            "a non-proxy Worker variable must not leak"
+        );
+
+        // A Local Computer's browser keeps its fixed environment even when the
+        // daemon process carries proxy variables.
+        let local = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+            false,
+        );
+        let local_environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = local
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_os_string(),
+                    value.map(std::ffi::OsStr::to_os_string),
+                )
+            })
+            .collect();
+        let local_value = |name: &str| {
+            local_environment
+                .iter()
+                .find(|(key, _)| key == std::ffi::OsStr::new(name))
+                .and_then(|(_, value)| value.as_deref())
+        };
+        for (key, _) in PROXIES {
+            assert_eq!(
+                local_value(key),
+                None,
+                "a Local Computer's browser must not inherit {key}"
+            );
+        }
+        let local_expected: std::collections::BTreeSet<&str> =
+            ["PATH", "DISPLAY", "HOME", "LANG"].into_iter().collect();
+        let local_actual: std::collections::BTreeSet<String> = local_environment
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            local_actual,
+            local_expected.iter().map(|key| (*key).to_owned()).collect(),
+            "a Local Computer's browser must not inherit any Worker proxy variable"
+        );
+        assert_eq!(
+            local_value(SECRET),
+            None,
+            "a daemon credential must not leak"
+        );
+        assert_eq!(
+            local_value(HOST_ONLY),
+            None,
+            "a non-proxy Worker variable must not leak"
+        );
+
+        // An empty proxy variable is not a configured proxy.
+        // SAFETY: as above; the value is restored with the rest.
+        unsafe { std::env::set_var("HTTP_PROXY", "") };
+        let command = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+            true,
+        );
+        assert_eq!(
+            command
+                .as_std()
+                .get_envs()
+                .find(|(name, _)| *name == std::ffi::OsStr::new("HTTP_PROXY"))
+                .and_then(|(_, value)| value),
+            None,
+            "an empty HTTP_PROXY must not be passed to Chromium"
+        );
+
+        // SAFETY: restores the process variables this test changed.
+        unsafe {
+            for (key, value) in restore {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_worker_desktop_asks_for_the_browser_proxy() {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let local = Desktops::new(root.path(), settings("x"));
+        assert!(
+            !local.browser_proxy,
+            "a Local Computer's desktops never inherit the Worker proxy"
+        );
+        assert!(
+            local.with_browser_proxy(true).browser_proxy,
+            "a Worker channel enables the browser proxy environment"
+        );
+    }
+
     #[test]
     fn a_new_browser_drops_the_stale_profile_lock() {
         let root = tempfile::tempdir().expect("a temporary folder");
@@ -1641,7 +1903,7 @@ mod tests {
             std::fs::write(profile.join(name), b"stale").expect("a stale lock");
         }
 
-        let _ = super::browser_command(&settings("x"), ":90", root.path());
+        let _ = super::browser_command(&settings("x"), ":90", root.path(), false);
 
         for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
             assert!(

@@ -548,23 +548,36 @@ pub(crate) async fn complete_workspace_restore(
 
 /// Rolls a failed restore back to `archived` so the caller can start the next
 /// restore generation from the authoritative archive object.
+///
+/// The `restoring` guard makes this one compare-and-set: a row that was
+/// deleted or moved to another state concurrently is never resurrected or
+/// overwritten, and `None` reports that the transition missed. `bump_generation`
+/// advances `archive_generation` in the same statement, so a rollback that
+/// retires a failed generation persists the rollback and the next generation
+/// together instead of racing a second write. The archive object metadata is
+/// left intact as the next restore source.
 pub(crate) async fn fail_workspace_restore(
     exec: &mut DbExec<'_>,
     computer: Id,
+    bump_generation: bool,
     now: i64,
-) -> Result<bool, StoreError> {
+) -> Result<Option<WorkspaceArchiveRow>, StoreError> {
     let mut q = exec.sql();
     q.push(
         "UPDATE computer_workspace_archives \
-         SET state = 'archived', updated_at = ",
+         SET state = 'archived', archive_generation = archive_generation + CASE WHEN ",
     )
+    .bind(bump_generation)
+    .push(" THEN 1 ELSE 0 END, updated_at = ")
     .bind(now)
     .push(" WHERE ")
     .where_space()
     .push("computer_id = ")
     .bind(computer)
-    .push(" AND state = 'restoring'");
-    Ok(exec.execute(q).await? == 1)
+    .push(" AND state = 'restoring' RETURNING ")
+    .push(COLUMNS);
+    let row = exec.fetch_optional(q).await?;
+    row.as_ref().map(workspace_archive_from_row).transpose()
 }
 
 /// Removes one Computer's archive row after its archive object was deleted or

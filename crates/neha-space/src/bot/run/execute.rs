@@ -1853,7 +1853,7 @@ impl RunRuntime {
         run: Id,
         call: neha_computer::ProcessCall,
         cursors: neha_computer::local::ProcessCursors,
-        authorize: impl FnOnce() -> Option<String> + Send,
+        authorize: impl FnMut() -> Option<String> + Send,
     ) -> neha_computer::ActionResult {
         match self {
             Self::Managed(runtime) => runtime.process(bot, run, call, cursors).await,

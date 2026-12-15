@@ -677,17 +677,18 @@ pub struct WorkerRuntime {
     phases: Mutex<HashMap<Id, WorkerPhase>>,
     held_until: Mutex<HashMap<Id, Hold>>,
     /// Interactive state recorded for each Computer since its current Worker
-    /// booted: the interactive window mark, when real interactive work last
-    /// arrived, and a generation naming the latest mark.
+    /// booted: when real interactive work last arrived and a generation
+    /// naming the latest mark.
     ///
-    /// The window and the work clock are separate: a manual Wake marks the
-    /// interactive window but records no work time, so a Wake with no work
-    /// still stops when its hold ends; real interactive work records its own
-    /// time, so a 50ms command that finishes between two manager ticks still
-    /// refreshes the idle clock. A silent Watcher check is not interactive:
-    /// it keeps only the short Watcher idle window. A stop clears the entry
-    /// only when its generation is unchanged, so a new Wake, viewer, or Run
-    /// that marks the Computer while the stop is in flight keeps its state.
+    /// The interactive clock is separate from the manager's work clock: real
+    /// interactive work records its own time, so a 50ms command that finishes
+    /// between two manager ticks still refreshes the longer interactive idle
+    /// window. A manual Wake's hold keeps the Desktop awake for its window but
+    /// records no interactive work, and a silent Watcher check is not
+    /// interactive either: both keep only the short Watcher idle window once
+    /// the Worker is up. A stop clears the entry only when its generation is
+    /// unchanged, so a new Wake, viewer, or Run that marks the Computer while
+    /// the stop is in flight keeps its state.
     interactive: Mutex<HashMap<Id, InteractiveState>>,
     /// Monotonic generation source for [`Self::interactive`], never reset on
     /// clear so a stop cannot mistake a later mark for the one it observed.
@@ -895,11 +896,11 @@ impl Drop for RunDemandGuard {
 /// One Computer's interactive state since its current Worker booted.
 #[derive(Clone, Copy, Debug)]
 struct InteractiveState {
-    /// Monotonic identity of the latest interactive mark, window or work,
-    /// compared by a stop that raced it.
+    /// Monotonic identity of the latest interactive mark, compared by a stop
+    /// that raced it.
     generation: u64,
-    /// When real interactive work last arrived. A manual Wake's hold marks
-    /// only the window and leaves this untouched.
+    /// When real interactive work last arrived. A manual Wake's hold is not
+    /// work and leaves this untouched.
     last_activity: Option<Instant>,
 }
 
@@ -1100,29 +1101,15 @@ impl WorkerRuntime {
     /// Records interactive work on one Computer right now.
     ///
     /// A screen watch or a new background process is interactive demand that
-    /// no Run guard records; the manager calls it through this method when it
-    /// opens or takes over a screen, or when the Space registers a background
-    /// process. The mark records the work's own time as well as the window:
-    /// a command that completes between two manager ticks still refreshes the
-    /// idle clock, and the mark is cleared only after the Worker actually
-    /// stops, so it never upgrades a Worker that a later silent Watcher check
-    /// wakes.
+    /// no Run guard records; the Space calls it when it opens or takes over a
+    /// screen, or when it registers a background process, and the manager
+    /// calls it on every tick that sees interactive demand so a long Run or
+    /// screen refreshes the clock until it ends. The mark records the work's
+    /// own time, so a command that completes between two manager ticks still
+    /// refreshes the idle clock, and it is cleared only after the Worker
+    /// actually stops, so it never upgrades a Worker that a later silent
+    /// Watcher check wakes.
     pub(crate) fn mark_interactive(&self, computer: Id) {
-        self.record_interactive(computer, true);
-    }
-
-    /// Marks the interactive idle window without recording work time.
-    ///
-    /// A manual Wake's hold is not work: it keeps the Desktop awake for its
-    /// hold, and it must not move the work clock, or a Wake with no work would
-    /// run for a full interactive idle window after the hold expired.
-    pub(crate) fn mark_interactive_window(&self, computer: Id) {
-        self.record_interactive(computer, false);
-    }
-
-    /// Records one interactive mark: its window and, when this was real work,
-    /// its time.
-    fn record_interactive(&self, computer: Id, record_activity: bool) {
         // The generation and the activity time are allocated inside the same
         // lock as the write, so two concurrent marks cannot reorder: the
         // entry's last writer always carries the highest generation and a time
@@ -1130,15 +1117,13 @@ impl WorkerRuntime {
         // would let an older mark land last and roll the state back.
         if let Ok(mut interactive) = self.interactive.lock() {
             let generation = self.next_interactive_generation();
-            let activity = record_activity.then(Instant::now);
+            let activity = Instant::now();
             let state = interactive.entry(computer).or_insert(InteractiveState {
                 generation,
                 last_activity: None,
             });
             state.generation = generation;
-            if let Some(at) = activity {
-                state.last_activity = Some(at);
-            }
+            state.last_activity = Some(activity);
         }
     }
 
@@ -1147,15 +1132,6 @@ impl WorkerRuntime {
         self.interactive_generation
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1)
-    }
-
-    /// Whether this Computer's current Worker woke for interactive work.
-    #[must_use]
-    pub(crate) fn was_interactive_since_boot(&self, computer: Id) -> bool {
-        self.interactive
-            .lock()
-            .map(|interactive| interactive.contains_key(&computer))
-            .unwrap_or(false)
     }
 
     /// When interactive work last arrived on this Computer's current Worker.
@@ -1186,13 +1162,14 @@ impl WorkerRuntime {
         }
     }
 
-    /// Drops an activity time recorded before `started`, keeping the
-    /// interactive window mark.
+    /// Drops an activity time recorded before `started`.
     ///
     /// A manual Wake's hold that expired with no work during it resets the
     /// work clock; the activity from before that Wake must not come back on
     /// the next manager pass and delay the stop retry. A time at or after
-    /// `started` is real work during the Wake and stays.
+    /// `started` is real interactive work during the Wake and stays. A quiet
+    /// Watcher check during the Wake never records this clock, so it cannot
+    /// keep the old interactive window alive.
     pub(crate) fn clear_interactive_activity_before(&self, computer: Id, started: Instant) -> bool {
         if let Ok(mut interactive) = self.interactive.lock()
             && let Some(state) = interactive.get_mut(&computer)
@@ -1206,9 +1183,9 @@ impl WorkerRuntime {
 
     /// Clears the interactive mark only when it is still `generation`.
     ///
-    /// A Wake, viewer, Run, or background process that marked the Computer
-    /// while its stop was in flight owns its mark and time: clearing them
-    /// would erase the new work's window.
+    /// A viewer, Run, or background process that marked the Computer while
+    /// its stop was in flight owns its mark and time: clearing them would
+    /// erase the new work's interactive window.
     fn clear_interactive_if_generation(&self, computer: Id, generation: u64) -> bool {
         if let Ok(mut interactive) = self.interactive.lock()
             && interactive
@@ -1254,13 +1231,33 @@ impl WorkerRuntime {
     /// the manager's own demand check reads the same map.
     #[must_use]
     pub(crate) fn demanding_runs(&self, computer: Id) -> Vec<Id> {
+        self.demanding_runs_where(computer, |_| true)
+    }
+
+    /// The Runs whose demand on this Computer is interactive, in id order.
+    ///
+    /// A quiet Watcher check holds demand of kind [`DemandKind::Watcher`]: it
+    /// keeps the Worker up while it runs but never refreshes the interactive
+    /// idle clock.
+    #[must_use]
+    pub(crate) fn demanding_interactive_runs(&self, computer: Id) -> Vec<Id> {
+        self.demanding_runs_where(computer, |kind| kind == DemandKind::Interactive)
+    }
+
+    /// The Runs holding demand on this Computer whose kind passes `include`.
+    fn demanding_runs_where(&self, computer: Id, include: impl Fn(DemandKind) -> bool) -> Vec<Id> {
         let mut runs: Vec<Id> = self
             .run_demands
             .lock()
             .map(|demands| {
                 demands
                     .get(&computer)
-                    .map(|runs| runs.keys().copied().collect())
+                    .map(|runs| {
+                        runs.iter()
+                            .filter(|(_, demand)| include(demand.kind))
+                            .map(|(run, _)| *run)
+                            .collect()
+                    })
                     .unwrap_or_default()
             })
             .unwrap_or_default();
@@ -2242,6 +2239,12 @@ impl WorkerRuntime {
     }
 
     /// Holds this Desktop awake for ten minutes without work.
+    ///
+    /// The hold itself is the Wake's demand: it keeps the Worker up for its
+    /// window but is not interactive work, so it does not move the
+    /// interactive clock. A Wake that saw no work stops when the hold ends,
+    /// and a quiet Watcher check during the hold only earns the short Watcher
+    /// idle window after it.
     pub fn hold(&self, computer: Id) {
         if let Ok(mut held) = self.held_until.lock() {
             // The time is taken inside the hold's lock, so two concurrent
@@ -2256,10 +2259,6 @@ impl WorkerRuntime {
                 },
             );
         }
-        // A User asked for this Desktop: the hold keeps it awake and the wake
-        // earns the interactive idle window, but it is not work and must not
-        // move the work clock. A Wake with no work stops when its hold ends.
-        self.mark_interactive_window(computer);
     }
 
     /// Sets a manual Wake's hold window for a test that simulates its natural

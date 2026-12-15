@@ -101,15 +101,19 @@ const HOSTED_WORKSPACE: &str = "/workspace";
 const CONTAINER_TOOL_BIN_DIR: &str = "/workspace/.local/bin";
 /// The container-level runtime variables a Worker's shell inherits.
 ///
-/// The Worker image sets each one (`deploy/space.Dockerfile`), and each
-/// changes where a language tool writes: without them `uv`, `npm`, and `pnpm`
-/// would target the read-only root filesystem instead of the mounted
-/// Workspace. The list is exact, so a shell inherits no other Worker process
-/// variable, in particular no `NEHA_*` daemon configuration or credential.
-/// `npm_config_store_dir` and `pnpm_config_store_dir` name pnpm's cache under
-/// the two environment conventions the image records.
+/// The Worker image sets the image variables (`deploy/space.Dockerfile`), and
+/// the Supervisor injects the standard proxy variables when
+/// `NEHA_WORKER_EGRESS_PROXY` configures the Worker's egress proxy. Each one
+/// changes where a language tool writes or connects: without the image
+/// variables `uv`, `npm`, and `pnpm` would target the read-only root
+/// filesystem instead of the mounted Workspace, and without the proxy
+/// variables a sandboxed Worker cannot reach the internet through
+/// `saas-egress-proxy`. The list is exact, so a shell inherits no other Worker
+/// process variable, in particular no `NEHA_*` daemon configuration or
+/// credential. `npm_config_store_dir` and `pnpm_config_store_dir` name pnpm's
+/// cache under the two environment conventions the image records.
 #[cfg(not(windows))]
-const CONTAINER_SHELL_ENV: [&str; 10] = [
+const CONTAINER_SHELL_ENV: [&str; 16] = [
     "LC_ALL",
     "UV_CACHE_DIR",
     "UV_TOOL_DIR",
@@ -120,6 +124,12 @@ const CONTAINER_SHELL_ENV: [&str; 10] = [
     "PNPM_HOME",
     "npm_config_store_dir",
     "pnpm_config_store_dir",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
 ];
 /// The locale a Worker's shell gets when the image sets none.
 #[cfg(not(windows))]
@@ -4284,6 +4294,7 @@ mod path_tests {
 mod container_shell_tests {
     use std::ffi::{OsStr, OsString};
     use std::path::PathBuf;
+    use std::sync::Mutex;
 
     use tokio::process::Command;
 
@@ -4304,12 +4315,46 @@ mod container_shell_tests {
         ("npm_config_store_dir", "/workspace/.cache/pnpm"),
         ("pnpm_config_store_dir", "/workspace/.cache/pnpm"),
     ];
+    /// The standard proxy variables the Supervisor injects when
+    /// `NEHA_WORKER_EGRESS_PROXY` configures a Worker egress proxy.
+    const PROXIES: [(&str, &str); 6] = [
+        (
+            "HTTP_PROXY",
+            "http://neha-egress.neha-egress.svc.cluster.local:3128",
+        ),
+        (
+            "HTTPS_PROXY",
+            "http://neha-egress.neha-egress.svc.cluster.local:3128",
+        ),
+        (
+            "http_proxy",
+            "http://neha-egress.neha-egress.svc.cluster.local:3128",
+        ),
+        (
+            "https_proxy",
+            "http://neha-egress.neha-egress.svc.cluster.local:3128",
+        ),
+        (
+            "NO_PROXY",
+            "localhost,127.0.0.1,::1,neha-space.neha-system.svc.cluster.local",
+        ),
+        (
+            "no_proxy",
+            "localhost,127.0.0.1,::1,neha-space.neha-system.svc.cluster.local",
+        ),
+    ];
     /// A daemon configuration or credential that must never reach a shell.
     const SECRET: &str = "NEHA_MASTER_KEY_CONTAINER_SHELL_TEST";
     /// The same, spelled the way a lower-case environment would carry it.
     const LOWER_SECRET: &str = "neha_provider_key_container_shell_test";
     /// A process variable outside the allowlist.
     const HOST_ONLY: &str = "HTTPS_PROXY_CONTAINER_SHELL_TEST";
+    /// Serializes tests that mutate the process environment.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
 
     fn environment(runtime: &LocalRuntime) -> Vec<(OsString, Option<OsString>)> {
         runtime
@@ -4332,7 +4377,9 @@ mod container_shell_tests {
 
     #[test]
     fn container_shell_inherits_the_worker_environment_and_no_neha_variables() {
+        let _env = lock_env();
         let mut touched: Vec<&str> = INHERITED.iter().map(|(key, _)| *key).collect();
+        touched.extend(PROXIES.iter().map(|(key, _)| *key));
         touched.push(SECRET);
         touched.push(LOWER_SECRET);
         touched.push(HOST_ONLY);
@@ -4347,6 +4394,9 @@ mod container_shell_tests {
             for (key, value) in INHERITED {
                 std::env::set_var(key, value);
             }
+            for (key, value) in PROXIES {
+                std::env::set_var(key, value);
+            }
             std::env::set_var(SECRET, "daemon-master-secret");
             std::env::set_var(LOWER_SECRET, "daemon-lower-secret");
             std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
@@ -4356,6 +4406,13 @@ mod container_shell_tests {
         let shell = environment(&runtime);
 
         for (key, value) in INHERITED {
+            assert_eq!(
+                value_of(&shell, key),
+                Some(OsStr::new(value)),
+                "{key} must reach the container shell"
+            );
+        }
+        for (key, value) in PROXIES {
             assert_eq!(
                 value_of(&shell, key),
                 Some(OsStr::new(value)),
@@ -4395,6 +4452,65 @@ mod container_shell_tests {
                 value_of(&shell, "LANG"),
                 Some(OsStr::new("C.UTF-8")),
                 "a missing or empty LANG must fall back to C.UTF-8"
+            );
+        }
+
+        // SAFETY: restores the process variables this test changed.
+        unsafe {
+            for (key, value) in restore {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_non_container_workspace_shell_does_not_inherit_the_proxy_environment() {
+        let _env = lock_env();
+        let mut touched: Vec<&str> = PROXIES.iter().map(|(key, _)| *key).collect();
+        touched.push(SECRET);
+        touched.push(HOST_ONLY);
+        let restore: Vec<(&str, Option<OsString>)> = touched
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+
+        // SAFETY: nextest runs each test in its own process, and every
+        // variable set here is restored before the test returns.
+        unsafe {
+            for (key, value) in PROXIES {
+                std::env::set_var(key, value);
+            }
+            std::env::set_var(SECRET, "daemon-master-secret");
+            std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
+        }
+        let fixture = tempfile::tempdir().expect("a temporary workspace");
+        let runtime = LocalRuntime::new(fixture.path()).expect("a workspace runtime");
+        let shell = environment(&runtime);
+
+        for (key, _) in PROXIES {
+            assert_eq!(
+                value_of(&shell, key),
+                None,
+                "a non-container Workspace must not inherit {key}"
+            );
+        }
+        assert_eq!(
+            value_of(&shell, HOST_ONLY),
+            None,
+            "a non-container Workspace inherits only its fixed environment"
+        );
+        assert_eq!(
+            value_of(&shell, SECRET),
+            None,
+            "a non-container Workspace must not inherit daemon credentials"
+        );
+        for (key, _) in &shell {
+            assert!(
+                !super::is_neha_env_key(key),
+                "{key:?} leaked a daemon variable into the shell environment"
             );
         }
 

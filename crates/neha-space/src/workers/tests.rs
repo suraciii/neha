@@ -657,10 +657,12 @@ async fn an_idle_stop_keeps_a_manual_hold_but_an_explicit_stop_ends_it() {
     // The manager's idle stop must not erase a Wake that raced it: the
     // next pass has to see the hold and start the Worker again.
     runtime.hold(computer);
+    runtime.mark_interactive(computer);
     runtime.stop_worker(computer).await.unwrap();
     assert!(runtime.held(computer), "an idle stop ended a manual hold");
-    assert!(
-        !runtime.was_interactive_since_boot(computer),
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
         "a stopped Worker kept its interactive idle mark"
     );
     assert!(
@@ -1533,7 +1535,7 @@ async fn a_failed_delete_keeps_reset_tracking() {
     assert!(runtime.delete(computer, &process).await.is_err());
     assert!(runtime.resets.lock().unwrap().contains_key(&op_id));
     assert!(
-        runtime.was_interactive_since_boot(computer),
+        runtime.last_interactive_activity(computer).is_some(),
         "a failed delete cleared the interactive mark"
     );
 }
@@ -1581,11 +1583,12 @@ async fn a_successful_delete_clears_reset_tracking_and_mark() {
 
     assert!(runtime.resets.lock().unwrap().is_empty());
     assert!(!process.lock().unwrap().is_resetting(computer));
-    assert!(
-        !runtime.was_interactive_since_boot(computer),
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
         "a successful delete kept the interactive mark of a removed Computer"
     );
-    assert_eq!(runtime.last_interactive_activity(computer), None);
+    assert_eq!(runtime.interactive_generation(computer), 0);
 }
 
 #[tokio::test]
@@ -2101,9 +2104,14 @@ fn a_watcher_demand_is_not_upgraded_by_its_bind() {
     // The quiet check's RemoteRuntime binds and acquires the ordinary demand
     // for the same Run.
     let bind = worker.acquire_run_demand(computer, run, acting);
-    assert!(
-        !worker.was_interactive_since_boot(computer),
+    assert_eq!(
+        worker.last_interactive_activity(computer),
+        None,
         "the Watcher check's own bind upgraded it to interactive"
+    );
+    assert!(
+        worker.demanding_interactive_runs(computer).is_empty(),
+        "a Watcher-only Run was reported as interactive demand"
     );
     assert!(worker.has_run_demand(computer));
     drop(bind);
@@ -2111,9 +2119,17 @@ fn a_watcher_demand_is_not_upgraded_by_its_bind() {
     drop(watcher);
     assert!(!worker.has_run_demand(computer));
 
-    // An interactive Run's first acquisition still upgrades the window.
-    drop(worker.acquire_run_demand(computer, Id::new(), acting));
-    assert!(worker.was_interactive_since_boot(computer));
+    // An interactive Run's first acquisition records its own activity and is
+    // the only kind that reports interactive demand.
+    let interactive_run = Id::new();
+    let interactive = worker.acquire_run_demand(computer, interactive_run, acting);
+    assert!(worker.last_interactive_activity(computer).is_some());
+    assert_eq!(
+        worker.demanding_interactive_runs(computer),
+        vec![interactive_run],
+        "an interactive Run was not reported as interactive demand"
+    );
+    drop(interactive);
 }
 
 /// A Supervisor that lost the Worker answers `404`; stopping an already-gone
@@ -2145,7 +2161,11 @@ async fn stopping_a_worker_the_supervisor_never_provisioned_is_success() {
     runtime.stop(computer).await.unwrap();
 
     assert_eq!(runtime.phase(computer), WorkerPhase::Asleep);
-    assert!(!runtime.was_interactive_since_boot(computer));
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "a stop kept the interactive mark"
+    );
 }
 
 /// The K8s Supervisor answers `404` to both reset reads and posts for a
@@ -2349,8 +2369,8 @@ fn a_watcher_idle_defaults_to_one_minute_and_clamps_to_the_idle_window() {
     assert_eq!(config.watcher_idle, Duration::from_secs(15));
 }
 
-/// A Wake, viewer, Run, or background process that marks the Computer while
-/// its stop is in flight keeps its mark and activity: the stop clears only the
+/// A viewer, Run, or background process that marks the Computer while its
+/// stop is in flight keeps its mark and activity: the stop clears only the
 /// state it observed.
 #[tokio::test]
 async fn a_stop_does_not_clear_interactive_work_marked_while_it_was_in_flight() {
@@ -2395,16 +2415,16 @@ async fn a_stop_does_not_clear_interactive_work_marked_while_it_was_in_flight() 
     stopping.await.unwrap().unwrap();
 
     assert!(
-        runtime.was_interactive_since_boot(computer),
+        runtime.last_interactive_activity(computer).is_some(),
         "a stop cleared interactive work marked while it was in flight"
     );
-    assert!(runtime.last_interactive_activity(computer).is_some());
+    assert!(runtime.interactive_generation(computer) > 0);
 }
 
-/// A manual Wake's hold marks the interactive window without recording work
-/// time; real interactive work (a Run's demand) records its own time.
+/// A manual Wake's hold keeps the Desktop up without marking interactive work;
+/// real interactive work (a Run's demand) records its own time.
 #[test]
-fn a_wake_window_marks_interactive_without_recording_work_time() {
+fn a_wake_hold_does_not_mark_interactive_work() {
     let runtime = WorkerRuntime::new(WorkerConfig::for_test(
         "http://127.0.0.1:1",
         "secret",
@@ -2415,15 +2435,15 @@ fn a_wake_window_marks_interactive_without_recording_work_time() {
     let computer = Id::new();
 
     runtime.hold(computer);
-    assert!(runtime.was_interactive_since_boot(computer));
     assert_eq!(
         runtime.last_interactive_activity(computer),
         None,
         "a Wake's hold recorded work time"
     );
-    assert!(
-        runtime.interactive_generation(computer) > 0,
-        "a Wake's hold did not advance the interactive generation"
+    assert_eq!(
+        runtime.interactive_generation(computer),
+        0,
+        "a Wake's hold marked the Computer as interactive work"
     );
 
     // A real interactive action (a Run's first demand) records its own time.
@@ -2432,7 +2452,6 @@ fn a_wake_window_marks_interactive_without_recording_work_time() {
         runtime.last_interactive_activity(computer).is_some(),
         "real interactive work recorded no time"
     );
-    assert!(runtime.was_interactive_since_boot(computer));
     assert!(
         runtime.interactive_generation(computer) > 0,
         "real interactive work lost the interactive generation"
@@ -2452,12 +2471,8 @@ fn interactive_marks_take_generation_and_time_inside_one_lock() {
     .unwrap();
     let computer = Id::new();
     let mut previous_generation = 0;
-    for mark in 0..32 {
-        if mark % 2 == 0 {
-            runtime.mark_interactive_window(computer);
-        } else {
-            runtime.mark_interactive(computer);
-        }
+    for _ in 0..32 {
+        runtime.mark_interactive(computer);
         let generation = runtime.interactive_generation(computer);
         assert!(
             generation > previous_generation,
@@ -2465,19 +2480,16 @@ fn interactive_marks_take_generation_and_time_inside_one_lock() {
         );
         previous_generation = generation;
     }
-    // A window mark never erases the last activity time, and a later activity
-    // mark never records an older time than the one it replaces.
+    // A later mark never records an older time than the one it replaces.
     let activity = runtime
         .last_interactive_activity(computer)
-        .expect("an activity mark recorded its time");
-    runtime.mark_interactive_window(computer);
-    assert_eq!(runtime.last_interactive_activity(computer), Some(activity));
+        .expect("a mark recorded its time");
     runtime.mark_interactive(computer);
     assert!(
         runtime
             .last_interactive_activity(computer)
             .is_some_and(|latest| latest >= activity),
-        "an activity mark moved the work time backwards"
+        "a mark moved the work time backwards"
     );
 
     // Concurrent marks: the final generation is exactly the number of marks,

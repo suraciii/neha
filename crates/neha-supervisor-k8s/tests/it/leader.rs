@@ -464,7 +464,17 @@ async fn single_replica_readyz_tracks_the_reflector_and_draining_without_a_lease
     supervisor.begin_draining();
     let (status, _) = oneshot_status(&app, "/readyz").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    let (status, retry_after) = oneshot_status(
+    let (status, _) = oneshot_status(
+        &app,
+        &format!("/v1/workers/{COMPUTER}/reset?space_id={SPACE}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "authorization runs before the draining refusal"
+    );
+    let (status, retry_after) = oneshot_authorized_status(
         &app,
         &format!("/v1/workers/{COMPUTER}/reset?space_id={SPACE}"),
     )

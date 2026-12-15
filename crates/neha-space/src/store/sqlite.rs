@@ -1410,13 +1410,15 @@ impl RecordBackend for SqliteStore {
     fn fail_workspace_restore(
         &self,
         computer: Id,
+        bump_generation: bool,
         now: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+    ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        archive::fail_workspace_restore(&mut exec, computer, now).await
+                        archive::fail_workspace_restore(&mut exec, computer, bump_generation, now)
+                            .await
                     })
                 })
                 .await

@@ -613,6 +613,10 @@ impl LeaderRuntime {
     }
 
     async fn claim_lease(&self, current: &Lease) -> Result<ClaimOutcome, LeaseError> {
+        // The watchdog bounds the whole promotion attempt, not only the gap
+        // after the RPCs return, so a slow claim cannot stretch the Lease's
+        // safety margin past its expiry.
+        let attempt_started = Instant::now();
         let now = Timestamp::now();
         let previous = current.spec.clone().unwrap_or_default();
         let mut next = current.clone();
@@ -642,7 +646,16 @@ impl LeaderRuntime {
             Ok(Some(confirmed))
                 if lease_has_live_holder(&confirmed, &self.identity, self.lease_ttl) =>
             {
-                Ok(ClaimOutcome::Claimed(Instant::now()))
+                if attempt_started.elapsed() >= self.watchdog {
+                    tracing::warn!(
+                        target: "neha::supervisor",
+                        event = "supervisor.leader_claim_unconfirmed",
+                        reason = "watchdog_exceeded",
+                        "the lease claim exceeded the watchdog budget; not promoting"
+                    );
+                    return Ok(ClaimOutcome::Unconfirmed);
+                }
+                Ok(ClaimOutcome::Claimed(attempt_started))
             }
             Ok(_) => {
                 tracing::warn!(
@@ -658,6 +671,9 @@ impl LeaderRuntime {
     }
 
     async fn renew_once(&self) -> Result<RenewOutcome, LeaseError> {
+        // The watchdog bounds the whole renewal attempt, so the confirmed
+        // renewal time recorded by the caller cannot be delayed by RPC latency.
+        let attempt_started = Instant::now();
         let Some(current) = self.lease_get().await? else {
             return Ok(RenewOutcome::Lost("the leader Lease disappeared"));
         };
@@ -706,7 +722,18 @@ impl LeaderRuntime {
             Ok(Some(confirmed))
                 if lease_has_live_holder(&confirmed, &self.identity, self.lease_ttl) =>
             {
-                Ok(RenewOutcome::Renewed(Instant::now()))
+                if attempt_started.elapsed() >= self.watchdog {
+                    tracing::warn!(
+                        target: "neha::supervisor",
+                        event = "supervisor.leader_renew_unconfirmed",
+                        reason = "watchdog_exceeded",
+                        "the lease renewal exceeded the watchdog budget; demoting"
+                    );
+                    return Ok(RenewOutcome::Lost(
+                        "the lease renewal exceeded the watchdog budget",
+                    ));
+                }
+                Ok(RenewOutcome::Renewed(attempt_started))
             }
             Ok(Some(confirmed)) if lease_holder_is(&confirmed, &self.identity) => {
                 tracing::warn!(
@@ -733,49 +760,74 @@ impl LeaderRuntime {
         self.changed.notify_waiters();
     }
 
-    /// Demotes and releases the Lease with an empty holder identity.
-    pub(crate) async fn release_lease(&self) {
+    /// Retires the current generation for shutdown and returns its number.
+    ///
+    /// The generation token is cancelled first so every in-flight write stops
+    /// before shutdown aborts leader work or releases the Lease. Returns `0`
+    /// when this replica holds no generation.
+    fn demote_for_shutdown(&self) -> u64 {
+        let Some((generation, token)) = self.step_down() else {
+            return 0;
+        };
+        self.finish_step_down(token);
+        tracing::info!(
+            target: "neha::supervisor",
+            event = "supervisor.leader_demoted_for_shutdown",
+            generation,
+            "Supervisor demoted its leader generation for shutdown"
+        );
+        generation
+    }
+
+    /// Releases the Lease for a generation already retired by
+    /// [`Self::demote_for_shutdown`].
+    pub(crate) async fn release_lease_with_generation(&self, generation: u64) {
         if !self.enabled {
             return;
         }
-        let generation = self.step_down().map(|(generation, token)| {
-            self.finish_step_down(token);
-            generation
-        });
         let timeout = self.watchdog.max(Duration::from_secs(1));
         match tokio::time::timeout(timeout, self.release_lease_loop()).await {
             Ok(Ok(ReleaseOutcome::Released)) => tracing::info!(
                 target: "neha::supervisor",
                 event = "supervisor.leader_released",
-                generation = generation.unwrap_or(0),
+                generation,
                 "Supervisor released the leader Lease"
             ),
             Ok(Ok(ReleaseOutcome::Missing)) => tracing::info!(
                 target: "neha::supervisor",
                 event = "supervisor.leader_release_missing",
-                generation = generation.unwrap_or(0),
+                generation,
                 "the leader Lease is already gone; release skipped"
             ),
             Ok(Ok(ReleaseOutcome::TakenOver)) => tracing::warn!(
                 target: "neha::supervisor",
                 event = "supervisor.leader_release_taken_over",
-                generation = generation.unwrap_or(0),
+                generation,
                 "the leader Lease is already held by another Supervisor; release skipped"
             ),
             Ok(Err(error)) => tracing::warn!(
                 target: "neha::supervisor",
                 event = "supervisor.leader_release_failed",
-                generation = generation.unwrap_or(0),
+                generation,
                 error = %error,
                 "the leader Lease could not be released; its TTL remains the fallback"
             ),
             Err(_) => tracing::warn!(
                 target: "neha::supervisor",
                 event = "supervisor.leader_release_timed_out",
-                generation = generation.unwrap_or(0),
+                generation,
                 "the leader Lease release timed out; its TTL remains the fallback"
             ),
         }
+    }
+
+    /// Demotes and releases the Lease with an empty holder identity.
+    pub async fn release_lease(&self) {
+        if !self.enabled {
+            return;
+        }
+        let generation = self.demote_for_shutdown();
+        self.release_lease_with_generation(generation).await;
     }
 
     /// Releases the Lease, retrying a CAS conflict after re-reading the holder.
@@ -819,13 +871,19 @@ impl LeaderTasks {
         }
     }
 
-    /// Stops election, releases a held Lease, and stops the leader work loop.
+    /// Stops election, retires the held generation, stops the leader work
+    /// loop, and only then releases the Lease.
+    ///
+    /// The coordinator must be fully exited before the Lease is released so a
+    /// Standby cannot acquire the Lease while the old generation's work is
+    /// still running.
     pub async fn shutdown(self, leader: &LeaderRuntime) {
         leader.stop();
         let _ = self.election.await;
-        leader.release_lease().await;
+        let generation = leader.demote_for_shutdown();
         self.coordinator.abort();
         let _ = self.coordinator.await;
+        leader.release_lease_with_generation(generation).await;
     }
 }
 
@@ -866,8 +924,349 @@ fn is_conflict(error: &LeaseError) -> bool {
 }
 
 #[cfg(test)]
+impl LeaderRuntime {
+    /// Marks this enabled runtime as a ready Leader for handler tests.
+    pub(crate) fn test_mark_ready_leader(&self) {
+        self.promote();
+        let generation = self
+            .state
+            .lock()
+            .expect("Supervisor leader state")
+            .generation;
+        assert!(
+            self.mark_ready(generation),
+            "the test Leader must become ready"
+        );
+    }
+
+    /// Points this Standby at a Leader target for forwarding tests.
+    pub(crate) fn test_set_standby_leader(&self, identity: &str) {
+        self.set_current_leader(LeaderTarget::parse(identity));
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt as _;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+    use serde_json::{Value, json};
+    use tower::service_fn;
+    use tracing_subscriber::layer::SubscriberExt as _;
+
     use super::*;
+
+    const IDENTITY: &str = "supervisor-a@127.0.0.1:8787";
+
+    fn json_response(status: StatusCode, body: Value) -> axum::http::Response<Body> {
+        axum::http::Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::to_vec(&body).expect("JSON response"),
+            ))
+            .expect("response builder")
+    }
+
+    type PutHook = Arc<dyn Fn(&Value) + Send + Sync>;
+
+    struct MockLeaseState {
+        lease: Value,
+        next_resource_version: u64,
+        get_delay: Duration,
+        put_delay: Duration,
+        on_put: Option<PutHook>,
+        put_bodies: Vec<Value>,
+    }
+
+    /// A minimal Kubernetes Lease endpoint injected through `tower`.
+    struct MockLeaseApi {
+        state: Arc<Mutex<MockLeaseState>>,
+    }
+
+    impl MockLeaseApi {
+        fn new(lease: Lease) -> Self {
+            Self {
+                state: Arc::new(Mutex::new(MockLeaseState {
+                    lease: serde_json::to_value(lease).expect("a Lease serializes"),
+                    next_resource_version: 2,
+                    get_delay: Duration::ZERO,
+                    put_delay: Duration::ZERO,
+                    on_put: None,
+                    put_bodies: Vec::new(),
+                })),
+            }
+        }
+
+        fn set_delays(&self, get_delay: Duration, put_delay: Duration) {
+            let mut state = self.state.lock().expect("mock Lease state");
+            state.get_delay = get_delay;
+            state.put_delay = put_delay;
+        }
+
+        fn set_on_put(&self, hook: impl Fn(&Value) + Send + Sync + 'static) {
+            self.state.lock().expect("mock Lease state").on_put = Some(Arc::new(hook));
+        }
+
+        fn puts(&self) -> Vec<Value> {
+            self.state
+                .lock()
+                .expect("mock Lease state")
+                .put_bodies
+                .clone()
+        }
+
+        fn client(&self) -> Client {
+            let state = Arc::clone(&self.state);
+            let service = service_fn(move |request: Request<kube::client::Body>| {
+                let state = Arc::clone(&state);
+                async move {
+                    let (parts, body) = request.into_parts();
+                    let bytes = body.collect().await.expect("request body").to_bytes();
+                    let response = match parts.method {
+                        Method::GET => {
+                            let delay = state.lock().expect("mock Lease state").get_delay;
+                            tokio::time::sleep(delay).await;
+                            let lease = state.lock().expect("mock Lease state").lease.clone();
+                            json_response(StatusCode::OK, lease)
+                        }
+                        Method::PUT => {
+                            let delay = state.lock().expect("mock Lease state").put_delay;
+                            tokio::time::sleep(delay).await;
+                            let mut lease: Value =
+                                serde_json::from_slice(&bytes).expect("a Lease JSON body");
+                            let (hook, resource_version) = {
+                                let mut state = state.lock().expect("mock Lease state");
+                                let resource_version = state.next_resource_version;
+                                state.next_resource_version += 1;
+                                (state.on_put.clone(), resource_version)
+                            };
+                            lease["metadata"]["resourceVersion"] =
+                                json!(resource_version.to_string());
+                            if let Some(hook) = &hook {
+                                hook(&lease);
+                            }
+                            let mut state = state.lock().expect("mock Lease state");
+                            state.lease = lease.clone();
+                            state.put_bodies.push(lease.clone());
+                            json_response(StatusCode::OK, lease)
+                        }
+                        _ => json_response(StatusCode::METHOD_NOT_ALLOWED, json!({})),
+                    };
+                    Ok::<_, std::convert::Infallible>(response)
+                }
+            });
+            Client::new(service, "neha-workers")
+        }
+    }
+
+    fn leader_config(watchdog: Duration, request_timeout: Duration) -> Config {
+        Config::new("neha-workers", "token")
+            .with_leader_election(
+                "supervisor-a",
+                "127.0.0.1:8787".parse().expect("a Pod address"),
+            )
+            .with_leader_timing(Duration::from_secs(15), Duration::from_millis(50), watchdog)
+            .with_leader_request_timeout(request_timeout)
+    }
+
+    fn lease_with_holder(holder: Option<&str>) -> Lease {
+        Lease {
+            metadata: ObjectMeta {
+                name: Some(LEADER_LEASE_NAME.to_owned()),
+                namespace: Some("neha-system".to_owned()),
+                resource_version: Some("1".to_owned()),
+                uid: Some("uid-1".to_owned()),
+                ..ObjectMeta::default()
+            },
+            spec: Some(LeaseSpec {
+                acquire_time: Some(MicroTime(Timestamp::now())),
+                holder_identity: holder.map(str::to_owned),
+                lease_duration_seconds: Some(15),
+                lease_transitions: Some(0),
+                renew_time: Some(MicroTime(Timestamp::now())),
+                ..LeaseSpec::default()
+            }),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_claim_past_the_watchdog_does_not_promote() {
+        let api = MockLeaseApi::new(lease_with_holder(None));
+        api.set_delays(Duration::from_millis(80), Duration::from_millis(80));
+        let leader = LeaderRuntime::new(
+            api.client(),
+            &leader_config(Duration::from_millis(120), Duration::from_millis(500)),
+        );
+        let outcome = leader
+            .claim_lease(&lease_with_holder(None))
+            .await
+            .expect("the claim result");
+        assert!(
+            matches!(outcome, ClaimOutcome::Unconfirmed),
+            "a claim whose RPCs exceed the watchdog budget must not promote"
+        );
+        assert_eq!(api.puts().len(), 1, "the claim was still attempted");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_confirmed_claim_anchors_the_watchdog_at_the_attempt_start() {
+        let api = MockLeaseApi::new(lease_with_holder(None));
+        api.set_delays(Duration::from_millis(20), Duration::from_millis(30));
+        let leader = LeaderRuntime::new(
+            api.client(),
+            &leader_config(Duration::from_millis(200), Duration::from_millis(500)),
+        );
+        let outcome = leader
+            .claim_lease(&lease_with_holder(None))
+            .await
+            .expect("the claim result");
+        let ClaimOutcome::Claimed(confirmed_at) = outcome else {
+            panic!("a claim within the watchdog budget must be confirmed");
+        };
+        assert!(
+            confirmed_at.elapsed() >= Duration::from_millis(50),
+            "the confirmed instant must predate the claim RPCs"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_renewal_past_the_watchdog_loses_the_lease() {
+        let api = MockLeaseApi::new(lease_with_holder(Some(IDENTITY)));
+        api.set_delays(Duration::from_millis(50), Duration::from_millis(60));
+        let leader = LeaderRuntime::new(
+            api.client(),
+            &leader_config(Duration::from_millis(120), Duration::from_millis(500)),
+        );
+        let outcome = leader.renew_once().await.expect("the renewal result");
+        assert!(
+            matches!(
+                outcome,
+                RenewOutcome::Lost("the lease renewal exceeded the watchdog budget")
+            ),
+            "a renewal whose RPCs exceed the watchdog budget must lose the Lease"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_confirmed_renewal_anchors_the_watchdog_at_the_attempt_start() {
+        let api = MockLeaseApi::new(lease_with_holder(Some(IDENTITY)));
+        api.set_delays(Duration::from_millis(20), Duration::from_millis(20));
+        let leader = LeaderRuntime::new(
+            api.client(),
+            &leader_config(Duration::from_millis(200), Duration::from_millis(500)),
+        );
+        let outcome = leader.renew_once().await.expect("the renewal result");
+        let RenewOutcome::Renewed(confirmed_at) = outcome else {
+            panic!("a renewal within the watchdog budget must succeed");
+        };
+        assert!(
+            confirmed_at.elapsed() >= Duration::from_millis(60),
+            "the confirmed instant must predate the renewal RPCs"
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("log buffer").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct ExitOnDrop(Arc<AtomicBool>);
+
+    impl Drop for ExitOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_exits_election_and_coordinator_before_releasing_the_lease() {
+        let election_exited = Arc::new(AtomicBool::new(false));
+        let coordinator_exited = Arc::new(AtomicBool::new(false));
+        let observations = Arc::new(Mutex::new(Vec::new()));
+        let api = MockLeaseApi::new(lease_with_holder(Some(IDENTITY)));
+        let hook_election = Arc::clone(&election_exited);
+        let hook_coordinator = Arc::clone(&coordinator_exited);
+        let hook_observations = Arc::clone(&observations);
+        api.set_on_put(move |_lease| {
+            hook_observations
+                .lock()
+                .expect("shutdown observations")
+                .push((
+                    hook_election.load(Ordering::SeqCst),
+                    hook_coordinator.load(Ordering::SeqCst),
+                ));
+        });
+        let buffer = SharedBuffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            json_subscriber::fmt::layer()
+                .with_current_span(false)
+                .with_span_list(false)
+                .flatten_event(true)
+                .with_writer(move || writer.clone()),
+        );
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let leader = LeaderRuntime::new(
+            api.client(),
+            &leader_config(Duration::from_secs(1), Duration::from_millis(250)),
+        );
+        leader.test_mark_ready_leader();
+        let shutdown_token = leader.shutdown.clone();
+        let task_election_exited = Arc::clone(&election_exited);
+        let election = tokio::spawn(async move {
+            shutdown_token.cancelled().await;
+            task_election_exited.store(true, Ordering::SeqCst);
+        });
+        let task_coordinator_exited = Arc::clone(&coordinator_exited);
+        let coordinator = tokio::spawn(async move {
+            let _exited = ExitOnDrop(task_coordinator_exited);
+            std::future::pending::<()>().await;
+        });
+        let tasks = LeaderTasks::new(election, coordinator);
+        tasks.shutdown(&leader).await;
+        drop(_guard);
+
+        assert!(!leader.is_ready_leader());
+        let puts = api.puts();
+        assert_eq!(puts.len(), 1, "shutdown releases the Lease exactly once");
+        assert_eq!(
+            puts[0]["spec"]["holderIdentity"],
+            Value::Null,
+            "the release clears the holder identity"
+        );
+        assert_eq!(
+            *observations.lock().expect("shutdown observations"),
+            vec![(true, true)],
+            "election and coordinator must exit before the release PUT"
+        );
+        let logs =
+            String::from_utf8(buffer.0.lock().expect("log buffer").clone()).expect("UTF-8 logs");
+        let events: Vec<Value> = logs
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let demoted = events
+            .iter()
+            .find(|event| event["event"] == json!("supervisor.leader_demoted_for_shutdown"))
+            .expect("a demotion log");
+        assert_eq!(demoted["generation"], json!(1));
+        let released = events
+            .iter()
+            .find(|event| event["event"] == json!("supervisor.leader_released"))
+            .expect("a release log");
+        assert_eq!(released["generation"], json!(1));
+    }
 
     #[test]
     fn a_holder_identity_round_trips_its_pod_address() {

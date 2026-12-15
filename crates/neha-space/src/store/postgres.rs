@@ -2044,11 +2044,12 @@ impl RecordBackend for PostgresStore {
     fn fail_workspace_restore(
         &self,
         computer: Id,
+        bump_generation: bool,
         now: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+    ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
             if !self.archive_gate().await? {
-                return Ok(false);
+                return Ok(None);
             }
             let context = self.wakeup_context();
             let _projected = match &context {
@@ -2057,7 +2058,9 @@ impl RecordBackend for PostgresStore {
             };
             let _write = self.write_lock.lock().await;
             let (mut tx, _) = self.begin_fenced_write().await?;
-            let changed = archive::fail_workspace_restore(&mut tx.exec(), computer, now).await?;
+            let changed =
+                archive::fail_workspace_restore(&mut tx.exec(), computer, bump_generation, now)
+                    .await?;
             let wrote = self
                 .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
                 .await?;

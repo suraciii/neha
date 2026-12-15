@@ -45,6 +45,9 @@ pub const RESTORE_GENERATION_LABEL: &str = "neha.restore-generation";
 pub const ARCHIVE_INTENT_ANNOTATION: &str = "neha.archive-intent";
 /// PVC annotation carrying an unresolved restore intent (`timestamp:generation`).
 pub const RESTORE_INTENT_ANNOTATION: &str = "neha.restore-intent";
+/// PVC annotation recording the observed restore state (`"running"`,
+/// `"complete"`, or `"failed"`), aligned with the reset state annotation.
+pub const RESTORE_STATE_ANNOTATION: &str = "neha.restore-state";
 /// Prefix of an archive Job name.
 pub const ARCHIVE_JOB_PREFIX: &str = "neha-archive-";
 /// Prefix of a restore Job name.

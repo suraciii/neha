@@ -6629,29 +6629,41 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     let restoring_due = first.store.earliest_archive_due_at().await.unwrap();
     let after = Timestamp::now();
     assert_resume_deadline(restoring_due, before, after);
-    assert!(
-        first
-            .store
-            .fail_workspace_restore(computer, 8_000)
-            .await
-            .unwrap()
+    let failed_restore = first
+        .store
+        .fail_workspace_restore(computer, false, 8_000)
+        .await
+        .unwrap()
+        .expect("the restoring row rolled back to archived");
+    assert_eq!(
+        failed_restore,
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some(pending_key.to_owned()),
+            sha256: Some("abc123".to_owned()),
+            bytes: Some(4_096),
+            updated_at: 8_000,
+        },
+        "a failed restore returns the archived row with its object metadata intact"
     );
     assert_eq!(
         first.store.earliest_archive_due_at().await.unwrap(),
         None,
         "an archived row schedules no wakeup"
     );
-    let failed_restore = first
-        .store
-        .computer_workspace_archive(computer)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(failed_restore.state, WorkspaceArchiveState::Archived);
-    assert_eq!(failed_restore.object_key, archived.object_key);
-    assert_eq!(failed_restore.sha256, archived.sha256);
-    assert_eq!(failed_restore.bytes, archived.bytes);
-    assert_eq!(failed_restore.updated_at, 8_000);
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap(),
+        Some(failed_restore),
+        "the failed restore's row is persisted in the ledger"
+    );
 
     assert!(
         first
@@ -7106,6 +7118,135 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
             .result,
         Some(json!({"first": true})),
         "settling through the archived-reset path never overwrites a result"
+    );
+}
+
+/// F10: rolling a failed restore back is one atomic compare-and-set. It only
+/// matches `restoring`, optionally advances the generation in that same
+/// statement, and never resurrects a deleted row or overwrites an active one.
+async fn workspace_archive_restore_failure_is_one_cas<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let store = &fixture.store;
+    let computer = Id::new();
+    let seeded = WorkspaceArchiveRow {
+        computer_id: computer,
+        state: WorkspaceArchiveState::Restoring,
+        last_awake_at: 1_000,
+        unassigned_since: Some(1_500),
+        archive_generation: 3,
+        object_key: Some("spaces/s/workspaces/c/gen-3.tar.gz".to_owned()),
+        sha256: Some("digest-3".to_owned()),
+        bytes: Some(1_024),
+        updated_at: 7_000,
+    };
+    store
+        .upsert_workspace_archive(seeded.clone())
+        .await
+        .unwrap();
+
+    // `bump_generation = false` rolls back to archived and keeps the
+    // generation and every other field intact.
+    let rolled_back = store
+        .fail_workspace_restore(computer, false, 8_000)
+        .await
+        .unwrap()
+        .expect("the restoring row rolled back to archived");
+    assert_eq!(
+        rolled_back,
+        WorkspaceArchiveRow {
+            state: WorkspaceArchiveState::Archived,
+            updated_at: 8_000,
+            ..seeded.clone()
+        }
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(rolled_back.clone())
+    );
+
+    // The state guard only matches `restoring`: an archived row is untouched.
+    assert_eq!(
+        store
+            .fail_workspace_restore(computer, true, 8_100)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(rolled_back)
+    );
+
+    // `bump_generation = true` archives and advances the generation in the
+    // same statement.
+    assert!(
+        store
+            .begin_workspace_restore(computer, 8_200)
+            .await
+            .unwrap()
+    );
+    let bumped = store
+        .fail_workspace_restore(computer, true, 8_300)
+        .await
+        .unwrap()
+        .expect("the restoring row rolled back to archived");
+    assert_eq!(
+        bumped,
+        WorkspaceArchiveRow {
+            state: WorkspaceArchiveState::Archived,
+            archive_generation: 4,
+            updated_at: 8_300,
+            ..seeded.clone()
+        }
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(bumped)
+    );
+
+    // An active row is never overwritten by a stale restore failure.
+    let active = WorkspaceArchiveRow {
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 8_400,
+        unassigned_since: None,
+        archive_generation: 4,
+        object_key: None,
+        sha256: None,
+        bytes: None,
+        updated_at: 8_400,
+        ..seeded.clone()
+    };
+    store
+        .upsert_workspace_archive(active.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fail_workspace_restore(computer, true, 8_500)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        Some(active)
+    );
+
+    // A deleted row is never resurrected.
+    store
+        .delete_computer_workspace_archive(computer)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fail_workspace_restore(computer, true, 8_600)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store.computer_workspace_archive(computer).await.unwrap(),
+        None
     );
 }
 
@@ -7612,6 +7753,8 @@ macro_rules! contract_tests {
             contract_case!(background_processes_round_trip_and_cascade_deletes);
 
             contract_case!(workspace_archive_ledger_round_trips_and_gates_transitions);
+
+            contract_case!(workspace_archive_restore_failure_is_one_cas);
 
             contract_case!(workspace_archive_activity_preserves_unassigned_since);
 

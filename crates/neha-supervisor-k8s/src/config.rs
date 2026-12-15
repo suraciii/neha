@@ -22,6 +22,11 @@ pub(crate) const POD_ADDR_ENV: &str = "NEHA_POD_ADDR";
 pub(crate) const POD_ID_ENV: &str = "NEHA_POD_ID";
 /// The environment variable that names the Pod's own namespace.
 pub(crate) const POD_NAMESPACE_ENV: &str = "POD_NAMESPACE";
+/// The environment variable that configures an explicit HTTP(S) egress proxy
+/// for Worker Pods.
+pub(crate) const WORKER_EGRESS_PROXY_ENV: &str = "NEHA_WORKER_EGRESS_PROXY";
+/// The environment variable that lists hosts exempted from the Worker proxy.
+pub(crate) const WORKER_NO_PROXY_ENV: &str = "NEHA_WORKER_NO_PROXY";
 /// The default namespace of the Supervisor Pod and its leader Lease.
 pub const DEFAULT_LEADER_NAMESPACE: &str = "neha-system";
 /// The default leader Lease duration.
@@ -60,6 +65,10 @@ pub struct Config {
     worker_image: String,
     cleanup_image: String,
     space_url: String,
+    /// Validated explicit HTTP(S) proxy injected into Worker Pods.
+    pub(crate) worker_egress_proxy: Option<String>,
+    /// Extra hosts whose Worker proxy traffic bypasses the configured proxy.
+    pub(crate) worker_no_proxy: Vec<String>,
     public_host: Option<String>,
     runtime_class: Option<String>,
     storage_class: Option<String>,
@@ -92,6 +101,8 @@ impl Config {
     /// supplies the deployment domain used to validate hosted public Hosts.
     /// `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` is optional; when set it must be
     /// a positive number of seconds and is forwarded to every Worker.
+    /// `NEHA_WORKER_EGRESS_PROXY` and `NEHA_WORKER_NO_PROXY` are optional Worker
+    /// proxy settings; blank means unset, and a malformed value refuses startup.
     pub fn from_env() -> Result<Self, String> {
         let token = required("NEHA_SUPERVISOR_TOKEN")?;
         let worker_image = required("NEHA_WORKER_IMAGE")?;
@@ -102,6 +113,8 @@ impl Config {
             return Err("NEHA_SPACE_URL must be an HTTP(S) URL".to_owned());
         }
         let public_host = optional("NEHA_PUBLIC_HOST")?;
+        let worker_egress_proxy = env_worker_egress_proxy()?;
+        let worker_no_proxy = env_worker_no_proxy()?;
         let bind = std::env::var("NEHA_SUPERVISOR_BIND")
             .unwrap_or_else(|_| "0.0.0.0:8787".to_owned())
             .parse()
@@ -187,6 +200,8 @@ impl Config {
                 .unwrap_or_else(|| worker_image.clone()),
             worker_image,
             space_url,
+            worker_egress_proxy,
+            worker_no_proxy,
             public_host,
             runtime_class: optional("NEHA_WORKER_RUNTIME_CLASS")?,
             storage_class: optional("NEHA_WORKER_STORAGE_CLASS")?,
@@ -223,6 +238,8 @@ impl Config {
             worker_image: "neha-worker:test".to_owned(),
             cleanup_image: "neha-worker:test".to_owned(),
             space_url: "http://neha-gateway.neha-system.svc.cluster.local".to_owned(),
+            worker_egress_proxy: None,
+            worker_no_proxy: Vec::new(),
             public_host: None,
             runtime_class: None,
             storage_class: None,
@@ -278,6 +295,19 @@ impl Config {
     #[must_use]
     pub fn space_url(&self) -> &str {
         &self.space_url
+    }
+
+    /// Returns the validated explicit HTTP(S) egress proxy injected into
+    /// Workers, when one is configured.
+    #[must_use]
+    pub fn worker_egress_proxy(&self) -> Option<&str> {
+        self.worker_egress_proxy.as_deref()
+    }
+
+    /// Returns the extra hosts whose Worker proxy traffic bypasses the proxy.
+    #[must_use]
+    pub fn worker_no_proxy(&self) -> &[String] {
+        &self.worker_no_proxy
     }
 
     /// Returns the deployment's default public Host.
@@ -456,6 +486,24 @@ impl Config {
     #[must_use]
     pub fn with_space_url(mut self, space_url: impl Into<String>) -> Self {
         self.space_url = space_url.into();
+        self
+    }
+
+    /// Sets the egress proxy injected into Worker Pods for embedded tests.
+    #[must_use]
+    pub fn with_worker_egress_proxy(mut self, proxy: impl Into<String>) -> Self {
+        self.worker_egress_proxy = Some(proxy.into());
+        self
+    }
+
+    /// Sets the extra proxy-bypass hosts for embedded tests.
+    #[must_use]
+    pub fn with_worker_no_proxy<I, S>(mut self, entries: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.worker_no_proxy = entries.into_iter().map(Into::into).collect();
         self
     }
 
@@ -665,102 +713,292 @@ fn positive_seconds(name: &str, raw: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{name} must be a positive number of seconds, not {raw:?}"))
 }
 
-/// Parses one Kubernetes resource quantity into its base-unit value.
-pub(crate) fn quantity_value(raw: &str) -> Option<f64> {
-    let digits = raw.strip_prefix('+').unwrap_or(raw);
-    if digits.starts_with('-') {
-        return None;
+/// Reads `NEHA_WORKER_EGRESS_PROXY`, treating empty or blank as unset.
+fn env_worker_egress_proxy() -> Result<Option<String>, String> {
+    match std::env::var(WORKER_EGRESS_PROXY_ENV) {
+        Ok(raw) => parse_worker_egress_proxy(&raw),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{WORKER_EGRESS_PROXY_ENV} is not UTF-8"))
+        }
     }
-    let number_end = digits
-        .char_indices()
-        .take_while(|(_, character)| character.is_ascii_digit() || *character == '.')
-        .last()
-        .map_or(0, |(index, character)| index + character.len_utf8());
-    let (number, suffix) = digits.split_at(number_end);
-    if number.is_empty()
-        || number.matches('.').count() > 1
-        || !number.contains(|c: char| c.is_ascii_digit())
-    {
-        return None;
-    }
-    let value = number.parse::<f64>().ok()?;
-    let multiplier = quantity_multiplier(suffix)?;
-    let scaled = value * multiplier;
-    scaled.is_finite().then_some(scaled)
 }
 
-/// Returns the base-unit multiplier of a Kubernetes quantity suffix.
-fn quantity_multiplier(suffix: &str) -> Option<f64> {
-    let multiplier = match suffix {
-        "" => 1.0,
-        "n" => 1e-9,
-        "u" => 1e-6,
-        "m" => 1e-3,
-        "k" => 1e3,
-        "M" => 1e6,
-        "G" => 1e9,
-        "T" => 1e12,
-        "P" => 1e15,
-        "E" => 1e18,
-        "Ki" => 1024.0,
-        "Mi" => 1024f64.powi(2),
-        "Gi" => 1024f64.powi(3),
-        "Ti" => 1024f64.powi(4),
-        "Pi" => 1024f64.powi(5),
-        "Ei" => 1024f64.powi(6),
-        _ => {
-            let exponent = suffix
+/// Parses and validates the optional Worker egress proxy URL.
+///
+/// The proxy is an explicit HTTP(S) URL with a host and optional port. It
+/// carries no credentials, path, query, or fragment: the value is written in
+/// plain text into Worker Pod specs, and a proxy URL with a path would silently
+/// change how clients address it.
+fn parse_worker_egress_proxy(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.contains('\\') {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not contain a backslash"
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not contain whitespace or control characters"
+        ));
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must be an http:// or https:// URL"
+        ));
+    };
+    if !matches!(scheme, "http" | "https") {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must be an http:// or https:// URL"
+        ));
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    if authority.is_empty() {
+        return Err(format!("{WORKER_EGRESS_PROXY_ENV} must include a host"));
+    }
+    if authority.contains('@') {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not include userinfo"
+        ));
+    }
+    if authority.ends_with(':') {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not have an empty port"
+        ));
+    }
+    if !tail.is_empty() && tail != "/" {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not include a path, query, or fragment"
+        ));
+    }
+    let parsed =
+        Url::parse(trimmed).map_err(|_| format!("{WORKER_EGRESS_PROXY_ENV} is not a valid URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must be an http:// or https:// URL"
+        ));
+    }
+    if parsed.host().is_none() || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(format!("{WORKER_EGRESS_PROXY_ENV} must include a host"));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not include userinfo"
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!(
+            "{WORKER_EGRESS_PROXY_ENV} must not include a query or fragment"
+        ));
+    }
+    if parsed.path() != "/" {
+        return Err(format!("{WORKER_EGRESS_PROXY_ENV} must not include a path"));
+    }
+    Ok(Some(parsed.to_string()))
+}
+
+/// Reads `NEHA_WORKER_NO_PROXY`, treating empty or blank as no entries.
+fn env_worker_no_proxy() -> Result<Vec<String>, String> {
+    match std::env::var(WORKER_NO_PROXY_ENV) {
+        Ok(raw) => parse_worker_no_proxy(&raw),
+        Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err(format!("{WORKER_NO_PROXY_ENV} is not UTF-8"))
+        }
+    }
+}
+
+/// Parses the comma-separated proxy-bypass list, ignoring empty entries.
+fn parse_worker_no_proxy(raw: &str) -> Result<Vec<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for entry in trimmed.split(',') {
+        if entry.is_empty() {
+            continue;
+        }
+        if entry
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(format!(
+                "{WORKER_NO_PROXY_ENV} entry {entry:?} must not contain whitespace or control characters"
+            ));
+        }
+        entries.push(entry.to_owned());
+    }
+    Ok(entries)
+}
+
+/// Parses one Kubernetes resource quantity into nanounits (10^-9 base units).
+///
+/// The shared contract with the cluster audit keeps every value as an exact
+/// integer in `u128`: decimal suffixes and scientific exponents shift decimal
+/// places, binary suffixes multiply by `1024^k`, and nothing is rounded. A
+/// value with a non-zero digit finer than `10^-9` base units is rejected rather
+/// than truncated, and every value must fit in `0..=(i64::MAX * 10^9)`
+/// nanounits, matching Kubernetes `resource.Quantity`'s int64 base-unit range.
+/// Zero parses; callers that need a positive quantity reject it.
+#[cfg(test)]
+pub(crate) fn quantity_value(raw: &str) -> Option<u128> {
+    parse_quantity(raw).ok()
+}
+
+/// Why a quantity could not be parsed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuantityError {
+    /// The text is not a Kubernetes quantity at all.
+    Invalid,
+    /// A non-zero value needs a finer unit than `10^-9` base units.
+    Precision,
+    /// The value is outside the shared exact range or overflows `u128`.
+    Overflow,
+}
+
+/// Largest quantity, in nanounits, accepted by the shared exact contract.
+const QUANTITY_MAX_NANOS: u128 = (i64::MAX as u128) * 1_000_000_000;
+
+/// Returns `10^exponent` when it fits in `u128`.
+fn power_of_ten(exponent: u64) -> Option<u128> {
+    let mut value = 1_u128;
+    for _ in 0..exponent {
+        value = value.checked_mul(10)?;
+    }
+    Some(value)
+}
+
+/// Parses one Kubernetes resource quantity into nanounits (10^-9 base units).
+fn parse_quantity(raw: &str) -> Result<u128, QuantityError> {
+    let text = raw.trim();
+    let digits = text.strip_prefix('+').unwrap_or(text);
+    let mut mantissa = 0_u128;
+    let mut trailing_zeros = 0_i64;
+    let mut fraction_digits = 0_i64;
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    let mut index = 0_usize;
+    let bytes = digits.as_bytes();
+    while index < bytes.len() {
+        match bytes[index] {
+            digit @ b'0'..=b'9' => {
+                seen_digit = true;
+                let value = u128::from(digit - b'0');
+                if value == 0 {
+                    if mantissa != 0 {
+                        trailing_zeros = trailing_zeros
+                            .checked_add(1)
+                            .ok_or(QuantityError::Overflow)?;
+                    }
+                } else {
+                    // Zeros that a later digit closes stay part of the
+                    // mantissa; zeros at the end are folded into the decimal
+                    // shift so long trailing runs do not overflow `u128`.
+                    for _ in 0..trailing_zeros {
+                        mantissa = mantissa.checked_mul(10).ok_or(QuantityError::Overflow)?;
+                    }
+                    trailing_zeros = 0;
+                    mantissa = mantissa
+                        .checked_mul(10)
+                        .and_then(|current| current.checked_add(value))
+                        .ok_or(QuantityError::Overflow)?;
+                }
+                if seen_dot {
+                    fraction_digits = fraction_digits
+                        .checked_add(1)
+                        .ok_or(QuantityError::Overflow)?;
+                }
+                index += 1;
+            }
+            b'.' if !seen_dot => {
+                seen_dot = true;
+                index += 1;
+            }
+            _ => break,
+        }
+    }
+    if !seen_digit {
+        return Err(QuantityError::Invalid);
+    }
+    let suffix = &digits[index..];
+    let (suffix_exponent, binary): (i64, u128) = match suffix {
+        "" => (0, 1),
+        "n" => (-9, 1),
+        "u" => (-6, 1),
+        "m" => (-3, 1),
+        "k" => (3, 1),
+        "M" => (6, 1),
+        "G" => (9, 1),
+        "T" => (12, 1),
+        "P" => (15, 1),
+        "E" => (18, 1),
+        "Ki" => (0, 1024),
+        "Mi" => (0, 1024_u128.pow(2)),
+        "Gi" => (0, 1024_u128.pow(3)),
+        "Ti" => (0, 1024_u128.pow(4)),
+        "Pi" => (0, 1024_u128.pow(5)),
+        "Ei" => (0, 1024_u128.pow(6)),
+        other => {
+            let exponent = other
                 .strip_prefix('e')
-                .or_else(|| suffix.strip_prefix('E'))?;
-            let exponent = exponent.parse::<i32>().ok()?;
-            10f64.powi(exponent)
+                .or_else(|| other.strip_prefix('E'))
+                .ok_or(QuantityError::Invalid)?;
+            let exponent = exponent
+                .parse::<i32>()
+                .map_err(|_| QuantityError::Invalid)?;
+            (i64::from(exponent), 1)
         }
     };
-    multiplier.is_finite().then_some(multiplier)
-}
-
-/// Largest base-unit magnitude whose integer part compares exactly in `f64`.
-const QUANTITY_MAX_BASE: f64 = 9_007_199_254_740_992.0;
-/// Largest number of decimal significant digits accepted for a quantity.
-const QUANTITY_MAX_DIGITS: usize = 15;
-
-/// Counts the significant decimal digits of a quantity's numeric part.
-fn quantity_digits(raw: &str) -> usize {
-    let digits = raw.strip_prefix('+').unwrap_or(raw);
-    let mut count = 0;
-    let mut leading = true;
-    for character in digits.chars() {
-        if character == '.' {
-            continue;
-        }
-        if !character.is_ascii_digit() {
-            break;
-        }
-        if leading && character == '0' {
-            continue;
-        }
-        leading = false;
-        count += 1;
+    if mantissa == 0 {
+        return Ok(0);
     }
-    count
+    // nanos = mantissa * binary * 10^scale
+    let scale = 9_i64
+        .checked_add(suffix_exponent)
+        .and_then(|value| value.checked_sub(fraction_digits))
+        .and_then(|value| value.checked_add(trailing_zeros))
+        .ok_or(QuantityError::Overflow)?;
+    let product = mantissa
+        .checked_mul(binary)
+        .ok_or(QuantityError::Overflow)?;
+    let nanos = if scale >= 0 {
+        let factor = power_of_ten(scale.unsigned_abs()).ok_or(QuantityError::Overflow)?;
+        product.checked_mul(factor).ok_or(QuantityError::Overflow)?
+    } else {
+        let divisor = power_of_ten(scale.unsigned_abs()).ok_or(QuantityError::Precision)?;
+        if product % divisor != 0 {
+            return Err(QuantityError::Precision);
+        }
+        product / divisor
+    };
+    if nanos > QUANTITY_MAX_NANOS {
+        return Err(QuantityError::Overflow);
+    }
+    Ok(nanos)
 }
 
 /// Validates one positive Kubernetes resource quantity.
-///
-/// Values beyond `2^53` base units or with more than 15 significant decimal
-/// digits are rejected: their ordering is no longer exact in `f64`, so the
-/// request-versus-limit comparison could silently accept a wrong pair.
-fn positive_quantity(name: &str, raw: &str) -> Result<f64, String> {
-    let value = quantity_value(raw)
-        .filter(|value| *value > 0.0)
-        .ok_or_else(|| format!("{name} is not a positive Kubernetes resource quantity: {raw:?}"))?;
-    if quantity_digits(raw) > QUANTITY_MAX_DIGITS || value > QUANTITY_MAX_BASE {
-        return Err(format!(
-            "{name} is outside the exactly comparable resource range (at most \
-             {QUANTITY_MAX_DIGITS} significant digits and 2^53 base units): {raw:?}"
-        ));
+fn positive_quantity(name: &str, raw: &str) -> Result<u128, String> {
+    match parse_quantity(raw) {
+        Ok(value) if value > 0 => Ok(value),
+        Ok(_) | Err(QuantityError::Invalid) => Err(format!(
+            "{name} is not a positive Kubernetes resource quantity: {raw:?}"
+        )),
+        Err(QuantityError::Precision) => Err(format!(
+            "{name} has a non-zero value finer than 10^-9 base units: {raw:?}"
+        )),
+        Err(QuantityError::Overflow) => Err(format!(
+            "{name} is outside the shared exact resource range (at most i64::MAX base units in 10^-9 steps): {raw:?}"
+        )),
     }
-    Ok(value)
 }
 
 /// Refuses a request that is larger than its own limit.
@@ -784,36 +1022,60 @@ fn ensure_request_within_limit(
 mod tests {
     use super::*;
 
-    fn assert_close(actual: Option<f64>, expected: f64) {
-        let actual = actual.expect("a quantity");
-        assert!(
-            (actual - expected).abs() < 1e-9,
-            "{actual} differs from {expected}"
-        );
-    }
-
     #[test]
     fn resource_quantities_accept_kubernetes_units() {
-        assert_close(quantity_value("5Gi"), 5.0 * 1024f64.powi(3));
-        assert_close(quantity_value("1.5Gi"), 1.5 * 1024f64.powi(3));
-        assert_close(quantity_value("512Mi"), 512.0 * 1024f64.powi(2));
-        assert_close(quantity_value("250m"), 0.25);
-        assert_close(quantity_value("2"), 2.0);
-        assert_close(quantity_value("+2"), 2.0);
-        assert_close(quantity_value("1e3"), 1000.0);
-        assert_close(quantity_value("1E3"), 1000.0);
-        assert_close(quantity_value("1.5e2"), 150.0);
+        let nanos = |raw: &str| quantity_value(raw).unwrap_or_else(|| panic!("{raw:?}"));
+        assert_eq!(nanos("5Gi"), 5 * 1024_u128.pow(3) * 1_000_000_000);
+        assert_eq!(nanos("1.5Gi"), 15 * 1024_u128.pow(3) * 100_000_000);
+        assert_eq!(nanos("512Mi"), 512 * 1024_u128.pow(2) * 1_000_000_000);
+        assert_eq!(nanos("250m"), 250_000_000);
+        assert_eq!(nanos("2"), 2_000_000_000);
+        assert_eq!(nanos("+2"), 2_000_000_000);
+        assert_eq!(nanos("1e3"), 1_000_000_000_000);
+        assert_eq!(nanos("1E3"), 1_000_000_000_000);
+        assert_eq!(nanos("1.5e2"), 150_000_000_000);
+        assert_eq!(nanos("1e+3"), 1_000_000_000_000);
+        assert_eq!(nanos("1e-9"), 1);
+        assert_eq!(nanos("1n"), 1);
+        assert_eq!(nanos("1u"), 1_000);
+        assert_eq!(nanos(".5"), 500_000_000);
+        assert_eq!(nanos("1."), 1_000_000_000);
+        assert_eq!(
+            nanos("1.000000000000000000000000000000000000000000"),
+            1_000_000_000
+        );
+        assert_eq!(
+            nanos("10000000000000000000000000000000000000000e-40"),
+            1_000_000_000
+        );
     }
 
     #[test]
     fn resource_quantities_reject_malformed_or_non_positive_values() {
         for raw in [
-            "", "-1", "2 GB", "2GB", "Gi", ".", "1..5", "1e", "e3", "2GiB",
+            "",
+            "-1",
+            "2 GB",
+            "2GB",
+            "Gi",
+            ".",
+            "1..5",
+            "1e",
+            "1e+",
+            "e3",
+            "2GiB",
+            "+",
+            "1ki",
+            "1K",
+            "1N",
+            "1e2147483648",
         ] {
             assert_eq!(quantity_value(raw), None, "{raw:?}");
         }
-        assert_eq!(quantity_value("0"), Some(0.0));
-        assert!(positive_quantity("TEST", "0").is_err());
+        for raw in ["0", "0n", "0.0n", "0.0000000000", "0e30"] {
+            assert_eq!(quantity_value(raw), Some(0), "{raw:?}");
+            assert!(positive_quantity("TEST", raw).is_err(), "{raw}");
+        }
         assert!(positive_quantity("TEST", "0Mi").is_err());
         assert!(positive_quantity("TEST", "2GB").is_err());
         assert!(positive_quantity("TEST", "5Gi").is_ok());
@@ -830,21 +1092,187 @@ mod tests {
     }
 
     #[test]
-    fn resource_quantities_must_stay_within_the_exact_comparison_range() {
-        for (name, raw) in [
-            ("NEHA_WORKER_CPU_REQUEST", "9007199254740993"),
-            ("NEHA_WORKER_CPU_LIMIT", "9007199254740992"),
-            ("NEHA_WORKER_MEMORY_REQUEST", "1Ei"),
-            ("NEHA_WORKER_MEMORY_LIMIT", "9007199254740993m"),
+    fn resource_quantities_follow_the_shared_exact_nanounit_contract() {
+        // Binary floating point cannot compare 700m with 0.7 exactly; exact
+        // nanounits compare the true decimals.
+        assert_eq!(quantity_value("700m"), quantity_value("0.7"));
+        assert_eq!(quantity_value("1400m"), quantity_value("1.4"));
+        assert!(quantity_value("250m") <= quantity_value("0.25"));
+        assert_eq!(quantity_value("250m"), Some(250_000_000));
+        assert_eq!(quantity_value("0.25"), Some(250_000_000));
+        assert_eq!(quantity_value("700m"), Some(700_000_000));
+        assert!(ensure_request_within_limit("REQ", "700m", "LIMIT", "0.7").is_ok());
+        assert!(ensure_request_within_limit("REQ", "1400m", "LIMIT", "1.4").is_ok());
+        assert!(ensure_request_within_limit("REQ", "250m", "LIMIT", "0.25").is_ok());
+        assert!(quantity_value("701m").unwrap() > quantity_value("0.7").unwrap());
+        let error = ensure_request_within_limit("REQ", "701m", "LIMIT", "0.7").unwrap_err();
+        assert!(error.contains("REQ") && error.contains("LIMIT"), "{error}");
+
+        // The shared upper bound is (2^63 - 1) base units in 10^-9 steps:
+        // 1Ei fits, while 8Ei exceeds int64 base units by exactly one.
+        assert_eq!(quantity_value("1Ei"), Some((1_u128 << 60) * 1_000_000_000));
+        assert_eq!(
+            quantity_value("9223372036854775807"),
+            Some((i64::MAX as u128) * 1_000_000_000)
+        );
+        for raw in [
+            "0.5n",
+            "1.5n",
+            "0.1n",
+            "1e-10",
+            "0.0000000001",
+            "8Ei",
+            "1000Ei",
+            "1e30",
+            "9223372036854775807.1",
+            "9223372036854775808",
+            "9223372036854775807.0000000001",
+            "1e2147483647",
+            "1e-2147483648",
         ] {
-            let error = positive_quantity(name, raw).unwrap_err();
-            assert!(error.contains(name), "{error}");
-            assert!(error.contains(raw), "{error}");
+            assert_eq!(quantity_value(raw), None, "{raw:?}");
+            let error = positive_quantity("TEST", raw).unwrap_err();
+            assert!(error.contains("TEST") && error.contains(raw), "{error}");
         }
-        for raw in ["2", "250m", "1.5Gi", "128Mi", "1"] {
+        for raw in [
+            "2",
+            "250m",
+            "1.5Gi",
+            "128Mi",
+            "1",
+            "700m",
+            "0.7",
+            "1400m",
+            "1.4",
+            "1Ei",
+            "1n",
+            "1u",
+            "0.5u",
+            "1Ki",
+            "1Mi",
+            "1Gi",
+            "1Ti",
+            "1Pi",
+            "9007199254740992",
+            "9223372036854775807",
+            "9223372036854775807.000000000",
+            "9007199254740993",
+        ] {
             assert!(positive_quantity("TEST", raw).is_ok(), "{raw}");
         }
-        assert!(ensure_request_within_limit("REQ", "9007199254740993", "LIMIT", "2").is_err());
+        assert!(
+            ensure_request_within_limit(
+                "REQ",
+                "9223372036854775807",
+                "LIMIT",
+                "9223372036854775806"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn worker_egress_proxy_is_optional_and_strictly_an_http_proxy_url() {
+        for blank in ["", "   ", "\t\n"] {
+            assert_eq!(parse_worker_egress_proxy(blank).unwrap(), None, "{blank:?}");
+        }
+        for (raw, stored) in [
+            ("http://proxy:3128", "http://proxy:3128/"),
+            ("https://proxy.example.com", "https://proxy.example.com/"),
+            (" http://127.0.0.1:8080 ", "http://127.0.0.1:8080/"),
+            ("http://[::1]:3128", "http://[::1]:3128/"),
+            ("http://[::1]", "http://[::1]/"),
+            ("http://proxy/", "http://proxy/"),
+            ("http://proxy:3128/", "http://proxy:3128/"),
+        ] {
+            assert_eq!(
+                parse_worker_egress_proxy(raw).unwrap().as_deref(),
+                Some(stored),
+                "{raw:?}"
+            );
+        }
+        for raw in [
+            "proxy:3128",
+            "http:proxy",
+            "ftp://proxy:3128",
+            "socks5://proxy:1080",
+            "HTTP://proxy:3128",
+            "http://user:pass@proxy:3128",
+            "http://user:pass@proxy",
+            "http://user@proxy:3128",
+            "http://@proxy:3128",
+            "http://proxy:3128/path",
+            "http://proxy:3128//",
+            "http://proxy/path/..",
+            "http://proxy:3128\\path",
+            "http://proxy:3128\\",
+            "http://proxy:3128\\\\",
+            "http://proxy\\path",
+            "http://proxy:3128?q=1",
+            "http://proxy:3128?x",
+            "http://proxy:3128/?",
+            "http://proxy:3128#frag",
+            "http://proxy:3128/#",
+            "http://",
+            "http:///path",
+            "http://:3128",
+            "http://proxy:",
+            "http://proxy:3128:",
+            "http://[::1]:",
+            "http://proxy:notaport",
+            "http://proxy:abc",
+            "http://pro\nxy:3128",
+            "http://proxy:3128\x00",
+        ] {
+            let error = parse_worker_egress_proxy(raw).unwrap_err();
+            assert!(error.contains(WORKER_EGRESS_PROXY_ENV), "{raw:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn worker_no_proxy_parses_comma_separated_entries() {
+        for blank in ["", "   ", "\t\n"] {
+            assert!(
+                parse_worker_no_proxy(blank).unwrap().is_empty(),
+                "{blank:?}"
+            );
+        }
+        assert!(parse_worker_no_proxy(",,,").unwrap().is_empty());
+        assert_eq!(
+            parse_worker_no_proxy("localhost,127.0.0.1,::1").unwrap(),
+            [
+                "localhost".to_owned(),
+                "127.0.0.1".to_owned(),
+                "::1".to_owned()
+            ]
+        );
+        assert_eq!(
+            parse_worker_no_proxy(" ,a,,b, ").unwrap(),
+            ["a".to_owned(), "b".to_owned()]
+        );
+        assert_eq!(
+            parse_worker_no_proxy("corp.example.com,gateway:3128").unwrap(),
+            ["corp.example.com".to_owned(), "gateway:3128".to_owned()]
+        );
+        for raw in ["a, b", "a, ,b", "a\t,b", "a\nb", "a\x00b"] {
+            let error = parse_worker_no_proxy(raw).unwrap_err();
+            assert!(error.contains(WORKER_NO_PROXY_ENV), "{raw:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn worker_proxy_configuration_defaults_to_off_and_is_settable_for_embedded_tests() {
+        let config = Config::new("neha-workers", "token");
+        assert_eq!(config.worker_egress_proxy(), None);
+        assert!(config.worker_no_proxy().is_empty());
+        let config = config
+            .with_worker_egress_proxy("http://proxy:3128")
+            .with_worker_no_proxy(["corp.example.com", "10.0.0.0/8"]);
+        assert_eq!(config.worker_egress_proxy(), Some("http://proxy:3128"));
+        assert_eq!(
+            config.worker_no_proxy(),
+            ["corp.example.com".to_owned(), "10.0.0.0/8".to_owned()]
+        );
     }
 
     #[test]
