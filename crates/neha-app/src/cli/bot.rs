@@ -54,6 +54,9 @@ pub(super) enum BotCommand {
         /// A one-line description of what the Bot does.
         #[arg(long, value_name = "TEXT")]
         description: Option<String>,
+        /// The folder the Bot works in on its Local Computer.
+        #[arg(long, value_name = "PATH")]
+        working_dir: Option<String>,
     },
     /// Change your Bot's Model, thinking level, instructions, or description.
     ///
@@ -86,6 +89,12 @@ pub(super) enum BotCommand {
         /// Remove the Bot's description.
         #[arg(long)]
         clear_description: bool,
+        /// The folder the Bot works in on its Local Computer.
+        #[arg(long, value_name = "PATH", conflicts_with = "clear_working_dir")]
+        working_dir: Option<String>,
+        /// Use the Bot's own folder on its Local Computer again.
+        #[arg(long)]
+        clear_working_dir: bool,
     },
     /// Show or set the Bot you open first.
     Primary {
@@ -278,6 +287,8 @@ fn access_update(bot: Id) -> BotUpdate {
         manage_bots: None,
         instructions: None,
         clear_instructions: false,
+        working_dir: None,
+        clear_working_dir: false,
     }
 }
 
@@ -380,6 +391,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             model,
             instructions,
             description,
+            working_dir,
         } => {
             create(
                 &credential,
@@ -389,6 +401,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                 model,
                 instructions,
                 description,
+                working_dir,
             )
             .await?
         }
@@ -402,6 +415,8 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             clear_instructions,
             description,
             clear_description,
+            working_dir,
+            clear_working_dir,
         } => {
             set(
                 &credential,
@@ -415,6 +430,8 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
                     clear_instructions,
                     description,
                     clear_description,
+                    working_dir,
+                    clear_working_dir,
                 },
             )
             .await?
@@ -459,6 +476,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
 }
 
 /// Creates a Bot and prints its Chat and Computer.
+#[allow(clippy::too_many_arguments)]
 async fn create(
     credential: &Credential,
     name: String,
@@ -467,6 +485,7 @@ async fn create(
     model: Option<Id>,
     instructions: Option<String>,
     description: Option<String>,
+    working_dir: Option<String>,
 ) -> Result<()> {
     let computer = computer.as_deref().map(parse_bot_computer).transpose()?;
     let result: BotCreateResult = client::command_typed(
@@ -479,12 +498,16 @@ async fn create(
             model,
             picture: None,
             instructions,
+            working_dir,
         }),
     )
     .await?;
     println!("Created Bot {} ({name}).", result.bot.id);
     println!("  Chat: {}", result.chat.id);
     println!("  Computer: {}", result.computer.id);
+    if let Some(working_dir) = result.bot.working_dir.as_deref() {
+        println!("  Working folder: {}", visible_text(working_dir));
+    }
     println!(
         "Say hello with: neha chat send --bot {} \"hello\"",
         result.bot.id
@@ -504,6 +527,8 @@ struct SetBot {
     clear_instructions: bool,
     description: Option<String>,
     clear_description: bool,
+    working_dir: Option<String>,
+    clear_working_dir: bool,
 }
 
 /// Updates a Bot and prints what changed.
@@ -518,6 +543,8 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         clear_instructions,
         description,
         clear_description,
+        working_dir,
+        clear_working_dir,
     } = arguments;
     if model.is_none()
         && thinking.is_none()
@@ -527,9 +554,11 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         && !clear_instructions
         && description.is_none()
         && !clear_description
+        && working_dir.is_none()
+        && !clear_working_dir
     {
         bail!(
-            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --instructions, --clear-instructions, --description, or --clear-description"
+            "a Bot update names --model, --thinking, --reset-model, --reset-thinking, --instructions, --clear-instructions, --description, --clear-description, --working-dir, or --clear-working-dir"
         );
     }
     if instructions.is_some() && clear_instructions {
@@ -537,6 +566,9 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
     }
     if description.is_some() && clear_description {
         bail!("a Bot update sets or clears its description, not both");
+    }
+    if working_dir.is_some() && clear_working_dir {
+        bail!("a Bot update sets or clears its working directory, not both");
     }
     let result: BotUpdateResult = client::command_typed(
         credential,
@@ -549,6 +581,8 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
             reset_thinking,
             instructions,
             clear_instructions,
+            working_dir,
+            clear_working_dir,
             ..access_update(bot)
         }),
     )
@@ -573,6 +607,11 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
         println!("  description: {description}");
     } else if clear_description {
         println!("  description: cleared");
+    }
+    if let Some(working_dir) = result.bot.working_dir.as_deref() {
+        println!("  working folder: {}", visible_text(working_dir));
+    } else if clear_working_dir {
+        println!("  working folder: default");
     }
 
     Ok(())
@@ -838,6 +877,9 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
     let workspace = &result.computer.workspace;
     if !workspace.is_empty() {
         println!("  Workspace: {workspace}");
+    }
+    if let Some(working_dir) = view.working_dir.as_deref() {
+        println!("  Working folder: {}", visible_text(working_dir));
     }
     // `bot access` prints the same lines. The Space hides another
     // User's file access, so the panel says whose it is instead.

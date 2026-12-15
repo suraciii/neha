@@ -1,12 +1,19 @@
 import { type Accessor, createEffect, createSignal, For, Show, untrack } from "solid-js";
-import { type Bot, type Commands, type Computer, computerOffersScreen } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import {
+  type Bot,
+  type Commands,
+  type Computer,
+  computerOffersScreen,
+  type LocalExecutionPolicy,
+} from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
 import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
 import Row from "@/shared/ui/DetailRow";
 import { Input, Select } from "@/shared/ui/Field";
+import FolderField from "@/shared/ui/FolderField";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -64,7 +71,20 @@ interface ComputerTabProps {
   onGrantRemove: (path: string) => void | Promise<void>;
   // BotPanelProps.onReadGrantRemove: revokes one read-only folder.
   onReadGrantRemove: (path: string) => void | Promise<void>;
+  // BotPanel.onWorkingDir: saves this Bot's folder, or clears it to use the
+  // Computer's default folder.
+  onWorkingDir: (folder: string | null) => Promise<boolean>;
+  // BotPanel.onOpenApprovals: opens Settings → Approvals from the policy row.
+  onOpenApprovals?: () => void;
 }
+
+// The execution policy words Settings uses, so the panel and Settings agree.
+const POLICY_LABELS: Record<LocalExecutionPolicy, MessageKey> = {
+  allow: "settings.computers.policy.allow",
+  ask_first: "settings.computers.policy.askFirst",
+  ask_every: "settings.computers.policy.askEvery",
+  disabled: "settings.computers.policy.disabled",
+};
 
 // A Hosted Computer works only in its own Workspace, so it takes no grant and
 // no full access, and only its Workspace may be reset. An SSH Computer is a
@@ -174,6 +194,74 @@ export default function ComputerTab(props: ComputerTabProps) {
       read_grants: [],
     };
   const grantBusy = () => props.busy() || grantPending();
+
+  // The Bot's own working folder, typed or picked. The field follows the Bot
+  // the panel shows: another Bot starts from its own folder, and a refusal
+  // keeps what the User typed so the path can be corrected and tried again.
+  const [workingDraft, setWorkingDraft] = createSignal(
+    untrack(() => props.bot().working_dir ?? ""),
+  );
+  const [workingPending, setWorkingPending] = createSignal(false);
+  const [workingError, setWorkingError] = createSignal(false);
+  let shownWorkingBot = untrack(() => props.bot().id);
+  let shownWorkingDir = untrack(() => props.bot().working_dir ?? "");
+  createEffect(
+    () => ({ id: props.bot().id, folder: props.bot().working_dir ?? "" }),
+    ({ id, folder }) => {
+      if (id !== shownWorkingBot) {
+        shownWorkingBot = id;
+        setWorkingDraft(folder);
+        setWorkingError(false);
+      } else if (folder !== shownWorkingDir) {
+        setWorkingDraft(folder);
+        setWorkingError(false);
+      }
+      shownWorkingDir = folder;
+    },
+  );
+  const workingSaved = () => props.bot().working_dir ?? "";
+  const workingBusy = () => props.busy() || workingPending();
+  const workingChanged = () => workingDraft().trim() !== workingSaved();
+
+  async function writeWorkingFolder(folder: string | null): Promise<boolean> {
+    try {
+      return await props.onWorkingDir(folder);
+    } catch {
+      return false;
+    }
+  }
+
+  async function saveWorkingFolder() {
+    if (workingBusy() || !workingChanged()) return;
+    setWorkingPending(true);
+    setWorkingError(false);
+    const folder = workingDraft().trim();
+    const saved = await writeWorkingFolder(folder === "" ? null : folder);
+    setWorkingPending(false);
+    if (!saved) {
+      setWorkingError(true);
+      return;
+    }
+    setWorkingDraft(folder);
+  }
+
+  async function clearWorkingFolder() {
+    if (workingBusy()) return;
+    if (workingSaved() === "") {
+      setWorkingDraft("");
+      setWorkingError(false);
+      return;
+    }
+    setWorkingPending(true);
+    setWorkingError(false);
+    const saved = await writeWorkingFolder(null);
+    setWorkingPending(false);
+    if (!saved) {
+      setWorkingError(true);
+      return;
+    }
+    setWorkingDraft("");
+  }
 
   async function removeGrant(computer: string) {
     if (grantBusy()) return;
@@ -532,13 +620,75 @@ export default function ComputerTab(props: ComputerTabProps) {
           <Show
             when={!hosted() && !ssh() && !nativeLocal()}
             fallback={
-              <p class="bot-section__note">
-                {nativeLocal()
-                  ? t("bot.access.native")
-                  : ssh()
-                    ? t("bot.access.machine")
-                    : t("bot.fullAccess.hosted")}
-              </p>
+              <Show
+                when={nativeLocal()}
+                fallback={
+                  <p class="bot-section__note">
+                    {ssh() ? t("bot.access.machine") : t("bot.fullAccess.hosted")}
+                  </p>
+                }
+              >
+                <form
+                  class="field"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveWorkingFolder();
+                  }}
+                >
+                  <label class="field__label" for="bot-working-dir">
+                    {t("bot.workingDir.title")}
+                  </label>
+                  <FolderField
+                    id="bot-working-dir"
+                    name="bot_working_dir"
+                    ariaLabel={t("bot.workingDir.title")}
+                    computerId={props.computer()?.id}
+                    value={workingDraft()}
+                    disabled={workingBusy()}
+                    onInput={(value) => {
+                      setWorkingDraft(value);
+                      setWorkingError(false);
+                    }}
+                  />
+                  <div class="field-row">
+                    <Button type="submit" disabled={workingBusy() || !workingChanged()}>
+                      {t("folder.save")}
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      disabled={workingBusy() || (workingSaved() === "" && workingDraft() === "")}
+                      onClick={() => void clearWorkingFolder()}
+                    >
+                      {t("bot.workingDir.clear")}
+                    </Button>
+                  </div>
+                  <span class="field__hint">{t("bot.workingDir.hint")}</span>
+                  <Show when={workingError()}>
+                    <p class="field__error" role="alert">
+                      {t("bot.workingDir.error")}
+                    </p>
+                  </Show>
+                </form>
+                <div class="detail-list">
+                  <Row
+                    label={t("settings.computers.policy.title")}
+                    note={t("settings.computers.policy.hint")}
+                  >
+                    <span>
+                      {t(POLICY_LABELS[props.computer()?.execution_policy ?? "ask_first"])}
+                    </span>
+                    <Show when={props.onOpenApprovals}>
+                      <button
+                        class="link-btn"
+                        type="button"
+                        onClick={() => props.onOpenApprovals?.()}
+                      >
+                        {t("bot.workingDir.approvals")}
+                      </button>
+                    </Show>
+                  </Row>
+                </div>
+              </Show>
             }
           >
             <div class="detail-list" ref={fullAccessWrap}>

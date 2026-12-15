@@ -20,7 +20,7 @@ use crate::conversation::drafts::MessageDraft;
 use crate::error::ApiError;
 use crate::secrets::Secrets;
 use crate::server::FanoutRouter;
-use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
+use crate::state::{BotView, ComputerView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
 
 /// A run the queue is about to work.
@@ -54,8 +54,12 @@ pub struct PendingRun {
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
     pub standing_command: Option<String>,
-    /// The directory this run works in, when it named one.
+    /// The directory this run works in: the User's named directory, the Bot's
+    /// configured folder, or its Local Computer's default folder.
     pub cwd: Option<String>,
+    /// Whether `cwd` came from the Bot's or Computer's configuration rather
+    /// than from the Message that started the Run.
+    pub cwd_configured: bool,
     /// The access the run's actions carry, fixed when it starts.
     pub access: crate::state::AccessView,
     /// A folder allowed for the next action after a one-time grant.
@@ -154,12 +158,11 @@ pub(crate) async fn start_run(
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
-    let queued = {
+    let (queued, has_recorded_cwd) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        state
-            .runs
-            .get(&pending.run)
-            .is_some_and(|run| run.status == RunStatus::Queued)
+        state.runs.get(&pending.run).map_or((false, false), |run| {
+            (run.status == RunStatus::Queued, run.cwd.is_some())
+        })
     };
     if !queued {
         return Ok(false);
@@ -169,7 +172,24 @@ pub(crate) async fn start_run(
     // this one, never both.
     runs.set_active_run(pending.bot.id, pending.run, pending.subagent);
     let now = expiry.clock().now();
-    let drafts = vec![
+    let mut drafts = Vec::with_capacity(3);
+    // A configured folder is pinned into the record with the start, so a later
+    // configuration change or Bot move never moves a started Run. An explicit
+    // directory already carries its RunContext from the send that queued it.
+    if !has_recorded_cwd
+        && pending.cwd_configured
+        && let Some(cwd) = pending.cwd.as_deref()
+    {
+        drafts.push(crate::bot::run::admission::context_draft(
+            pending.bot.id,
+            pending.run,
+            cwd,
+            false,
+            true,
+            pending.acting,
+        ));
+    }
+    drafts.push(
         EventDraft::new(
             EventKind::RunStarted,
             Author::Bot(pending.bot.id),
@@ -184,6 +204,8 @@ pub(crate) async fn start_run(
             }),
         )
         .acting(pending.acting),
+    );
+    drafts.push(
         // The access is recorded with the start, so every action this run
         // takes carries the same permission whatever the owner changes after.
         EventDraft::new(
@@ -199,7 +221,7 @@ pub(crate) async fn start_run(
             }),
         )
         .acting(pending.acting),
-    ];
+    );
     let command = Id::new();
     match append_request(
         store,
@@ -309,9 +331,12 @@ pub(crate) async fn resume_pending_with_billing(
     // when the Worker is paused or the credit is spent; the first Computer
     // tool asks the same authority through the lazy bind and answers with the
     // privacy-safe refusal. A pure chat never spends Hosted Compute.
-    let access = {
+    let (access, cwd, cwd_configured) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        resumed_access_with(&state, run, &bot)?
+        let access = resumed_access_with(&state, run, &bot)?;
+        let computer_view = state.computers.get(&computer);
+        let (cwd, cwd_configured) = resolve_run_cwd(run, &bot, computer_view);
+        (access, cwd, cwd_configured)
     };
 
     Ok(PendingRun {
@@ -329,7 +354,8 @@ pub(crate) async fn resume_pending_with_billing(
         origin: run.origin,
         quiet: run.quiet,
         standing_command: run.standing_command.clone(),
-        cwd: run.cwd.clone(),
+        cwd,
+        cwd_configured,
         access,
         once_grant: run.once_grant.clone(),
         once_read_grant: run.once_read_grant.clone(),
@@ -807,11 +833,12 @@ pub(crate) fn pinned_access(run: &RunView) -> crate::state::AccessView {
 ///
 /// A run that has not started takes the Bot's current access, because its
 /// start records that snapshot. A started run keeps the access it pinned. A
-/// record written before the directory marker existed cannot tell whether its
-/// directory was a write root the User named for that run, and the daemon has
-/// no way to treat a working directory as read-only: such a run fails with a
-/// message that asks the User to send it again instead of restoring a write
-/// root the old record never authorized.
+/// configured directory is pinned with its source and is not a write root, so
+/// it resumes without `cwd_writable`. A record written before the directory
+/// marker existed cannot tell whether its directory was a write root the User
+/// named for that run, and the daemon has no way to treat a working directory
+/// as read-only: such a run fails with a message that asks the User to send it
+/// again instead of restoring a write root the old record never authorized.
 pub(crate) fn resumed_access(
     run: &RunView,
     bot: &BotView,
@@ -827,13 +854,45 @@ pub(crate) fn resumed_access(
     } else {
         pinned_access(run)
     };
-    if run.cwd.is_some() && !access.cwd_writable {
+    if run.cwd.is_some() && !run.cwd_configured && !access.cwd_writable {
         return Err(ApiError::conflict(
             "this run was recorded before Neha marked its directory writable; send the message again",
         ));
     }
 
     Ok(access)
+}
+
+/// Returns the directory a Run works in and whether configuration chose it.
+///
+/// A recorded context wins: an explicit directory or a folder configuration
+/// pinned at the start. A started Run without a recorded directory stays on
+/// the Bot's own folder, so an old record never gains a folder from today's
+/// settings. Only a queued Run about to start resolves configuration: the
+/// Bot's configured folder on its Home Computer, then that Computer's default
+/// folder. A folder from configuration is marked so the Computer may fall back
+/// when it is missing and the prompt says it was configured; `start_run` then
+/// records it so every later step reads the same folder.
+pub(crate) fn resolve_run_cwd(
+    run: &RunView,
+    bot: &BotView,
+    computer: Option<&ComputerView>,
+) -> (Option<String>, bool) {
+    if let Some(cwd) = run.cwd.clone() {
+        return (Some(cwd), run.cwd_configured);
+    }
+    if run.started.is_some() {
+        return (None, false);
+    }
+    if computer.is_some_and(|view| view.id == bot.computer)
+        && let Some(working_dir) = bot.working_dir.clone()
+    {
+        return (Some(working_dir), true);
+    }
+    if let Some(default_working_dir) = computer.and_then(|view| view.default_working_dir.clone()) {
+        return (Some(default_working_dir), true);
+    }
+    (None, false)
 }
 
 /// Returns the access a Run starts with, including every Computer it may use.
@@ -921,6 +980,7 @@ mod tests {
                 background: None,
             }),
             bot: BotView {
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,
@@ -956,6 +1016,7 @@ mod tests {
             quiet: false,
             standing_command: None,
             cwd: None,
+            cwd_configured: false,
             access: AccessView {
                 full_access: false,
                 grants: Vec::new(),
@@ -1154,5 +1215,563 @@ mod tests {
             group.contains("monthly Space Model spending limit"),
             "the refusal still says which limit it hit: {group}"
         );
+    }
+
+    #[test]
+    fn a_run_cwd_comes_from_the_explicit_directory_then_configuration() {
+        let bot_id = Id::new();
+        let computer_id = Id::new();
+        let mut bot = crate::commands::fixtures::bot_view();
+        bot.id = bot_id;
+        bot.computer = computer_id;
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.cwd = None;
+        run.computer = Some(computer_id);
+        // Configuration is resolved when a queued Run starts.
+        run.started = None;
+        run.status = crate::state::RunStatus::Queued;
+        let computer = crate::entities::recorded_computer(
+            computer_id,
+            bot.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            Some("/home/ada/default".to_owned()),
+            None,
+        )
+        .unwrap();
+
+        // The Computer's default folder applies when the Bot names none.
+        assert_eq!(
+            resolve_run_cwd(&run, &bot, Some(&computer)),
+            (Some("/home/ada/default".to_owned()), true)
+        );
+        // The Bot's folder wins over the Computer's default.
+        bot.working_dir = Some("/home/ada/bot".to_owned());
+        assert_eq!(
+            resolve_run_cwd(&run, &bot, Some(&computer)),
+            (Some("/home/ada/bot".to_owned()), true)
+        );
+        // The directory the User named wins over both.
+        run.cwd = Some("/home/ada/named".to_owned());
+        assert_eq!(
+            resolve_run_cwd(&run, &bot, Some(&computer)),
+            (Some("/home/ada/named".to_owned()), false)
+        );
+        // The Bot's folder names its Home Computer, not another machine.
+        run.cwd = None;
+        let other = crate::entities::recorded_computer(
+            Id::new(),
+            bot.owner,
+            "local".to_owned(),
+            "/tmp/other".to_owned(),
+            "Other".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve_run_cwd(&run, &bot, Some(&other)), (None, false));
+        // Without configuration the daemon uses the Bot's own folder.
+        bot.working_dir = None;
+        let bare = crate::entities::recorded_computer(
+            computer_id,
+            bot.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve_run_cwd(&run, &bot, Some(&bare)), (None, false));
+
+        // A Run that already started without a recorded context stays on the
+        // Bot's own folder; today's configuration never moves it.
+        run.started = Some(neha::seq::Seq::from_i64(2).unwrap());
+        run.status = crate::state::RunStatus::Running;
+        bot.working_dir = Some("/home/ada/bot".to_owned());
+        assert_eq!(resolve_run_cwd(&run, &bot, Some(&bare)), (None, false));
+
+        // A recorded configured folder is reused whatever configuration says
+        // now.
+        run.cwd = Some("/home/ada/recorded".to_owned());
+        run.cwd_configured = true;
+        bot.working_dir = Some("/home/ada/changed".to_owned());
+        assert_eq!(
+            resolve_run_cwd(&run, &bot, Some(&bare)),
+            (Some("/home/ada/recorded".to_owned()), true)
+        );
+    }
+
+    /// A queued Run resolves configuration when it starts; once started it
+    /// keeps that folder through later configuration changes and a Bot move.
+    #[test]
+    fn a_run_pins_configuration_at_start_and_keeps_it_after_config_changes() {
+        use neha::record::{Author, Event, EventKind, KIND_VERSION};
+        use neha::seq::Seq;
+        use neha::time::Timestamp;
+        use serde_json::json;
+
+        use crate::state::{RunStatus, State};
+        use crate::store::Projection as _;
+
+        fn event(
+            kind: EventKind,
+            author: Author,
+            acting: Option<Id>,
+            data: serde_json::Value,
+            seq: i64,
+        ) -> Event {
+            Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: KIND_VERSION,
+                at: Timestamp::UNIX_EPOCH,
+                author,
+                acting,
+                command: Some(Id::new()),
+                data,
+            }
+        }
+
+        fn apply_version(
+            state: &mut State,
+            owner: Id,
+            kind: EventKind,
+            author: Author,
+            data: serde_json::Value,
+            seq: i64,
+            version: u16,
+        ) {
+            let acting = matches!(author, Author::Bot(_)).then_some(owner);
+            let mut event = event(kind, author, acting, data, seq);
+            event.version = version;
+            state.apply(&event).unwrap();
+        }
+
+        fn apply(
+            state: &mut State,
+            owner: Id,
+            kind: EventKind,
+            author: Author,
+            data: serde_json::Value,
+            seq: i64,
+        ) {
+            apply_version(state, owner, kind, author, data, seq, KIND_VERSION);
+        }
+
+        let owner = Id::new();
+        let laptop = Id::new();
+        let other = Id::new();
+        let bot_id = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let next = Id::new();
+        let mut state = State::default();
+        let user = Author::User(owner);
+        let bot = Author::Bot(bot_id);
+
+        apply(
+            &mut state,
+            owner,
+            EventKind::UserJoined,
+            user,
+            json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::ComputerCreated,
+            user,
+            json!({
+                "computer": laptop,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+                "name": "Laptop",
+                "sharing": "shared",
+            }),
+            1,
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::ComputerCreated,
+            user,
+            json!({
+                "computer": other,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/other",
+                "name": "Other",
+                "sharing": "shared",
+            }),
+            2,
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::BotCreated,
+            user,
+            json!({
+                "bot": bot_id,
+                "owner": owner,
+                "name": "Scout",
+                "computer": laptop,
+                "chat": Id::new(),
+                "working_dir": "/home/ada/project",
+            }),
+            3,
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::ChatCreated,
+            user,
+            json!({"chat": chat, "owner": owner, "bot": bot_id}),
+            4,
+        );
+        let queued = |run: Id| {
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+            })
+        };
+        apply(&mut state, owner, EventKind::RunQueued, bot, queued(run), 5);
+        apply(
+            &mut state,
+            owner,
+            EventKind::RunQueued,
+            bot,
+            queued(next),
+            6,
+        );
+
+        // Configuration changes after queueing but before the start are read
+        // once by the queued Run; the later Run sees the newest values.
+        apply(
+            &mut state,
+            owner,
+            EventKind::ComputerUpdated,
+            user,
+            json!({
+                "computer": laptop,
+                "sharing": "shared",
+                "default_working_dir": "/home/ada/default",
+            }),
+            7,
+        );
+        let run_view = state.runs[&run].clone();
+        let bot_view = state.bots[&bot_id].clone();
+        assert_eq!(
+            resolve_run_cwd(&run_view, &bot_view, state.computers.get(&laptop)),
+            (Some("/home/ada/project".to_owned()), true),
+            "the Bot's own folder still wins over the new Computer default"
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::BotUpdated,
+            user,
+            json!({"bot": bot_id, "clear_working_dir": true}),
+            8,
+        );
+        let run_view = state.runs[&run].clone();
+        let bot_view = state.bots[&bot_id].clone();
+        assert_eq!(
+            resolve_run_cwd(&run_view, &bot_view, state.computers.get(&laptop)),
+            (Some("/home/ada/default".to_owned()), true),
+            "the changed Computer default applies to the queued Run"
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::BotUpdated,
+            user,
+            json!({"bot": bot_id, "working_dir": "/home/ada/changed"}),
+            9,
+        );
+        let run_view = state.runs[&run].clone();
+        let bot_view = state.bots[&bot_id].clone();
+        assert_eq!(
+            resolve_run_cwd(&run_view, &bot_view, state.computers.get(&laptop)),
+            (Some("/home/ada/changed".to_owned()), true)
+        );
+
+        // Start the first Run with the folder that resolution chose.
+        apply_version(
+            &mut state,
+            owner,
+            EventKind::RunContext,
+            bot,
+            json!({
+                "run": run,
+                "working_dir": "/home/ada/changed",
+                "writable": false,
+                "configured": true,
+            }),
+            10,
+            2,
+        );
+        let (command, message) = (state.runs[&run].command, state.runs[&run].message);
+        apply(
+            &mut state,
+            owner,
+            EventKind::RunStarted,
+            bot,
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot_id,
+                "command": command,
+                "message": message,
+            }),
+            11,
+        );
+        let started = state.runs[&run].clone();
+        assert_eq!(started.status, RunStatus::Running);
+        assert_eq!(started.cwd.as_deref(), Some("/home/ada/changed"));
+        assert!(started.cwd_configured);
+        assert!(!started.cwd_writable);
+        assert_eq!(started.computer, Some(laptop));
+
+        // A configured directory is not a write root, but it resumes without
+        // one; an old record with an explicit non-writable directory does not.
+        let bot_view = state.bots[&bot_id].clone();
+        assert!(
+            !super::resumed_access(&started, &bot_view)
+                .unwrap()
+                .cwd_writable
+        );
+        let mut explicit = started.clone();
+        explicit.cwd_configured = false;
+        assert!(super::resumed_access(&explicit, &bot_view).is_err());
+
+        // Later configuration changes and a Bot move do not move the started
+        // Run's recorded folder or Computer.
+        apply(
+            &mut state,
+            owner,
+            EventKind::BotUpdated,
+            user,
+            json!({"bot": bot_id, "working_dir": "/home/ada/later"}),
+            12,
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::ComputerUpdated,
+            user,
+            json!({
+                "computer": laptop,
+                "sharing": "shared",
+                "default_working_dir": "/home/ada/later-default",
+            }),
+            13,
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::BotMoved,
+            user,
+            json!({"bot": bot_id, "from": laptop, "to": other}),
+            14,
+        );
+        let started = state.runs[&run].clone();
+        let bot_view = state.bots[&bot_id].clone();
+        assert_eq!(started.cwd.as_deref(), Some("/home/ada/changed"));
+        assert!(started.cwd_configured);
+        assert_eq!(started.computer, Some(laptop));
+        assert_eq!(
+            resolve_run_cwd(&started, &bot_view, state.computers.get(&laptop)),
+            (Some("/home/ada/changed".to_owned()), true)
+        );
+
+        // A Run queued after the move resolves the new Computer's current
+        // configuration instead.
+        let next_view = state.runs[&next].clone();
+        assert_eq!(
+            resolve_run_cwd(&next_view, &bot_view, state.computers.get(&other)),
+            (None, false)
+        );
+        apply(
+            &mut state,
+            owner,
+            EventKind::BotUpdated,
+            user,
+            json!({"bot": bot_id, "working_dir": "/home/ada/next"}),
+            15,
+        );
+        let bot_view = state.bots[&bot_id].clone();
+        assert_eq!(
+            resolve_run_cwd(&next_view, &bot_view, state.computers.get(&other)),
+            (Some("/home/ada/next".to_owned()), true)
+        );
+    }
+
+    /// The start records the configured folder in the record, before the
+    /// `RunStarted` that makes the Run readable as started.
+    #[tokio::test]
+    async fn a_start_records_its_configured_folder_before_the_start() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use serde_json::json;
+
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot_id = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let user = Author::User(owner);
+        space
+            .record(
+                Id::new(),
+                "configured-start",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        user,
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        user,
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/local",
+                            "name": "Laptop",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        user,
+                        json!({
+                            "bot": bot_id,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                            "working_dir": "/home/ada/project",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        user,
+                        json!({"chat": chat, "owner": owner, "bot": bot_id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot_id),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot_id,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let (bot, chat_view, run_view) = {
+            let state = space.state.read().unwrap();
+            (
+                state.bots[&bot_id].clone(),
+                state.chats[&chat].clone(),
+                state.runs[&run].clone(),
+            )
+        };
+        let mut pending = pending(RunOrigin::User);
+        pending.run = run;
+        pending.bot = bot;
+        pending.chat = ConversationView::Chat(chat_view);
+        pending.computer = computer;
+        pending.acting = owner;
+        pending.command = run_view.command;
+        pending.message = run_view.message;
+        pending.cwd = Some("/home/ada/project".to_owned());
+        pending.cwd_configured = true;
+
+        assert!(
+            start_run(
+                &space.plane.store,
+                &space.plane.state,
+                &space.plane.events,
+                &space.plane.fanout,
+                &pending,
+                &space.plane.runs,
+                &space.plane.expiry,
+                &space.plane.standing,
+            )
+            .await
+            .unwrap()
+        );
+
+        let run_view = space.state.read().unwrap().runs[&run].clone();
+        assert_eq!(run_view.status, RunStatus::Running);
+        assert_eq!(run_view.cwd.as_deref(), Some("/home/ada/project"));
+        assert!(run_view.cwd_configured);
+        assert!(!run_view.cwd_writable);
+        assert_eq!(run_view.computer, Some(computer));
+
+        // Configuration and the Bot's Home moving after the start do not move
+        // the resumed Run; the approval card and the Model read the pinned
+        // folder.
+        let (provider, model, provider_view, model_view) = provider_and_model(true);
+        space
+            .plane
+            .secrets
+            .store_provider_key(provider, "sk-test")
+            .await
+            .unwrap();
+        {
+            let mut state = space.state.write().unwrap();
+            state.providers.insert(provider, provider_view);
+            state.models.insert(model, model_view);
+            let bot = state.bots.get_mut(&bot_id).unwrap();
+            bot.model = Some(model);
+            bot.working_dir = Some("/home/ada/later".to_owned());
+            bot.computer = Id::new();
+        }
+        let run_view = space.state.read().unwrap().runs[&run].clone();
+        let resumed = resume_pending_with_billing(
+            None,
+            &space.plane.state,
+            &space.plane.secrets,
+            None,
+            None,
+            None,
+            neha::time::Timestamp::now(),
+            &run_view,
+        )
+        .await
+        .expect("the started Run resumes");
+        assert_eq!(resumed.cwd.as_deref(), Some("/home/ada/project"));
+        assert!(resumed.cwd_configured);
+        assert_eq!(resumed.computer, computer);
+        assert!(!resumed.access.cwd_writable);
     }
 }

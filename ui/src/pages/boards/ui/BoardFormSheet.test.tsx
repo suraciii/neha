@@ -1,14 +1,42 @@
 // The create Board form grants and claims Bots by ID. Two Bots named alike
 // must read apart before the write names one, or the User cannot tell which
 // joins the Board.
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Commands } from "@/shared/api";
+import type { Account, Bot, Commands, Computer, User } from "@/shared/api";
+import { t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import BoardFormSheet from "./BoardFormSheet";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };
+
+const localComputer: Computer = {
+  id: "p1",
+  owner: "u1",
+  kind: "local",
+  online: true,
+  workspace: "/work",
+  name: "Workstation",
+  sharing: "shared",
+  space: false,
+  screen: false,
+  app_control: false,
+  permissions: [],
+  asleep: false,
+  starting: false,
+  supports_grants: true,
+  supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix",
+};
+
+const hostedComputer: Computer = {
+  ...localComputer,
+  id: "p5",
+  kind: "hosted",
+  name: "Space Computer",
+};
 
 function botOf(id: string, name: string): Bot {
   return {
@@ -34,6 +62,7 @@ function botOf(id: string, name: string): Bot {
 }
 
 afterEach(() => {
+  cleanup();
   document.body.replaceChildren();
 });
 
@@ -46,6 +75,7 @@ describe("BoardFormSheet", () => {
         account={account}
         bots={[botOf("bot-1", "Scout"), botOf("bot-2", "Scout")]}
         users={[]}
+        computers={[]}
         commands={{ command } as unknown as Commands}
         onClose={() => {}}
         onCreated={onCreated}
@@ -89,6 +119,7 @@ describe("BoardFormSheet", () => {
         account={account}
         bots={[]}
         users={[]}
+        computers={[]}
         commands={{ command } as unknown as Commands}
         onClose={() => {}}
         onCreated={() => {}}
@@ -110,5 +141,61 @@ describe("BoardFormSheet", () => {
         expect.objectContaining({ name: "Launch", description: "Ships launch work." }),
       ),
     );
+  });
+
+  it("warns gently only when a selected Local Bot joins a shared Board", () => {
+    const view = render(() => (
+      <BoardFormSheet
+        account={account}
+        bots={[botOf("bot-1", "Scout")]}
+        users={[{ id: "u2", display_name: "Grace" } as User]}
+        computers={[localComputer]}
+        commands={{ command: vi.fn(async () => ({ board: "board1" })) } as unknown as Commands}
+        onClose={() => {}}
+        onCreated={() => {}}
+      />
+    ));
+
+    // Selecting the Local Bot alone is not sharing yet.
+    const botChoice = document.querySelector<HTMLInputElement>('input[name="board_bot_bot-1"]');
+    const publicChoice = document.querySelector<HTMLInputElement>('input[name="board_public"]');
+    if (!botChoice || !publicChoice) throw new Error("no Board form choices");
+    flush(() => fireEvent.click(botChoice));
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+
+    // Opening the Board to Everyone adds the note, once.
+    flush(() => fireEvent.click(publicChoice));
+    const note = document.querySelector("[data-local-bot-note]");
+    expect(note?.textContent).toBe(t("collaboration.localBotNote"));
+
+    // Choosing another User as a member shares the Board too.
+    flush(() => fireEvent.click(publicChoice));
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+    const userChoice = document.querySelector<HTMLInputElement>('input[name="board_user_u2"]');
+    if (!userChoice) throw new Error("no Board user choice");
+    flush(() => fireEvent.click(userChoice));
+    expect(document.querySelector("[data-local-bot-note]")).not.toBeNull();
+    view.unmount();
+  });
+
+  it("keeps the Local Bot note off a Hosted Bot's Board", () => {
+    const hostedBot = { ...botOf("bot-2", "Quill"), computer: "p5" };
+    render(() => (
+      <BoardFormSheet
+        account={account}
+        bots={[hostedBot]}
+        users={[]}
+        computers={[localComputer, hostedComputer]}
+        commands={{ command: vi.fn(async () => ({ board: "board1" })) } as unknown as Commands}
+        onClose={() => {}}
+        onCreated={() => {}}
+      />
+    ));
+    const botChoice = document.querySelector<HTMLInputElement>('input[name="board_bot_bot-2"]');
+    const publicChoice = document.querySelector<HTMLInputElement>('input[name="board_public"]');
+    if (!botChoice || !publicChoice) throw new Error("no Board form choices");
+    flush(() => fireEvent.click(botChoice));
+    flush(() => fireEvent.click(publicChoice));
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
   });
 });

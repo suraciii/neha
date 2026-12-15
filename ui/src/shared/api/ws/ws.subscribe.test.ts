@@ -282,6 +282,9 @@ describe("record subscription", () => {
         "model_pricing",
         "provider_management",
         "cursor_expiry",
+        "bot_working_dir",
+        "computer_default_working_dir",
+        "run_working_dir",
       ],
     });
     await commands.close();
@@ -444,6 +447,9 @@ describe("record subscription", () => {
         "model_pricing",
         "provider_management",
         "cursor_expiry",
+        "bot_working_dir",
+        "computer_default_working_dir",
+        "run_working_dir",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({

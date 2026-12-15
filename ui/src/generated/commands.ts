@@ -383,6 +383,10 @@ description?: string | null,
  */
 instructions?: string | null,
 /**
+ * The folder it works in on its Local Computer.
+ */
+working_dir?: string | null,
+/**
  * Its Computer.
  */
 computer: string,
@@ -500,6 +504,11 @@ description?: string | null,
  * The lasting instructions its owner gave it; absent means none.
  */
 instructions?: string | null,
+/**
+ * The folder it works in on its Local Computer; absent uses its own
+ * folder on that machine.
+ */
+working_dir?: string | null,
 /**
  * Its Computer.
  */
@@ -658,6 +667,11 @@ description?: string | null,
  */
 instructions?: string | null,
 /**
+ * The folder it works in on its Local Computer; absent uses its own
+ * folder on that machine.
+ */
+working_dir?: string | null,
+/**
  * Its Computer.
  */
 computer: string,
@@ -810,6 +824,11 @@ description?: string | null,
  * The lasting instructions its owner gave it; absent means none.
  */
 instructions?: string | null,
+/**
+ * The folder it works in on its Local Computer; absent uses its own
+ * folder on that machine.
+ */
+working_dir?: string | null,
 /**
  * Its Computer.
  */

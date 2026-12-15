@@ -64,6 +64,7 @@ function renderPanel(options: PanelOptions = {}) {
       onGrantRemove={() => {}}
       onReadGrantAdd={() => {}}
       onReadGrantRemove={() => {}}
+      onWorkingDir={async () => true}
       onFullAccess={() => {}}
       onMove={() => {}}
       onReset={() => {}}

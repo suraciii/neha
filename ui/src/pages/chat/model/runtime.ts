@@ -696,6 +696,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     deleteBot,
     saveBotDescription,
     saveBotInstructions,
+    saveBotWorkingDir,
     saveBotModel,
   } = bots;
 
@@ -1664,6 +1665,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     renameBot,
     saveBotDescription,
     saveBotInstructions,
+    saveBotWorkingDir,
     saveBotPicture,
     resetSession,
     resetWorkspace,

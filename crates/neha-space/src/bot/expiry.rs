@@ -807,6 +807,7 @@ mod tests {
         let clock = Arc::new(ManualClock::default());
         let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(60));
         let run = RunView {
+            cwd_configured: false,
             result: None,
             delivered: false,
             tainted: None,
@@ -866,6 +867,7 @@ mod tests {
 
     fn running_run(now: Timestamp) -> RunView {
         RunView {
+            cwd_configured: false,
             result: None,
             delivered: false,
             tainted: None,

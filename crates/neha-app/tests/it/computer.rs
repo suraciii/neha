@@ -1109,6 +1109,7 @@ async fn an_action_for_a_bot_that_is_not_an_identifier_is_refused() {
         &runtimes,
         &current,
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 3,
             bot: "../escape".to_owned(),
             action: WireAction::Shell {
@@ -1147,6 +1148,7 @@ async fn a_worker_shell_gets_no_desktop_environment() {
         &runtimes,
         &current,
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 5,
             bot: bot.to_string(),
             action: WireAction::Shell {
@@ -1193,6 +1195,7 @@ async fn a_bot_screen_action_is_refused_while_a_user_holds_the_screen() {
         &current,
         &controls,
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 41,
             bot: bot.to_string(),
             action: WireAction::Screen {
@@ -1254,6 +1257,7 @@ async fn a_grace_holds_the_screen_paused_until_the_release() {
         &current,
         &controls,
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 42,
             bot: bot.to_string(),
             action: WireAction::Screen {
@@ -1310,6 +1314,7 @@ async fn a_screen_input_whose_screen_changed_hands_is_refused_before_the_desktop
         &current,
         &controls,
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 43,
             bot: bot.to_string(),
             action: WireAction::Screen {
@@ -1360,6 +1365,7 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
     assert!(matches!(greeting, Message::Text(_)));
     let started = folder.join("started");
     let first = HostFrame::Action {
+        working_dir_fallback: false,
         id: 1,
         bot: bot.to_string(),
         action: WireAction::Shell {
@@ -1377,6 +1383,7 @@ async fn fake_space(listener: tokio::net::TcpListener, folder: PathBuf, bot: Id)
         secret_files: Vec::new(),
     };
     let second = HostFrame::Action {
+        working_dir_fallback: false,
         id: 2,
         bot: bot.to_string(),
         action: WireAction::Shell {
@@ -1498,6 +1505,7 @@ async fn a_lost_channel_ends_a_full_access_actions_process_tree() {
             send_space_frame(
                 &mut socket,
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 1,
                     bot,
                     action: WireAction::Shell {
@@ -1662,6 +1670,7 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
             send_space_frame(
                 &mut socket,
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 1,
                     bot: bot.to_string(),
                     action: WireAction::Shell {
@@ -1679,6 +1688,7 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
             send_space_frame(
                 &mut socket,
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 2,
                     bot: bot.to_string(),
                     action: WireAction::Shell {
@@ -1696,6 +1706,7 @@ async fn a_cancel_frame_stops_running_and_queued_actions_without_blocking_later_
             send_space_frame(
                 &mut socket,
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 3,
                     bot: bot.to_string(),
                     action: WireAction::Shell {
@@ -1779,6 +1790,7 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
             send_space_frame(
                 &mut socket,
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 1,
                     bot: bot.to_string(),
                     action: WireAction::Shell {
@@ -1798,6 +1810,7 @@ async fn a_space_that_sends_faster_than_the_worker_is_disconnected() {
             .await;
             for id in 2..=200 {
                 let frame = HostFrame::Action {
+                    working_dir_fallback: false,
                     id,
                     bot: "not a bot".to_owned(),
                     action: WireAction::Shell {
@@ -1854,6 +1867,7 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
             send_space_frame(
                 &mut socket,
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 1,
                     bot: bot.to_string(),
                     action: WireAction::Shell {
@@ -1876,6 +1890,7 @@ async fn a_space_that_sends_huge_frames_is_disconnected() {
             let huge = "x".repeat(600 * 1024);
             for id in 2..=4 {
                 let frame = HostFrame::Action {
+                    working_dir_fallback: false,
                     id,
                     bot: "not a bot".to_owned(),
                     action: WireAction::Shell {
@@ -1933,6 +1948,7 @@ async fn a_file_read_uses_the_runs_directory() {
             bot: bot.to_string(),
             path: "report.txt".to_owned(),
             working_dir: Some(directory.to_string_lossy().into_owned()),
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         },
     )
@@ -1962,6 +1978,7 @@ async fn a_run_directory_sets_the_channels_relative_base() {
         &runtimes,
         &Mutex::new(None),
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
             action: WireAction::WriteFile {
@@ -2012,6 +2029,7 @@ async fn a_hidden_read_is_refused_even_under_full_access() {
             bot: bot.to_string(),
             path: secret.to_string_lossy().into_owned(),
             working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame {
                 current_grants: None,
                 current_read_grants: None,
@@ -2054,6 +2072,8 @@ async fn a_file_delivery_reaches_an_absolute_path() {
             bot: bot.to_string(),
             path: target.to_string_lossy().into_owned(),
             bytes,
+            working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         },
     )
@@ -2081,6 +2101,8 @@ async fn a_file_delivery_reaches_an_absolute_path() {
             bot: bot.to_string(),
             path: folder.join("delivered.bin").to_string_lossy().into_owned(),
             bytes: encode_bytes(b"inside"),
+            working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         },
     )
@@ -2122,6 +2144,7 @@ async fn a_run_directory_keeps_the_trailing_space_of_its_name() {
         &runtimes,
         &Mutex::new(None),
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
             action: WireAction::WriteFile {
@@ -2176,6 +2199,7 @@ async fn a_space_that_stops_reading_is_disconnected() {
                         bot: bot.to_string(),
                         path: "big.bin".to_owned(),
                         working_dir: None,
+                        working_dir_fallback: false,
                         access: AccessFrame::default(),
                     },
                 )
@@ -2241,6 +2265,7 @@ async fn a_skill_script_runs_through_the_channel() {
         &runtimes,
         &Mutex::new(None),
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
             action: WireAction::RunScript {
@@ -2410,6 +2435,7 @@ async fn a_pipe_process_streams_incrementally_by_cursor() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     background: false,
                     owner_key: None,
                     label: None,
@@ -2459,6 +2485,7 @@ async fn a_pty_process_reads_input_and_stops_on_interrupt() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     background: false,
                     owner_key: None,
                     label: None,
@@ -2594,6 +2621,7 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     background: false,
                     owner_key: None,
                     label: None,
@@ -2639,6 +2667,7 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
             send_space_frame(
                 &mut socket,
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 3,
                     bot: bot.clone(),
                     action: WireAction::Shell {
@@ -2694,6 +2723,7 @@ async fn a_ninth_process_session_is_refused() {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessStart {
+                        working_dir_fallback: false,
                         background: false,
                         owner_key: None,
                         label: None,
@@ -2721,6 +2751,7 @@ async fn a_ninth_process_session_is_refused() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     background: false,
                     owner_key: None,
                     label: None,
@@ -2780,6 +2811,7 @@ async fn process_stop_run_ends_every_session_of_a_run() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     background: false,
                     owner_key: None,
                     label: None,
@@ -2879,6 +2911,7 @@ async fn a_lost_channel_ends_a_process_tree() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     background: false,
                     owner_key: None,
                     label: None,
@@ -2938,6 +2971,7 @@ async fn a_natural_session_exit_is_reported_without_a_read() {
             send_space_frame(
                 &mut socket,
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     background: false,
                     owner_key: None,
                     label: None,
@@ -3016,6 +3050,7 @@ async fn two_daemon_connections_never_share_a_session_id() {
                 send_space_frame(
                     &mut socket,
                     HostFrame::ProcessStart {
+                        working_dir_fallback: false,
                         background: false,
                         owner_key: None,
                         label: None,

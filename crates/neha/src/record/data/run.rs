@@ -465,7 +465,8 @@ pub struct ActionFinished {
 pub struct RunContext {
     /// The run.
     pub run: Id,
-    /// The directory it works in.
+    /// The directory it works in: the directory the User named or the folder
+    /// configuration pinned when the run started.
     pub working_dir: String,
     /// Whether the User named that directory for this run, which makes it a
     /// write root for this run alone.
@@ -475,6 +476,28 @@ pub struct RunContext {
     /// write root the record never authorized.
     #[serde(default)]
     pub writable: bool,
+    /// Whether the Bot's or Local Computer's configuration chose
+    /// `working_dir` for this run.
+    ///
+    /// A configured folder is pinned when the Run starts and is not a write
+    /// root of its own. Absent in a record written before the marker existed:
+    /// such a directory is treated as one the User named, or as no directory
+    /// recorded. Recorded only by `RunContext` version 2 and later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub configured: bool,
+}
+
+impl RunContext {
+    /// Checks the directory source and write-root marker agree.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if self.configured && self.writable {
+            return Err(EventDataError::Data(
+                "a configured run directory cannot be a named write root".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 /// The data of `neha.run.access`.

@@ -1245,6 +1245,7 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
         fixture.send(HostFrame::QueryPermissions).await;
         fixture
             .send(HostFrame::Action {
+                working_dir_fallback: false,
                 id: 7,
                 bot: BOT.to_owned(),
                 action: WireAction::Screen {

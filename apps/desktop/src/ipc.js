@@ -23,8 +23,9 @@ const {
  * @param {{ ctx: ShellContext, electron: Record<string, any>, lib: Record<string, any> }} deps
  */
 module.exports = function createIpc({ ctx, electron, lib }) {
-  const { ipcMain, protocol, session, Notification } = electron;
-  const { URL, localComputerId, selection } = lib;
+  const { dialog, ipcMain, protocol, session, Notification } = electron;
+  const { URL, fs, localComputerId, path, randomBytes, selection } = lib;
+  const LOCAL_ONBOARDING_FILE = "local-onboarding.json";
   // Notifications the User has not dismissed yet; the operating system may
   // collect an object the main process no longer holds. The set is bounded so
   // a page that notifies repeatedly cannot grow it.
@@ -37,6 +38,72 @@ function keyOf(sender) {
     if (entry.view.webContents === sender) return entry.key;
   }
   return null;
+}
+
+/** The file that records the Local Space onboarding for this desktop profile. */
+function onboardingFile() {
+  return path.join(ctx.userDataDir(), LOCAL_ONBOARDING_FILE);
+}
+
+/**
+ * Whether the Local Space onboarding has not been completed for this profile.
+ *
+ * A missing, unreadable, or corrupt file is pending: the onboarding is shown
+ * again instead of skipped on a damaged record. The file is read on each call
+ * so a completion written by another window is seen without a restart.
+ */
+function localOnboardingPending() {
+  try {
+    const body = JSON.parse(fs.readFileSync(onboardingFile(), "utf8"));
+    return body?.completed !== true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Records the Local Space onboarding as completed for this profile.
+ *
+ * The file is written beside its final name and moved into place, so a crash
+ * or two windows completing together leaves a whole file, never a truncated
+ * one. Either writer records the same completed state, so the last move wins.
+ */
+function completeLocalOnboarding() {
+  const file = onboardingFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = path.join(
+    path.dirname(file),
+    `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
+  );
+  try {
+    const descriptor = fs.openSync(temporary, "w", 0o600);
+    try {
+      fs.writeFileSync(descriptor, JSON.stringify({ completed: true }, null, 2));
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+    throw error;
+  }
+}
+
+/**
+ * Whether this Space is the Local Space or a Space already paired to this
+ * machine. A pairing record names the Space's origin, so every call reads the
+ * saved pairing instead of trusting a cached flag.
+ */
+function mayPickLocalFolder(key) {
+  if (key === selection.LOCAL_KEY) return true;
+  const origin = ctx.spaceOriginFor(key);
+  if (origin === null || origin === undefined) return false;
+  for (const file of [ctx.computerConfigFile(), ctx.cliComputerConfigFile()]) {
+    if (!file) continue;
+    if (localComputerId(ctx.binaryPath(), file, origin)) return true;
+  }
+  return false;
 }
 
 /** The deployment root a sender's saved Space owns, never a renderer claim. */
@@ -455,6 +522,46 @@ function registerIpc() {
       if (id && (candidateId === undefined || candidateId === id)) return id;
     }
     return null;
+  });
+
+  // A Space page's native folder picker. Only the Local Space and a Space
+  // paired to this machine open the dialog; every other page gets `null`
+  // without one appearing. The page never names a starting folder.
+  ipcMain.handle(CHANNELS.pickLocalFolder, async (event) => {
+    const key = ctx.keyOf(event.sender);
+    if (key === null || !mayPickLocalFolder(key)) return null;
+    try {
+      const options = { properties: ["openDirectory"] };
+      const result = ctx.mainWindow
+        ? await dialog.showOpenDialog(ctx.mainWindow, options)
+        : await dialog.showOpenDialog(options);
+      if (result.canceled) return null;
+      // The Space may be removed or unpaired while the native dialog is open.
+      // Return a path only when the same sender still holds its authorization.
+      if (ctx.keyOf(event.sender) !== key || !mayPickLocalFolder(key)) return null;
+      return result.filePaths?.[0] ?? null;
+    } catch (error) {
+      ctx.log("the folder picker could not open:", error?.message || String(error));
+      return null;
+    }
+  });
+
+  // The Local Space's first-run onboarding state belongs to this desktop
+  // profile and that page alone. No other Space or trusted page learns it.
+  ipcMain.handle(CHANNELS.localOnboardingPending, (event) => {
+    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return false;
+    return localOnboardingPending();
+  });
+
+  ipcMain.handle(CHANNELS.localOnboardingComplete, (event) => {
+    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
+    try {
+      completeLocalOnboarding();
+      return { ok: true };
+    } catch (error) {
+      ctx.log("the Local Space onboarding could not be saved:", error?.message || String(error));
+      return { ok: false };
+    }
   });
 
   // The shell update never crosses into a Space or deployment-root page.

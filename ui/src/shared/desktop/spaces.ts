@@ -199,6 +199,18 @@ export interface SpacePageBridge {
   // Whether this machine's own Computer is paired AND online. A pairing record
   // on disk is not connectivity. An older shell has no such method.
   localComputerStatus?(): Promise<LocalComputerStatus>;
+  // The native folder picker for a folder on this computer. Only the Local
+  // Space and a Space paired to this machine can open a dialog; any other
+  // Space resolves `null`. An older shell has no such method.
+  pickLocalFolder?(): Promise<string | null>;
+  // Whether the Local Space's first-run onboarding still needs to be shown for
+  // this desktop profile. A remote Space always reads `false`. An older shell
+  // has no such method.
+  localOnboardingPending?(): Promise<boolean>;
+  // Records the Local Space's first-run onboarding as completed for this
+  // desktop profile. A remote Space is refused. An older shell has no such
+  // method.
+  localOnboardingComplete?(): Promise<{ ok: boolean }>;
   // A pairing started from the native menu delivers its one-use code here.
   onLocalComputerCode?(callback: (payload: { code: string }) => void): () => void;
   // The shell's terminal pairing state. Connected means the pairing table, the

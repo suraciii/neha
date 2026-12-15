@@ -401,6 +401,7 @@ async fn two_clients_on_one_chat_take_turns() {
         &mut first,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -617,6 +618,7 @@ async fn runs_of_different_bots_run_in_parallel() {
             &mut socket,
             Id::new(),
             CommandCall::BotCreate(BotCreate {
+                working_dir: None,
                 description: None,
                 name: name.to_owned(),
                 computer: None,
@@ -875,6 +877,7 @@ async fn a_replayed_command_does_not_hold_the_queue() {
         &mut admin,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1021,6 +1024,7 @@ async fn a_replay_that_misses_the_early_lookup_returns_the_settled_snapshot() {
         &mut admin,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1220,6 +1224,7 @@ async fn a_shutdown_rejects_a_late_command() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1698,6 +1703,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1832,6 +1838,7 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1906,6 +1913,7 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1949,6 +1957,8 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
             &mut bot_socket,
             Id::new(),
             CommandCall::BotUpdate(BotUpdate {
+                working_dir: None,
+                clear_working_dir: false,
                 description: None,
                 clear_description: false,
                 picture: None,
@@ -2020,6 +2030,7 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,

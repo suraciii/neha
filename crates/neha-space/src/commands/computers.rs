@@ -217,6 +217,7 @@ pub(crate) async fn computer_add(
         kind: "local".to_owned(),
         online: false,
         workspace,
+        default_working_dir: None,
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,
@@ -560,6 +561,7 @@ fn new_hosted(
         .insert_hosted_workspace(computer, workspace.clone());
 
     Ok(ComputerView {
+        default_working_dir: None,
         id: computer,
         owner: account.id,
         kind: "hosted".to_owned(),
@@ -842,6 +844,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         return None;
     }
     Some(ComputerView {
+        default_working_dir: None,
         id: Id::new(),
         owner: account.id,
         kind: "local".to_owned(),
@@ -1383,6 +1386,7 @@ async fn computer_ssh_create_inner(
         Some(config),
         None,
         None,
+        None,
     )
     .map_err(ApiError::invalid_argument)?;
     let result = json!(viewed_computer(
@@ -1667,6 +1671,8 @@ pub(crate) async fn computer_ssh_update(
     })
 }
 
+/// Changes who may use one of the caller's Hosted Computers, the size of its
+/// Bot desktops, or a Local Computer's default working folder.
 /// Closes a Computer's channel unless the size change it carried was recorded.
 ///
 /// A size change that ends without a committed `ComputerUpdated` may have
@@ -1716,13 +1722,38 @@ fn validate_computer_update(
     if view.owner != account.id {
         return Err(ApiError::not_found("no such Computer"));
     }
+    let sharing = arguments.sharing.unwrap_or(view.sharing);
+    if view.kind == "local" {
+        if arguments.screen_geometry.is_some() {
+            return Err(ApiError::invalid_argument(
+                "only a Hosted Computer has a screen resolution",
+            ));
+        }
+        if sharing != ComputerSharing::Shared {
+            return Err(ApiError::invalid_argument(
+                "a Local Computer's sharing cannot change; its owner changes only its default working folder",
+            ));
+        }
+        if arguments.default_working_dir.is_some() && arguments.clear_default_working_dir {
+            return Err(ApiError::invalid_argument(
+                "a Computer update sets or clears its default working directory, not both",
+            ));
+        }
+        if arguments.default_working_dir.is_none() && !arguments.clear_default_working_dir {
+            return Err(ApiError::invalid_argument(
+                "a Local Computer update needs a default working directory change",
+            ));
+        }
+        return Ok((view, None));
+    }
     if view.kind != "hosted" {
         return Err(ApiError::invalid_argument(
-            if arguments.screen_geometry.is_some() {
-                "only a Hosted Computer has a screen resolution"
-            } else {
-                "only a Hosted Computer can change its sharing"
-            },
+            "only a Hosted Computer changes its sharing or screen size, and only a Local Computer changes its default working folder; an SSH Computer changes its settings through its own command",
+        ));
+    }
+    if arguments.default_working_dir.is_some() || arguments.clear_default_working_dir {
+        return Err(ApiError::invalid_argument(
+            "only a Local Computer has a default working directory",
         ));
     }
     if arguments.screen_geometry.is_some() && !context.links.offers_screen(view.id, &view.kind) {
@@ -1730,7 +1761,7 @@ fn validate_computer_update(
             "this Computer has no screen to resize",
         ));
     }
-    if view.space && arguments.sharing == ComputerSharing::Exclusive {
+    if view.space && sharing == ComputerSharing::Exclusive {
         return Err(ApiError::invalid_argument(
             "the Space Computer is shared and stays shared",
         ));
@@ -1738,7 +1769,7 @@ fn validate_computer_update(
     let geometry_changed = arguments
         .screen_geometry
         .is_some_and(|geometry| geometry != view.screen_geometry.unwrap_or_default());
-    if view.sharing == arguments.sharing && !geometry_changed {
+    if view.sharing == sharing && !geometry_changed {
         return Err(ApiError::invalid_argument(
             if arguments.screen_geometry.is_some() {
                 "the Computer already has that screen resolution"
@@ -1747,7 +1778,7 @@ fn validate_computer_update(
             },
         ));
     }
-    if arguments.sharing == ComputerSharing::Exclusive && computer_users(state, view.id).len() > 1 {
+    if sharing == ComputerSharing::Exclusive && computer_users(state, view.id).len() > 1 {
         return Err(ApiError::invalid_argument(
             "a shared Computer with more than one Bot cannot become exclusive",
         ));
@@ -1761,7 +1792,7 @@ fn validate_computer_update(
 }
 
 /// Changes who may use one of the caller's Hosted Computers or the size of its
-/// Bot desktops.
+/// Bot desktops, or a Local Computer's default working folder.
 pub(crate) async fn computer_update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1822,6 +1853,37 @@ pub(crate) async fn computer_update(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         validate_computer_update(context, account, &state, &arguments)?
+    };
+    let local = current.kind == "local";
+    let sharing = arguments.sharing.unwrap_or(current.sharing);
+    let default_working_dir = if local {
+        match (
+            arguments.default_working_dir.as_deref(),
+            arguments.clear_default_working_dir,
+        ) {
+            (Some(path), false) => {
+                let style = context
+                    .links
+                    .access_capabilities(current.id)
+                    .map(|access| access.path_style)
+                    .unwrap_or(current.path_style);
+                Some(Some(crate::commands::checked_working_dir(path, style)?))
+            }
+            (None, true) => Some(None),
+            (None, false) => None,
+            (Some(_), true) => {
+                return Err(ApiError::invalid_argument(
+                    "a Computer update sets or clears its default working directory, not both",
+                ));
+            }
+        }
+    } else {
+        if arguments.default_working_dir.is_some() || arguments.clear_default_working_dir {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer has a default working directory",
+            ));
+        }
+        None
     };
     // A concurrent change between the precheck and the locks can turn an
     // equal-tier request into a real change after this call skipped the gate.
@@ -1895,7 +1957,10 @@ pub(crate) async fn computer_update(
         geometry_guard = Some(link_guard);
     }
     let mut updated = current.clone();
-    updated.sharing = arguments.sharing;
+    updated.sharing = if local { current.sharing } else { sharing };
+    if let Some(directory) = &default_working_dir {
+        updated.default_working_dir = directory.clone();
+    }
     if geometry_change.is_some() {
         updated.screen_geometry = arguments.screen_geometry;
     }
@@ -1907,14 +1972,20 @@ pub(crate) async fn computer_update(
         context.worker,
         context.compute_meter(),
     ));
-    let mut data = json!({"computer": arguments.computer, "sharing": arguments.sharing});
+    let mut data = json!({"computer": arguments.computer, "sharing": sharing});
+    match &default_working_dir {
+        Some(Some(directory)) => data["default_working_dir"] = json!(directory),
+        Some(None) => data["clear_default_working_dir"] = json!(true),
+        None => {}
+    }
     if let Some(geometry) = geometry_change {
         data["screen_geometry"] = json!(geometry);
     }
-    // A size update carries the newer payload; a sharing-only update keeps
-    // the event at version 1 so an older reader still replays it.
+    // A size or working-folder update carries the newer payload; a
+    // sharing-only update keeps the event at version 1 so an older reader
+    // still replays it.
     let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
-    let draft = if geometry_change.is_some() {
+    let draft = if geometry_change.is_some() || default_working_dir.is_some() {
         draft.at_version(2)
     } else {
         draft
@@ -4189,6 +4260,9 @@ pub(crate) fn viewed_computer_for(
     let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
         view.workspace = String::new();
+        // A configured default working folder names a path on the owner's
+        // machine, like the Workspace it sits in.
+        view.default_working_dir = None;
         // The host, the account, the pinned key, the sign-in method, and a
         // failure detail are the owner's alone. A reader of a shared Bot sees
         // only the coarse state a grant needs.
@@ -4821,7 +4895,9 @@ mod tests {
         context.hosted = crate::computer::HostedBackend::Worker;
         let arguments = neha::surface::ComputerUpdate {
             computer,
-            sharing: ComputerSharing::Exclusive,
+            sharing: Some(ComputerSharing::Exclusive),
+            default_working_dir: None,
+            clear_default_working_dir: false,
             screen_geometry: Some(neha::record::ScreenGeometry::Hd),
         };
         let mut update = Box::pin(computer_update(
@@ -6464,7 +6540,9 @@ mod tests {
         assert_eq!(space.plane.locks.screen_geometry_tracked_for_test(), 1);
         let update = |computer| neha::surface::ComputerUpdate {
             computer,
-            sharing: ComputerSharing::Shared,
+            sharing: Some(ComputerSharing::Shared),
+            default_working_dir: None,
+            clear_default_working_dir: false,
             screen_geometry: Some(ScreenGeometry::Hd),
         };
         for (computer, expected, message) in [
@@ -6541,7 +6619,9 @@ mod tests {
             .await;
         let equal = |sharing| neha::surface::ComputerUpdate {
             computer,
-            sharing,
+            sharing: Some(sharing),
+            default_working_dir: None,
+            clear_default_working_dir: false,
             screen_geometry: Some(ScreenGeometry::Standard),
         };
         let refused = match computer_update(
@@ -6596,7 +6676,9 @@ mod tests {
                 "sharing-only".to_owned(),
                 neha::surface::ComputerUpdate {
                     computer,
-                    sharing: ComputerSharing::Exclusive,
+                    sharing: Some(ComputerSharing::Exclusive),
+                    default_working_dir: None,
+                    clear_default_working_dir: false,
                     screen_geometry: None,
                 },
             ),
@@ -6654,7 +6736,9 @@ mod tests {
             "race-update".to_owned(),
             neha::surface::ComputerUpdate {
                 computer,
-                sharing: ComputerSharing::Exclusive,
+                sharing: Some(ComputerSharing::Exclusive),
+                default_working_dir: None,
+                clear_default_working_dir: false,
                 screen_geometry: Some(ScreenGeometry::Standard),
             },
         );

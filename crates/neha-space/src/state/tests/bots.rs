@@ -3,6 +3,94 @@
 use super::*;
 
 #[test]
+fn a_bot_working_folder_replays_sets_clears_and_drops_on_move() {
+    let owner = Id::new();
+    let home = Id::new();
+    let other = Id::new();
+    let bot = Id::new();
+    let mut state = State::default();
+    for (computer, seq, name) in [(home, 1, "Laptop"), (other, 2, "Other")] {
+        state
+            .apply(&event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": format!("/tmp/{name}"),
+                    "name": name,
+                    "sharing": "shared",
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": home,
+                "chat": Id::new(),
+                "working_dir": "/home/ada/project",
+            }),
+            3,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.bots[&bot].working_dir.as_deref(),
+        Some("/home/ada/project")
+    );
+
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "working_dir": "/home/ada/other"}),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(
+        state.bots[&bot].working_dir.as_deref(),
+        Some("/home/ada/other")
+    );
+
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "clear_working_dir": true}),
+            5,
+        ))
+        .unwrap();
+    assert_eq!(state.bots[&bot].working_dir, None);
+
+    // A working folder names a path on one machine; a move drops it.
+    state
+        .apply(&event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "working_dir": "/home/ada/project"}),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::BotMoved,
+            Author::User(owner),
+            serde_json::json!({"bot": bot, "from": home, "to": other}),
+            7,
+        ))
+        .unwrap();
+    assert_eq!(state.bots[&bot].computer, other);
+    assert_eq!(state.bots[&bot].working_dir, None);
+}
+
+#[test]
 fn a_historical_bot_update_with_cli_bridges_replays_cleanly() {
     let mut state = State::default();
     let owner = Id::new();

@@ -26,6 +26,7 @@ import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
 import FaultBoundary from "@/app/shell/FaultBoundary";
 import GroupSettingsSheet from "@/app/shell/GroupSettingsSheet";
+import LocalOnboarding from "@/app/shell/LocalOnboarding";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import PaneResizer from "@/app/shell/PaneResizer";
@@ -84,7 +85,7 @@ import {
   returnToFromLocation,
   safeReturnTo,
 } from "@/shared/authentication";
-import { spacePageBridge } from "@/shared/desktop";
+import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t, useCatalog } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
@@ -591,6 +592,7 @@ export default function App() {
     renameBot,
     saveBotDescription,
     saveBotInstructions,
+    saveBotWorkingDir,
     saveBotPicture,
     updateBotAccess,
     resetWorkspace,
@@ -1018,6 +1020,49 @@ export default function App() {
       if (workspace !== "ready" || account === null) return;
       const pending = takeBrowserConnectHint();
       if (pending && browserConnectHintApplies()) setHomeConnectHint(true);
+    },
+  );
+
+  // The Local Space's first run states what running Bots on this computer
+  // allows, and asks once. A browser, a remote Space, and an older shell never
+  // see it; the desktop shell answers whether this profile still needs it.
+  const [localOnboarding, setLocalOnboarding] = createSignal(false);
+  let localOnboardingChecked: string | null = null;
+  createEffect(
+    () => [ready(), offline(), shellState.workspace, shellState.account?.id ?? null] as const,
+    ([isReady, isOffline, workspace, accountId]) => {
+      if (accountId === null) {
+        localOnboardingChecked = null;
+        setLocalOnboarding(false);
+        return;
+      }
+      if (!isReady || isOffline || workspace !== "ready") return;
+      if (localOnboardingChecked === accountId) return;
+      if (!localSpacePage()) return;
+      const bridge = spacePageBridge();
+      if (!bridge?.localOnboardingPending || !bridge.localOnboardingComplete) return;
+      localOnboardingChecked = accountId;
+      void bridge
+        .localOnboardingPending()
+        .then(async (pending) => {
+          if (!pending) return;
+          // The step names the Local Computer, so read the list before showing
+          // it; a failed read still shows the step in its waiting state.
+          await refreshComputers().catch(() => undefined);
+          if (shellState.account?.id === accountId) setLocalOnboarding(true);
+        })
+        .catch(() => {
+          // A shell that cannot answer leaves the first run in the app.
+        });
+    },
+  );
+
+  // A new Board opened from Chat or Roster reads the Computers the Board form
+  // describes, so a Local Bot's collaboration note is known before it is added.
+  createEffect(
+    () => newBoardOpen(),
+    (open) => {
+      if (open) void readComputers().catch(() => undefined);
     },
   );
 
@@ -1615,6 +1660,17 @@ export default function App() {
                 >
                   {(account) => (
                     <>
+                      <Show when={localOnboarding()}>
+                        <LocalOnboarding
+                          accountId={account().id}
+                          computers={chatState.computers}
+                          commands={commands}
+                          onRefresh={async () => {
+                            await refreshComputers();
+                          }}
+                          onCompleted={() => setLocalOnboarding(false)}
+                        />
+                      </Show>
                       <div class={shellClass()} style={paneWidths.style()}>
                         <Roster
                           account={account()}
@@ -1650,8 +1706,22 @@ export default function App() {
                           providers={shellState.providers}
                           canCreateBot={canCreateBot()}
                           mobile={isMobile()}
-                          onCreateBot={(name, computer, picture, instructions, description) =>
-                            createBot(name, computer, picture, instructions, description)
+                          onCreateBot={(
+                            name,
+                            computer,
+                            picture,
+                            instructions,
+                            description,
+                            workingDir,
+                          ) =>
+                            createBot(
+                              name,
+                              computer,
+                              picture,
+                              instructions,
+                              description,
+                              workingDir,
+                            )
                           }
                           onPrimaryBot={(bot) => setPrimaryBot(bot)}
                           onDetails={(bot) => void openBotDetails(bot)}
@@ -1825,6 +1895,8 @@ export default function App() {
                                 onGrantRemove={(path) => dropGrant(path)}
                                 onReadGrantAdd={(path) => grantReadFolder(path)}
                                 onReadGrantRemove={(path) => dropReadGrant(path)}
+                                onWorkingDir={(folder) => saveBotWorkingDir(folder)}
+                                onOpenApprovals={openApprovalsSettings}
                                 onFullAccess={(on) => setFullAccess(on)}
                                 onMove={(computer) => moveBotTo(computer)}
                                 onReset={() => resetWorkspace()}
@@ -1969,6 +2041,7 @@ export default function App() {
                           account={account()}
                           bots={chatState.bots}
                           users={chatState.users}
+                          computers={chatState.computers}
                           commands={commands}
                           onClose={() => setNewBoardOpen(false)}
                           onCreated={(createdBoard) => {

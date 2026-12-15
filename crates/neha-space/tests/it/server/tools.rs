@@ -98,6 +98,7 @@ async fn a_bot_sends_its_thinking_level_to_each_protocol() {
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Low".to_owned(),
             computer: None,

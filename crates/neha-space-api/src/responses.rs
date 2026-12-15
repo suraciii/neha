@@ -562,6 +562,10 @@ pub struct BotCreatedView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub instructions: Option<String>,
+    /// The folder it works in on its Local Computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub working_dir: Option<String>,
     /// Its Computer.
     pub computer: Id,
     /// Its Chat with the owner.

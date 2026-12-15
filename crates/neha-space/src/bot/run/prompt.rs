@@ -606,9 +606,10 @@ fn multi_computer_prompt(state: crate::state::StateRef<'_>, run: Id, bot: Id) ->
 ///
 /// It follows every static instruction so it never invalidates the cached
 /// prefix above it, and it is derived only from recorded values (`kind`, the
-/// Workspace, the Run's working directory, the Bot id), so replaying a Run
-/// produces the same text. The shell family comes from the Workspace path
-/// language: a drive path is Windows, an empty or POSIX path is not.
+/// Workspace, the Run's pinned working directory and its source, the Bot id),
+/// so replaying a Run produces the same text. The shell family comes from the
+/// Workspace path language: a drive path is Windows, an empty or POSIX path is
+/// not.
 fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
     let run_view = state.runs.get(&run)?;
     let bot_view = state.bots.get(&bot)?;
@@ -639,16 +640,23 @@ fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
             ))
         ));
     }
-    if let Some(cwd) = run_view
+    let cwd = run_view
         .cwd
         .as_deref()
         .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
-    {
-        text.push_str(&format!(
-            " This Run starts in the working directory `{}` the User named.",
-            prompt_line(cwd)
-        ));
+        .filter(|cwd| !cwd.is_empty());
+    if let Some(cwd) = cwd {
+        if run_view.cwd_configured {
+            text.push_str(&format!(
+                " The Run works in the Bot's configured folder `{}`.",
+                prompt_line(cwd)
+            ));
+        } else {
+            text.push_str(&format!(
+                " This Run starts in the working directory `{}` the User named.",
+                prompt_line(cwd)
+            ));
+        }
     }
     text.push_str(
         " Your commands and file tools run with the machine owner's account permissions, \
@@ -2756,6 +2764,58 @@ mod tests {
         assert!(
             text.contains("do not scan the whole home"),
             "the prompt warns against scanning the home directory: {text}"
+        );
+
+        // A configured folder is named as configuration, and an explicit
+        // directory still wins over it.
+        local.state.bots.get_mut(&local.bot).unwrap().working_dir =
+            Some("/home/ada/configured".to_owned());
+        let text = prompt(&local);
+        assert!(
+            text.contains("the working directory `/home/ada/project` the User named"),
+            "the User's directory wins over the Bot's configured folder: {text}"
+        );
+        assert!(!text.contains("configured folder"), "{text}");
+
+        // A configured folder is pinned in the Run's context, so a later
+        // configuration change never rewrites the prompt of a started Run.
+        {
+            let run = local.state.runs.get_mut(&local.run).unwrap();
+            run.cwd = Some("/home/ada/recorded".to_owned());
+            run.cwd_configured = true;
+        }
+        local
+            .state
+            .computers
+            .get_mut(&local.computer)
+            .unwrap()
+            .default_working_dir = Some("/home/ada/default".to_owned());
+        let text = prompt(&local);
+        assert!(
+            text.contains("The Run works in the Bot's configured folder `/home/ada/recorded`."),
+            "the recorded configured folder is named: {text}"
+        );
+        assert!(
+            !text.contains("/home/ada/configured") && !text.contains("/home/ada/default"),
+            "newer configuration never moves a started Run's prompt: {text}"
+        );
+        assert!(
+            !text.contains("This Run starts in the working directory"),
+            "configuration is not called a directory the User named: {text}"
+        );
+
+        // A Run with no recorded context does not pick up configuration that
+        // appeared after it started.
+        {
+            let run = local.state.runs.get_mut(&local.run).unwrap();
+            run.cwd = None;
+            run.cwd_configured = false;
+        }
+        local.state.bots.get_mut(&local.bot).unwrap().working_dir = None;
+        let text = prompt(&local);
+        assert!(
+            !text.contains("configured folder") && !text.contains("/home/ada/default"),
+            "a Run with no recorded folder stays on the Bot's folder: {text}"
         );
 
         // A Hosted Computer is an isolated sandbox and gets no such paragraph.

@@ -2028,12 +2028,20 @@ async fn work_inner(
                         wake_child_slot(&deps, bot, lane);
                         continue;
                     }
-                    let directory_refusal = working_directory_refusal(
-                        &deps.plane.state,
-                        &deps.plane.links,
-                        pending.computer,
-                        pending.cwd.as_deref(),
-                    );
+                    // A folder from configuration was checked when its owner
+                    // set it, and a missing folder is the Computer's fallback to
+                    // report; only the directory the User named for this Run is
+                    // refused here.
+                    let directory_refusal = if pending.cwd_configured {
+                        None
+                    } else {
+                        working_directory_refusal(
+                            &deps.plane.state,
+                            &deps.plane.links,
+                            pending.computer,
+                            pending.cwd.as_deref(),
+                        )
+                    };
                     if let Some(reason) = directory_refusal {
                         drop(commit);
                         drop(revoking);

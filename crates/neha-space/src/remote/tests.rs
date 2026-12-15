@@ -767,7 +767,12 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
         write_roots: vec!["/data/shared".to_owned()],
         read_roots: Vec::new(),
     };
-    let runtime = Arc::new(runtime.with_access(access.clone()));
+    let runtime = Arc::new(
+        runtime
+            .with_access(access.clone())
+            .with_working_dir("/data/work")
+            .with_working_dir_fallback(true),
+    );
 
     let reader = tokio::spawn({
         let runtime = Arc::clone(&runtime);
@@ -776,12 +781,16 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
     let HostFrame::Read {
         id,
         access: read_access,
+        working_dir,
+        working_dir_fallback,
         ..
     } = outgoing.recv().await.unwrap()
     else {
         panic!("expected a read frame");
     };
     assert_eq!(read_access, access);
+    assert_eq!(working_dir.as_deref(), Some("/data/work"));
+    assert!(working_dir_fallback);
     link.deliver(id, Answer::Bytes(b"%PDF".to_vec()));
     assert_eq!(reader.await.unwrap(), Ok(b"%PDF".to_vec()));
 
@@ -793,15 +802,111 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
         id,
         bytes,
         access: write_access,
+        working_dir,
+        working_dir_fallback,
         ..
     } = outgoing.recv().await.unwrap()
     else {
         panic!("expected a write frame");
     };
     assert_eq!(write_access, access);
+    assert_eq!(working_dir.as_deref(), Some("/data/work"));
+    assert!(working_dir_fallback);
     assert_eq!(URL_SAFE_NO_PAD.decode(bytes).unwrap(), b"hello");
     // A File delivery is acknowledged with no bytes back.
     link.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn a_file_write_working_directory_is_gated_by_channel_version() {
+    use neha_computer::channel::WRITE_WORKING_DIR_VERSION;
+
+    // A relative File write cannot go to a v20 daemon: it would ignore the
+    // new working-directory fields and silently write in the Bot's folder.
+    let (old, old_link, mut old_outgoing) = runtime_at_version(WRITE_WORKING_DIR_VERSION - 1);
+    let old = Arc::new(
+        old.with_working_dir("/data/work")
+            .with_working_dir_fallback(true),
+    );
+    let refused = old.write_bytes("out.bin", b"hello".to_vec()).await;
+    let Err(ByteError::Failed(message)) = refused else {
+        panic!("a v20 daemon must refuse a relative write with a working directory: {refused:?}");
+    };
+    assert!(message.contains("channel version 20"), "{message}");
+    assert!(message.contains("21"), "{message}");
+    assert!(
+        message.contains("update the Local Computer daemon"),
+        "{message}"
+    );
+    assert!(
+        old_outgoing.try_recv().is_err(),
+        "no Write frame reaches a daemon that cannot honor its working directory"
+    );
+
+    // An absolute path resolves the same way without the working directory;
+    // the old daemon receives the existing frame shape and writes it.
+    let writer = tokio::spawn({
+        let runtime = Arc::clone(&old);
+        async move { runtime.write_bytes("/tmp/out.bin", b"hello".to_vec()).await }
+    });
+    let HostFrame::Write {
+        id,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = old_outgoing.recv().await.unwrap()
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(working_dir, None);
+    assert!(!working_dir_fallback);
+    old_link.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+
+    // A relative write with no working directory keeps the documented Bot
+    // workspace behavior on an older daemon.
+    let (plain, plain_link, mut plain_outgoing) = runtime_at_version(WRITE_WORKING_DIR_VERSION - 1);
+    let writer = tokio::spawn(async move { plain.write_bytes("out.bin", b"hello".to_vec()).await });
+    let HostFrame::Write {
+        id,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = plain_outgoing.recv().await.unwrap()
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(working_dir, None);
+    assert!(!working_dir_fallback);
+    plain_link.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+
+    // The current daemon receives the run's working directory and fallback
+    // marker on a relative write.
+    let (current, current_link, mut current_outgoing) =
+        runtime_at_version(WRITE_WORKING_DIR_VERSION);
+    let current = Arc::new(
+        current
+            .with_working_dir("/data/work")
+            .with_working_dir_fallback(true),
+    );
+    let writer = tokio::spawn({
+        let runtime = Arc::clone(&current);
+        async move { runtime.write_bytes("out.bin", b"hello".to_vec()).await }
+    });
+    let HostFrame::Write {
+        id,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = current_outgoing.recv().await.unwrap()
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(working_dir.as_deref(), Some("/data/work"));
+    assert!(working_dir_fallback);
+    current_link.deliver(id, Answer::Bytes(Vec::new()));
     assert_eq!(writer.await.unwrap(), Ok(()));
 }
 

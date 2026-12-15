@@ -115,6 +115,7 @@ export default function BoardsPage(props: BoardsPageProps) {
           refresh={props.refreshBoards}
           users={props.users()}
           bots={props.bots()}
+          computers={props.computers()}
           onNavigate={props.onNavigate}
           onOpenBoard={props.onOpenBoard}
         />
@@ -146,6 +147,7 @@ function BoardsIndex(props: {
   refresh: () => Promise<boolean>;
   users: User[];
   bots: Bot[];
+  computers: Computer[];
   onNavigate: (next: "chats" | "boards" | "all-tasks") => void;
   onOpenBoard: (board: string) => void;
 }) {
@@ -267,6 +269,7 @@ function BoardsIndex(props: {
           account={props.account}
           bots={props.bots}
           users={props.users}
+          computers={props.computers}
           commands={props.commands}
           onClose={() => setCreating(false)}
           onCreated={(board) => void created(board)}

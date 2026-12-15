@@ -94,6 +94,15 @@ export function computerDisplayName(computer: Computer, computers: readonly Comp
   return distinctName(own, peers, computerName);
 }
 
+// Whether a Bot's Home Computer is a Local Computer. A Bot whose Computer this
+// reader cannot list, or whose Home is Hosted or SSH, is not called Local.
+export function botHomeIsLocal(
+  bot: Pick<Bot, "computer">,
+  computers: readonly Computer[],
+): boolean {
+  return computers.some((known) => known.id === bot.computer && known.kind === "local");
+}
+
 type NamedBot = Pick<Bot, "id" | "name" | "computer">;
 
 export function botDisplayName(

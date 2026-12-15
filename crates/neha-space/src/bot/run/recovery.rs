@@ -1852,6 +1852,7 @@ mod tests {
 
     fn run() -> RunView {
         RunView {
+            cwd_configured: false,
             id: Id::new(),
             chat: Id::new(),
             bot: Id::new(),

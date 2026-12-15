@@ -181,6 +181,10 @@ interface BotPanelProps {
   // writable, and a lasting answer stores it in the Bot's read_grants.
   onReadGrantAdd: (path: string) => void | Promise<void>;
   onReadGrantRemove: (path: string) => void | Promise<void>;
+  // Saves the Bot's own working folder on a Local Computer; null clears it.
+  onWorkingDir: (folder: string | null) => Promise<boolean>;
+  // Opens Settings → Approvals from the Bot's Computer page.
+  onOpenApprovals?: () => void;
   onFullAccess: (on: boolean) => void | Promise<void>;
   onMove: (computer: string) => void | Promise<void>;
   onReset: () => void | Promise<void>;
@@ -1554,6 +1558,9 @@ export default function BotPanel(props: BotPanelProps) {
                             <p class="bot-section__note">
                               {t("bot.access.risk", { owner: props.account.display_name })}
                             </p>
+                            <Show when={props.computer?.kind === "local"}>
+                              <p class="bot-section__note">{t("bot.access.collaboration")}</p>
+                            </Show>
                           </Show>
                           <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
                             <span>{ownerName()}</span>
@@ -1609,6 +1616,8 @@ export default function BotPanel(props: BotPanelProps) {
                       addReadGrant={readGrant}
                       onGrantRemove={props.onGrantRemove}
                       onReadGrantRemove={props.onReadGrantRemove}
+                      onWorkingDir={props.onWorkingDir}
+                      onOpenApprovals={props.onOpenApprovals}
                     />
                   </Match>
 

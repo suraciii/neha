@@ -1,15 +1,42 @@
 // One Board's management sheet grants and revokes Bots by ID. Two Bots named
 // alike must read apart wherever the sheet lets the User act on one.
-import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, BoardView, Bot, Commands } from "@/shared/api";
+import type { Account, BoardView, Bot, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botUsageOf } from "@/test/fakeSpace";
 import BoardSettingsSheet from "./BoardSettingsSheet";
 
 const account: Account = { id: "u1", display_name: "Ada", is_admin: false, role: "owner" };
 const twins = [botOf("bot-1", "Scout"), botOf("bot-2", "Scout")];
+
+const localComputer: Computer = {
+  id: "p1",
+  owner: "u1",
+  kind: "local",
+  online: true,
+  workspace: "/work",
+  name: "Workstation",
+  sharing: "shared",
+  space: false,
+  screen: false,
+  app_control: false,
+  permissions: [],
+  asleep: false,
+  starting: false,
+  supports_grants: true,
+  supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix",
+};
+
+const hostedComputer: Computer = {
+  ...localComputer,
+  id: "p5",
+  kind: "hosted",
+  name: "Space Computer",
+};
 
 function botOf(id: string, name: string): Bot {
   return {
@@ -49,24 +76,26 @@ function boardOf(overrides: Partial<BoardView> = {}): BoardView {
   };
 }
 
-function renderSheet(board: BoardView) {
+function renderSheet(board: BoardView, options: { computers?: Computer[]; bots?: Bot[] } = {}) {
   const command = vi.fn(async () => ({}));
   const onRefresh = vi.fn(async () => {});
-  render(() => (
+  const view = render(() => (
     <BoardSettingsSheet
       board={() => board}
       account={account}
       users={[]}
-      bots={twins}
+      bots={options.bots ?? twins}
+      computers={options.computers ?? [localComputer]}
       commands={{ command } as unknown as Commands}
       onRefresh={onRefresh}
       onClose={() => {}}
     />
   ));
-  return { command, onRefresh };
+  return { command, onRefresh, view };
 }
 
 afterEach(() => {
+  cleanup();
   document.body.replaceChildren();
 });
 
@@ -163,5 +192,38 @@ describe("BoardSettingsSheet", () => {
         expect.objectContaining({ clear_description: true }),
       ),
     );
+  });
+
+  it("warns gently when a Local Bot is chosen for a shared Board", () => {
+    renderSheet(boardOf({ everyone: "read" }));
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+
+    const add = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.addBot"),
+    });
+    flush(() => fireEvent.change(add, { target: { value: "bot-1" } }));
+    expect(document.querySelector("[data-local-bot-note]")?.textContent).toBe(
+      t("collaboration.localBotNote"),
+    );
+  });
+
+  it("keeps the Local Bot note off a solo private Board and off a Hosted Bot", () => {
+    const solo = renderSheet(
+      boardOf({
+        members: [{ member: { kind: "bot", id: "bot-1" }, role: "post" }],
+      }),
+    );
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+    solo.view.unmount();
+
+    const hostedBot = { ...botOf("bot-2", "Quill"), computer: "p5" };
+    renderSheet(
+      boardOf({
+        everyone: "post",
+        members: [{ member: { kind: "bot", id: "bot-2" }, role: "post" }],
+      }),
+      { bots: [hostedBot], computers: [localComputer, hostedComputer] },
+    );
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
   });
 });

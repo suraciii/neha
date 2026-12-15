@@ -1068,6 +1068,8 @@ async fn a_computer_that_stops_reading_is_disconnected() {
             Id::new(),
             "big.bin",
             vec![7_u8; 16 * 1024 * 1024],
+            None,
+            false,
             &Default::default(),
         ),
     )
@@ -1347,9 +1349,17 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
     native.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
 
-    // Only adjacent versions are compatible. Two releases behind and a future
-    // version are refused in either direction of upgrade.
-    for version in [CHANNEL_VERSION - 2, CHANNEL_VERSION + 1] {
+    // Every older version in the rolling window is accepted, while the version
+    // just before it and a future version are refused in either direction of
+    // upgrade.
+    for version in MIN_CHANNEL_VERSION..CHANNEL_VERSION {
+        let mut older = raw_computer(&running, &machine).await;
+        send_hello(&mut older, version, &computer.to_string(), true).await;
+        wait_online(&mut socket, computer).await;
+        older.close(None).await.unwrap();
+        wait_offline(&mut socket, computer).await;
+    }
+    for version in [MIN_CHANNEL_VERSION - 1, CHANNEL_VERSION + 1] {
         let mut other = raw_computer(&running, &machine).await;
         send_hello(&mut other, version, &computer.to_string(), true).await;
         assert!(

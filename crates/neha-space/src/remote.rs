@@ -606,6 +606,38 @@ pub(crate) fn secret_screen_version_refusal(version: u32) -> Option<String> {
     ))
 }
 
+/// Returns whether a File delivery path names an unambiguously absolute path.
+///
+/// A pre-21 daemon cannot receive the Run's working directory on a File
+/// delivery, so only a path that resolves the same way without it may be sent
+/// to one. Rooted but drive-less Windows paths and drive-relative paths stay
+/// in the relative class: refusing them on an old daemon is safer than letting
+/// them land in the Bot's folder.
+#[must_use]
+pub(crate) fn is_absolute_delivery_path(path: &str) -> bool {
+    if path.starts_with('/') || path.starts_with(r"\\") {
+        return true;
+    }
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// Returns why a Computer of one channel version cannot resolve a relative
+/// File delivery inside the Run's working directory.
+#[must_use]
+pub(crate) fn write_working_dir_version_refusal(version: u32) -> Option<String> {
+    if version >= neha_computer::channel::WRITE_WORKING_DIR_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot write a relative File path inside the Run's working folder; update the Local Computer daemon to channel version {} and reconnect it, then try again",
+        neha_computer::channel::WRITE_WORKING_DIR_VERSION
+    ))
+}
+
 /// One live channel this runtime sends over, with the demand that keeps its
 /// Computer awake.
 struct BoundLink {
@@ -654,6 +686,8 @@ pub struct RemoteRuntime {
     timeout: Duration,
     /// The directory the run works in.
     working_dir: Option<String>,
+    /// Whether `working_dir` came from the Bot's or Computer's configuration.
+    working_dir_fallback: bool,
     /// The owner-granted write access the run carries.
     access: neha_computer::channel::AccessFrame,
     /// A folder allowed for the next action only.
@@ -697,6 +731,7 @@ impl RemoteRuntime {
             ids,
             timeout,
             working_dir: None,
+            working_dir_fallback: false,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -734,6 +769,7 @@ impl RemoteRuntime {
             ids,
             timeout,
             working_dir: None,
+            working_dir_fallback: false,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -900,10 +936,25 @@ impl RemoteRuntime {
         self.ensure_link().await.map(|link| link.channel_version())
     }
 
+    /// Returns the Run's working directory and whether it came from
+    /// configuration for a File delivery on this runtime.
+    #[must_use]
+    pub(crate) fn working_dir_config(&self) -> (Option<&str>, bool) {
+        (self.working_dir.as_deref(), self.working_dir_fallback)
+    }
+
     /// Sets the directory this run's actions work in.
     #[must_use]
     pub fn with_working_dir(mut self, working_dir: impl Into<String>) -> Self {
         self.working_dir = Some(working_dir.into());
+        self
+    }
+
+    /// Marks whether the working directory came from configuration, so the
+    /// Computer may fall back to the Bot's folder when it is missing.
+    #[must_use]
+    pub fn with_working_dir_fallback(mut self, fallback: bool) -> Self {
+        self.working_dir_fallback = fallback;
         self
     }
 
@@ -1092,6 +1143,7 @@ impl RemoteRuntime {
                         self.bot,
                         action.clone(),
                         self.working_dir.as_deref(),
+                        self.working_dir_fallback,
                         &access,
                         &env,
                         &secret_files,
@@ -1253,6 +1305,7 @@ impl RemoteRuntime {
                         command,
                         pty,
                         working_dir: self.working_dir.clone(),
+                        working_dir_fallback: self.working_dir_fallback,
                         cwd,
                         access: self.access.clone(),
                         env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),
@@ -1416,6 +1469,7 @@ impl ComputerRuntime for RemoteRuntime {
                     self.bot,
                     &path,
                     self.working_dir.as_deref(),
+                    self.working_dir_fallback,
                     &self.access,
                 ),
             )
@@ -1450,9 +1504,29 @@ impl ComputerRuntime for RemoteRuntime {
                 Err(reason) => return Err(ByteError::Failed(reason)),
             };
             let id = self.next_id();
+            let absolute = is_absolute_delivery_path(&path);
+            let working_dir = if absolute {
+                None
+            } else {
+                self.working_dir.as_deref()
+            };
+            if working_dir.is_some()
+                && let Some(reason) = write_working_dir_version_refusal(link.channel_version())
+            {
+                return Err(ByteError::Failed(reason));
+            }
+            let working_dir_fallback = working_dir.is_some() && self.working_dir_fallback;
             let answer = tokio::time::timeout(
                 self.timeout,
-                link.write(id, self.bot, &path, bytes, &self.access),
+                link.write(
+                    id,
+                    self.bot,
+                    &path,
+                    bytes,
+                    working_dir,
+                    working_dir_fallback,
+                    &self.access,
+                ),
             )
             .await;
             match answer {

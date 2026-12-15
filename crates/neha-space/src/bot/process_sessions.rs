@@ -2451,6 +2451,7 @@ mod tests {
         // `evicted_run` and `opening_only_run` are deliberately absent (evicted
         // or BotDeleted).
         let make_run = |id: Id, bot: Id, status: crate::state::RunStatus| crate::state::RunView {
+            cwd_configured: false,
             id,
             chat: Id::new(),
             bot,

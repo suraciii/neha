@@ -534,6 +534,7 @@ impl ComputerLink {
                 bot,
                 action,
                 working_dir,
+                false,
                 access,
                 env,
                 secret_files,
@@ -556,6 +557,7 @@ impl ComputerLink {
         bot: Id,
         action: Action,
         working_dir: Option<&str>,
+        working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
         env: &[(String, String)],
         secret_files: &[(String, String)],
@@ -568,6 +570,7 @@ impl ComputerLink {
                 bot,
                 action,
                 working_dir,
+                working_dir_fallback,
                 access,
                 env,
                 secret_files,
@@ -585,6 +588,7 @@ impl ComputerLink {
         bot: Id,
         action: Action,
         working_dir: Option<&str>,
+        working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
         env: &[(String, String)],
         secret_files: &[(String, String)],
@@ -595,6 +599,7 @@ impl ComputerLink {
             bot: bot.to_string(),
             action: action.into(),
             working_dir: working_dir.map(ToOwned::to_owned),
+            working_dir_fallback,
             access: access.clone(),
             env: env.to_vec(),
             secret_files: secret_files.to_vec(),
@@ -614,6 +619,7 @@ impl ComputerLink {
         bot: Id,
         path: &str,
         working_dir: Option<&str>,
+        working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
     ) -> Answer {
         self.request(
@@ -623,6 +629,7 @@ impl ComputerLink {
                 bot: bot.to_string(),
                 path: path.to_owned(),
                 working_dir: working_dir.map(ToOwned::to_owned),
+                working_dir_fallback,
                 access: access.clone(),
             },
         )
@@ -631,14 +638,17 @@ impl ComputerLink {
 
     /// Writes a File's bytes on the Computer and waits for its answer.
     ///
-    /// The run's access travels with the request, as for a read; the Computer
-    /// keeps a File delivery inside the Bot's folder whatever it says.
+    /// The run's access and working directory travel with the request, as for
+    /// a read.
+    #[allow(clippy::too_many_arguments)]
     pub async fn write(
         &self,
         id: u64,
         bot: Id,
         path: &str,
         bytes: Vec<u8>,
+        working_dir: Option<&str>,
+        working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
     ) -> Answer {
         self.request(
@@ -648,6 +658,8 @@ impl ComputerLink {
                 bot: bot.to_string(),
                 path: path.to_owned(),
                 bytes: URL_SAFE_NO_PAD.encode(bytes),
+                working_dir: working_dir.map(ToOwned::to_owned),
+                working_dir_fallback,
                 access: access.clone(),
             },
         )
@@ -1726,6 +1738,7 @@ mod tests {
         assert_eq!(
             frame,
             HostFrame::Action {
+                working_dir_fallback: false,
                 id: 1,
                 bot: bot.to_string(),
                 action: neha_computer::channel::WireAction::Shell {
@@ -1767,7 +1780,7 @@ mod tests {
         let reader = tokio::spawn({
             let link = Arc::clone(&link);
             let access = access.clone();
-            async move { link.read(2, bot, "notes.txt", None, &access).await }
+            async move { link.read(2, bot, "notes.txt", None, false, &access).await }
         });
         assert_eq!(
             outgoing.recv().await.unwrap(),
@@ -1776,6 +1789,7 @@ mod tests {
                 bot: bot.to_string(),
                 path: "notes.txt".to_owned(),
                 working_dir: None,
+                working_dir_fallback: false,
                 access: access.clone(),
             }
         );
@@ -1786,7 +1800,7 @@ mod tests {
             let link = Arc::clone(&link);
             let access = access.clone();
             async move {
-                link.write(3, bot, "out.bin", b"hello".to_vec(), &access)
+                link.write(3, bot, "out.bin", b"hello".to_vec(), None, false, &access)
                     .await
             }
         });
@@ -1797,6 +1811,8 @@ mod tests {
                 bot: bot.to_string(),
                 path: "out.bin".to_owned(),
                 bytes: URL_SAFE_NO_PAD.encode(b"hello"),
+                working_dir: None,
+                working_dir_fallback: false,
                 access,
             }
         );
@@ -1810,8 +1826,15 @@ mod tests {
         let waiting = tokio::spawn({
             let link = Arc::clone(&link);
             async move {
-                link.read(4, Id::new(), "/etc/hostname", None, &Default::default())
-                    .await
+                link.read(
+                    4,
+                    Id::new(),
+                    "/etc/hostname",
+                    None,
+                    false,
+                    &Default::default(),
+                )
+                .await
             }
         });
         tokio::task::yield_now().await;
@@ -1844,8 +1867,15 @@ mod tests {
         let waiting = tokio::spawn({
             let old = Arc::clone(&old);
             async move {
-                old.read(4, Id::new(), "/etc/hostname", None, &Default::default())
-                    .await
+                old.read(
+                    4,
+                    Id::new(),
+                    "/etc/hostname",
+                    None,
+                    false,
+                    &Default::default(),
+                )
+                .await
             }
         });
         tokio::task::yield_now().await;
@@ -1952,8 +1982,15 @@ mod tests {
         let waiting = tokio::spawn({
             let link = Arc::clone(&link);
             async move {
-                link.read(4, Id::new(), "/etc/hostname", None, &Default::default())
-                    .await
+                link.read(
+                    4,
+                    Id::new(),
+                    "/etc/hostname",
+                    None,
+                    false,
+                    &Default::default(),
+                )
+                .await
             }
         });
         tokio::task::yield_now().await;

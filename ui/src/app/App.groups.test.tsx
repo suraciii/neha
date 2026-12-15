@@ -187,6 +187,8 @@ describe("App Groups", () => {
   it("creates a Group from the sheet and opens it", async () => {
     const view = await openChat();
     chooseNew(view, "New Group");
+    await waitFor(() => expect(space.asked).toContain("computer_list"));
+    await drain();
     const sheet = groupSheet();
     if (!sheet) throw new Error("no New Group sheet");
     expect(sheet.getAttribute("role")).toBe("dialog");
@@ -219,6 +221,38 @@ describe("App Groups", () => {
     ]);
     expect(rosterRow(view, "Launch crew").textContent).toContain("Public");
     await waitFor(() => expect(document.querySelector(".group-sheet")).toBeNull());
+  });
+
+  it("warns gently only when a Local Bot joins a shared new Group", async () => {
+    const view = await openChat();
+    chooseNew(view, "New Group");
+    const sheet = groupSheet();
+    const choices = [...sheet.querySelectorAll<HTMLLabelElement>(".group-sheet__choice")];
+    const scout = choices.find((choice) => choice.textContent?.includes("Scout"));
+    const grace = choices.find((choice) => choice.textContent?.includes("Grace"));
+    const publicChoice = choices.find((choice) =>
+      choice.textContent?.includes("Public to Everyone"),
+    );
+    if (!scout || !grace || !publicChoice) {
+      throw new Error("the member picker does not offer Scout, Grace, and Public to Everyone");
+    }
+
+    // A private Group with only its creator runs the Local Bot for the creator.
+    flush(() => fireEvent.click(scout.querySelector("input")!));
+    expect(sheet.querySelector("[data-local-bot-note]")).toBeNull();
+
+    // Another member or a public Group shares the Bot's machine. The
+    // Computers read may land just after the form opens.
+    flush(() => fireEvent.click(grace.querySelector("input")!));
+    await waitFor(() =>
+      expect(sheet.querySelector("[data-local-bot-note]")?.textContent).toBe(
+        "This Bot runs on a local computer; other members' requests won't run there automatically. A Hosted Computer is recommended for collaboration.",
+      ),
+    );
+    flush(() => fireEvent.click(grace.querySelector("input")!));
+    expect(sheet.querySelector("[data-local-bot-note]")).toBeNull();
+    flush(() => fireEvent.click(publicChoice.querySelector("input")!));
+    expect(sheet.querySelector("[data-local-bot-note]")).not.toBeNull();
   });
 
   it("creates a Group with a description and shows it under its name", async () => {

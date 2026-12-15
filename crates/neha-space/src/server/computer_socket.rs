@@ -1,7 +1,7 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions `N` and `N - 1` (currently 21 and
-//! 20). Every accepted version supports screen capabilities, platform
+//! A Space accepts Worker channel versions 18 through 21. Every accepted
+//! version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
 //! `HostFrame::ProcessStart` and `wait_for_exit` (plus waits up to five
@@ -11,11 +11,15 @@
 //! version 19 makes a Local daemon native and stops it fencing folders;
 //! version 20 adds unified control input: text submissions, the horizontal
 //! wheel axis, the matching greeting capabilities, and one-event screen input
-//! refusal; version 21 adds the Hosted Computer screen size: the acknowledged
-//! `SetScreenGeometry` request and the reconnect `ScreenGeometry` restatement.
+//! refusal; version 21 adds the Run's working directory to `HostFrame::Write`
+//! so relative File deliveries resolve inside it, and the Hosted Computer screen
+//! size: the acknowledged `SetScreenGeometry` request and the reconnect
+//! `ScreenGeometry` restatement.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
-//! `process_read` waits to 30 seconds at the wire boundary.
+//! `process_read` waits to 30 seconds at the wire boundary. A relative File
+//! write that needs a working directory is refused on a version 20 or older
+//! Computer instead of silently landing in the Bot's folder.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -36,8 +40,9 @@ use neha::record::ScreenGeometry;
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
     CANCEL_VERSION, CHANNEL_VERSION, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION,
-    MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, PROCESS_BACKGROUND_VERSION,
-    PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION,
+    MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
+    PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION,
+    SECRET_FILES_VERSION, WRITE_WORKING_DIR_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -292,7 +297,7 @@ fn unauthorized_computer() -> ApiError {
 }
 
 fn supported_channel_version(version: u32) -> bool {
-    (CHANNEL_VERSION - 1..=CHANNEL_VERSION).contains(&version)
+    (MIN_CHANNEL_VERSION..=CHANNEL_VERSION).contains(&version)
 }
 
 /// Whether a Computer speaking `version` understands [`HostFrame::Cancel`].
@@ -554,6 +559,39 @@ fn guard_process_frame_for_version(frame: &mut HostFrame, version: u32) -> Optio
         _ => None,
     }
 }
+
+/// Enforces the pre-`WRITE_WORKING_DIR_VERSION` wire boundary on File writes.
+///
+/// A version 20 or older daemon ignores `working_dir` and
+/// `working_dir_fallback` on [`HostFrame::Write`], so a relative path would
+/// resolve in the Bot's folder instead of the Run's working folder. Refuse that
+/// request with the request id; an absolute path resolves the same way without
+/// the fields, so strip them and let the older daemon serve the delivery.
+fn guard_write_frame_for_version(frame: &mut HostFrame, version: u32) -> Option<(u64, String)> {
+    if version >= WRITE_WORKING_DIR_VERSION {
+        return None;
+    }
+    let HostFrame::Write {
+        id,
+        path,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    if working_dir.is_none() && !*working_dir_fallback {
+        return None;
+    }
+    if working_dir.is_some() && !crate::remote::is_absolute_delivery_path(path) {
+        return crate::remote::write_working_dir_version_refusal(version)
+            .map(|reason| (*id, reason));
+    }
+    *working_dir = None;
+    *working_dir_fallback = false;
+    None
+}
 /// Removes file credentials an adjacent-version Computer cannot receive.
 ///
 /// A version 12 Computer ignores the unknown field, so the action would run
@@ -781,8 +819,10 @@ async fn handle_computer_socket(
         } else {
             "sandbox_not_allowed"
         };
-        let version_rejection = if version < CHANNEL_VERSION - 1 {
-            Some("channel versions differ by more than one release")
+        let version_rejection = if version < MIN_CHANNEL_VERSION {
+            Some(
+                "this Computer's channel version is older than the oldest version this Space supports",
+            )
         } else if version > CHANNEL_VERSION {
             Some("this Computer requires a newer Space")
         } else {
@@ -1132,6 +1172,17 @@ async fn handle_computer_socket(
                         // legacy 30s ceiling.
                         if let Some((id, reason)) =
                             guard_process_frame_for_version(&mut frame, version)
+                        {
+                            link.deliver(id, crate::computer_link::Answer::Failed(reason));
+                            continue;
+                        }
+                        // A version 20 or older daemon ignores the Write
+                        // working-directory fields and would write a relative
+                        // delivery into the Bot's folder; refuse it or strip
+                        // the fields from an absolute path that does not need
+                        // them.
+                        if let Some((id, reason)) =
+                            guard_write_frame_for_version(&mut frame, version)
                         {
                             link.deliver(id, crate::computer_link::Answer::Failed(reason));
                             continue;
@@ -1867,6 +1918,7 @@ mod tests {
                 None,
                 Some(LocalExecutionPolicy::Allow),
                 None,
+                None,
             )
             .expect("a Local Computer view");
             state.computers.insert(computer, view);
@@ -1884,6 +1936,7 @@ mod tests {
             None,
         );
         let action = |action: WireAction, full_access: bool| HostFrame::Action {
+            working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
             action,
@@ -1953,6 +2006,8 @@ mod tests {
             bot: bot.to_string(),
             path: "notes.txt".to_owned(),
             bytes: String::new(),
+            working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         };
         assert!(!stamp_current_grants(&server, computer, &mut delivery));
@@ -2040,17 +2095,19 @@ mod tests {
 mod version_tests {
     use super::{
         PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
-        guard_process_frame_for_version, process_frame_reaches, screen_geometry_reaches,
-        strip_unsupported_secret_files, version_accepts_recorded_geometry,
+        guard_process_frame_for_version, guard_write_frame_for_version, process_frame_reaches,
+        screen_geometry_reaches, strip_unsupported_secret_files, supported_channel_version,
+        version_accepts_recorded_geometry,
     };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
-        CANCEL_VERSION, HostFrame, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
-        SCREEN_GEOMETRY_VERSION, WireAction,
+        CANCEL_VERSION, CHANNEL_VERSION, HostFrame, MIN_CHANNEL_VERSION, PROCESS_CWD_WAIT_VERSION,
+        PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
     };
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 4,
             bot: "bot-1".to_owned(),
             action: WireAction::Shell {
@@ -2164,6 +2221,7 @@ mod version_tests {
     #[test]
     fn a_v16_wire_guard_refuses_cwd_and_wait_for_exit_and_clamps_plain_read() {
         let mut start = HostFrame::ProcessStart {
+            working_dir_fallback: false,
             id: 7,
             bot: "b1".to_owned(),
             run: "r1".to_owned(),
@@ -2234,6 +2292,7 @@ mod version_tests {
     fn a_v17_wire_guard_refuses_background_screen_and_watch_but_v18_accepts_them() {
         let v17 = PROCESS_BACKGROUND_VERSION - 1;
         let mut start = HostFrame::ProcessStart {
+            working_dir_fallback: false,
             id: 1,
             bot: "b1".to_owned(),
             run: "r1".to_owned(),
@@ -2319,5 +2378,91 @@ mod version_tests {
             run: "r1".to_owned(),
         };
         assert!(process_frame_reaches(v17, &run_end));
+    }
+
+    #[test]
+    fn the_supported_channel_window_includes_v18_through_v21() {
+        assert_eq!(MIN_CHANNEL_VERSION, 18);
+        assert_eq!(CHANNEL_VERSION, 21);
+        assert!(supported_channel_version(MIN_CHANNEL_VERSION));
+        assert!(supported_channel_version(CHANNEL_VERSION));
+        assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));
+        assert!(!supported_channel_version(CHANNEL_VERSION + 1));
+    }
+
+    fn write(path: &str, working_dir: Option<&str>, fallback: bool) -> HostFrame {
+        HostFrame::Write {
+            id: 9,
+            bot: "bot-1".to_owned(),
+            path: path.to_owned(),
+            bytes: String::new(),
+            working_dir: working_dir.map(ToOwned::to_owned),
+            working_dir_fallback: fallback,
+            access: neha_computer::channel::AccessFrame::default(),
+        }
+    }
+
+    #[test]
+    fn a_write_working_directory_is_refused_or_stripped_for_older_computers() {
+        let old = WRITE_WORKING_DIR_VERSION - 1;
+
+        // A relative File write needs the Run's working directory; an older
+        // daemon would silently resolve it in the Bot's folder, so the writer
+        // refuses the request before serialization.
+        let mut relative = write("out/report.bin", Some("/data/work"), true);
+        let refusal = guard_write_frame_for_version(&mut relative, old)
+            .expect("a relative write with a working directory is refused");
+        assert_eq!(refusal.0, 9);
+        assert!(refusal.1.contains("channel version"), "{}", refusal.1);
+        assert!(refusal.1.contains("21"), "{}", refusal.1);
+        assert!(
+            refusal.1.contains("update the Local Computer daemon"),
+            "{}",
+            refusal.1
+        );
+        assert!(matches!(
+            &relative,
+            HostFrame::Write { working_dir, .. } if working_dir.is_some()
+        ));
+
+        // A v21 Computer receives the working directory and its fallback
+        // marker unchanged.
+        let mut current = write("out/report.bin", Some("/data/work"), true);
+        assert!(guard_write_frame_for_version(&mut current, WRITE_WORKING_DIR_VERSION).is_none());
+        assert!(matches!(
+            current,
+            HostFrame::Write {
+                working_dir: Some(ref dir),
+                working_dir_fallback: true,
+                ..
+            } if dir == "/data/work"
+        ));
+
+        // An existing Write to the Bot's folder carries no new fields and
+        // reaches an older Computer unchanged.
+        let mut bot_folder = write("out/report.bin", None, false);
+        assert!(guard_write_frame_for_version(&mut bot_folder, old).is_none());
+        assert!(matches!(
+            bot_folder,
+            HostFrame::Write {
+                working_dir: None,
+                working_dir_fallback: false,
+                ..
+            }
+        ));
+
+        // An absolute path resolves the same way without the working
+        // directory, so the older frame is safe once the new fields are
+        // stripped.
+        let mut absolute = write("/tmp/report.bin", Some("/data/work"), true);
+        assert!(guard_write_frame_for_version(&mut absolute, old).is_none());
+        assert!(matches!(
+            absolute,
+            HostFrame::Write {
+                working_dir: None,
+                working_dir_fallback: false,
+                ..
+            }
+        ));
     }
 }

@@ -630,6 +630,55 @@ describe("Local Computer execution policy", () => {
   });
 });
 
+describe("Local Computer default working folder", () => {
+  it("writes and clears the folder and rereads the Computers list", async () => {
+    const seen: Array<{ name: string; args: unknown }> = [];
+    const { settings, state, command, setComputers } = harness(account, config, (name, args) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_update") {
+        seen.push({ name, args });
+        return { id: "c1" };
+      }
+      return undefined;
+    });
+
+    expect(
+      await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, " /projects/tickets "),
+    ).toBe(true);
+    expect(await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, null)).toBe(true);
+
+    // A Local Computer update names only the folder change, never its sharing.
+    expect(seen).toEqual([
+      {
+        name: "computer_update",
+        args: { computer: "c1", default_working_dir: "/projects/tickets" },
+      },
+      {
+        name: "computer_update",
+        args: { computer: "c1", clear_default_working_dir: true },
+      },
+    ]);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(2);
+    expect(setComputers).toHaveBeenCalledTimes(2);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("reports a refused folder and leaves the write retryable", async () => {
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      if (name === "computer_update") throw new Error("refused");
+      return undefined;
+    });
+
+    expect(
+      await settings.setComputerDefaultWorkingDir({ id: "c1" } as Computer, "/projects/tickets"),
+    ).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeInstanceOf(Error);
+  });
+});
+
 describe("SSH Computers", () => {
   const create: ComputerSshCreate = {
     name: "Build",
