@@ -1299,15 +1299,20 @@ impl DeploymentRuntime {
         if let Some(gateway) = self.gateway_url() {
             let url = reqwest::Url::parse(&format!("{gateway}{path}"))
                 .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
-            return self.post_unfreeze(url, &path).await;
+            return self.post_unfreeze(id, url, &path).await;
         }
         let address = self.healthy_space_node().await?;
         let url = reqwest::Url::parse(&format!("http://{address}{path}"))
             .map_err(|error| HostingError::Message(format!("the Space Pod address: {error}")))?;
-        self.post_unfreeze(url, &path).await
+        self.post_unfreeze(id, url, &path).await
     }
 
-    async fn post_unfreeze(&self, url: reqwest::Url, path: &str) -> Result<(), HostingError> {
+    async fn post_unfreeze(
+        &self,
+        id: Id,
+        url: reqwest::Url,
+        path: &str,
+    ) -> Result<(), HostingError> {
         let host = match (url.host_str(), url.port()) {
             (Some(host), Some(port)) => format!("{host}:{port}"),
             (Some(host), None) => host.to_owned(),
@@ -1327,18 +1332,43 @@ impl DeploymentRuntime {
             .ok_or_else(|| {
                 HostingError::Message("the Gateway secret is not configured".to_owned())
             })?;
-        let response = self
+        #[cfg(not(any(test, feature = "test-support")))]
+        let _ = id;
+        #[cfg(any(test, feature = "test-support"))]
+        let held_timeout = super::take_unfreeze_timeout(id);
+        #[cfg(any(test, feature = "test-support"))]
+        let timeout = if held_timeout.is_some() {
+            Duration::from_secs(60)
+        } else {
+            self.unfreeze_timeout
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let timeout = self.unfreeze_timeout;
+        let request = self
             .cp
             .mail_http
             .post(url)
             .header("host", host)
             .header(GATEWAY_SIGNATURE_HEADER, signature)
-            .timeout(self.unfreeze_timeout)
-            .send()
-            .await
-            .map_err(|error| {
-                HostingError::Message(format!("the Space unfreeze failed: {error}"))
-            })?;
+            .timeout(timeout)
+            .send();
+        #[cfg(any(test, feature = "test-support"))]
+        let response = match held_timeout {
+            Some(trigger) => tokio::select! {
+                response = request => response,
+                _ = trigger.notified() => {
+                    return Err(HostingError::Unavailable(
+                        "the Space unfreeze timed out".to_owned(),
+                    ));
+                }
+            },
+            None => request.await,
+        };
+        #[cfg(not(any(test, feature = "test-support")))]
+        let response = request.await;
+        let response = response.map_err(|error| {
+            HostingError::Message(format!("the Space unfreeze failed: {error}"))
+        })?;
         if response.status().is_success() {
             Ok(())
         } else {
