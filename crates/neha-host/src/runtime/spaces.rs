@@ -165,12 +165,15 @@ impl DeploymentRuntime {
         if !self.compute_pools.iter().any(|pool| pool != &default_pool) {
             return Ok(());
         }
-        if self.cp.store.has_old_active_cluster_nodes().await? {
-            return Err(HostingError::Unavailable(
-                "wait for all previous Space Pods to finish; enable non-default compute pools \
-                 after the contract"
-                    .to_owned(),
-            ));
+        if let Some(reason) = self.cp.store.compute_pool_allocation_blocker().await? {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.compute_pool_unavailable",
+                pools = ?self.compute_pools,
+                reason = %reason,
+                "new Space creation into non-default compute pools waits for the rollout contract"
+            );
+            return Err(HostingError::ComputePoolUnavailable(reason));
         }
         Ok(())
     }
@@ -337,10 +340,18 @@ impl DeploymentRuntime {
         owner: &HostAccount,
     ) -> Result<(), HostingError> {
         if !crate::valid_compute_pool(&space.compute_pool) {
-            return Err(HostingError::Message(format!(
-                "the Space compute pool {:?} is not valid",
-                space.compute_pool
-            )));
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.invalid_compute_pool",
+                space = %space.id,
+                compute_pool = %space.compute_pool,
+                "refusing cold bootstrap for an invalid stored compute pool"
+            );
+            // The stored value is internal state: never echo it, or a pool
+            // name, to the caller.
+            return Err(HostingError::Unavailable(
+                "the Space could not be opened".to_owned(),
+            ));
         }
         let _provisioning = self.cp.store.lock_space_directory(space.id).await?;
         let subject = self.cp.subject(space.id, owner.id);

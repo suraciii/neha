@@ -143,13 +143,18 @@ could dial a different pool's Pod at the same IP. If you cannot keep the
 remote Space Deployment scaled down until the Edge Gateway is ready, upgrade
 the Edge Gateway first and scale the remote pool up only afterwards.
 
-The contract Job refuses while an N-1 Space Pod heartbeats. Add the
-non-default pool to the Host `NEHA_COMPUTE_POOLS` only after the contract
-advances Space to 46/46 and Host to 15/15: the Host refuses to create a
-non-default-pool Space while an old Space binary (which has no pool guard) is
-still registered, and it fails closed with `503 Unavailable` instead of
-silently using `default`. A Space assigned to `pool-b` without a reachable
-Pool Gateway answers `503` instead of falling back to a local Pod.
+The contract Job refuses while any N-1 Cluster or Space Pod still heartbeats.
+After the old Pods exit, finish the contract (Space 46/46 and Host 15/15) and
+only then add the non-default pool to `NEHA_COMPUTE_POOLS`. The Host itself
+refuses to create a non-default-pool Space with `503 Unavailable` while any
+active old `cluster_nodes` entry (a previous release's Cluster/Space Pod)
+remains, or while Space/Host are not contracted to Space 46/46 (minimum reader
+46) and Host 15/15 (minimum reader 15), rather than silently falling back to
+`default`; an older Space binary has no pool guard. The user sees a generic
+unavailable message and the Host logs the detailed reason; complete the
+contract after the old Pods exit and before adding the pool. A Space
+assigned to `pool-b` without a reachable Pool Gateway answers `503` instead of
+falling back to a local Pod.
 
 For rollback, remove the remote pool from the Edge Host `NEHA_COMPUTE_POOLS`
 first so no new Space lands there, restore the Edge Gateway map and egress

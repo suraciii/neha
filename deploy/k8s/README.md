@@ -27,9 +27,13 @@ covers local pools and the optional cross-cluster components.
 For a cross-cluster pool, roll in this order: expand → Pool Gateway → Edge
 Gateway → remote pool Space Pods → contract → Host. The Edge Gateway must gain
 its compute-pool filter before any remote-pool Space Pod registers in
-`cluster_nodes`; the Host accepts a non-default pool only after the Space 46 /
-Host 15 contract completes. Each Gateway trusts its own cluster's Pod CIDR; the
-Pool Gateway must also trust the Edge source network, while its ingress policy
+`cluster_nodes`. The Host refuses non-default-pool creation with `503` while
+any active old `cluster_nodes` entry (a previous release's Cluster/Space Pod)
+remains, or while Space/Host are not contracted to Space 46/46 (minimum reader
+46) and Host 15/15 (minimum reader 15); the Host logs the detailed reason.
+Finish the Space 46 / Host 15 contract after the old Pods exit and before
+adding the pool. Each Gateway trusts its own cluster's Pod CIDR; the Pool
+Gateway must also trust the Edge source network, while its ingress policy
 admits only the Edge source network on TCP 7337.
 
 ## Layout

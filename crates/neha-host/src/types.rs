@@ -618,6 +618,10 @@ pub enum HostingError {
     /// A Space could not be opened.
     #[error("{0}")]
     Unavailable(String),
+    /// A non-default compute pool cannot take new Spaces until the rolling
+    /// upgrade finishes; the caller may retry after the contract.
+    #[error("{0}")]
+    ComputePoolUnavailable(String),
     /// The captured Owner no longer owns the Space.
     #[error("the Space Owner moved")]
     OwnerMoved,

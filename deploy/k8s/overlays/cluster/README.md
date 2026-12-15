@@ -68,7 +68,10 @@ Gateway components. See
 For a cross-cluster pool, roll expand → Pool Gateway → Edge Gateway → remote
 pool Space Pods → contract → Host. The Edge Gateway must be upgraded before a
 remote-pool Space Pod registers in `cluster_nodes`, because an N-1 Gateway has
-no compute-pool filter. The Pool Gateway's
+no compute-pool filter. The Host refuses non-default-pool creation while any
+active old `cluster_nodes` entry remains or Space/Host are not contracted to
+Space 46/46 and Host 15/15; finish the contract after the old Pods exit and
+before adding the pool. The Pool Gateway's
 `NEHA_GATEWAY_TRUSTED_PROXIES` includes both its own Pod CIDR and the Edge
 source network; its ingress policy still admits only the Edge source network
 on TCP 7337.

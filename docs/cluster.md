@@ -951,7 +951,12 @@ second local pool's Space Deployment. An N-1 Gateway reads every
 select a Pod from another pool. Since all pools are in this cluster the Pod is
 reachable, but waking the wrong pool still answers `421`. Complete the Space
 schema 46 contract before the Host starts assigning new Spaces to a
-non-default pool; the Host applies that gate even in a single cluster.
+non-default pool. The Host itself refuses non-default-pool creation with `503`
+while any active old `cluster_nodes` entry (a previous release's Cluster/Space
+Pod) remains, or while Space/Host are not contracted to Space 46/46 (minimum
+reader 46) and Host 15/15 (minimum reader 15). The user sees a generic
+unavailable message and the Host logs the detailed reason; finish the contract
+after the old Pods exit and before adding the pool.
 
 ### Several Kubernetes clusters
 
@@ -1039,19 +1044,24 @@ Cluster or cluster-single render.
    IP. The contract job refuses while any N-1 Cluster or Space Pod still
    registers in `cluster_nodes`; the operator must also make sure every N-1
    Host Pod has exited before running it. The contract advances Space to 46/46
-   and Host to 15/15. Only after that contract may the
-   Host accept a non-default pool in `NEHA_COMPUTE_POOLS`; an older Space
-   binary has no pool guard, so the Host refuses to create a non-default-pool
-   Space while an active N-1 Space Pod is registered rather than silently
-   placing it in `default`: it answers `503 Unavailable` with a message to wait
-   for all previous Space Pods and enable non-default pools after the
-   contract. A Space assigned to a remote pool without a reachable Pool
-   Gateway also answers `503`; it does not fall back to a local Pod.
+   and Host to 15/15. After the old Pods exit, finish the contract and only
+   then add the non-default pool to the new Host's `NEHA_COMPUTE_POOLS`. The
+   Host enforces this before creating any non-default-pool Space: it refuses
+   with `503` while any active old `cluster_nodes` entry (a previous
+   release's Cluster/Space Pod) remains, or while Space/Host are not
+   contracted to Space 46/46 (minimum reader 46) and Host 15/15 (minimum
+   reader 15). The caller sees a generic unavailable message and the Host
+   logs the detailed reason. Finishing the contract after the old Pods exit
+   and before adding the pool keeps the rollout safe in both directions. A
+   Space assigned to a remote pool without a reachable Pool Gateway also
+   answers `503`; it does not fall back to a local Pod.
 
 The common [Roll out a release](#roll-out-a-release) order is for a
 single-pool release. A cross-cluster compute-pool deployment uses the order
 above instead, because the Gateway must gain pool filtering before any remote
-Pod registers and the Host must not assign a non-default pool before contract.
+Pod registers, and the Host refuses non-default-pool creation while any old
+Cluster/Space Pod remains or Space/Host have not completed the contract; finish
+the contract after those Pods exit and before adding the pool.
 
 Each Gateway trusts its own cluster's Pod CIDR so local Host and Space Pods can
 call `/internal/*` and send forwarded headers. On the remote Pool Gateway the
@@ -1091,6 +1101,7 @@ Cross-pool control keeps the client contract:
 | WebSocket, Screen, or streaming works locally but drops across clusters | The endpoint is an L7 ingress requiring `SNI == Host` or rewriting the Host header, or it does not pass upgraded connections; use an L4 TCP endpoint. |
 | A remote-pool request fails TLS or times out before reaching the Pool Gateway | The L4 endpoint must terminate TLS on 443 and forward decrypted HTTP to the Gateway Service on 7337. The Gateway itself listens on plain HTTP 7337 and does not terminate TLS; never point the `https://` URL directly at a ClusterIP or Pod on 7337. |
 | A new Space lands in an unexpected pool | Read the Host `NEHA_COMPUTE_POOLS`. Removing a pool stops new placement; existing Spaces do not move. |
+| Creating a Space in a non-default pool answers `503` | Check for active old `cluster_nodes` entries (previous release's Cluster/Space Pods) and whether Space/Host are contracted to Space 46/46 (minimum reader 46) and Host 15/15 (minimum reader 15). The caller gets a generic unavailable message; read the Host log for the detailed reason. |
 | A Space answers `421` to every caller | The Space Pod's `NEHA_COMPUTE_POOL` does not match the Space row's `compute_pool`; only a Pod in the Space's pool may serve it. |
 | Pool Gateway answers `404` at the root domain | Expected when `NEHA_GATEWAY_POOL_ONLY=1`: HostPlane and SingleOriginMetrics paths are unavailable there, while `/healthz`, `/readyz`, Space subdomains, and `/internal/*` remain. |
 | A new Pod refuses the schema | Run the expand Job first; the new Gateways and Pods require the compute-pool columns from Space schema 46 and Host schema 15. |
@@ -1212,14 +1223,16 @@ An N Pod also refuses an unexpanded Host schema 14 database and a Host schema
 14/min14 or Host 13/min13 rows stay unchanged through repeated N Pod startups
 until the contract Job advances them to 15/15.
 
-Until that contract completes, the Host refuses to create a Space in a
-non-default compute pool while an active N-1 Space Pod is registered. An older
-Space binary has no compute-pool guard and could otherwise serve a Space from
-another pool. The Host fails closed with `503 Unavailable` and a message to
-wait for all previous Space Pods and enable non-default pools after the
-contract, instead of silently placing the Space in `default`; add a
-non-default pool to `NEHA_COMPUTE_POOLS` only after every N-1 Space Pod has
-exited and the contract has advanced Space to 46/46 and Host to 15/15.
+The Host refuses to create a Space in a non-default compute pool while any
+active old `cluster_nodes` entry (a previous release's Cluster/Space Pod)
+remains, or while the database is not contracted to Space 46/46 (minimum
+reader 46) and Host 15/15 (minimum reader 15). An older Space binary has no
+compute-pool guard and could otherwise serve a Space from another pool; the
+contract gate ensures the schema matches the new binaries. The Host fails
+closed with `503` instead of silently placing the Space in `default`; the
+caller sees a generic unavailable message and the detailed reason is in the
+Host log. After the old Pods exit, complete the contract (Space 46/46 and
+Host 15/15) and then add the non-default pool to `NEHA_COMPUTE_POOLS`.
 
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
@@ -1318,8 +1331,13 @@ start the new image before the expand Job commits.
 
    Add a non-default pool to the Host `NEHA_COMPUTE_POOLS` only after this
    contract completes. The Host refuses to create a non-default-pool Space
-   while an active N-1 Space Pod is registered, because an older Space binary
-   has no compute-pool guard; it does not silently fall back to `default`.
+   with `503 Unavailable` while any active old `cluster_nodes` entry (a
+   previous release's Cluster/Space Pod) remains, because an older Space
+   binary has no compute-pool guard, or while Space/Host have not reached the
+   contracted Space 46/46 (minimum reader 46) and Host 15/15 (minimum reader
+   15). The user sees a generic unavailable message and the Host logs the
+   detailed reason; finish the contract after the old Pods exit and before
+   adding the pool.
 
 Let N be the new Space schema version and H be the new Host schema version. See
 [Cluster](../specs/space/cluster.md) for expand-and-contract rollout principles

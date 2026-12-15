@@ -14,6 +14,8 @@ use neha::time::Timestamp;
 #[cfg(feature = "postgres")]
 use neha_space::db::DbTx;
 use neha_space::db::{DbExec, LockKey, Sql, batch_chunks, is_unique_violation};
+#[cfg(feature = "postgres")]
+use sqlx::Row as _;
 
 use super::rows::{
     ReceivedSpaceInvitationRow, received_space_invitation_from_row, space_from_row,
@@ -621,7 +623,13 @@ impl HostStore {
         let mut tx = self.begin_write().await?;
         let result = async {
             let mut exec = tx.exec();
-            self.check_space_quota(&mut exec, owner, quota, deployment_max)
+            // One lock order for every reservation path: the owner row first,
+            // then the deployment capacity lock.
+            self.lock_space_owner(&mut exec, owner).await?;
+            if deployment_max.is_some() {
+                exec.lock(LockKey::HostCapacity).await?;
+            }
+            self.check_space_limits(&mut exec, owner, quota, deployment_max)
                 .await?;
             self.insert_space_row(
                 &mut exec,
@@ -678,9 +686,12 @@ impl HostStore {
         let mut tx = self.begin_write().await?;
         let result = async {
             let mut exec = tx.exec();
-            // Serialize least-loaded selection with every other Host's create.
+            // Same lock order as every other reservation path: the owner row
+            // first, then the deployment capacity lock that serializes both
+            // the quota check and the least-loaded selection.
+            self.lock_space_owner(&mut exec, owner).await?;
             exec.lock(LockKey::HostCapacity).await?;
-            self.check_space_quota(&mut exec, owner, quota, deployment_max)
+            self.check_space_limits(&mut exec, owner, quota, deployment_max)
                 .await?;
             let mut selected = compute_pools[0].clone();
             let mut selected_load = i64::MAX;
@@ -713,25 +724,26 @@ impl HostStore {
         }
     }
 
-    /// Checks the Account quota and the deployment cap inside one write transaction.
-    async fn check_space_quota(
-        &self,
-        exec: &mut DbExec<'_>,
-        owner: Id,
-        quota: u32,
-        deployment_max: Option<u32>,
-    ) -> Result<(), HostError> {
+    /// Takes the Account row lock every Space reservation acquires first.
+    async fn lock_space_owner(&self, exec: &mut DbExec<'_>, owner: Id) -> Result<(), HostError> {
         let mut lock_owner = exec.sql();
         lock_owner
             .push("SELECT id FROM host_accounts WHERE id = ")
             .bind(owner)
             .for_update();
         exec.fetch_optional(lock_owner).await?;
+        Ok(())
+    }
 
-        if deployment_max.is_some() {
-            exec.lock(LockKey::HostCapacity).await?;
-        }
-
+    /// Checks the Account quota and the deployment cap inside one write
+    /// transaction whose required locks the caller already holds.
+    async fn check_space_limits(
+        &self,
+        exec: &mut DbExec<'_>,
+        owner: Id,
+        quota: u32,
+        deployment_max: Option<u32>,
+    ) -> Result<(), HostError> {
         let mut owned_query = exec.sql();
         owned_query
             .push(
@@ -758,31 +770,90 @@ impl HostStore {
         Ok(())
     }
 
-    /// Returns whether a live Cluster Pod runs a different build than this one.
+    /// Returns why a non-default compute pool cannot take a new Space yet.
     ///
-    /// This is the migration contract gate's predicate: an N-1 Space Pod has a
-    /// NULL or different `app_version`, so it cannot understand compute pools.
+    /// `None` means the rollout is ready: no live previous-build Cluster Pod
+    /// (a Pod with a NULL or different `app_version`, the migration contract
+    /// gate's predicate) and both schemas have completed their contract
+    /// (Space and Host versions and minimum readers at the current release).
+    /// `Some(reason)` is an operator diagnostic: a live N-1 Pod lacks
+    /// compute-pool filters and ownership guards, and an unfinished contract
+    /// still expects the previous release. SQLite/Local deployments have no
+    /// Cluster contract.
     #[cfg(feature = "postgres")]
-    pub(crate) async fn has_old_active_cluster_nodes(&self) -> Result<bool, HostError> {
+    pub(crate) async fn compute_pool_allocation_blocker(
+        &self,
+    ) -> Result<Option<String>, HostError> {
         let StorePool::Postgres { pool, .. } = &self.pool else {
-            return Ok(false);
+            return Ok(None);
         };
-        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM cluster_nodes \
-             WHERE last_heartbeat >= now() - interval '{} seconds' \
-               AND (app_version IS NULL OR app_version <> $1)",
+        let space_version = neha_space::schema::SCHEMA_VERSION;
+        let host_version = crate::HOST_SCHEMA_VERSION;
+        let sql = format!(
+            "SELECT \
+               (SELECT COUNT(*) FROM cluster_nodes \
+                WHERE last_heartbeat >= now() - interval '{} seconds' \
+                  AND (app_version IS NULL OR app_version <> $1)) AS old_nodes, \
+               (SELECT version FROM neha_schema LIMIT 1) AS space_version, \
+               (SELECT min_reader_version FROM neha_schema LIMIT 1) AS space_min_reader, \
+               (SELECT version FROM host_schema LIMIT 1) AS host_version, \
+               (SELECT min_reader_version FROM host_schema LIMIT 1) AS host_min_reader",
             neha::cluster::CLUSTER_LEASE_TTL_SECS,
-        )))
-        .bind(neha_space::schema::schema_build_label())
-        .fetch_one(pool)
-        .await?;
-        Ok(count > 0)
+        );
+        let row = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(neha_space::schema::schema_build_label())
+            .fetch_optional(pool)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return Ok(Some(
+                    "the schema contract state is missing; finish the rolling-upgrade contract \
+                     before enabling non-default compute pools"
+                        .to_owned(),
+                ));
+            }
+            Err(error) => {
+                return Ok(Some(format!(
+                    "the schema contract state could not be read: {error}"
+                )));
+            }
+        };
+        let old_nodes: Option<i64> = row.try_get("old_nodes").ok().flatten();
+        let space_version_row: Option<i64> = row.try_get("space_version").ok().flatten();
+        let space_min_reader: Option<i64> = row.try_get("space_min_reader").ok().flatten();
+        let host_version_row: Option<i64> = row.try_get("host_version").ok().flatten();
+        let host_min_reader: Option<i64> = row.try_get("host_min_reader").ok().flatten();
+        if old_nodes.unwrap_or(1) > 0 {
+            return Ok(Some(
+                "live previous-build Cluster Pods remain; wait for all previous Space Pods to \
+                 finish before enabling non-default compute pools"
+                    .to_owned(),
+            ));
+        }
+        if space_version_row != Some(space_version) || space_min_reader != Some(space_version) {
+            return Ok(Some(format!(
+                "the Space schema contract is incomplete ({space_version_row:?}/{space_min_reader:?}, \
+                 expected {space_version}/{space_version}); finish the rolling-upgrade contract \
+                 before enabling non-default compute pools"
+            )));
+        }
+        if host_version_row != Some(host_version) || host_min_reader != Some(host_version) {
+            return Ok(Some(format!(
+                "the Host schema contract is incomplete ({host_version_row:?}/{host_min_reader:?}, \
+                 expected {host_version}/{host_version}); finish the rolling-upgrade contract \
+                 before enabling non-default compute pools"
+            )));
+        }
+        Ok(None)
     }
 
-    /// A Local or Standalone backend has no Cluster Pods to gate on.
+    /// A Local or Standalone backend has no Cluster contract to gate on.
     #[cfg(not(feature = "postgres"))]
-    pub(crate) async fn has_old_active_cluster_nodes(&self) -> Result<bool, HostError> {
-        Ok(false)
+    pub(crate) async fn compute_pool_allocation_blocker(
+        &self,
+    ) -> Result<Option<String>, HostError> {
+        Ok(None)
     }
 
     /// Marks a reserved Space active.

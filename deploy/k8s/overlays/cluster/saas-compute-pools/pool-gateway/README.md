@@ -27,10 +27,13 @@ public or unrelated range. Keep the in-cluster rules for local Space Pods,
 Supervisors, Workers, DNS, PostgreSQL, and the Supervisor's cluster API egress.
 
 The Edge Gateway must be upgraded before any remote-pool Space Pod registers in
-`cluster_nodes`, and the Host must not add the non-default pool until the
-Space 46 / Host 15 contract completes. Use the rollout order in the parent
-README: expand → Pool Gateway → Edge Gateway → remote pool Space Pods → contract
-→ Host.
+`cluster_nodes`. The Host refuses non-default-pool creation with `503` while
+any active old `cluster_nodes` entry (a previous release's Cluster/Space Pod)
+remains, or while Space/Host are not contracted to Space 46/46 (minimum reader
+46) and Host 15/15 (minimum reader 15); the detailed reason is in the Host log.
+After the old Pods exit, finish the Space 46 / Host 15 contract and only then
+add the non-default pool. Use the rollout order in the parent README: expand →
+Pool Gateway → Edge Gateway → remote pool Space Pods → contract → Host.
 
 See [the cross-cluster guide](../README.md) and
 [Run more than one compute pool](../../../../../../docs/cluster.md#run-more-than-one-compute-pool).

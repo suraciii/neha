@@ -604,16 +604,36 @@ impl Hosting {
         Ok(self.owner_lookup(space_id).await?.0)
     }
 
+    /// Returns whether this process may name an Owner Pod in `owner_pool` in
+    /// a misdirected `421` header.
+    ///
+    /// A process that hosts Spaces only ever names an Owner Pod in its own
+    /// compute pool, so a Pod in a pool merely listed in
+    /// `NEHA_LOCAL_COMPUTE_POOLS` is still never disclosed for a Space this
+    /// process must refuse with a bare 421. A stateless `Role::Host` names an
+    /// Owner Pod only when its pool is in its local list.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    fn owner_pool_is_addressable(&self, owner_pool: Option<&str>) -> bool {
+        let Some(pool) = owner_pool else {
+            return false;
+        };
+        if self.placement.hosts_spaces() {
+            pool == self.compute_pool
+        } else {
+            self.compute_pool_is_local(pool)
+        }
+    }
+
     /// Returns a remote Owner address for the 421 response header.
     ///
-    /// Only an Owner Pod in this process's compute pool is named: a Pod in
-    /// another pool never gets its address handed to a misdirected caller.
+    /// Only an Owner Pod this process may address is named; another pool's
+    /// Pod address is never handed to a misdirected caller.
     #[cfg(feature = "postgres")]
     pub(super) async fn owner_address(&self, space_id: Id) -> Option<String> {
         let (owner, pod_pool) = self.owner_lookup(space_id).await.ok()?;
         match owner {
             Owner::Remote { address, .. }
-                if pod_pool.as_deref() == Some(self.compute_pool.as_str()) =>
+                if self.owner_pool_is_addressable(pod_pool.as_deref()) =>
             {
                 Some(address)
             }
@@ -1107,7 +1127,7 @@ impl Hosting {
                 }
             }
             Owner::Remote { address, .. } => {
-                if pod_pool.as_deref() == Some(self.compute_pool.as_str()) {
+                if self.owner_pool_is_addressable(pod_pool.as_deref()) {
                     Ok((
                         StatusCode::MISDIRECTED_REQUEST,
                         [(

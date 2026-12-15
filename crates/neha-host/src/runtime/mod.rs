@@ -1135,10 +1135,14 @@ impl std::fmt::Debug for RunningHosting {
 impl DeploymentRuntime {
     /// Returns whether this cluster's Pod IPs can reach `pool` directly.
     ///
-    /// The process's own pool is always local: a Space Pod only needs
-    /// `NEHA_COMPUTE_POOL`, and a Host's own pool is reachable by definition.
+    /// A process that hosts Spaces (Space Pod, `Role::All`, in-process)
+    /// always reaches its own pool, so a Space Pod only needs
+    /// `NEHA_COMPUTE_POOL`. A stateless `Role::Host` only has a management
+    /// label in `NEHA_COMPUTE_POOL`; it reaches a pool only when that pool is
+    /// listed in `NEHA_LOCAL_COMPUTE_POOLS`.
     pub(super) fn compute_pool_is_local(&self, pool: &str) -> bool {
-        pool == self.compute_pool || self.local_compute_pools.iter().any(|local| local == pool)
+        self.local_compute_pools.iter().any(|local| local == pool)
+            || (self.placement.hosts_spaces() && pool == self.compute_pool)
     }
 
     /// Returns one Space's compute pool, or `None` when its Host row is gone.
