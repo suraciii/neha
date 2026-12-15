@@ -77,11 +77,11 @@ const COMPOSITION_ENTER_GUARD_MS = 50;
 // Input types a composition's commit or its composing-region cleanup can
 // produce. Safari reports a composition deletion through beforeinput with
 // these types; it is not a desktop Backspace.
+const COMPOSITION_DELETE_TYPES = new Set(["deleteByComposition", "deleteCompositionText"]);
 const COMPOSITION_INPUT_TYPES = new Set([
   "insertCompositionText",
   "insertFromComposition",
-  "deleteByComposition",
-  "deleteCompositionText",
+  ...COMPOSITION_DELETE_TYPES,
 ]);
 
 // Modifier keysyms shift, control, and alt produce, including the right-hand
@@ -581,6 +581,13 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
         tapKey(DELETE_KEYSYM);
         if (completesCycle) holdIgnoreInput();
         return;
+      case "deleteByComposition":
+      case "deleteCompositionText":
+        // Composition cleanup is never a desktop Backspace, even when the
+        // commit guard is not held.
+        event.preventDefault();
+        resetAnchor();
+        return;
       default:
         break;
     }
@@ -606,6 +613,13 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     }
     if (ignoreInput) {
       clearIgnoreInput();
+      resetAnchor();
+      return;
+    }
+    const type = (event as InputEvent).inputType;
+    if (typeof type === "string" && COMPOSITION_DELETE_TYPES.has(type)) {
+      // A browser that could not cancel the composition deletion must not let
+      // its input fallback look like an empty Backspace.
       resetAnchor();
       return;
     }

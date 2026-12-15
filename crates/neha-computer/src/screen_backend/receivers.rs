@@ -1,23 +1,28 @@
 //! CGEventPostToPid addresses each event individually. Pair a press and its
 //! releases with the same process lifetime even if focus or z-order changes.
+//!
+//! The state machine is platform-independent so its cancellation and cleanup
+//! rules are tested wherever the crate's unit tests run; the macOS backend
+//! supplies the process observations and the actual posting.
 use std::collections::BTreeMap;
 
 use crate::channel::ControlEvent;
+use crate::screen_backend::InjectOutcome;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ProcessInstance {
-    pub(super) pid: i32,
-    pub(super) started: (u64, u64),
+pub(crate) struct ProcessInstance {
+    pub(crate) pid: i32,
+    pub(crate) started: (u64, u64),
 }
 
 impl ProcessInstance {
-    pub(super) fn deliver_if_live(
+    pub(crate) fn deliver_if_live(
         self,
         release: bool,
         mut observe: impl FnMut(i32) -> Result<Option<Self>, String>,
         authorize: impl FnOnce() -> Result<(), String>,
-        send: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        send: impl FnOnce() -> Result<InjectOutcome, String>,
+    ) -> Result<InjectOutcome, String> {
         if observe(self.pid)? == Some(self) {
             authorize()?;
             // Authorization can inspect the whole process tree. Recheck the
@@ -29,7 +34,7 @@ impl ProcessInstance {
         // A departed instance cannot have a held input. Its successor must
         // never receive the release. Observation errors above remain retryable.
         if release {
-            Ok(())
+            Ok(InjectOutcome::Applied)
         } else {
             Err("the Local input process instance changed".into())
         }
@@ -48,23 +53,32 @@ struct Press {
 }
 
 #[derive(Default)]
-pub(super) struct Receivers(BTreeMap<Input, Press>);
+pub(crate) struct Receivers(BTreeMap<Input, Press>);
 
 impl Receivers {
     // Match the CG drag type to the very same button we use for addressing.
-    pub(super) fn drag_button(&self) -> Option<u8> {
+    pub(crate) fn drag_button(&self) -> Option<u8> {
         self.0.iter().find_map(|(input, press)| match input {
             Input::Button(button) if press.active => Some(*button),
             _ => None,
         })
     }
 
-    pub(super) fn deliver(
+    /// Delivers one event and reports whether anything actually reached the
+    /// desktop.
+    ///
+    /// A cancelled press is not recorded as held: nothing reached the desktop,
+    /// so a later event must resolve the receiver fresh. A release marks its
+    /// press inactive before delivery so a new gesture cannot treat it as
+    /// held; it keeps the captured receiver until an actual delivery confirms
+    /// the release, letting cleanup retry a cancelled or denied up against the
+    /// original process.
+    pub(crate) fn deliver(
         &mut self,
         event: ControlEvent,
         current: impl FnOnce() -> Result<ProcessInstance, String>,
-        post_verified: impl FnOnce(ProcessInstance) -> Result<(), String>,
-    ) -> Result<(), String> {
+        post_verified: impl FnOnce(ProcessInstance) -> Result<InjectOutcome, String>,
+    ) -> Result<InjectOutcome, String> {
         let transition = match &event {
             ControlEvent::Key { keysym, pressed } => Some((Input::Key(*keysym), *pressed)),
             ControlEvent::Button { button, pressed } => Some((Input::Button(*button), *pressed)),
@@ -73,10 +87,10 @@ impl Receivers {
         let captured = match transition {
             Some((input, false)) => {
                 let Some(press) = self.0.get_mut(&input) else {
-                    return Ok(());
+                    return Ok(InjectOutcome::Applied);
                 };
-                // A denied up can be retried by cleanup. In the meantime it
-                // must not influence a new gesture or its mouse-drag type.
+                // A denied or cancelled up can be retried by cleanup. In the
+                // meantime it must not influence a new gesture or its drag type.
                 press.active = false;
                 Some(press.receiver)
             }
@@ -95,9 +109,9 @@ impl Receivers {
             Some(receiver) => receiver,
             None => current()?,
         };
-        post_verified(receiver)?;
+        let outcome = post_verified(receiver)?;
         match transition {
-            Some((input, true)) => {
+            Some((input, true)) if outcome == InjectOutcome::Applied => {
                 self.0.insert(
                     input,
                     Press {
@@ -106,12 +120,12 @@ impl Receivers {
                     },
                 );
             }
-            Some((input, false)) => {
+            Some((input, false)) if outcome == InjectOutcome::Applied => {
                 self.0.remove(&input);
             }
-            None => (),
+            _ => (),
         }
-        Ok(())
+        Ok(outcome)
     }
 }
 
@@ -150,7 +164,7 @@ mod tests {
                     || Ok(A),
                     |p| {
                         posted.push(p);
-                        Ok(())
+                        Ok(InjectOutcome::Applied)
                     },
                 )
                 .unwrap();
@@ -169,7 +183,7 @@ mod tests {
                     || Ok(B),
                     |p| {
                         posted.push(p);
-                        Ok(())
+                        Ok(InjectOutcome::Applied)
                     },
                 )
                 .unwrap();
@@ -181,7 +195,9 @@ mod tests {
     fn denied_release_rechecks_original_instance_and_never_falls_back() {
         let mut routes = Receivers::default();
         let button = |pressed| ControlEvent::Button { button: 1, pressed };
-        routes.deliver(button(true), || Ok(A), |_| Ok(())).unwrap();
+        routes
+            .deliver(button(true), || Ok(A), |_| Ok(InjectOutcome::Applied))
+            .unwrap();
         let result = routes.deliver(
             button(false),
             || Ok(B),
@@ -208,7 +224,7 @@ mod tests {
                 || panic!("must use captured receiver"),
                 |p| {
                     assert_eq!(p, A);
-                    Ok(())
+                    Ok(InjectOutcome::Applied)
                 },
             )
             .unwrap();
@@ -234,7 +250,9 @@ mod tests {
         for gone in [None, Some(reused)] {
             for during_authorization in [false, true] {
                 let mut routes = Receivers::default();
-                routes.deliver(key(true), || Ok(A), |_| Ok(())).unwrap();
+                routes
+                    .deliver(key(true), || Ok(A), |_| Ok(InjectOutcome::Applied))
+                    .unwrap();
                 let mut observations =
                     [if during_authorization { Some(A) } else { gone }, gone].into_iter();
                 routes
@@ -264,11 +282,99 @@ mod tests {
                         || Ok(B),
                         |p| {
                             assert_eq!(p, B);
-                            Ok(())
+                            Ok(InjectOutcome::Applied)
                         },
                     )
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_cancelled_press_is_not_recorded_and_resolves_the_next_receiver_fresh() {
+        let mut routes = Receivers::default();
+        let button = |pressed| ControlEvent::Button { button: 1, pressed };
+        assert_eq!(
+            routes
+                .deliver(button(true), || Ok(A), |_| Ok(InjectOutcome::Cancelled))
+                .unwrap(),
+            InjectOutcome::Cancelled
+        );
+        assert_eq!(
+            routes.drag_button(),
+            None,
+            "a press that never reached the desktop is not held"
+        );
+        // The next press resolves the current receiver instead of reusing A.
+        routes
+            .deliver(
+                button(true),
+                || Ok(B),
+                |p| {
+                    assert_eq!(p, B);
+                    Ok(InjectOutcome::Applied)
+                },
+            )
+            .unwrap();
+        assert_eq!(routes.drag_button(), Some(1));
+        routes
+            .deliver(
+                button(false),
+                || panic!("captured"),
+                |p| {
+                    assert_eq!(p, B);
+                    Ok(InjectOutcome::Applied)
+                },
+            )
+            .unwrap();
+        assert_eq!(routes.drag_button(), None);
+    }
+
+    #[test]
+    fn a_cancelled_release_keeps_its_receiver_until_a_retry_is_delivered() {
+        let mut routes = Receivers::default();
+        let key = |pressed| ControlEvent::Key {
+            keysym: 0xffe3,
+            pressed,
+        };
+        routes
+            .deliver(key(true), || Ok(A), |_| Ok(InjectOutcome::Applied))
+            .unwrap();
+        assert_eq!(
+            routes
+                .deliver(
+                    key(false),
+                    || panic!("captured"),
+                    |p| {
+                        assert_eq!(p, A);
+                        Ok(InjectOutcome::Cancelled)
+                    },
+                )
+                .unwrap(),
+            InjectOutcome::Cancelled
+        );
+        // The cancelled up did not reach the desktop, so a new press cannot
+        // start before the owed release is retried.
+        assert!(
+            routes
+                .deliver(key(true), || Ok(B), |_| panic!("no delivery"))
+                .is_err()
+        );
+        routes
+            .deliver(
+                key(false),
+                || panic!("retry must use the captured receiver"),
+                |p| {
+                    assert_eq!(p, A);
+                    Ok(InjectOutcome::Applied)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            routes
+                .deliver(key(false), || panic!("settled"), |_| panic!("duplicate up"),)
+                .unwrap(),
+            InjectOutcome::Applied
+        );
     }
 }

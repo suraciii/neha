@@ -120,6 +120,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(4);
 /// submission is thousands of portal round trips. Without this budget it would
 /// time out as if the consent dialog never answered.
 const TEXT_STEP_WAIT: Duration = Duration::from_millis(6);
+/// How often an input wait checks the caller's cancellation token.
+const INJECT_POLL: Duration = Duration::from_millis(10);
 /// How many characters one text task types before yielding to portal capture
 /// and session-close tasks.
 const TEXT_YIELD_EVERY: usize = 16;
@@ -499,36 +501,26 @@ impl Bridge {
         cancel: &InjectCancel,
         owner: u64,
     ) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
+        if cancel.is_cancelled() {
+            return (Ok(InjectOutcome::Cancelled), None);
+        }
         let wait = input_wait_for(&event);
         let text = matches!(&event, ControlEvent::Text { .. });
+        // The portal task gets its own cancellation token: a cancelled or
+        // timed-out wait must stop the task before it types or presses keys
+        // nobody will track or release.
+        let call_cancel = InjectCancel::new();
         let (reply, response) = mpsc::channel();
         if let Err(reason) = self.send(Command::Inject {
             owner,
             sent_at: Instant::now(),
             event,
-            cancel: cancel.clone(),
+            cancel: call_cancel.clone(),
             reply,
         }) {
             return (Err(InjectError::Protected(reason)), None);
         }
-        match response.recv_timeout(wait) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => (
-                Err(InjectError::Unsupported(if text {
-                    "the desktop portal did not finish typing the text in time".to_owned()
-                } else {
-                    "the desktop portal is waiting for remote-control permission; approve its dialog and try again"
-                        .to_owned()
-                })),
-                None,
-            ),
-            Err(RecvTimeoutError::Disconnected) => (
-                Err(InjectError::Protected(
-                    "the Wayland portal bridge stopped".to_owned(),
-                )),
-                None,
-            ),
-        }
+        await_inject(&response, cancel, &call_cancel, wait, text)
     }
 
     fn close_input_session(
@@ -554,6 +546,57 @@ impl Bridge {
             .send(command)
             .map_err(|_| "the Wayland portal bridge stopped".to_owned())
     }
+}
+
+/// Waits for one injected event's answer while honouring cancellation.
+///
+/// The caller's token is polled so a cancelled wait returns promptly instead
+/// of sleeping through the whole event budget. A timeout or cancellation
+/// raises the task's own token, so an abandoned portal task stops before it
+/// executes more keys or pointer actions.
+fn await_inject(
+    response: &mpsc::Receiver<(Result<InjectOutcome, InjectError>, Option<u64>)>,
+    cancel: &InjectCancel,
+    call_cancel: &InjectCancel,
+    wait: Duration,
+    text: bool,
+) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
+    let started = Instant::now();
+    loop {
+        if cancel.is_cancelled() {
+            call_cancel.cancel();
+            return (Ok(InjectOutcome::Cancelled), None);
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= wait {
+            call_cancel.cancel();
+            return inject_timeout(text);
+        }
+        match response.recv_timeout((wait - elapsed).min(INJECT_POLL)) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return (
+                    Err(InjectError::Protected(
+                        "the Wayland portal bridge stopped".to_owned(),
+                    )),
+                    None,
+                );
+            }
+        }
+    }
+}
+
+fn inject_timeout(text: bool) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
+    (
+        Err(InjectError::Unsupported(if text {
+            "the desktop portal did not finish typing the text in time".to_owned()
+        } else {
+            "the desktop portal is waiting for remote-control permission; approve its dialog and try again"
+                .to_owned()
+        })),
+        None,
+    )
 }
 
 fn wait<T>(
@@ -758,9 +801,24 @@ struct Portal {
     inject_order: tokio::sync::Mutex<()>,
     /// Serializes close attempts on the cached session.
     close_lock: tokio::sync::Mutex<()>,
+    /// Test replacement for the consent request, which returns after its
+    /// gate is released so a test can observe the opening state.
+    #[cfg(test)]
+    open_override: Option<OpenOverride>,
 }
 
+#[cfg(test)]
+type OpenOverride = Arc<dyn Fn() -> PortalFuture<'static, InputSession> + Send + Sync>;
+
 impl Portal {
+    async fn open_session(&self) -> Result<InputSession, String> {
+        #[cfg(test)]
+        if let Some(open) = &self.open_override {
+            return open().await;
+        }
+        open_input_session().await
+    }
+
     async fn probe(&self) -> Result<PortalStatus, String> {
         let mut cached = self.probe.lock().await;
         if let Some(status) = *cached {
@@ -882,11 +940,12 @@ impl Portal {
         if cancel.is_cancelled() {
             return (Ok(InjectOutcome::Cancelled), None);
         }
-        let _order = self.inject_order.lock().await;
-        if cancel.is_cancelled() {
-            return (Ok(InjectOutcome::Cancelled), None);
-        }
         let synthetic_release = is_synthetic_release(&event);
+        // Resolve or open the session before taking `inject_order`: the
+        // consent wait can last SESSION_TIMEOUT, and while it runs a second
+        // input must observe `state.opening` and answer "still being
+        // requested" immediately instead of blocking behind this event. The
+        // state lock is released before waiting for the dialog.
         let session = {
             let mut state = self.state.lock().await;
             if !state.session.accepts_input() {
@@ -957,7 +1016,7 @@ impl Portal {
                 }
                 let close_token = state.begin_open(owner);
                 drop(state);
-                let started = tokio::time::timeout(SESSION_TIMEOUT, open_input_session()).await;
+                let started = tokio::time::timeout(SESSION_TIMEOUT, self.open_session()).await;
                 let mut state = self.state.lock().await;
                 match started {
                     Ok(Ok(mut new_session)) => {
@@ -1045,6 +1104,12 @@ impl Portal {
             return (Ok(InjectOutcome::Cancelled), None);
         };
         let epoch = session.epoch;
+        // Serialize actual input events only; a consent wait never holds this
+        // lock.
+        let _order = self.inject_order.lock().await;
+        if cancel.is_cancelled() {
+            return (Ok(InjectOutcome::Cancelled), Some(epoch));
+        }
         let shape = wayland_capture_shape();
         if let Some(shape) = shape
             && matches!(
@@ -2378,6 +2443,149 @@ mod tests {
         assert!(
             BRIDGE.get().is_none(),
             "a cancelled event does not start the portal bridge"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_input_during_consent_returns_immediately_and_close_works() {
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let open_release = Arc::clone(&release);
+        let portal = Arc::new(Portal {
+            open_override: Some(Arc::new(move || {
+                let entered = entered_tx.clone();
+                let release = Arc::clone(&open_release);
+                Box::pin(async move {
+                    let _ = entered.send(());
+                    release.notified().await;
+                    Err("the consent dialog was dismissed".to_owned())
+                }) as PortalFuture<'static, InputSession>
+            })),
+            ..Portal::default()
+        });
+        let owner = 7;
+        let first = {
+            let portal = Arc::clone(&portal);
+            tokio::spawn(async move {
+                portal
+                    .inject(
+                        owner,
+                        Instant::now(),
+                        ControlEvent::Pointer { x: 1, y: 1 },
+                        &InjectCancel::new(),
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("the consent request starts")
+            .expect("the entered signal arrives");
+        {
+            let state = portal.state.lock().await;
+            assert!(state.opening, "the consent request is pending");
+            assert!(state.session.current().is_none());
+        }
+
+        // The second input observes `opening` without waiting behind the
+        // consent request on `inject_order`.
+        let second = tokio::time::timeout(
+            Duration::from_secs(1),
+            portal.inject(
+                owner,
+                Instant::now(),
+                ControlEvent::Pointer { x: 2, y: 2 },
+                &InjectCancel::new(),
+            ),
+        )
+        .await
+        .expect("the second input returns immediately");
+        match second.0 {
+            Err(InjectError::Unsupported(reason)) => {
+                assert!(reason.contains("still being requested"), "{reason}");
+            }
+            other => panic!("expected a pending-session refusal, got {other:?}"),
+        }
+
+        // A close is not blocked by the pending consent dialog either.
+        let closed =
+            tokio::time::timeout(Duration::from_secs(1), portal.close_session(owner, None))
+                .await
+                .expect("close returns while consent is pending")
+                .expect("close does not fail");
+        assert_eq!(closed, CloseOutcome::NothingOpen);
+
+        release.notify_one();
+        let first = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the opening task finishes")
+            .expect("the opening task does not panic");
+        match first.0 {
+            Err(InjectError::Unsupported(reason)) => {
+                assert!(reason.contains("unavailable"), "{reason}");
+            }
+            other => panic!("expected the dismissed dialog refusal, got {other:?}"),
+        }
+        assert!(!portal.state.lock().await.opening);
+    }
+
+    #[test]
+    fn a_cancelled_bridge_wait_wakes_promptly_and_cancels_the_task() {
+        let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let bridge = Bridge { commands };
+        let (result_tx, result_rx) = mpsc::channel();
+        let cancel = InjectCancel::new();
+        let waiting = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            let result = bridge.inject(ControlEvent::Pointer { x: 3, y: 4 }, &waiting, 0);
+            let _ = result_tx.send(result);
+        });
+        let command = received
+            .blocking_recv()
+            .expect("the bridge queues the injection");
+        let per_call = match command {
+            Command::Inject { cancel, .. } => cancel,
+            _ => panic!("expected an Inject command"),
+        };
+        let started = Instant::now();
+        cancel.cancel();
+        let result = result_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the cancelled wait returns promptly");
+        assert_eq!(result, (Ok(InjectOutcome::Cancelled), None));
+        assert!(
+            per_call.is_cancelled(),
+            "the abandoned portal task gets its own cancellation token"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        handle.join().expect("the bridge thread ends");
+    }
+
+    #[test]
+    fn a_timed_out_inject_wait_cancels_the_abandoned_task() {
+        let (_reply, response) = mpsc::channel();
+        let cancel = InjectCancel::new();
+        let call_cancel = InjectCancel::new();
+        let (result, epoch) = await_inject(
+            &response,
+            &cancel,
+            &call_cancel,
+            Duration::from_millis(5),
+            false,
+        );
+        assert_eq!(epoch, None);
+        match result {
+            Err(InjectError::Unsupported(reason)) => {
+                assert!(
+                    reason.contains("waiting for remote-control permission"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected a timeout refusal, got {other:?}"),
+        }
+        assert!(
+            call_cancel.is_cancelled(),
+            "the abandoned portal task is cancelled on timeout"
         );
     }
 

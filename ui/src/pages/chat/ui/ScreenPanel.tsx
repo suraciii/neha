@@ -1153,11 +1153,22 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     // The escape hatch handed focus to the panel; keep it there until the
     // reader actively returns to the remote screen.
     if (escapedToChrome) return;
+    // Ctrl+Alt+Esc is the local way out even while a panel control holds
+    // focus, where the panel-key guard below would otherwise swallow it.
+    if (event.ctrlKey && event.altKey && event.key === "Escape") {
+      event.preventDefault();
+      escapeKeyboard();
+      return;
+    }
     if (isEditable(document.activeElement) || isEditable(event.target)) return;
     // A focused button or link owns its activation and navigation keys; never
-    // pull focus back to the hidden field for them.
+    // pull focus back to the hidden field for them. A modified key is a chord
+    // or the escape hotkey, not panel navigation.
     if (
       (isPanelControl(document.activeElement) || isPanelControl(event.target)) &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
       PANEL_CONTROL_KEYS.has(event.key)
     ) {
       return;
@@ -2042,7 +2053,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     // not to the effect's dependencies.
     untrack(() => {
       field.setEnabled(enabled);
-      if (enabled && mode === "mouse") field.focus();
+      if (enabled && mode === "mouse" && !escapedToChrome) field.focus();
     });
   });
 
@@ -2256,7 +2267,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           state() === "live" &&
           controlled() &&
           !readOnly() &&
-          (inputMode() === "mouse" || keyboardOpen())
+          (inputMode() === "mouse" || keyboardOpen()) &&
+          !escapedToChrome
         ) {
           textInput?.focus();
           return;
@@ -2272,7 +2284,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (mode === 0) return;
     return holdFocusIn({
       panel: () => root,
-      fallback: () => backButton ?? closeButton,
+      fallback: () => {
+        if (landscape() && chromeCollapsed()) {
+          const handle = root?.querySelector<HTMLElement>(".screen__handle");
+          if (handle?.isConnected) return handle;
+        }
+        const target = props.immersive ? backButton : closeButton;
+        return target?.isConnected ? target : undefined;
+      },
     });
   });
 

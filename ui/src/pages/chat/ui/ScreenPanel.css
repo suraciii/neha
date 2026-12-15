@@ -1351,6 +1351,8 @@
 
     .screen--room .screen__workbench-toggle {
       gap: 4px;
+      justify-content: center;
+      min-width: var(--h-ctl-md);
       padding: 0 6px;
     }
   }

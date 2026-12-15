@@ -24,15 +24,14 @@ use core_graphics::{
 use crate::{
     channel::ControlEvent,
     screen_backend::{
-        InjectCancel, InjectError, InjectOutcome, frame_point, local::verify_input_pid,
+        InjectCancel, InjectError, InjectOutcome, ModifierState, commits_local_state, frame_point,
+        local::verify_input_pid,
+        receivers::{ProcessInstance, Receivers},
     },
 };
 
 #[path = "keys.rs"]
 mod keys;
-#[path = "receivers.rs"]
-mod receivers;
-use receivers::{ProcessInstance, Receivers};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -211,25 +210,7 @@ fn process_instance(pid: i32) -> Result<Option<ProcessInstance>, String> {
 // A PID-addressed CGEvent bypasses the system's HID state table. AppKit needs
 // modifier flags and a distinct event type for motion while a button is down.
 // The channel owns cleanup; its up events clear these encoding bits too.
-#[derive(Clone, Copy, Default)]
-struct QuartzState {
-    modifiers: u16,
-}
-
-impl QuartzState {
-    fn update(&mut self, event: &ControlEvent) {
-        if let ControlEvent::Key { keysym, pressed } = event
-            && (0xffe1..=0xffec).contains(keysym)
-        {
-            let bit: u16 = 1 << (*keysym - 0xffe1);
-            if *pressed {
-                self.modifiers |= bit;
-            } else {
-                self.modifiers &= !bit;
-            }
-        }
-    }
-
+impl ModifierState {
     fn flags(self) -> CGEventFlags {
         use CGEventFlags as F;
         // Each bit corresponds to its keysym offset from XK_Shift_L. Keep the
@@ -242,7 +223,7 @@ impl QuartzState {
             (0xcc0, F::CGEventFlagCommand),
             (0x300, F::CGEventFlagAlternate),
         ] {
-            if self.modifiers & mask != 0 {
+            if self.modifiers() & mask != 0 {
                 flags |= flag;
             }
         }
@@ -307,7 +288,7 @@ fn pointer_is_out_of_bounds(event: &ControlEvent) -> bool {
 
 fn inject_validated(event: ControlEvent, cancel: &InjectCancel) -> Result<InjectOutcome, String> {
     // Local has one physical screen and one active controller across all Bots.
-    static STATE: LazyLock<Mutex<(QuartzState, Receivers)>> = LazyLock::new(Default::default);
+    static STATE: LazyLock<Mutex<(ModifierState, Receivers)>> = LazyLock::new(Default::default);
     let mut locked = STATE.lock().map_err(|_| UNAVAILABLE)?;
     let (current, receivers) = &mut *locked;
     let mut next = *current;
@@ -319,8 +300,7 @@ fn inject_validated(event: ControlEvent, cancel: &InjectCancel) -> Result<Inject
         &event,
         ControlEvent::Key { pressed: false, .. } | ControlEvent::Button { pressed: false, .. }
     );
-    let mut posted_any = false;
-    let result = receivers.deliver(
+    let outcome = receivers.deliver(
         event,
         || ready?.current_receiver(),
         |recipient| {
@@ -332,22 +312,17 @@ fn inject_validated(event: ControlEvent, cancel: &InjectCancel) -> Result<Inject
                     verify_input_pid(recipient.pid as u32)?;
                     super::check_session().map_err(|e| e.to_string())
                 },
-                || ready?.post_to(recipient, is_text, cancel, &mut posted_any),
+                || ready?.post_to(recipient, is_text, cancel),
             )
         },
     );
     // Evict a released modifier even if the focus moved to a protected window
-    // or the owner revoked TCC. It must not contaminate the next controller.
-    if result.is_ok() || release {
+    // or the owner revoked TCC. A press commits only when it reached the
+    // desktop, so a cancelled press cannot leave a modifier stuck here.
+    if commits_local_state(&outcome, release) {
         *current = next;
     }
-    result.map(|()| {
-        if cancel.is_cancelled() && !posted_any {
-            InjectOutcome::Cancelled
-        } else {
-            InjectOutcome::Applied
-        }
-    })
+    outcome
 }
 
 struct Prepared {
@@ -372,24 +347,24 @@ impl Prepared {
         recipient: ProcessInstance,
         paired: bool,
         cancel: &InjectCancel,
-        posted: &mut bool,
-    ) -> Result<(), String> {
+    ) -> Result<InjectOutcome, String> {
         if self.warp
             && !cancel.is_cancelled()
             && let Some(point) = self.point
         {
             CGDisplay::warp_mouse_cursor_position(point).map_err(|_| UNAVAILABLE)?;
         }
-        let any = crate::screen_backend::post_cancellable_events(
+        let posted = crate::screen_backend::post_cancellable_events(
             &self.events,
             paired,
             || cancel.is_cancelled(),
             |event| event.post_to_pid(recipient.pid),
         );
-        if any {
-            *posted = true;
-        }
-        Ok(())
+        Ok(if cancel.is_cancelled() && !posted {
+            InjectOutcome::Cancelled
+        } else {
+            InjectOutcome::Applied
+        })
     }
 }
 
@@ -459,7 +434,7 @@ fn text_events(
 
 fn prepare(
     input: &ControlEvent,
-    state: QuartzState,
+    state: ModifierState,
     drag_button: Option<u8>,
     cancel: &InjectCancel,
 ) -> Result<Prepared, String> {
