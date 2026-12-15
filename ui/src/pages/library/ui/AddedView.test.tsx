@@ -273,4 +273,24 @@ describe("AddedView", () => {
     expect(row.textContent).not.toContain("Gmail");
     expect(row.textContent).toContain("Private mail bridge.");
   });
+
+  it("finds an installed official package by its localized name without a directory", () => {
+    const installed = space.packages[0];
+    if (!installed) throw new Error("the fake Space has no installed package");
+    const coding = {
+      ...installed,
+      plugin: "g-coding",
+      name: "coding",
+      source: "builtin://official",
+      source_identity: "builtin://official",
+      servers: [],
+      skills: [{ skill: "k-coding", name: "coding" }],
+    };
+    flush(() => setLocale("zh-CN"));
+    const { view } = renderView({ packages: [coding], browse: null });
+
+    expect(element(view, '[data-package="g-coding"]').textContent).toContain("编程");
+    textInput(view, "编程");
+    expect(element(view, '[data-package="g-coding"]').textContent).toContain("编程");
+  });
 });

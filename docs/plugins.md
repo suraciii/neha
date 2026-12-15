@@ -11,12 +11,14 @@ and removing it leaves the record's history as it was.
 
 Neha embeds a read-only official index with the identifier `builtin://official`.
 It needs no configuration and is enabled by default. Its initial entries are
-Context7, Excalidraw, Fastmail, Gmail, Linear, Notion, and Sentry.
+Coding, Context7, Excalidraw, Fastmail, Gmail, Linear, Notion, and Sentry.
 
-Each entry is an official first-party remote Streamable HTTP MCP server.
-Built-in entries use the same validation, digest, preview, and installation path
-as external entries. They need no network request, and external archive rules do
-not apply to them.
+Each entry is an official first-party package: a remote Streamable HTTP MCP
+server, or a pure Skill package with no server. Coding is a pure Skill package
+in the Development category; it adds the `coding` Skill for installing,
+configuring, and running local coding-agent CLIs. Built-in entries use the same
+validation, digest, preview, and installation path as external entries. They
+need no network request, and external archive rules do not apply to them.
 
 To hide the built-in entries from discovery, add this setting and restart the
 Space:

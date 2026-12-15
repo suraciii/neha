@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
 import type { InstalledPackage, McpServer, PackageBrowseView, Skill } from "@/shared/api";
+import { setLocale } from "@/shared/i18n";
 import { addedMatches, browseEntryFor, hasAddedResults } from "./addedFilter";
 import { type BrowseFilter, browseFilterStart } from "./browseFilter";
 
@@ -69,6 +71,8 @@ const browse: PackageBrowseView = {
   truncated: false,
 };
 
+afterEach(() => setLocale("en-US"));
+
 describe("added filter", () => {
   it("narrows a directory package by the Discover source and category", () => {
     const filter: BrowseFilter = { query: "", source: "builtin", category: "knowledge" };
@@ -102,6 +106,30 @@ describe("added filter", () => {
         query: "notes",
       }),
     ).toBe(true);
+  });
+
+  it("matches an installed official package by its localized name without the built-in index", () => {
+    const coding = {
+      ...pkg("coding"),
+      source: "builtin://official",
+      source_identity: "builtin://official",
+    };
+    const filter: BrowseFilter = { ...browseFilterStart, query: "编程" };
+    flush(() => setLocale("zh-CN"));
+
+    // Offline: the page read no directory at all.
+    expect(addedMatches([coding], [], [], null, filter).packages).toEqual([coding]);
+    expect(hasAddedResults([coding], [], [], null, filter)).toBe(true);
+    // The operator turned the built-in index off, so no entry names it either.
+    const withoutBuiltin: PackageBrowseView = { indexes: [], packages: [], truncated: false };
+    expect(addedMatches([coding], [], [], withoutBuiltin, filter).packages).toEqual([coding]);
+    // Another source keeps its own name, so the official label does not match it.
+    expect(addedMatches([pkg("coding")], [], [], null, filter).packages).toEqual([]);
+    // The raw name still matches in every locale.
+    expect(
+      addedMatches([coding], [], [], withoutBuiltin, { ...browseFilterStart, query: "coding" })
+        .packages,
+    ).toEqual([coding]);
   });
 
   it("keeps a same-name package on its own source instead of the official entry", () => {

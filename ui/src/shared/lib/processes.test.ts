@@ -157,6 +157,51 @@ describe("coding agent detection", () => {
     });
   });
 
+  it("reads the recommended command line for each tool", () => {
+    expect(
+      detectCodingAgent(
+        item({
+          command:
+            'dsh --profile headless --session-id session-abc --json --approval-policy never "task"',
+        }),
+      ),
+    ).toEqual({
+      tool: "dsh",
+      sessionId: "session-abc",
+      copyValue: "session-abc",
+      copyKind: "session",
+    });
+    expect(
+      detectCodingAgent(item({ command: 'pi --session-id pi-fix-auth -p --mode json "task"' })),
+    ).toEqual({
+      tool: "pi",
+      sessionId: "pi-fix-auth",
+      copyValue: "pi --session pi-fix-auth",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(item({ command: 'codex exec resume thread-123 --json "follow-up"' })),
+    ).toEqual({
+      tool: "Codex",
+      sessionId: "thread-123",
+      copyValue: "codex resume thread-123",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(
+        item({
+          command:
+            'claude --resume claude-123 -p --output-format json --permission-mode acceptEdits "follow-up"',
+        }),
+      ),
+    ).toEqual({
+      tool: "Claude",
+      sessionId: "claude-123",
+      copyValue: "claude --resume claude-123",
+      copyKind: "resume",
+    });
+  });
+
   it("keeps the tool when no safe session flag is present", () => {
     expect(detectCodingAgent(item({ command: 'dsh --profile headless "fix"' }))).toEqual({
       tool: "dsh",

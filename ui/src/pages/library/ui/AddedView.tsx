@@ -240,7 +240,12 @@ export default function AddedView(props: AddedViewProps) {
 
   const searchFilter = (): BrowseFilter => ({ query: query(), source: "all", category: "all" });
   const matchesPackageSearch = (pkg: InstalledPackage) =>
-    matchesAdded(browseEntryFor(pkg, props.browse), [pkg.name], props.browse, searchFilter());
+    matchesAdded(
+      browseEntryFor(pkg, props.browse),
+      [pkg.name, displayPackageName(pkg.name, pkg.source)],
+      props.browse,
+      searchFilter(),
+    );
   const matchesItemSearch = (fields: (string | null | undefined)[]) =>
     matchesAdded(null, fields, props.browse, searchFilter());
 

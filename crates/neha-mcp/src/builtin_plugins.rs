@@ -52,7 +52,7 @@ fn package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 8]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -215,6 +215,50 @@ static PACKAGES: LazyLock<[BuiltinPackage; 7]> = LazyLock::new(|| {
                 ),
             ],
         ),
+        package(
+            "coding",
+            "1.0.0",
+            "Install, configure, and drive local coding agents like dsh and pi on your Computer.",
+            "development",
+            &[
+                "coding",
+                "dsh",
+                "pi",
+                "codex",
+                "claude",
+                "development",
+                "programming",
+            ],
+            include_bytes!("../data/plugins/coding/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/coding/plugin.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/coding/assets/icon.svg"),
+                ),
+                (
+                    "skills/coding/SKILL.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/SKILL.md"),
+                ),
+                (
+                    "skills/coding/references/dsh.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/dsh.md"),
+                ),
+                (
+                    "skills/coding/references/pi.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/pi.md"),
+                ),
+                (
+                    "skills/coding/references/other-agents.md",
+                    include_bytes!(
+                        "../data/plugins/coding/skills/coding/references/other-agents.md"
+                    ),
+                ),
+            ],
+        ),
     ]
 });
 
@@ -259,28 +303,43 @@ mod tests {
     #[test]
     fn every_official_package_is_valid_embeddable_package_data() {
         let mut names = BTreeSet::new();
-        let mut skill_bodies = BTreeSet::new();
-        let mut skill_names = BTreeSet::new();
+        let mut mcp_skill_bodies = BTreeSet::new();
+        let mut mcp_skill_names = BTreeSet::new();
+        let mut coding_body = None;
         assert_eq!(find("no-such-package"), None);
         for package in entries() {
             assert!(names.insert(package.name), "duplicate {}", package.name);
             assert_eq!(find(package.name), Some(package));
             let package_files = files(package);
+            let coding = package.name == "coding";
             let mail = matches!(package.name, "fastmail" | "gmail");
-            let skill_name = match package.name {
+            let mcp_skill_name = match package.name {
                 "fastmail" => Some("fastmail-inbox-manager"),
                 "gmail" => Some("gmail-inbox-manager"),
                 _ => None,
             };
-            let mut expected_files = BTreeSet::from(["plugin.json".to_owned()]);
-            expected_files.insert("mcp.json".to_owned());
-            expected_files.insert("assets/icon.svg".to_owned());
-            if let Some(skill_name) = skill_name {
-                expected_files.insert(format!("skills/{skill_name}/SKILL.md"));
+            let mut expected_files =
+                BTreeSet::from(["plugin.json".to_owned(), "assets/icon.svg".to_owned()]);
+            if coding {
+                expected_files.insert("skills/coding/SKILL.md".to_owned());
+                for reference in ["dsh.md", "pi.md", "other-agents.md"] {
+                    expected_files.insert(format!("skills/coding/references/{reference}"));
+                }
+            } else {
+                expected_files.insert("mcp.json".to_owned());
+                if let Some(skill_name) = mcp_skill_name {
+                    expected_files.insert(format!("skills/{skill_name}/SKILL.md"));
+                }
             }
             assert_eq!(
                 package_files.keys().cloned().collect::<BTreeSet<_>>(),
                 expected_files
+            );
+            assert_eq!(
+                package.files.len(),
+                expected_files.len(),
+                "{} embeds each file once",
+                package.name
             );
 
             let loaded = validate(&package_files).expect("an official package validates");
@@ -317,6 +376,12 @@ mod tests {
                 loaded.icon.as_ref().map(|icon| icon.path.as_str()),
                 Some("assets/icon.svg")
             );
+            assert_eq!(
+                loaded.icon.as_ref().map(|icon| icon.media_type()),
+                Some("image/svg+xml"),
+                "{} carries an SVG icon",
+                package.name
+            );
 
             let icon = package
                 .icon
@@ -326,35 +391,6 @@ mod tests {
                 STANDARD.decode(icon).unwrap(),
                 package_files["assets/icon.svg"]
             );
-            assert_eq!(
-                loaded.servers.len(),
-                1,
-                "{} brings one server",
-                package.name
-            );
-            let server = &loaded.servers[0];
-            assert_eq!(server.key, "mcp");
-            assert_eq!(server.name, format!("{}-mcp", package.name));
-            let PackageTransport::Http { url, headers } = &server.transport else {
-                panic!("{} is not an HTTP MCP package", package.name);
-            };
-            assert!(headers.is_empty());
-            let address = reqwest::Url::parse(url).unwrap();
-            assert_eq!(address.scheme(), "https");
-            assert!(address.has_host());
-            assert!(address.query().is_none());
-            assert!(address.fragment().is_none());
-            assert_eq!(
-                server.auth_required,
-                package.name == "gmail",
-                "{} declares lazy auth exactly when its endpoint needs it",
-                package.name
-            );
-            assert_eq!(
-                digest(&package_files),
-                digest(&files(package)),
-                "the embedded files have one stable digest"
-            );
 
             let manifest: Value = serde_json::from_slice(&package_files["plugin.json"]).unwrap();
             assert_eq!(manifest["keywords"], json!(package.keywords));
@@ -362,24 +398,164 @@ mod tests {
                 manifest["extensions"]["ai.neha"]["engines"]["neha"],
                 json!(">=2026.12.0")
             );
-            if let Some(skill_name) = skill_name {
-                assert_eq!(loaded.skills.len(), 1, "{} carries one Skill", package.name);
+            assert_eq!(
+                manifest["extensions"]["ai.neha"]["icon"],
+                json!("assets/icon.svg")
+            );
+            assert_eq!(
+                digest(&package_files),
+                digest(&files(package)),
+                "the embedded files have one stable digest"
+            );
+
+            if coding {
+                assert_eq!(package.category, "development");
+                assert!(
+                    !package_files.contains_key("mcp.json"),
+                    "coding carries no mcp.json"
+                );
+                assert!(loaded.servers.is_empty(), "coding brings no MCP server");
+                assert!(loaded.manifest.homepage.is_none(), "coding has no homepage");
+                assert_eq!(
+                    manifest
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<BTreeSet<_>>(),
+                    BTreeSet::from([
+                        "$schema",
+                        "author",
+                        "description",
+                        "extensions",
+                        "keywords",
+                        "name",
+                        "version",
+                    ]),
+                    "coding names only the manifest fields it uses"
+                );
+                let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
+                    .expect("the coding icon is text");
+                assert_eq!(icon_text.lines().count(), 1, "the coding icon is one line");
+                assert!(
+                    icon_text.starts_with("<svg ")
+                        && icon_text.contains("viewBox=\"0 0 48 48\"")
+                        && icon_text.contains("width=\"48\" height=\"48\"")
+                        && icon_text.contains("rx=\"12\""),
+                    "the coding icon is a 48x48 rounded tile"
+                );
+
+                assert_eq!(loaded.skills.len(), 1, "coding carries one Skill");
                 let skill = &loaded.skills[0];
-                assert_eq!(skill.directory, skill_name);
-                assert_eq!(skill.name, skill_name);
+                assert_eq!(skill.directory, "coding");
+                assert_eq!(skill.name, "coding");
+                assert_eq!(
+                    skill.description,
+                    "Build, debug, or modify software with a local coding agent (dsh, pi, \
+                     Codex, Claude Code), or install and configure one on the Computer."
+                );
                 assert!(skill.scripts.is_empty());
-                assert!(mail, "only the mail packages carry a Skill");
-                assert!(skill.body.contains("Draft replies first"));
-                assert!(skill.body.contains("Daily briefing Schedule"));
-                skill_bodies.insert(skill.body.clone());
-                skill_names.insert(skill.name.clone());
+                assert!(skill.assets.is_empty());
+                assert_eq!(
+                    skill
+                        .references
+                        .iter()
+                        .map(|file| file.name.as_str())
+                        .collect::<BTreeSet<_>>(),
+                    BTreeSet::from(["dsh.md", "other-agents.md", "pi.md"])
+                );
+                let reference = |name: &str| {
+                    std::str::from_utf8(
+                        &skill
+                            .references
+                            .iter()
+                            .find(|file| file.name == name)
+                            .unwrap()
+                            .content,
+                    )
+                    .unwrap()
+                };
+                for (name, needle) in [
+                    ("dsh.md", "--profile headless"),
+                    ("dsh.md", "--approval-policy never"),
+                    ("pi.md", "--session-id <id> -p --mode json"),
+                    ("pi.md", "pi auth check"),
+                    ("other-agents.md", "codex exec resume <thread_id>"),
+                    ("other-agents.md", "claude --resume <session_id>"),
+                ] {
+                    assert!(
+                        reference(name).contains(needle),
+                        "coding's {name} documents {needle}"
+                    );
+                }
+                for section in [
+                    "Choose or set up an agent",
+                    "Run in the background",
+                    "Verify before reporting",
+                    "References",
+                ] {
+                    assert!(
+                        skill.body.contains(section),
+                        "the coding Skill covers {section}"
+                    );
+                }
+                for reference in ["dsh.md", "pi.md", "other-agents.md"] {
+                    assert!(
+                        skill.body.contains(&format!("`{reference}`")[..]),
+                        "the coding Skill names `{reference}` in inline code"
+                    );
+                    assert!(
+                        !skill.body.contains(&format!("]({reference})")),
+                        "the coding Skill names `{reference}` without a relative link"
+                    );
+                }
+                assert!(coding_body.is_none(), "coding is listed once");
+                coding_body = Some(skill.body.clone());
             } else {
-                assert!(loaded.skills.is_empty(), "{} brings no Skill", package.name);
+                assert_eq!(
+                    loaded.servers.len(),
+                    1,
+                    "{} brings one server",
+                    package.name
+                );
+                let server = &loaded.servers[0];
+                assert_eq!(server.key, "mcp");
+                assert_eq!(server.name, format!("{}-mcp", package.name));
+                let PackageTransport::Http { url, headers } = &server.transport else {
+                    panic!("{} is not an HTTP MCP package", package.name);
+                };
+                assert!(headers.is_empty());
+                let address = reqwest::Url::parse(url).unwrap();
+                assert_eq!(address.scheme(), "https");
+                assert!(address.has_host());
+                assert!(address.query().is_none());
+                assert!(address.fragment().is_none());
+                assert_eq!(
+                    server.auth_required,
+                    package.name == "gmail",
+                    "{} declares lazy auth exactly when its endpoint needs it",
+                    package.name
+                );
+                if let Some(skill_name) = mcp_skill_name {
+                    assert_eq!(loaded.skills.len(), 1, "{} carries one Skill", package.name);
+                    let skill = &loaded.skills[0];
+                    assert_eq!(skill.directory, skill_name);
+                    assert_eq!(skill.name, skill_name);
+                    assert!(skill.scripts.is_empty());
+                    assert!(mail, "only the mail packages carry a Skill");
+                    assert!(skill.body.contains("Draft replies first"));
+                    assert!(skill.body.contains("Daily briefing Schedule"));
+                    mcp_skill_bodies.insert(skill.body.clone());
+                    mcp_skill_names.insert(skill.name.clone());
+                } else {
+                    assert!(loaded.skills.is_empty(), "{} brings no Skill", package.name);
+                }
             }
         }
         assert_eq!(
             names,
             BTreeSet::from([
+                "coding",
                 "context7",
                 "excalidraw",
                 "fastmail",
@@ -390,16 +566,21 @@ mod tests {
             ])
         );
         assert_eq!(
-            skill_bodies.len(),
+            mcp_skill_bodies.len(),
             2,
             "the mail packages each carry their own Skill"
         );
         assert_eq!(
-            skill_names,
+            mcp_skill_names,
             BTreeSet::from([
                 "fastmail-inbox-manager".to_owned(),
                 "gmail-inbox-manager".to_owned(),
             ])
+        );
+        let coding_body = coding_body.expect("coding carries its Skill body");
+        assert!(
+            !mcp_skill_bodies.contains(&coding_body),
+            "coding carries its own Skill body"
         );
         assert_eq!(find("github"), None);
         assert_eq!(find("figma"), None);
