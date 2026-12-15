@@ -16,9 +16,9 @@
 use std::future::Future;
 use std::time::Duration;
 
+use neha::computer::{ActionResult, ActionStatus, ComputerRuntime, Picture, ToolOutput};
 use neha::id::Id;
 use neha::usage::Usage;
-use neha_computer::{ActionResult, ActionStatus, ComputerRuntime, Picture, ToolOutput};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -838,7 +838,7 @@ pub trait Runtime: ComputerRuntime {
     fn execute_on(
         &self,
         computer: Option<neha::id::Id>,
-        action: neha_computer::Action,
+        action: neha::computer::Action,
     ) -> impl Future<Output = ActionResult> + Send {
         let _ = computer;
         ComputerRuntime::execute(self, action)
@@ -853,7 +853,7 @@ pub trait Runtime: ComputerRuntime {
     fn process_on(
         &self,
         computer: Option<neha::id::Id>,
-        call: neha_computer::ProcessCall,
+        call: neha::computer::ProcessCall,
     ) -> impl Future<Output = ActionResult> + Send {
         let _ = (computer, call);
         std::future::ready(ActionResult::failed(

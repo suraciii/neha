@@ -1,9 +1,9 @@
 //! The provider-neutral Model vocabulary the loop speaks.
 
+use neha::computer::Picture;
 use neha::error::ErrorCode;
 use neha::surface::ThinkingLevel;
 use neha::usage::Usage;
-use neha_computer::Picture;
 use serde::{Deserialize, Serialize};
 
 /// The role of a Message sent to a Model.

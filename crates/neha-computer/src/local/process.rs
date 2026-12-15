@@ -25,10 +25,13 @@ use crate::output::{
     ShellExit, ShellOutcome, ShellStream, read_shell_stream, render_shell, shell_result,
 };
 #[cfg(windows)]
-use crate::win32::JobObject;
+use neha_sandbox::win32::JobObject;
 
-/// The time a shell command may run before its process group is killed.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+// `Identity` is shared with `neha-sandbox`; this re-export keeps the
+// `local::process::Identity` path used across the Computer's session code.
+pub(crate) use neha_sandbox::Identity;
+
+pub use neha::computer::DEFAULT_TIMEOUT;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// Formats a shell spawn failure, adding the Linux cgroup PID watermark when
@@ -195,7 +198,7 @@ pub(super) struct InFlight<'a> {
     slot: &'a AtomicU32,
     pid: u32,
     #[cfg(target_os = "macos")]
-    tree: super::darwin_process::Tree,
+    tree: neha_sandbox::darwin_process::Tree,
     #[cfg(windows)]
     active: ActiveShell,
     #[cfg(windows)]
@@ -226,7 +229,7 @@ impl<'a> InFlight<'a> {
     pub(super) fn start(slot: &'a AtomicU32, pid: Option<u32>) -> Self {
         let pid = pid.unwrap_or(0);
         #[cfg(target_os = "macos")]
-        let tree = super::darwin_process::Tree::new(pid);
+        let tree = neha_sandbox::darwin_process::Tree::new(pid);
         slot.store(pid, Ordering::SeqCst);
         Self {
             slot,
@@ -388,7 +391,7 @@ fn kill_tree_inner(pid: Option<u32>, group: bool) {
     #[cfg(target_os = "linux")]
     let descendants = process_descendants(pid);
     #[cfg(target_os = "macos")]
-    let mut descendants = super::darwin_process::Tree::new(pid);
+    let mut descendants = neha_sandbox::darwin_process::Tree::new(pid);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         // No process table walk here; the Windows Job owns the tree.
@@ -503,33 +506,6 @@ fn parent_and_start(stat: &str) -> Option<(u32, u64)> {
 #[cfg(target_os = "linux")]
 pub(super) fn process_start_time(pid: u32) -> Option<u64> {
     process_parent_and_start(pid).map(|(_, start_time)| start_time)
-}
-
-/// What the platform could say about one process.
-///
-/// A caller that signals must not treat `Unknown` as `Gone`: a query that
-/// failed says nothing about the process, which may well be alive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Identity<T> {
-    /// The process exists and carries this identity.
-    Live(T),
-    /// No such process exists, or it is not the one the caller recorded.
-    Gone,
-    /// The platform could not answer.
-    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
-    Unknown,
-}
-
-impl<T> Identity<T> {
-    /// Returns the same answer with the identity mapped.
-    #[cfg(target_os = "macos")]
-    pub(super) fn map<U>(self, change: impl FnOnce(T) -> U) -> Identity<U> {
-        match self {
-            Self::Live(value) => Identity::Live(change(value)),
-            Self::Gone => Identity::Gone,
-            Self::Unknown => Identity::Unknown,
-        }
-    }
 }
 
 /// How many identity queries answer `Unknown` next, for the tests.

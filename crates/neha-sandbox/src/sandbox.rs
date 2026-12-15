@@ -1,16 +1,15 @@
 //! The mount rules every Linux bubblewrap sandbox shares.
 //!
 //! Two sandboxes mount a minimal, read-only root filesystem: a Hosted
-//! Computer's shell ([`crate::local`]) and a stdio MCP server
-//! (`neha-space`). Both need the host's resolver configuration, and on a
-//! machine whose `/etc/resolv.conf` is a symlink — systemd-resolved,
-//! NetworkManager, resolvconf, NixOS — the file the symlink names is outside
-//! every system directory they mount. This module is the one authority for
-//! turning that layout into bubblewrap arguments: it resolves the symlink,
-//! refuses anything that is not a regular file or that resolves inside a
-//! directory the sandbox hides, and binds exactly one file. It never mounts
-//! `/run`, which would expose the Docker socket, the session bus, and every
-//! other runtime socket of the machine.
+//! Computer's shell and a stdio MCP server. Both need the host's resolver
+//! configuration, and on a machine whose `/etc/resolv.conf` is a symlink —
+//! systemd-resolved, NetworkManager, resolvconf, NixOS — the file the symlink
+//! names is outside every system directory they mount. This module is the one
+//! authority for turning that layout into bubblewrap arguments: it resolves
+//! the symlink, refuses anything that is not a regular file or that resolves
+//! inside a directory the sandbox hides, and binds exactly one file. It never
+//! mounts `/run`, which would expose the Docker socket, the session bus, and
+//! every other runtime socket of the machine.
 
 use std::ffi::OsString;
 use std::io;

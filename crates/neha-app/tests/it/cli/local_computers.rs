@@ -71,8 +71,8 @@ async fn local_capture_reads_the_virtual_display_and_stops_when_it_goes_dark() {
         assert!(size <= neha_computer::picture::MAX_PICTURE_BYTES);
         let mut jpeg = vec![0; size];
         output.read_exact(&mut jpeg).await.unwrap();
-        let picture = neha_computer::Picture::from_jpeg(jpeg).unwrap();
-        assert!(!picture.is_black());
+        let picture = neha_computer::picture::from_jpeg(jpeg).unwrap();
+        assert!(!neha_computer::picture::is_black(&picture));
         paint("black");
         input.write_u8(1).await.unwrap();
         assert!(!capture.wait().await.unwrap().success());

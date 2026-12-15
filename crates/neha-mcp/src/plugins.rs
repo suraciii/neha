@@ -112,7 +112,7 @@ pub fn directory_source_identity(path: &str) -> String {
 
 use thiserror::Error;
 
-pub use neha_space_api::plugins::{PackageServerView, PackageSkillView, PackageView};
+pub use neha::plugin::{PackageServerView, PackageSkillView, PackageView};
 
 /// Why a package cannot be read.
 ///

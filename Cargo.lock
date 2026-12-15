@@ -3010,6 +3010,7 @@ dependencies = [
  "json-subscriber",
  "libc",
  "neha",
+ "neha-sandbox",
  "opentelemetry",
  "opentelemetry_sdk",
  "rand 0.10.4",
@@ -3115,7 +3116,6 @@ name = "neha-loop"
 version = "2026.12.1"
 dependencies = [
  "neha",
- "neha-computer",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3133,8 +3133,7 @@ dependencies = [
  "futures-util",
  "libc",
  "neha",
- "neha-computer",
- "neha-space-api",
+ "neha-sandbox",
  "proptest",
  "rand 0.10.4",
  "reqwest",
@@ -3149,6 +3148,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "neha-sandbox"
+version = "2026.12.1"
+dependencies = [
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

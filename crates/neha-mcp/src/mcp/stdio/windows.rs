@@ -10,7 +10,7 @@ use std::process::Stdio;
 
 use tokio::process::{Child, Command};
 
-use neha_computer::win32::JobObject;
+use neha_sandbox::win32::JobObject;
 
 use super::{
     StdioError, StdioSpec, WORKING_DIRECTORY_ESCAPES, WORKING_DIRECTORY_MISSING,

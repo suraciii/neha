@@ -25,8 +25,6 @@ use thiserror::Error;
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 use crate::picture::Picture;
 
-#[cfg(target_os = "macos")]
-pub(crate) mod darwin_process;
 mod fs;
 mod process;
 mod process_sessions;
@@ -68,7 +66,7 @@ use fs::path_within;
 use fs::{opened_path, unsafe_folder};
 
 /// The largest file a write tool accepts.
-pub const MAX_WRITE_BYTES: usize = 64 * 1024;
+pub use neha::computer::MAX_WRITE_BYTES;
 /// The file mode a real-machine write keeps: private to the machine user.
 #[cfg(unix)]
 const FILE_MODE: u32 = 0o600;
