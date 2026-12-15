@@ -463,24 +463,115 @@ pub(crate) struct CaptureShape {
     pub(crate) frame: (u32, u32),
 }
 
+/// Which Local display a capture shape describes.
 #[cfg(target_os = "linux")]
-static CAPTURE_SHAPE: std::sync::Mutex<Option<CaptureShape>> = std::sync::Mutex::new(None);
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum CaptureScope {
+    /// The portal-backed Wayland session.
+    Wayland,
+    /// One X11 display name.
+    X11(String),
+}
 
-/// Records the display and frame shape of one Local capture.
+/// Identity of one watch's (or the portal's direct) capture shapes.
 #[cfg(target_os = "linux")]
-pub(crate) fn note_capture_shape(shape: CaptureShape) {
-    if shape.display.0 == 0 || shape.display.1 == 0 || shape.frame.0 == 0 || shape.frame.1 == 0 {
-        return;
+#[derive(Clone)]
+pub(crate) struct CaptureRegistration {
+    scope: CaptureScope,
+    id: u64,
+}
+
+#[cfg(target_os = "linux")]
+type CaptureShapes =
+    std::collections::HashMap<CaptureScope, std::collections::BTreeMap<u64, CaptureShape>>;
+
+#[cfg(target_os = "linux")]
+static CAPTURE_SHAPES: std::sync::OnceLock<std::sync::Mutex<CaptureShapes>> =
+    std::sync::OnceLock::new();
+#[cfg(target_os = "linux")]
+static NEXT_CAPTURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+#[cfg(target_os = "linux")]
+const DIRECT_CAPTURE_ID: u64 = 0;
+/// Serializes unit tests that observe the process-wide shape registry.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) static CAPTURE_SHAPE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "linux")]
+fn capture_shapes() -> &'static std::sync::Mutex<CaptureShapes> {
+    CAPTURE_SHAPES.get_or_init(|| std::sync::Mutex::new(CaptureShapes::new()))
+}
+
+#[cfg(target_os = "linux")]
+impl CaptureRegistration {
+    #[must_use]
+    pub(crate) fn new(scope: CaptureScope) -> Self {
+        Self {
+            scope,
+            id: NEXT_CAPTURE_ID
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .max(1),
+        }
     }
-    if let Ok(mut current) = CAPTURE_SHAPE.lock() {
-        *current = Some(shape);
+
+    /// Records the latest shape this registration captured.
+    pub(crate) fn note(&self, shape: CaptureShape) {
+        note_capture_shape_for(&self.scope, self.id, shape);
+    }
+
+    /// Retires every shape this registration recorded. Idempotent.
+    pub(crate) fn retire(&self) {
+        retire_capture_shape_for(&self.scope, self.id);
     }
 }
 
-/// Returns the display and frame shape of the most recent Local capture.
 #[cfg(target_os = "linux")]
-pub(crate) fn capture_shape() -> Option<CaptureShape> {
-    CAPTURE_SHAPE.lock().ok().and_then(|shape| *shape)
+fn note_capture_shape_for(scope: &CaptureScope, id: u64, shape: CaptureShape) {
+    if shape.display.0 == 0 || shape.display.1 == 0 || shape.frame.0 == 0 || shape.frame.1 == 0 {
+        return;
+    }
+    if let Ok(mut shapes) = capture_shapes().lock() {
+        shapes.entry(scope.clone()).or_default().insert(id, shape);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn retire_capture_shape_for(scope: &CaptureScope, id: u64) {
+    if let Ok(mut shapes) = capture_shapes().lock() {
+        let empty = if let Some(entries) = shapes.get_mut(scope) {
+            entries.remove(&id);
+            entries.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            shapes.remove(scope);
+        }
+    }
+}
+
+/// Returns the shape shared by every active capture of one display.
+///
+/// Conflicting shapes for the same display fail closed (`None`) instead of
+/// picking whichever watch wrote last, so one display's watch can never
+/// poison another's pointer mapping.
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_shape_for(scope: &CaptureScope) -> Option<CaptureShape> {
+    let shapes = capture_shapes().lock().ok()?;
+    let mut values = shapes.get(scope)?.values();
+    let first = *values.next()?;
+    values.all(|shape| *shape == first).then_some(first)
+}
+
+/// Records one portal screenshot captured directly by the daemon.
+#[cfg(target_os = "linux")]
+pub(crate) fn note_direct_capture_shape(shape: CaptureShape) {
+    note_capture_shape_for(&CaptureScope::Wayland, DIRECT_CAPTURE_ID, shape);
+}
+
+/// Returns the capture shape for the Wayland portal display.
+#[cfg(target_os = "linux")]
+pub(crate) fn wayland_capture_shape() -> Option<CaptureShape> {
+    capture_shape_for(&CaptureScope::Wayland)
 }
 
 /// The screen selected by the Local Computer's desktop session.
@@ -524,15 +615,65 @@ fn settle_releases(
     result
 }
 
+/// Posts events in cancellation-safe groups.
+///
+/// `paired` means the slice is a sequence of down/up pairs (synthesized text
+/// key events): cancellation is checked only before each pair, so a key that
+/// went down always gets its matching up even if cancellation arrives between
+/// them. Otherwise each event is posted atomically, with cancellation checked
+/// before it. Returns whether anything was posted.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn post_cancellable_events<T>(
+    events: &[T],
+    paired: bool,
+    mut cancelled: impl FnMut() -> bool,
+    mut post: impl FnMut(&T),
+) -> bool {
+    let mut posted = false;
+    if paired {
+        for pair in events.as_chunks::<2>().0 {
+            if cancelled() {
+                break;
+            }
+            for event in pair {
+                post(event);
+                posted = true;
+            }
+        }
+    } else {
+        for event in events {
+            if cancelled() {
+                break;
+            }
+            post(event);
+            posted = true;
+        }
+    }
+    posted
+}
+
 impl LocalScreen {
     /// Settle any held input before the screen can be used by another actor.
     pub fn release_held(&self, held: &mut crate::HeldInput) -> Result<(), String> {
+        self.release_held_for(0, held)
+    }
+
+    /// Settles held input on behalf of one input channel owner.
+    ///
+    /// The owner fences Wayland synthetic releases: a late release from an
+    /// old channel is a no-op when a newer channel owns the portal session,
+    /// instead of injecting a release into the new controller's session.
+    pub(crate) fn release_held_for(
+        &self,
+        owner: u64,
+        held: &mut crate::HeldInput,
+    ) -> Result<(), String> {
         let mut pending = LOCAL_RELEASES
             .lock()
             .map_err(|_| "Local input state unavailable")?;
         pending.extend(held.releases());
         settle_releases(&mut pending, |event| {
-            self.inject_event(event, &InjectCancel::new())
+            self.inject_event_for_owner(event, &InjectCancel::new(), owner)
                 .map(|_| ())
                 .map_err(InjectError::into_message)
         })
@@ -544,27 +685,29 @@ impl LocalScreen {
     /// daemon exits would keep remote control authorized after the viewer
     /// gave control back. The other platforms hold no such session.
     pub fn close_input_session(&self) -> Result<(), String> {
-        self.close_input_session_matching(None).map(|_| ())
+        self.close_input_session_for(0, None).map(|_| ())
     }
 
-    /// Closes the cached portal session only when it is the expected epoch.
+    /// Closes the portal session this input channel owns.
     ///
-    /// Returns whether a portal session was actually closed. A successful
-    /// close clears the pending synthetic releases: the compositor releases
-    /// the virtual keys and buttons of the closed session, so retrying them
-    /// would open a fresh consent dialog and could wedge later control.
-    pub(crate) fn close_input_session_matching(
+    /// The owner identity, tracked in the portal bridge, closes the owner's
+    /// last-opened session even when the caller's epoch is stale (its open may
+    /// have completed after a timeout), invalidates that owner's pending
+    /// consent request, and leaves another owner's session or open alone.
+    pub(crate) fn close_input_session_for(
         &self,
+        owner: u64,
         expected_epoch: Option<u64>,
     ) -> Result<bool, String> {
         #[cfg(target_os = "linux")]
         if self.wayland {
             return Ok(settle_closed_portal(wayland::close_input_session(
+                owner,
                 expected_epoch,
             )?));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = expected_epoch;
+        let _ = (owner, expected_epoch);
         Ok(false)
     }
 
@@ -666,14 +809,24 @@ impl LocalScreen {
         event: ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<InjectOutcome, InjectError> {
+        self.inject_event_for_owner(event, cancel, 0)
+    }
+
+    /// Injects one viewer event on behalf of one input channel owner.
+    fn inject_event_for_owner(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+        owner: u64,
+    ) -> Result<InjectOutcome, InjectError> {
         if cancel.is_cancelled() {
             return Ok(InjectOutcome::Cancelled);
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = cancel;
+        let _ = (cancel, owner);
         #[cfg(target_os = "linux")]
         if self.wayland {
-            return wayland::inject(event, cancel);
+            return wayland::inject(event, cancel, owner);
         }
         #[cfg(target_os = "linux")]
         return linux::inject(
@@ -699,6 +852,7 @@ impl LocalScreen {
     #[cfg(any(feature = "daemon", test))]
     pub(crate) fn inject_control_event(
         &self,
+        owner: u64,
         event: ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<InjectOutcome, InjectError> {
@@ -709,7 +863,7 @@ impl LocalScreen {
         }
         self.release_held(&mut crate::HeldInput::default())
             .map_err(InjectError::Protected)?;
-        self.inject_event(event, cancel)
+        self.inject_event_for_owner(event, cancel, owner)
     }
 }
 
@@ -848,6 +1002,85 @@ mod release_tests {
         assert!(
             LOCAL_RELEASES.lock().unwrap().is_empty(),
             "a closed portal session no longer owes synthetic releases"
+        );
+    }
+}
+
+#[cfg(test)]
+mod event_cancel_tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::post_cancellable_events;
+
+    #[test]
+    fn paired_text_events_are_never_split_between_key_down_and_key_up() {
+        let events = ["down-1", "up-1", "down-2", "up-2", "down-3", "up-3"];
+        let cancelled = Cell::new(false);
+        let posted = RefCell::new(Vec::new());
+        let any = post_cancellable_events(
+            &events,
+            true,
+            || cancelled.get(),
+            |event| {
+                posted.borrow_mut().push(*event);
+                if *event == "down-1" {
+                    // Cancellation arriving mid-pair must still post the
+                    // matching up before the next pair is skipped.
+                    cancelled.set(true);
+                }
+            },
+        );
+        assert!(any);
+        assert_eq!(*posted.borrow(), ["down-1", "up-1"]);
+    }
+
+    #[test]
+    fn cancelled_before_a_pair_posts_nothing() {
+        let events = ["down-1", "up-1"];
+        let posted = RefCell::new(Vec::new());
+        let any = post_cancellable_events(
+            &events,
+            true,
+            || true,
+            |event| posted.borrow_mut().push(*event),
+        );
+        assert!(!any);
+        assert!(posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_odd_trailing_paired_event_is_never_posted_alone() {
+        let events = ["down-1", "up-1", "down-2"];
+        let posted = RefCell::new(Vec::new());
+        let any = post_cancellable_events(
+            &events,
+            true,
+            || false,
+            |event| posted.borrow_mut().push(*event),
+        );
+        assert!(any);
+        assert_eq!(*posted.borrow(), ["down-1", "up-1"]);
+    }
+
+    #[test]
+    fn unpaired_atomic_events_check_cancellation_before_each_event() {
+        let events = ["key-down", "key-up"];
+        let cancelled = Cell::new(false);
+        let posted = RefCell::new(Vec::new());
+        let any = post_cancellable_events(
+            &events,
+            false,
+            || cancelled.get(),
+            |event| {
+                posted.borrow_mut().push(*event);
+                cancelled.set(true);
+            },
+        );
+        assert!(any);
+        assert_eq!(
+            *posted.borrow(),
+            ["key-down"],
+            "the first whole event was posted; the next event checks cancellation"
         );
     }
 }

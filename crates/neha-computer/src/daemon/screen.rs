@@ -719,6 +719,36 @@ impl ControlState {
         held: bool,
         generation: u64,
     ) -> Option<String> {
+        self.set_inner(session, bot, controlled, held, generation, true)
+    }
+
+    /// Records a control notice without settling machine ownership.
+    ///
+    /// Production callers close a Wayland portal session (when no controller
+    /// remains) while this channel still owns the machine, and only settle
+    /// ownership afterwards. Settling before the close would let another
+    /// Space claim the machine and start input on the same still-open portal
+    /// session in the gap.
+    fn set_deferring_machine_settle(
+        &mut self,
+        session: &str,
+        bot: &str,
+        controlled: bool,
+        held: bool,
+        generation: u64,
+    ) -> Option<String> {
+        self.set_inner(session, bot, controlled, held, generation, false)
+    }
+
+    fn set_inner(
+        &mut self,
+        session: &str,
+        bot: &str,
+        controlled: bool,
+        held: bool,
+        generation: u64,
+        settle_machine: bool,
+    ) -> Option<String> {
         // Every notice states the current generation, whatever it says about
         // control: a newer one is the truth input is judged against.
         if self.local {
@@ -780,7 +810,7 @@ impl ControlState {
         let owed = ended
             .as_ref()
             .is_some_and(|session| self.held.contains_key(session));
-        if !owed {
+        if !owed && settle_machine {
             self.refresh_machine();
         }
         ended
@@ -1611,25 +1641,18 @@ pub(super) fn apply_control_mode(
         )?;
         return Ok(Vec::new());
     }
-    let ended = controls
-        .lock()
-        .ok()
-        .and_then(|mut controls| controls.set(session, bot, controlled, held, generation));
+    let ended = controls.lock().ok().and_then(|mut controls| {
+        controls.set_deferring_machine_settle(session, bot, controlled, held, generation)
+    });
     match ended {
         Some(ended) => Ok(release_session(desktops, controls, &ended)),
         None => {
-            if !controlled && !held {
-                let idle = controls
-                    .lock()
-                    .ok()
-                    .is_some_and(|state| state.local && state.sessions_empty());
-                if idle
-                    && let Err(reason) =
-                        crate::screen_backend::LocalScreen::from_environment().close_input_session()
-                {
-                    tracing::warn!(%reason, "Wayland input session close failed");
-                }
+            if !controlled && !held && local_session_idle(controls) {
+                warn_close(
+                    crate::screen_backend::LocalScreen::from_environment().close_input_session(),
+                );
             }
+            settle_machine(controls);
             Ok(Vec::new())
         }
     }
@@ -1646,25 +1669,19 @@ pub(super) fn apply_control_notice_now(
     held: bool,
     generation: u64,
 ) -> Vec<ControlEvent> {
-    let ended = controls
-        .lock()
-        .ok()
-        .and_then(|mut state| state.set(session, bot, controlled, held, generation));
+    let ended = controls.lock().ok().and_then(|mut state| {
+        state.set_deferring_machine_settle(session, bot, controlled, held, generation)
+    });
     match ended {
         Some(ended) => release_session_with(input, controls, &ended),
         None => {
             // A release or grace expiry that names a session no longer
             // holding the screen still retries a previously unconfirmed
             // session close once no active controller remains.
-            if !controlled && !held {
-                let idle = controls
-                    .lock()
-                    .ok()
-                    .is_some_and(|state| state.local && state.sessions_empty());
-                if idle && let Err(reason) = input.close_input_session(input.session_epoch()) {
-                    tracing::warn!(%reason, "Wayland input session close failed");
-                }
+            if !controlled && !held && local_session_idle(controls) {
+                warn_close(input.close_input_session(input.session_epoch()));
             }
+            settle_machine(controls);
             Vec::new()
         }
     }
@@ -1726,22 +1743,14 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
         }
         None => Vec::new(),
     };
-    // The route and any held input are gone; end the lease's ownership only
-    // after the releases above, so a new owner never starts while an old key
-    // is still down.
-    let close = match controls.lock() {
-        Ok(state) => {
-            state.refresh_machine();
-            state.local && state.sessions_empty()
-        }
-        Err(_) => false,
-    };
-    if close
-        && let Err(reason) =
-            crate::screen_backend::LocalScreen::from_environment().close_input_session()
-    {
-        tracing::warn!(%reason, "Wayland input session close failed");
+    // The route and any held input are gone; close the portal session while
+    // this channel still owns the machine, and only then settle ownership so
+    // another Space cannot claim and reuse the same open portal session in
+    // the gap.
+    if local_session_idle(controls) {
+        warn_close(crate::screen_backend::LocalScreen::from_environment().close_input_session());
     }
+    settle_machine(controls);
     releases
 }
 
@@ -1767,17 +1776,46 @@ fn release_session_with(
         Some((bot, mut held)) => input.release(&bot, &mut held),
         None => Vec::new(),
     };
-    let close = match controls.lock() {
-        Ok(state) => {
-            state.refresh_machine();
-            state.local && state.sessions_empty()
-        }
-        Err(_) => false,
-    };
-    if close && let Err(reason) = input.close_input_session(input.session_epoch()) {
+    // The machine stays claimed through the portal session close: another
+    // Space must not be able to claim the machine and open or reuse the same
+    // portal session before this channel has closed it. Release ownership
+    // after the close completes, including when the close reports an error.
+    if local_session_idle(controls) {
+        warn_close(input.close_input_session(input.session_epoch()));
+    }
+    settle_machine(controls);
+    releases
+}
+
+/// Whether a local channel has no active controller routing input.
+fn local_session_idle(controls: &Controls) -> bool {
+    controls
+        .lock()
+        .ok()
+        .is_some_and(|state| state.local && state.sessions_empty())
+}
+
+/// Settles machine ownership after a release or portal close completed.
+fn settle_machine(controls: &Controls) {
+    if let Ok(state) = controls.lock() {
+        state.refresh_machine();
+    }
+}
+
+/// Releases the machine claim after a channel-ending close attempt, even when
+/// the close failed, so an error can never hold the physical screen forever.
+pub(super) fn release_machine_after_close(controls: &Controls) {
+    if let Ok(state) = controls.lock() {
+        state.release_machine();
+    }
+}
+
+/// Logs a failed portal close; the session stays retained in its closing state
+/// so a later control notice retries the close.
+pub(super) fn warn_close(result: Result<(), String>) {
+    if let Err(reason) = result {
         tracing::warn!(%reason, "Wayland input session close failed");
     }
-    releases
 }
 
 /// Puts up what one viewer still held when its connection ended.

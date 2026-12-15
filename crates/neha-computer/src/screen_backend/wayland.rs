@@ -56,8 +56,10 @@
 //! pointer mapping therefore refuse a shape mismatch instead of clicking at a
 //! scaled coordinate.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
@@ -75,7 +77,7 @@ use ashpd::desktop::{PersistMode, Session};
 use crate::Picture;
 use crate::channel::ControlEvent;
 use crate::screen_backend::{
-    CaptureShape, InjectCancel, InjectError, InjectOutcome, capture_shape,
+    CaptureShape, InjectCancel, InjectError, InjectOutcome, wayland_capture_shape,
 };
 use crate::screen_driver::text_keysym_of;
 
@@ -121,6 +123,15 @@ const TEXT_STEP_WAIT: Duration = Duration::from_millis(6);
 /// How many characters one text task types before yielding to portal capture
 /// and session-close tasks.
 const TEXT_YIELD_EVERY: usize = 16;
+/// Modifier keysyms a viewer can hold down while a text submission arrives.
+///
+/// Shift, Control, Meta, Alt, and Super on either side. A literal text
+/// submission puts every held modifier up first so it cannot become a
+/// shortcut or a shifted character, and restores them when it finishes
+/// normally.
+const MODIFIER_KEYSYMS: [u32; 10] = [
+    0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec,
+];
 /// Largest screenshot file read from the portal.
 const MAX_SCREENSHOT_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest edge a portal screenshot may have before it is refused.
@@ -221,6 +232,7 @@ fn enabled(value: Option<&str>) -> bool {
 pub(crate) fn inject(
     event: ControlEvent,
     cancel: &InjectCancel,
+    owner: u64,
 ) -> Result<InjectOutcome, InjectError> {
     clear_last_inject_epoch();
     // A release that landed before the backend started must not open a
@@ -239,7 +251,7 @@ pub(crate) fn inject(
         return Ok(InjectOutcome::Applied);
     }
     let bridge = bridge().map_err(InjectError::Protected)?;
-    let (result, epoch) = bridge.inject(event, cancel);
+    let (result, epoch) = bridge.inject(event, cancel, owner);
     if let Some(epoch) = epoch {
         record_last_inject_epoch(epoch);
     }
@@ -248,21 +260,27 @@ pub(crate) fn inject(
 
 /// Closes the cached portal remote-control session and forgets it.
 ///
-/// `expected_epoch` limits a close to the exact portal session a caller used:
-/// a stale worker thread that outlived its control period names the old epoch
-/// and cannot close a newer session opened by a reconnected channel. `None`
-/// closes whichever session is cached. Returns whether a session was actually
-/// closed, so the caller knows the compositor released that session's virtual
-/// keys.
+/// `owner` is the input channel's stable identity. A close from an owner
+/// closes that owner's cached session (regardless of a stale caller epoch),
+/// invalidates that owner's pending consent request, and retries a session
+/// already in its closing state. A stale owner cannot close a newer owner's
+/// session or cancel its pending open. `owner == 0` is the unscoped legacy
+/// form, where `expected_epoch` still selects the cached session by epoch.
+///
+/// Returns whether a session was actually closed, so the caller knows the
+/// compositor released that session's virtual keys.
 ///
 /// A process that never opened the portal has nothing to close and does not
 /// start the bridge thread.
-pub(crate) fn close_input_session(expected_epoch: Option<u64>) -> Result<CloseOutcome, String> {
+pub(crate) fn close_input_session(
+    owner: u64,
+    expected_epoch: Option<u64>,
+) -> Result<CloseOutcome, String> {
     let Some(bridge) = BRIDGE.get() else {
         return Ok(CloseOutcome::NothingOpen);
     };
     match bridge {
-        Ok(bridge) => bridge.close_input_session(expected_epoch),
+        Ok(bridge) => bridge.close_input_session(owner, expected_epoch),
         Err(_) => Ok(CloseOutcome::NothingOpen),
     }
 }
@@ -358,12 +376,14 @@ enum Command {
         reply: Sender<Result<PortalStatus, String>>,
     },
     Inject {
+        owner: u64,
         sent_at: Instant,
         event: ControlEvent,
         cancel: InjectCancel,
         reply: Sender<(Result<InjectOutcome, InjectError>, Option<u64>)>,
     },
     CloseSession {
+        owner: u64,
         expected_epoch: Option<u64>,
         reply: Sender<Result<CloseOutcome, String>>,
     },
@@ -426,22 +446,26 @@ impl Bridge {
                                 });
                             }
                             Command::Inject {
+                                owner,
                                 sent_at,
                                 event,
                                 cancel,
                                 reply,
                             } => {
                                 tokio::spawn(async move {
-                                    let result = portal.inject(sent_at, event, &cancel).await;
+                                    let result =
+                                        portal.inject(owner, sent_at, event, &cancel).await;
                                     let _ = reply.send(result);
                                 });
                             }
                             Command::CloseSession {
+                                owner,
                                 expected_epoch,
                                 reply,
                             } => {
                                 tokio::spawn(async move {
-                                    let result = portal.close_session(expected_epoch).await;
+                                    let result =
+                                        portal.close_session(owner, expected_epoch).await;
                                     let _ = reply.send(result);
                                 });
                             }
@@ -473,11 +497,13 @@ impl Bridge {
         &self,
         event: ControlEvent,
         cancel: &InjectCancel,
+        owner: u64,
     ) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
         let wait = input_wait_for(&event);
         let text = matches!(&event, ControlEvent::Text { .. });
         let (reply, response) = mpsc::channel();
         if let Err(reason) = self.send(Command::Inject {
+            owner,
             sent_at: Instant::now(),
             event,
             cancel: cancel.clone(),
@@ -505,9 +531,14 @@ impl Bridge {
         }
     }
 
-    fn close_input_session(&self, expected_epoch: Option<u64>) -> Result<CloseOutcome, String> {
+    fn close_input_session(
+        &self,
+        owner: u64,
+        expected_epoch: Option<u64>,
+    ) -> Result<CloseOutcome, String> {
         let (reply, response) = mpsc::channel();
         self.send(Command::CloseSession {
+            owner,
             expected_epoch,
             reply,
         })?;
@@ -543,6 +574,8 @@ fn wait<T>(
 /// control period name the session it used and leave a newer session alone.
 struct EpochSlot<T> {
     cached: CachedSession<T>,
+    /// Identity of the input channel that opened the cached session.
+    owner: u64,
     epoch: u64,
 }
 
@@ -550,6 +583,7 @@ impl<T> Default for EpochSlot<T> {
     fn default() -> Self {
         Self {
             cached: CachedSession::default(),
+            owner: 0,
             epoch: 0,
         }
     }
@@ -575,16 +609,36 @@ impl<T: Clone> EpochSlot<T> {
         self.cached.accepts_input()
     }
 
-    fn install(&mut self, session: T, epoch: u64) {
+    fn install(&mut self, session: T, owner: u64, epoch: u64) {
         self.cached.session = Some(session);
         self.cached.closing = false;
+        self.owner = owner;
         self.epoch = epoch;
     }
 
-    fn begin_close(&mut self, expected_epoch: Option<u64>) -> CloseDecision<T> {
-        if let Some(expected) = expected_epoch
-            && (self.cached.session.is_none() || self.epoch != expected)
-        {
+    /// Begins a close when this owner may close the cached or opening state.
+    ///
+    /// An owner closes its own session regardless of the caller's (possibly
+    /// stale) epoch: the owner's epoch is tracked here, not by the waiting
+    /// caller. A closing session may be retried by any owner because no input
+    /// can use it. `owner == 0` keeps the legacy epoch-matched behavior.
+    fn begin_close(
+        &mut self,
+        owner: u64,
+        expected_epoch: Option<u64>,
+        owns_pending: bool,
+    ) -> CloseDecision<T> {
+        let present = self.cached.session.is_some();
+        let closing = present && !self.cached.accepts_input();
+        let applies = if owner == 0 {
+            match expected_epoch {
+                Some(expected) => present && self.epoch == expected,
+                None => true,
+            }
+        } else {
+            (present && (self.owner == owner || closing)) || owns_pending
+        };
+        if !applies {
             return CloseDecision::Stale;
         }
         match self.cached.begin_close() {
@@ -595,6 +649,7 @@ impl<T: Clone> EpochSlot<T> {
 
     fn close_succeeded(&mut self) {
         self.cached.close_succeeded();
+        self.owner = 0;
         self.epoch = 0;
     }
 
@@ -604,13 +659,14 @@ impl<T: Clone> EpochSlot<T> {
 }
 
 /// The mutable state the portal runtime tasks share.
-#[derive(Default)]
-struct PortalState {
+struct PortalState<T = Arc<InputSession>> {
     /// The granted remote-control session for the current control period.
-    session: EpochSlot<Arc<InputSession>>,
+    session: EpochSlot<T>,
     next_epoch: u64,
     /// Whether one task is waiting for the consent dialog to open a session.
     opening: bool,
+    /// Input channel whose open request is pending while `opening` is true.
+    opening_owner: u64,
     /// Incremented by every close request that applies to the current state;
     /// an open that started before a close discards the session it obtains.
     close_requests: u64,
@@ -620,38 +676,75 @@ struct PortalState {
     retry_after: Option<Instant>,
 }
 
-impl PortalState {
+impl<T> Default for PortalState<T> {
+    fn default() -> Self {
+        Self {
+            session: EpochSlot::default(),
+            next_epoch: 0,
+            opening: false,
+            opening_owner: 0,
+            close_requests: 0,
+            ready_at: None,
+            retry_after: None,
+        }
+    }
+}
+
+impl<T: Clone> PortalState<T> {
     /// Starts one consent-dialog request and returns the close token it must
     /// still match when the request answers.
-    fn begin_open(&mut self) -> u64 {
+    fn begin_open(&mut self, owner: u64) -> u64 {
         self.opening = true;
+        self.opening_owner = owner;
         self.close_requests
     }
 
-    /// Whether an open that started with `token` still owns the cache.
-    fn open_is_current(&self, token: u64) -> bool {
-        self.close_requests == token
+    /// Whether an open that started with `token` for `owner` still owns the
+    /// cache and did not see cancellation when the portal answered.
+    fn open_is_current(&self, token: u64, owner: u64, cancelled: bool) -> bool {
+        !cancelled
+            && self.close_requests == token
+            && self.opening
+            && self.opening_owner == owner
             && self.session.current().is_none()
             && self.session.accepts_input()
     }
 
     /// Applies one close request to the cache.
-    fn begin_close(&mut self, expected_epoch: Option<u64>) -> CloseDecision<Arc<InputSession>> {
-        let matches = match expected_epoch {
-            Some(expected) => self.session.epoch() == Some(expected),
-            None => true,
-        };
-        if !matches {
-            return CloseDecision::Stale;
+    fn begin_close(&mut self, owner: u64, expected_epoch: Option<u64>) -> CloseDecision<T> {
+        let owns_pending = self.opening && owner != 0 && self.opening_owner == owner;
+        let decision = self
+            .session
+            .begin_close(owner, expected_epoch, owns_pending);
+        if matches!(decision, CloseDecision::Stale) {
+            return decision;
         }
         self.close_requests = self.close_requests.wrapping_add(1);
-        let decision = self.session.begin_close(expected_epoch);
         if matches!(decision, CloseDecision::Nothing) {
             self.session.close_succeeded();
             self.ready_at = None;
             self.retry_after = None;
         }
+        if owns_pending {
+            self.ready_at = None;
+            self.retry_after = None;
+        }
         decision
+    }
+
+    /// Allocates the next monotonic epoch for a session this state owns.
+    fn next_epoch(&mut self) -> u64 {
+        self.next_epoch = self.next_epoch.wrapping_add(1).max(1);
+        self.next_epoch
+    }
+
+    /// Installs an opened session for `owner` at `epoch`.
+    fn install(&mut self, owner: u64, epoch: u64, session: T) {
+        self.session.install(session, owner, epoch);
+        self.opening = false;
+        self.opening_owner = 0;
+        self.ready_at = Some(Instant::now());
+        self.retry_after = None;
     }
 }
 
@@ -714,7 +807,7 @@ impl Portal {
                     display: (picture.display_width, picture.display_height),
                     frame: (picture.width, picture.height),
                 };
-                super::note_capture_shape(shape);
+                super::note_direct_capture_shape(shape);
                 let size = {
                     let state = self.state.lock().await;
                     state.session.current().map(|session| session.size)
@@ -735,9 +828,13 @@ impl Portal {
         }
     }
 
-    async fn close_session(&self, expected_epoch: Option<u64>) -> Result<CloseOutcome, String> {
+    async fn close_session(
+        &self,
+        owner: u64,
+        expected_epoch: Option<u64>,
+    ) -> Result<CloseOutcome, String> {
         let _close = self.close_lock.lock().await;
-        let decision = self.state.lock().await.begin_close(expected_epoch);
+        let decision = self.state.lock().await.begin_close(owner, expected_epoch);
         let session = match decision {
             CloseDecision::Close(session) => session,
             CloseDecision::Nothing => return Ok(CloseOutcome::NothingOpen),
@@ -777,6 +874,7 @@ impl Portal {
 
     async fn inject(
         self: &Arc<Self>,
+        owner: u64,
         sent_at: Instant,
         event: ControlEvent,
         cancel: &InjectCancel,
@@ -805,6 +903,21 @@ impl Portal {
                 );
             }
             if let Some(session) = state.session.current() {
+                if owner != 0 && state.session.owner != owner {
+                    if synthetic_release {
+                        // The session belongs to a newer owner; the old
+                        // channel's synthetic release has nothing to release
+                        // here and must not inject into the new session.
+                        return (Ok(InjectOutcome::Applied), state.session.epoch());
+                    }
+                    return (
+                        Err(InjectError::Protected(
+                            "the desktop portal's remote-control session belongs to another controller"
+                                .to_owned(),
+                        )),
+                        state.session.epoch(),
+                    );
+                }
                 if state.ready_at.is_some_and(|ready| sent_at < ready) {
                     return (
                         Err(InjectError::Unsupported(
@@ -842,18 +955,18 @@ impl Portal {
                         None,
                     );
                 }
-                let close_token = state.begin_open();
+                let close_token = state.begin_open(owner);
                 drop(state);
                 let started = tokio::time::timeout(SESSION_TIMEOUT, open_input_session()).await;
                 let mut state = self.state.lock().await;
-                state.opening = false;
                 match started {
                     Ok(Ok(mut new_session)) => {
-                        if !state.open_is_current(close_token) {
+                        if !state.open_is_current(close_token, owner, cancel.is_cancelled()) {
                             // A close arrived while the consent dialog was
-                            // pending, or another session appeared: never keep
-                            // a grant nobody asked for.
+                            // pending, control ended, or another session
+                            // appeared: never keep a grant nobody asked for.
                             state.retry_after = None;
+                            state.ready_at = None;
                             drop(state);
                             let closed =
                                 tokio::time::timeout(NOTIFY_TIMEOUT, new_session.session.close())
@@ -867,15 +980,18 @@ impl Portal {
                                 if state.session.current().is_none()
                                     && state.session.accepts_input()
                                 {
-                                    state.next_epoch = state.next_epoch.wrapping_add(1).max(1);
-                                    let epoch = state.next_epoch;
+                                    let epoch = state.next_epoch();
                                     new_session.epoch = epoch;
-                                    state.session.install(Arc::new(new_session), epoch);
+                                    new_session.owner = owner;
+                                    state.session.install(Arc::new(new_session), owner, epoch);
                                     state.session.close_failed();
                                     state.ready_at = None;
                                     state.retry_after = None;
                                 }
                             }
+                            let mut state = self.state.lock().await;
+                            state.opening = false;
+                            state.opening_owner = 0;
                             return (
                                 Err(InjectError::Unsupported(
                                     "the desktop portal's remote-control session was closed while it was starting"
@@ -884,12 +1000,10 @@ impl Portal {
                                 None,
                             );
                         }
-                        state.next_epoch = state.next_epoch.wrapping_add(1).max(1);
-                        let epoch = state.next_epoch;
+                        let epoch = state.next_epoch();
                         new_session.epoch = epoch;
-                        state.session.install(Arc::new(new_session), epoch);
-                        state.ready_at = Some(Instant::now());
-                        state.retry_after = None;
+                        new_session.owner = owner;
+                        state.install(owner, epoch, Arc::new(new_session));
                         drop(state);
                         // The event that opened the dialog is not replayed:
                         // the viewer repeats it once permission is granted.
@@ -902,6 +1016,8 @@ impl Portal {
                         );
                     }
                     Ok(Err(error)) => {
+                        state.opening = false;
+                        state.opening_owner = 0;
                         state.retry_after = Some(Instant::now() + INIT_RETRY);
                         return (
                             Err(InjectError::Unsupported(format!(
@@ -911,6 +1027,8 @@ impl Portal {
                         );
                     }
                     Err(_) => {
+                        state.opening = false;
+                        state.opening_owner = 0;
                         state.retry_after = Some(Instant::now() + INIT_RETRY);
                         return (
                             Err(InjectError::Unsupported(
@@ -927,7 +1045,7 @@ impl Portal {
             return (Ok(InjectOutcome::Cancelled), None);
         };
         let epoch = session.epoch;
-        let shape = capture_shape();
+        let shape = wayland_capture_shape();
         if let Some(shape) = shape
             && matches!(
                 &event,
@@ -948,7 +1066,7 @@ impl Portal {
                 Some(epoch),
             );
         }
-        let outcome = send_event(&session, event, shape, cancel).await;
+        let outcome = send_event(session.as_ref(), event, shape, cancel).await;
         let result = match outcome {
             Ok(outcome) => Ok(outcome),
             Err(EventFailure::Refused(reason)) => Err(InjectError::Unsupported(reason)),
@@ -979,17 +1097,45 @@ struct InputSession {
     session: Session<RemoteDesktop>,
     stream: u32,
     size: (u32, u32),
+    /// Input channel that opened this session; its closes and reuse are
+    /// fenced to this owner.
+    owner: u64,
     /// Monotonic identity of this granted session; a close names the epoch it
     /// intends to close so a stale worker cannot close a newer session.
     epoch: u64,
     /// Set when a close starts, so a long text loop stops before its next
     /// character even while the close call is in flight.
     closed: AtomicBool,
+    /// Keysyms currently held down in this session, so a text submission
+    /// knows which modifiers to release and restore.
+    held_keys: std::sync::Mutex<BTreeSet<u32>>,
 }
 
 impl InputSession {
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn held_modifiers(&self) -> Vec<u32> {
+        self.held_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .filter(|keysym| MODIFIER_KEYSYMS.contains(keysym))
+            .collect()
+    }
+
+    fn remember_key(&self, keysym: u32, pressed: bool) {
+        let mut held = self
+            .held_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pressed {
+            held.insert(keysym);
+        } else {
+            held.remove(&keysym);
+        }
     }
 }
 
@@ -1114,8 +1260,10 @@ async fn open_input_session() -> Result<InputSession, String> {
         session,
         stream: stream.pipe_wire_node_id(),
         size: (width, height),
+        owner: 0,
         epoch: 0,
         closed: AtomicBool::new(false),
+        held_keys: std::sync::Mutex::new(BTreeSet::new()),
     })
 }
 
@@ -1180,6 +1328,59 @@ async fn notify<T>(future: impl Future<Output = Result<T, ashpd::Error>>) -> Res
     }
 }
 
+type PortalFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+/// The portal session operations one viewer event needs.
+///
+/// The daemon uses the real [`InputSession`]; unit tests substitute a scripted
+/// session to observe modifier release, typing, and cancellation order without
+/// a desktop portal.
+trait EventSession: Send + Sync {
+    fn size(&self) -> (u32, u32);
+    fn is_closed(&self) -> bool;
+    fn held_modifiers(&self) -> Vec<u32>;
+    fn remember_key(&self, keysym: u32, pressed: bool);
+    fn keysym<'a>(&'a self, keysym: i32, pressed: bool) -> PortalFuture<'a, ()>;
+    fn pointer_motion_absolute<'a>(&'a self, x: f64, y: f64) -> PortalFuture<'a, ()>;
+    fn pointer_button<'a>(&'a self, button: i32, pressed: bool) -> PortalFuture<'a, ()>;
+    fn pointer_axis_discrete<'a>(&'a self, axis: Axis, steps: i32) -> PortalFuture<'a, ()>;
+}
+
+impl EventSession for InputSession {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn is_closed(&self) -> bool {
+        InputSession::is_closed(self)
+    }
+
+    fn held_modifiers(&self) -> Vec<u32> {
+        InputSession::held_modifiers(self)
+    }
+
+    fn remember_key(&self, keysym: u32, pressed: bool) {
+        InputSession::remember_key(self, keysym, pressed);
+    }
+
+    fn keysym<'a>(&'a self, keysym: i32, pressed: bool) -> PortalFuture<'a, ()> {
+        Box::pin(async move { InputSession::keysym(self, keysym, pressed).await })
+    }
+
+    fn pointer_motion_absolute<'a>(&'a self, x: f64, y: f64) -> PortalFuture<'a, ()> {
+        Box::pin(async move { InputSession::pointer_motion_absolute(self, x, y).await })
+    }
+
+    fn pointer_button<'a>(&'a self, button: i32, pressed: bool) -> PortalFuture<'a, ()> {
+        Box::pin(async move { InputSession::pointer_button(self, button, pressed).await })
+    }
+
+    fn pointer_axis_discrete<'a>(&'a self, axis: Axis, steps: i32) -> PortalFuture<'a, ()> {
+        Box::pin(async move { InputSession::pointer_axis_discrete(self, axis, steps).await })
+    }
+}
+
+#[derive(Debug)]
 enum EventFailure {
     /// The event itself is outside what this backend injects.
     Refused(String),
@@ -1190,8 +1391,8 @@ enum EventFailure {
     Portal(String),
 }
 
-async fn send_event(
-    session: &InputSession,
+async fn send_event<S: EventSession>(
+    session: &S,
     event: ControlEvent,
     shape: Option<CaptureShape>,
     cancel: &InjectCancel,
@@ -1205,7 +1406,7 @@ async fn send_event(
             if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
-            let (x, y) = map_pointer(x, y, session.size, shape).map_err(|error| match error {
+            let (x, y) = map_pointer(x, y, session.size(), shape).map_err(|error| match error {
                 InjectError::Unsupported(reason) => EventFailure::Refused(reason),
                 InjectError::Protected(reason) => EventFailure::Protected(reason),
             })?;
@@ -1258,6 +1459,7 @@ async fn send_event(
             if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
+            let raw_keysym = keysym;
             let keysym = portal_keysym(keysym).map_err(EventFailure::Refused)?;
             if stopped() {
                 return Ok(InjectOutcome::Cancelled);
@@ -1265,8 +1467,9 @@ async fn send_event(
             session
                 .keysym(keysym, pressed)
                 .await
-                .map_err(EventFailure::Portal)
-                .map(|()| InjectOutcome::Applied)
+                .map_err(EventFailure::Portal)?;
+            session.remember_key(raw_keysym, pressed);
+            Ok(InjectOutcome::Applied)
         }
         ControlEvent::Text { ref text } => {
             // Resolve every character before typing any of them, so text the
@@ -1276,6 +1479,25 @@ async fn send_event(
                 .map(|character| portal_keysym(text_keysym_of(character)))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(EventFailure::Refused)?;
+            if stopped() {
+                return Ok(InjectOutcome::Cancelled);
+            }
+            // A held Control/Alt/Super/Shift would turn the characters into
+            // shortcuts or shifted symbols. Put every held modifier up before
+            // typing, and restore them only when the submission completes
+            // normally; cancellation leaves them up because the caller's
+            // release cleanup (or the closed session) owns them.
+            let modifiers = session.held_modifiers();
+            for &modifier in &modifiers {
+                let keysym = i32::try_from(modifier).map_err(|_| {
+                    EventFailure::Refused("modifier keysym is out of range".to_owned())
+                })?;
+                session
+                    .keysym(keysym, false)
+                    .await
+                    .map_err(EventFailure::Portal)?;
+                session.remember_key(modifier, false);
+            }
             let mut sent = 0_usize;
             for keysym in keysyms {
                 // Control may end (or the session may close) in the middle of
@@ -1298,7 +1520,23 @@ async fn send_event(
                     tokio::task::yield_now().await;
                 }
             }
-            Ok(if sent > 0 || !stopped() {
+            let cancelled = stopped();
+            if !cancelled {
+                for &modifier in &modifiers {
+                    if stopped() {
+                        break;
+                    }
+                    let keysym = i32::try_from(modifier).map_err(|_| {
+                        EventFailure::Refused("modifier keysym is out of range".to_owned())
+                    })?;
+                    session
+                        .keysym(keysym, true)
+                        .await
+                        .map_err(EventFailure::Portal)?;
+                    session.remember_key(modifier, true);
+                }
+            }
+            Ok(if sent > 0 || !cancelled {
                 InjectOutcome::Applied
             } else {
                 InjectOutcome::Cancelled
@@ -1735,7 +1973,7 @@ mod tests {
     #[test]
     fn closing_without_an_open_session_is_a_no_op() {
         assert_eq!(
-            close_input_session(None),
+            close_input_session(0, None),
             Ok(CloseOutcome::NothingOpen),
             "a process with no session closes nothing and does not open the portal"
         );
@@ -1776,6 +2014,7 @@ mod tests {
         portal.state.lock().await.session.cached.closing = true;
         let (error, epoch) = portal
             .inject(
+                0,
                 Instant::now(),
                 ControlEvent::Pointer { x: 1, y: 1 },
                 &InjectCancel::new(),
@@ -1801,7 +2040,7 @@ mod tests {
                 pressed: false,
             },
         ] {
-            let (result, epoch) = portal.inject(now, event, &InjectCancel::new()).await;
+            let (result, epoch) = portal.inject(0, now, event, &InjectCancel::new()).await;
             assert_eq!(result, Ok(InjectOutcome::Applied));
             assert_eq!(epoch, None);
         }
@@ -1813,47 +2052,99 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_epoch_close_leaves_a_newer_session_alone() {
+    fn only_the_owning_channel_closes_a_healthy_session_even_with_a_stale_epoch() {
         let mut slot = EpochSlot::<u64>::default();
-        slot.install(11, 1);
-        assert_eq!(slot.begin_close(Some(1)), CloseDecision::Close(11));
+        slot.install(11, 1, 1);
+        assert_eq!(
+            slot.begin_close(2, Some(1), false),
+            CloseDecision::Stale,
+            "another channel cannot close a healthy session"
+        );
+        assert_eq!(
+            slot.begin_close(1, Some(99), false),
+            CloseDecision::Close(11),
+            "the owning channel closes its own session despite a stale caller epoch"
+        );
         slot.close_failed();
         assert!(!slot.accepts_input());
+        assert_eq!(
+            slot.begin_close(2, Some(1), false),
+            CloseDecision::Close(11),
+            "a closing residue may be retried by a newer owner"
+        );
         slot.close_succeeded();
         assert_eq!(slot.epoch(), None);
 
-        // A reconnected channel opens epoch 2; a timed-out old worker still
-        // naming epoch 1 must not close it.
-        slot.install(22, 2);
-        assert_eq!(slot.begin_close(Some(1)), CloseDecision::Stale);
+        // A reconnected channel (owner 2) opens epoch 2; the old owner 1
+        // must not close it.
+        slot.install(22, 2, 2);
+        assert_eq!(slot.begin_close(1, Some(1), false), CloseDecision::Stale);
         assert_eq!(slot.current(), Some(&22), "the new session is untouched");
         assert!(slot.accepts_input(), "the new session still takes input");
-        assert_eq!(slot.begin_close(Some(2)), CloseDecision::Close(22));
+        assert_eq!(
+            slot.begin_close(1, Some(2), false),
+            CloseDecision::Stale,
+            "knowing the new epoch does not let a stale owner close it"
+        );
+        assert_eq!(
+            slot.begin_close(0, Some(1), false),
+            CloseDecision::Stale,
+            "the legacy epoch-matched close also refuses a stale epoch"
+        );
+        assert_eq!(
+            slot.begin_close(2, Some(2), false),
+            CloseDecision::Close(22)
+        );
         slot.close_succeeded();
         assert_eq!(slot.epoch(), None);
         assert_eq!(
-            slot.begin_close(Some(2)),
+            slot.begin_close(2, Some(2), false),
             CloseDecision::Stale,
             "closing a session that already closed changes nothing"
         );
     }
 
     #[test]
-    fn a_close_during_an_open_marks_the_pending_session_stale() {
-        let mut state = PortalState::default();
-        let close_token = state.begin_open();
-        assert!(state.open_is_current(close_token));
-        assert!(matches!(state.begin_close(None), CloseDecision::Nothing));
-        assert!(
-            !state.open_is_current(close_token),
-            "the open task sees a close arrived while it waited for consent"
+    fn a_timed_out_open_that_installs_a_later_epoch_is_closed_by_its_owner() {
+        let mut slot = EpochSlot::<u64>::default();
+        slot.install(11, 7, 1);
+        slot.close_succeeded();
+        // The caller timed out while the consent request was still pending,
+        // so its locally observed epoch remained 1. The portal task later
+        // installs epoch 2 for the same owner.
+        slot.install(22, 7, 2);
+        assert_eq!(
+            slot.begin_close(7, Some(1), false),
+            CloseDecision::Close(22),
+            "the owner closes the session it acquired even when the caller's epoch is stale"
         );
+    }
 
-        // A stale epoch close is a no-op and does not invalidate this open.
-        let mut state = PortalState::default();
-        let close_token = state.begin_open();
-        assert!(matches!(state.begin_close(Some(9)), CloseDecision::Stale));
-        assert!(state.open_is_current(close_token));
+    #[test]
+    fn a_close_invalidates_only_its_owners_pending_open() {
+        let mut state = PortalState::<u64>::default();
+        let close_token = state.begin_open(7);
+        assert!(state.open_is_current(close_token, 7, false));
+        assert!(
+            matches!(state.begin_close(9, Some(1)), CloseDecision::Stale),
+            "another owner's close is not this open's close"
+        );
+        assert!(
+            state.open_is_current(close_token, 7, false),
+            "a stale owner cannot invalidate a newer channel's pending consent"
+        );
+        assert!(
+            !state.open_is_current(close_token, 7, true),
+            "cancellation observed after the consent dialog returns discards the grant"
+        );
+        assert!(matches!(
+            state.begin_close(7, Some(1)),
+            CloseDecision::Nothing
+        ));
+        assert!(
+            !state.open_is_current(close_token, 7, false),
+            "the owner's stale-epoch close still invalidates its own pending open"
+        );
     }
 
     #[test]
@@ -1869,12 +2160,218 @@ mod tests {
         );
     }
 
+    struct FakeSession {
+        size: (u32, u32),
+        closed: AtomicBool,
+        held: std::sync::Mutex<BTreeSet<u32>>,
+        sent: std::sync::Mutex<Vec<(i32, bool)>>,
+        cancel_on: std::sync::Mutex<Option<(usize, InjectCancel)>>,
+    }
+
+    impl FakeSession {
+        fn new(size: (u32, u32)) -> Self {
+            Self {
+                size,
+                closed: AtomicBool::new(false),
+                held: std::sync::Mutex::new(BTreeSet::new()),
+                sent: std::sync::Mutex::new(Vec::new()),
+                cancel_on: std::sync::Mutex::new(None),
+            }
+        }
+
+        fn sent(&self) -> Vec<(i32, bool)> {
+            self.sent.lock().unwrap().clone()
+        }
+
+        fn held_modifier_keysyms(&self) -> Vec<u32> {
+            self.held.lock().unwrap().iter().copied().collect()
+        }
+    }
+
+    impl EventSession for FakeSession {
+        fn size(&self) -> (u32, u32) {
+            self.size
+        }
+
+        fn is_closed(&self) -> bool {
+            self.closed.load(Ordering::SeqCst)
+        }
+
+        fn held_modifiers(&self) -> Vec<u32> {
+            self.held
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .filter(|keysym| MODIFIER_KEYSYMS.contains(keysym))
+                .collect()
+        }
+
+        fn remember_key(&self, keysym: u32, pressed: bool) {
+            let mut held = self.held.lock().unwrap();
+            if pressed {
+                held.insert(keysym);
+            } else {
+                held.remove(&keysym);
+            }
+        }
+
+        fn keysym<'a>(&'a self, keysym: i32, pressed: bool) -> PortalFuture<'a, ()> {
+            Box::pin(async move {
+                self.sent.lock().unwrap().push((keysym, pressed));
+                let count = self.sent.lock().unwrap().len();
+                if let Some((trigger, cancel)) = self.cancel_on.lock().unwrap().as_ref()
+                    && count >= *trigger
+                {
+                    cancel.cancel();
+                }
+                Ok(())
+            })
+        }
+
+        fn pointer_motion_absolute<'a>(&'a self, _x: f64, _y: f64) -> PortalFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn pointer_button<'a>(&'a self, _button: i32, _pressed: bool) -> PortalFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn pointer_axis_discrete<'a>(&'a self, _axis: Axis, _steps: i32) -> PortalFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn submitted_text_releases_and_restores_held_modifiers() {
+        let session = FakeSession::new((960, 540));
+        let cancel = InjectCancel::new();
+        for keysym in [0xffe3, 0xffe9] {
+            let outcome = send_event(
+                &session,
+                ControlEvent::Key {
+                    keysym,
+                    pressed: true,
+                },
+                None,
+                &cancel,
+            )
+            .await
+            .unwrap();
+            assert_eq!(outcome, InjectOutcome::Applied);
+        }
+        assert_eq!(
+            session.held_modifier_keysyms().last().copied(),
+            Some(0xffe9)
+        );
+
+        let outcome = send_event(
+            &session,
+            ControlEvent::Text {
+                text: "ab".to_owned(),
+            },
+            None,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, InjectOutcome::Applied);
+        assert_eq!(
+            session.sent().as_slice(),
+            [
+                (0xffe3_i32, true),
+                (0xffe9_i32, true),
+                // The held modifiers go up before the literal text.
+                (0xffe3_i32, false),
+                (0xffe9_i32, false),
+                (i32::from(b'a'), true),
+                (i32::from(b'a'), false),
+                (i32::from(b'b'), true),
+                (i32::from(b'b'), false),
+                // Restored after a normal completion.
+                (0xffe3_i32, true),
+                (0xffe9_i32, true),
+            ]
+        );
+        assert_eq!(session.held_modifier_keysyms(), vec![0xffe3, 0xffe9]);
+    }
+
+    #[tokio::test]
+    async fn cancelled_text_leaves_held_modifiers_up_and_never_restores_them() {
+        let session = FakeSession::new((960, 540));
+        let cancel = InjectCancel::new();
+        send_event(
+            &session,
+            ControlEvent::Key {
+                keysym: 0xffe3,
+                pressed: true,
+            },
+            None,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        // Cancel after the first typed character completes; the second
+        // character must not be typed and the held Control must stay up.
+        *session.cancel_on.lock().unwrap() = Some((4, cancel.clone()));
+        let outcome = send_event(
+            &session,
+            ControlEvent::Text {
+                text: "ab".to_owned(),
+            },
+            None,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            InjectOutcome::Applied,
+            "text already typed is a partial success"
+        );
+        assert_eq!(
+            session.sent().as_slice(),
+            [
+                (0xffe3_i32, true),
+                (0xffe3_i32, false),
+                (i32::from(b'a'), true),
+                (i32::from(b'a'), false),
+            ],
+            "Control goes up before typing, and cancellation does not restore it"
+        );
+        assert!(
+            session.held_modifier_keysyms().is_empty(),
+            "a cancelled submission leaves cleanup to the release path"
+        );
+    }
+
+    #[tokio::test]
+    async fn text_cancelled_before_typing_leaves_held_modifiers_untouched() {
+        let session = FakeSession::new((960, 540));
+        session.remember_key(0xffe9, true);
+        let cancel = InjectCancel::new();
+        cancel.cancel();
+        let outcome = send_event(
+            &session,
+            ControlEvent::Text {
+                text: "a".to_owned(),
+            },
+            None,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, InjectOutcome::Cancelled);
+        assert!(session.sent().is_empty());
+        assert_eq!(session.held_modifier_keysyms(), vec![0xffe9]);
+    }
+
     #[tokio::test]
     async fn a_cancelled_event_never_touches_the_portal() {
         let cancel = InjectCancel::new();
         cancel.cancel();
         assert_eq!(
-            inject(ControlEvent::Pointer { x: 4, y: 4 }, &cancel),
+            inject(ControlEvent::Pointer { x: 4, y: 4 }, &cancel, 0),
             Ok(InjectOutcome::Cancelled),
             "a cancelled event returns before opening a session or reading policy"
         );

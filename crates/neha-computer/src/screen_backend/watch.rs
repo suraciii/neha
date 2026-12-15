@@ -13,6 +13,8 @@ use tokio::process::Command;
 use super::LocalScreen;
 use super::pacing;
 use super::rfb;
+#[cfg(target_os = "linux")]
+use super::{CaptureRegistration, CaptureScope, CaptureShape};
 use crate::Picture;
 use crate::picture::{MAX_EDGE, MAX_PICTURE_BYTES, MEDIA_TYPE};
 
@@ -80,6 +82,9 @@ fn write_capture_frame(
 pub struct LocalWatch {
     stream: DuplexStream,
     server: Option<tokio::task::JoinHandle<io::Result<u64>>>,
+    /// Shape registration retired when this watch drops or closes.
+    #[cfg(target_os = "linux")]
+    capture: Option<CaptureRegistration>,
 }
 
 /// How the capture child chooses its display backend.
@@ -109,6 +114,15 @@ fn capture_backend(screen: &LocalScreen) -> CaptureBackend<'_> {
         },
         #[cfg(target_os = "linux")]
         x11_override: !wayland,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn capture_scope(backend: &CaptureBackend<'_>) -> CaptureScope {
+    if backend.wayland {
+        CaptureScope::Wayland
+    } else {
+        CaptureScope::X11(backend.display.unwrap_or_default().to_owned())
     }
 }
 
@@ -147,11 +161,22 @@ impl LocalWatch {
         let output = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         let activity = pacing::activity();
+        #[cfg(target_os = "linux")]
+        let capture = Some(CaptureRegistration::new(capture_scope(&backend)));
+        #[cfg(target_os = "linux")]
+        let task_capture = capture.clone();
         let server = tokio::spawn(async move {
             // Drain diagnostics while serving so a noisy native backend cannot
             // fill stderr and stall its frame pipe. Keep only the final error.
+            #[cfg(target_os = "linux")]
+            let pictures = match task_capture {
+                Some(registration) => Capture::with_registration(input, output, registration),
+                None => Capture::new(input, output),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let pictures = Capture::new(input, output);
             let serve = async {
-                let result = rfb::serve(peer, Capture { input, output }, activity).await;
+                let result = rfb::serve(peer, pictures, activity).await;
                 let _ = child.kill().await;
                 result
             };
@@ -169,6 +194,8 @@ impl LocalWatch {
         Ok(Self {
             stream,
             server: Some(server),
+            #[cfg(target_os = "linux")]
+            capture,
         })
     }
 
@@ -202,6 +229,37 @@ async fn capture_diagnostic(mut stderr: impl AsyncRead + Unpin) -> Option<String
 struct Capture<W, R> {
     input: W,
     output: R,
+    #[cfg(target_os = "linux")]
+    registration: Option<CaptureRegistration>,
+}
+
+impl<W, R> Capture<W, R> {
+    fn new(input: W, output: R) -> Self {
+        Self {
+            input,
+            output,
+            #[cfg(target_os = "linux")]
+            registration: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn with_registration(input: W, output: R, registration: CaptureRegistration) -> Self {
+        Self {
+            input,
+            output,
+            registration: Some(registration),
+        }
+    }
+}
+
+impl<W, R> Drop for Capture<W, R> {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(registration) = &self.registration {
+            registration.retire();
+        }
+    }
 }
 impl<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + Send> rfb::Pictures for Capture<W, R> {
     async fn next(&mut self) -> io::Result<Picture> {
@@ -223,10 +281,12 @@ impl<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + Send> rfb::Pictures fo
             let mut bytes = vec![0; size];
             self.output.read_exact(&mut bytes).await?;
             #[cfg(target_os = "linux")]
-            super::note_capture_shape(super::CaptureShape {
-                display: (display_width, display_height),
-                frame: (width, height),
-            });
+            if let Some(registration) = &self.registration {
+                registration.note(CaptureShape {
+                    display: (display_width, display_height),
+                    frame: (width, height),
+                });
+            }
             Ok(Picture {
                 media_type: MEDIA_TYPE,
                 width,
@@ -241,6 +301,10 @@ impl<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + Send> rfb::Pictures fo
 }
 impl Drop for LocalWatch {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(capture) = &self.capture {
+            capture.retire();
+        }
         if let Some(task) = &self.server {
             task.abort();
         }
@@ -302,6 +366,8 @@ mod tests {
         let mut watch = LocalWatch {
             stream,
             server: Some(task),
+            #[cfg(target_os = "linux")]
+            capture: None,
         };
         assert_eq!(
             watch.read_u8().await.unwrap_err().to_string(),
@@ -313,10 +379,7 @@ mod tests {
     async fn a_stalled_capture_expires_even_after_a_partial_header() {
         let (mut child, output) = tokio::io::duplex(16);
         child.write_u32(64).await.unwrap();
-        let mut capture = Capture {
-            input: tokio::io::sink(),
-            output,
-        };
+        let mut capture = Capture::new(tokio::io::sink(), output);
         assert_eq!(
             capture.next().await.unwrap_err().kind(),
             io::ErrorKind::TimedOut
@@ -363,10 +426,10 @@ mod tests {
         write_capture_frame(&mut frame, &picture, true).unwrap();
         let (mut child, output) = tokio::io::duplex(1024);
         child.write_all(&frame).await.unwrap();
-        let mut capture = Capture {
-            input: tokio::io::sink(),
-            output,
-        };
+        let scope = CaptureScope::X11(":watch-shape-test".to_owned());
+        let registration = CaptureRegistration::new(scope.clone());
+        let mut capture =
+            Capture::with_registration(tokio::io::sink(), output, registration.clone());
         let received = capture.next().await.unwrap();
         assert_eq!(
             (received.display_width, received.display_height),
@@ -374,11 +437,150 @@ mod tests {
         );
         assert_eq!((received.width, received.height), (2, 2));
         assert_eq!(
-            super::super::capture_shape(),
-            Some(super::super::CaptureShape {
+            super::super::capture_shape_for(&scope),
+            Some(CaptureShape {
                 display: (2, 2),
                 frame: (2, 2),
             })
+        );
+        // Dropping the capture (its task ending) retires its shape.
+        drop(capture);
+        assert_eq!(super::super::capture_shape_for(&scope), None);
+        registration.retire();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn registered_watch(scope: CaptureScope) -> (LocalWatch, CaptureRegistration) {
+        let registration = CaptureRegistration::new(scope);
+        let (stream, _peer) = tokio::io::duplex(8);
+        (
+            LocalWatch {
+                stream,
+                server: None,
+                capture: Some(registration.clone()),
+            },
+            registration,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_local_watches_on_different_displays_keep_and_retire_their_own_shapes() {
+        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        let scope_a = CaptureScope::X11(":display-a".to_owned());
+        let scope_b = CaptureScope::X11(":display-b".to_owned());
+        let (watch_a, registration_a) = registered_watch(scope_a.clone());
+        let (watch_b, registration_b) = registered_watch(scope_b.clone());
+        let shape_a = CaptureShape {
+            display: (1920, 1080),
+            frame: crate::picture::fit(1920, 1080),
+        };
+        let shape_b = CaptureShape {
+            display: (2560, 1440),
+            frame: crate::picture::fit(2560, 1440),
+        };
+        registration_a.note(shape_a);
+        registration_b.note(shape_b);
+        assert_eq!(
+            super::super::capture_shape_for(&scope_a),
+            Some(shape_a),
+            "display A's watch records only A's shape"
+        );
+        assert_eq!(
+            super::super::capture_shape_for(&scope_b),
+            Some(shape_b),
+            "display B's watch records only B's shape"
+        );
+        assert_eq!(
+            super::super::wayland_capture_shape(),
+            None,
+            "X11 watches never fill the Wayland pointer-mapping scope"
+        );
+
+        drop(watch_a);
+        assert_eq!(
+            super::super::capture_shape_for(&scope_a),
+            None,
+            "dropping the watch retires its captured shape"
+        );
+        assert_eq!(
+            super::super::capture_shape_for(&scope_b),
+            Some(shape_b),
+            "another display's watch is untouched"
+        );
+        drop(watch_b);
+        assert_eq!(super::super::capture_shape_for(&scope_b), None);
+        // Retiring again (capture task or watch) is idempotent.
+        registration_a.retire();
+        registration_b.retire();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn conflicting_captures_on_one_display_fail_closed_until_one_retires() {
+        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        let scope = CaptureScope::X11(":display-conflict".to_owned());
+        let (watch_a, registration_a) = registered_watch(scope.clone());
+        let (watch_b, registration_b) = registered_watch(scope.clone());
+        let shape_a = CaptureShape {
+            display: (1920, 1080),
+            frame: crate::picture::fit(1920, 1080),
+        };
+        let shape_b = CaptureShape {
+            display: (1366, 768),
+            frame: crate::picture::fit(1366, 768),
+        };
+        registration_a.note(shape_a);
+        registration_b.note(shape_b);
+        assert_eq!(
+            super::super::capture_shape_for(&scope),
+            None,
+            "conflicting shapes for one display fail closed instead of last-writer poisoning"
+        );
+        drop(watch_a);
+        assert_eq!(
+            super::super::capture_shape_for(&scope),
+            Some(shape_b),
+            "after one watch retires, the surviving watch defines the shape"
+        );
+        drop(watch_b);
+        assert_eq!(super::super::capture_shape_for(&scope), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wayland_watch_registers_and_retires_the_portal_scope_shape() {
+        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        let shape = CaptureShape {
+            display: (1920, 1080),
+            frame: crate::picture::fit(1920, 1080),
+        };
+        registration.note(shape);
+        assert_eq!(super::super::wayland_capture_shape(), Some(shape));
+        drop(watch);
+        assert_eq!(
+            super::super::wayland_capture_shape(),
+            None,
+            "dropping the Wayland watch retires the portal mapping shape"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watch_scope_matches_its_backend_and_display() {
+        let explicit = LocalScreen::new(Some(":12".into()));
+        assert_eq!(
+            capture_scope(&capture_backend(&explicit)),
+            CaptureScope::X11(":12".to_owned())
+        );
+        let portal = LocalScreen {
+            display: None,
+            wayland: true,
+        };
+        assert_eq!(
+            capture_scope(&capture_backend(&portal)),
+            CaptureScope::Wayland
         );
     }
 

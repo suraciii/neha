@@ -332,7 +332,7 @@ fn inject_validated(event: ControlEvent, cancel: &InjectCancel) -> Result<Inject
                     verify_input_pid(recipient.pid as u32)?;
                     super::check_session().map_err(|e| e.to_string())
                 },
-                || ready?.post_to(recipient, is_text.then_some(cancel), &mut posted_any),
+                || ready?.post_to(recipient, is_text, cancel, &mut posted_any),
             )
         },
     );
@@ -342,7 +342,7 @@ fn inject_validated(event: ControlEvent, cancel: &InjectCancel) -> Result<Inject
         *current = next;
     }
     result.map(|()| {
-        if is_text && cancel.is_cancelled() && !posted_any {
+        if cancel.is_cancelled() && !posted_any {
             InjectOutcome::Cancelled
         } else {
             InjectOutcome::Applied
@@ -370,19 +370,23 @@ impl Prepared {
     fn post_to(
         &self,
         recipient: ProcessInstance,
-        cancel: Option<&InjectCancel>,
+        paired: bool,
+        cancel: &InjectCancel,
         posted: &mut bool,
     ) -> Result<(), String> {
         if self.warp
+            && !cancel.is_cancelled()
             && let Some(point) = self.point
         {
             CGDisplay::warp_mouse_cursor_position(point).map_err(|_| UNAVAILABLE)?;
         }
-        for event in &self.events {
-            if cancel.is_some_and(InjectCancel::is_cancelled) {
-                break;
-            }
-            event.post_to_pid(recipient.pid);
+        let any = crate::screen_backend::post_cancellable_events(
+            &self.events,
+            paired,
+            || cancel.is_cancelled(),
+            |event| event.post_to_pid(recipient.pid),
+        );
+        if any {
             *posted = true;
         }
         Ok(())
