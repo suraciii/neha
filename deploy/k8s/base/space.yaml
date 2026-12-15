@@ -63,6 +63,17 @@ spec:
               value: /data
             - name: NEHA_DEPLOYMENT_MODE
               value: standalone
+            # Compute pool of this process. The defaults keep the single-pool
+            # deployment unchanged: `default` is the only pool, and a
+            # Role::All process requires NEHA_COMPUTE_POOLS to contain only
+            # NEHA_COMPUTE_POOL. Pool names match [a-z0-9][a-z0-9-]{0,31}.
+            # Multi-pool Cluster overlays set a distinct pool per Space
+            # Deployment and list every pool in the Host and Gateway; see
+            # docs/cluster.md#run-more-than-one-compute-pool.
+            - name: NEHA_COMPUTE_POOL
+              value: "default"
+            - name: NEHA_COMPUTE_POOLS
+              value: "default"
             # Standalone and Cluster deployments require PostgreSQL; SQLite is
             # only for Local (single-machine) mode. Provide a non-superuser,
             # NOBYPASSRLS runtime URL in Secret `neha-database` (`runtime-url`),

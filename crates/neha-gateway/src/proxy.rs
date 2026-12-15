@@ -25,10 +25,11 @@ use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper::upgrade::OnUpgrade as HyperOnUpgrade;
 use hyper::upgrade::Upgraded;
+use hyper_rustls::{ConfigBuilderExt as _, HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::tokio::WithTokioIo;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use neha::cluster::{
     GATEWAY_SIGNATURE_HEADER as SIGNATURE_HEADER, GatewaySignature, OWNER_ADDR_HEADER,
 };
@@ -39,8 +40,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
+use uuid::Uuid;
 
-use crate::config::{Config, GatewayDatabaseConfig, forwarded_address, trusted_peer};
+use crate::config::{
+    Config, GatewayDatabaseConfig, PoolGatewayUrl, forwarded_address, trusted_peer,
+};
 use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
 use crate::rendezvous;
 
@@ -76,6 +80,8 @@ const WS_RESTART_CLOSE_FRAME: [u8; 4] = [0x88, 0x02, 0x03, 0xF4];
 const ROOT_CONNECT_RETRY_BASE_MS: u64 = 15;
 /// Jitter added to the root-upstream connect retry, in milliseconds.
 const ROOT_CONNECT_RETRY_JITTER_MS: u64 = 35;
+/// Marks a request that already crossed one compute-pool boundary.
+const POOL_FORWARDED_HEADER: &str = "x-neha-pool-forwarded";
 type BoxRead = Pin<Box<dyn AsyncRead + Send>>;
 type BoxWrite = Pin<Box<dyn AsyncWrite + Send>>;
 
@@ -235,8 +241,12 @@ pub async fn serve(
 ) -> Result<RunningGateway, GatewayError> {
     #[cfg(feature = "postgres")]
     {
-        let directory = crate::PostgresDirectory::connect_with_config(&database).await?;
-        start(config, listener, Arc::new(directory)).await
+        let directory = crate::PostgresDirectory::connect_with_config_and_compute_pools(
+            &database,
+            &config.local_compute_pools,
+        )
+        .await?;
+        start(config, listener, Arc::new(directory), None).await
     }
     #[cfg(not(feature = "postgres"))]
     {
@@ -252,15 +262,28 @@ pub async fn serve_with_directory(
     listener: TcpListener,
     directory: Arc<dyn ClusterDirectory>,
 ) -> Result<RunningGateway, GatewayError> {
-    start(config, listener, directory).await
+    start(config, listener, directory, None).await
+}
+
+/// Serves the Gateway with an injected routing directory and TLS client
+/// configuration for deterministic HTTPS compute-pool forwarding tests.
+#[cfg(feature = "test-support")]
+pub async fn serve_with_directory_and_tls(
+    config: Config,
+    listener: TcpListener,
+    directory: Arc<dyn ClusterDirectory>,
+    tls: rustls::ClientConfig,
+) -> Result<RunningGateway, GatewayError> {
+    start(config, listener, directory, Some(tls)).await
 }
 
 async fn start(
     config: Config,
     listener: TcpListener,
     directory: Arc<dyn ClusterDirectory>,
+    tls: Option<rustls::ClientConfig>,
 ) -> Result<RunningGateway, GatewayError> {
-    let state = Arc::new(State::new(config, directory).await?);
+    let state = Arc::new(State::new(config, directory, tls).await?);
     let addr = listener.local_addr()?;
     let router = Router::new()
         .fallback(handle)
@@ -318,8 +341,46 @@ struct NodeSnapshot {
 }
 
 impl NodeSnapshot {
-    fn node(&self, addr: SocketAddr) -> Option<&ClusterNode> {
-        self.nodes.iter().find(|node| node.addr == addr)
+    fn node(&self, compute_pool: &str, addr: SocketAddr) -> Option<&ClusterNode> {
+        self.nodes
+            .iter()
+            .find(|node| node.addr == addr && node.compute_pool == compute_pool)
+    }
+
+    fn node_by_pod(&self, compute_pool: &str, pod_id: Uuid) -> Option<&ClusterNode> {
+        self.nodes
+            .iter()
+            .find(|node| node.pod_id == pod_id && node.compute_pool == compute_pool)
+    }
+}
+
+/// Builds the production HTTPS client configuration from the platform's native
+/// root certificates.
+///
+/// Certificate verification is never disabled: if the platform trust store
+/// cannot be loaded, HTTPS upstreams fail closed against an empty root store
+/// instead of preventing plain HTTP routing from starting.
+fn default_tls_client_config() -> rustls::ClientConfig {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let builder = || {
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the default TLS protocol versions")
+    };
+    match builder().with_native_roots() {
+        Ok(builder) => builder.with_no_client_auth(),
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::gateway",
+                event = "gateway.tls.native_roots_unavailable",
+                error = %error,
+                "native root certificates could not be loaded; HTTPS upstreams will fail certificate verification"
+            );
+            builder()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth()
+        }
     }
 }
 
@@ -651,7 +712,7 @@ struct State {
     config: Config,
     directory: Arc<dyn ClusterDirectory>,
     signature: GatewaySignature,
-    client: Client<HttpConnector, Body>,
+    client: Client<HttpsConnector<HttpConnector>, Body>,
     snapshot: std::sync::RwLock<SnapshotCell>,
     refresh_lock: tokio::sync::Mutex<()>,
     misdirected_cooldown: Mutex<MisdirectedCooldown>,
@@ -663,6 +724,7 @@ struct State {
     root_counter: AtomicUsize,
     root_retry_counter: AtomicU64,
     root_retry_delay_ms: AtomicU64,
+    pool_forward_counters: Mutex<HashMap<String, usize>>,
     unknown: Mutex<UnknownLimiter>,
     negative: Mutex<NegativeCache>,
     tunnels: Mutex<Option<JoinSet<()>>>,
@@ -678,19 +740,27 @@ impl State {
     async fn new(
         config: Config,
         directory: Arc<dyn ClusterDirectory>,
+        tls: Option<rustls::ClientConfig>,
     ) -> Result<Self, DirectoryError> {
         let config = Config {
             domain: normalize_domain(&config.domain),
             ..config
         };
-        let snapshot = Arc::new(NodeSnapshot {
-            nodes: directory.nodes_snapshot().await?,
-        });
+        let mut nodes = directory.nodes_snapshot().await?;
+        nodes.retain(|node| config.local_compute_pools.contains(&node.compute_pool));
+        let snapshot = Arc::new(NodeSnapshot { nodes });
         let fetched_at = Instant::now();
         let signature = GatewaySignature::new(config.secret.clone());
+        let tls_config = tls.unwrap_or_else(default_tls_client_config);
         let mut connector = HttpConnector::new();
+        connector.enforce_http(false);
         connector.set_connect_timeout(Some(config.connect_timeout));
         connector.set_nodelay(true);
+        let connector = HttpsConnectorBuilder::new()
+            .with_tls_config(tls_config)
+            .https_or_http()
+            .enable_http1()
+            .wrap_connector(connector);
         let client = Client::builder(TokioExecutor::new())
             .pool_timer(TokioTimer::new())
             .build(connector);
@@ -713,6 +783,7 @@ impl State {
             root_counter: AtomicUsize::new(0),
             root_retry_counter: AtomicU64::new(0),
             root_retry_delay_ms: AtomicU64::new(0),
+            pool_forward_counters: Mutex::new(HashMap::new()),
             unknown: Mutex::new(UnknownLimiter::default()),
             negative: Mutex::new(NegativeCache::default()),
             tunnels: Mutex::new(Some(JoinSet::new())),
@@ -741,7 +812,8 @@ impl State {
     }
 
     async fn fetch_nodes(&self) -> Result<Arc<NodeSnapshot>, DirectoryError> {
-        let nodes = self.directory.nodes_snapshot().await?;
+        let mut nodes = self.directory.nodes_snapshot().await?;
+        nodes.retain(|node| self.config.local_compute_pools.contains(&node.compute_pool));
         let snapshot = Arc::new(NodeSnapshot { nodes });
         let fetched_at = Instant::now();
         self.misdirected_cooldown
@@ -1069,13 +1141,15 @@ impl State {
             .expect("Gateway owner cache")
             .get(&placement.id)
             && cached.expires_at > Instant::now()
-            && snapshot.node(cached.addr).is_some()
+            && snapshot
+                .node(&placement.compute_pool, cached.addr)
+                .is_some()
         {
             return Some(cached.addr);
         }
         placement
             .owner
-            .filter(|addr| snapshot.node(*addr).is_some())
+            .filter(|addr| snapshot.node(&placement.compute_pool, *addr).is_some())
     }
 
     fn remember_owner(
@@ -1084,7 +1158,7 @@ impl State {
         snapshot: &NodeSnapshot,
         addr: SocketAddr,
     ) {
-        if snapshot.node(addr).is_none() {
+        if snapshot.node(&placement.compute_pool, addr).is_none() {
             return;
         }
         self.owners.lock().expect("Gateway owner cache").insert(
@@ -1108,9 +1182,62 @@ impl State {
         }
     }
 
-    fn select_root(&self) -> &str {
+    fn is_local_pool(&self, compute_pool: &str) -> bool {
+        self.config
+            .local_compute_pools
+            .iter()
+            .any(|local| local == compute_pool)
+    }
+
+    /// Chooses the next remote compute-pool Gateway endpoint, rotating through
+    /// the configured list in order.
+    fn select_pool_gateway(&self, compute_pool: &str) -> Option<PoolGatewayUrl> {
+        let urls = self.config.compute_pool_gateways.get(compute_pool)?;
+        if urls.is_empty() {
+            return None;
+        }
+        let mut counters = self
+            .pool_forward_counters
+            .lock()
+            .expect("Gateway pool forward counters");
+        let index = counters.entry(compute_pool.to_owned()).or_insert(0);
+        let selected = urls[*index % urls.len()].clone();
+        *index = index.wrapping_add(1);
+        Some(selected)
+    }
+
+    /// Returns whether an incoming request carries a trusted and validly signed
+    /// `X-Neha-Pool-Forwarded: 1` marker.
+    ///
+    /// Unsigned or untrusted markers are ignored and stripped like any other
+    /// client header, so they can never turn a public request into a loop error.
+    fn trusted_pool_forwarded(&self, request: &Request<Body>, peer: SocketAddr) -> bool {
+        if !trusted_peer(&self.config, peer.ip()) {
+            return false;
+        }
+        let mut values = request.headers().get_all(POOL_FORWARDED_HEADER).iter();
+        let Some(first) = values.next() else {
+            return false;
+        };
+        if values.next().is_some() || first.as_bytes() != b"1" {
+            return false;
+        }
+        let Ok(host) = single_host(request.headers()) else {
+            return false;
+        };
+        let target = raw_target(request.uri());
+        let supplied = request
+            .headers()
+            .get(SIGNATURE_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        self.signature
+            .verify(request.method().as_str(), &target, &host, supplied)
+    }
+
+    fn select_root(&self) -> Upstream {
         let index = self.root_counter.fetch_add(1, Ordering::Relaxed);
-        &self.config.root_upstreams[index % self.config.root_upstreams.len()]
+        Upstream::http(self.config.root_upstreams[index % self.config.root_upstreams.len()].clone())
     }
 
     fn health(&self, ready: bool) -> Response {
@@ -1158,7 +1285,7 @@ fn placement_resolves_misdirected(
 ) -> bool {
     if let Some(reported) = reported_owner
         && reported != answered
-        && snapshot.node(reported).is_none()
+        && snapshot.node(&placement.compute_pool, reported).is_none()
     {
         return false;
     }
@@ -1166,8 +1293,14 @@ fn placement_resolves_misdirected(
         return true;
     }
     match placement.owner {
-        Some(owner) if owner != answered && snapshot.node(owner).is_some() => true,
-        None => snapshot.node(answered).is_none_or(|node| node.draining),
+        Some(owner)
+            if owner != answered && snapshot.node(&placement.compute_pool, owner).is_some() =>
+        {
+            true
+        }
+        None => snapshot
+            .node(&placement.compute_pool, answered)
+            .is_none_or(|node| node.draining),
         _ => false,
     }
 }
@@ -1180,8 +1313,13 @@ fn placement_resolves_misdirected(
 /// its existing wake path without an extra directory read.
 fn owner_needs_node_refresh(placement: &SpacePlacement, snapshot: &NodeSnapshot) -> bool {
     match placement.owner {
-        Some(owner) => snapshot.node(owner).is_none(),
-        None => rendezvous::select(&placement.id.to_string(), &snapshot.nodes).is_none(),
+        Some(owner) => snapshot.node(&placement.compute_pool, owner).is_none(),
+        None => rendezvous::select(
+            &placement.id.to_string(),
+            &placement.compute_pool,
+            &snapshot.nodes,
+        )
+        .is_none(),
     }
 }
 
@@ -1192,16 +1330,17 @@ fn duration_millis(duration: Duration) -> u64 {
 /// Selects the highest-scoring live Pod, excluding the Pods already tried.
 fn rendezvous_excluding(
     space_id: &str,
+    compute_pool: &str,
     snapshot: &NodeSnapshot,
     exclude: &[SocketAddr],
 ) -> Option<SocketAddr> {
     let nodes: Vec<_> = snapshot
         .nodes
         .iter()
-        .filter(|node| !exclude.contains(&node.addr))
+        .filter(|node| node.compute_pool == compute_pool && !exclude.contains(&node.addr))
         .cloned()
         .collect();
-    rendezvous::select(space_id, &nodes).map(|node| node.addr)
+    rendezvous::select(space_id, compute_pool, &nodes).map(|node| node.addr)
 }
 
 /// Which transport failures a root request may replay once.
@@ -1352,12 +1491,19 @@ async fn handle(
             }
             match target {
                 RequestTarget::HostPlane | RequestTarget::SingleOriginMetrics => {
-                    state.forward_root(request, peer).await
+                    if state.config.pool_only {
+                        StatusCode::NOT_FOUND.into_response()
+                    } else {
+                        state.forward_root(request, peer).await
+                    }
                 }
                 RequestTarget::SingleOriginSpace { address, is_api } => {
+                    if state.config.pool_only {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
                     if !is_api
                         && !is_websocket_upgrade(request.headers())
-                        && !state.single_origin_shell_has_owner(address).await
+                        && !state.single_origin_shell_routes_to_space(address).await
                     {
                         return state.forward_root(request, peer).await;
                     }
@@ -1367,6 +1513,7 @@ async fn handle(
                             peer,
                             SpaceSelector::Address(address),
                             RouteKind::PublicSingle,
+                            None,
                         )
                         .await
                 }
@@ -1377,6 +1524,7 @@ async fn handle(
                             peer,
                             SpaceSelector::Address(address),
                             RouteKind::Public,
+                            None,
                         )
                         .await
                 }
@@ -1400,27 +1548,39 @@ enum RouteKind {
     Public,
     PublicSingle,
     InternalActivation,
+    InternalPoolNode,
     InternalControl,
+    InternalMemberProvision,
 }
 
 impl State {
-    /// Returns whether a SingleOrigin browser-shell request has a live default
-    /// Space owner in the current membership snapshot, and otherwise belongs
-    /// to the Host root origin.
+    /// Returns whether a SingleOrigin browser-shell request belongs to the
+    /// default Space rather than the Host root origin.
     ///
-    /// Unresolved owners use the same single-flight, completion-cooldown path
-    /// as public routing, so repeated root requests cannot bypass the refresh
-    /// budget.
-    async fn single_origin_shell_has_owner(&self, address: &str) -> bool {
+    /// A Space in a remote compute pool always routes through the regular Space
+    /// path so the cross-pool gateway or its fail-closed 503 decides; it must
+    /// never fall back to the local Host root. A local Space still needs a live
+    /// owner to replace the Host shell, and unknown Spaces keep the Host
+    /// fallback. Unresolved owners use the same single-flight,
+    /// completion-cooldown path as public routing, so repeated root requests
+    /// cannot bypass the refresh budget.
+    async fn single_origin_shell_routes_to_space(&self, address: &str) -> bool {
         let selector = SpaceSelector::Address(address);
-        if let Ok(snapshot) = self.snapshot()
-            && let Some(placement) = self.cached_space(selector, Instant::now())
-            && self.owner(&placement, &snapshot).is_some()
-        {
-            return true;
+        if let Some(placement) = self.cached_space(selector, Instant::now()) {
+            if !self.is_local_pool(&placement.compute_pool) {
+                return true;
+            }
+            if let Ok(snapshot) = self.snapshot()
+                && self.owner(&placement, &snapshot).is_some()
+            {
+                return true;
+            }
         }
         match self.resolve_unresolved_owner(selector).await {
-            Ok((snapshot, Some(placement))) => self.owner(&placement, &snapshot).is_some(),
+            Ok((snapshot, Some(placement))) => {
+                !self.is_local_pool(&placement.compute_pool)
+                    || self.owner(&placement, &snapshot).is_some()
+            }
             _ => false,
         }
     }
@@ -1470,9 +1630,15 @@ impl State {
         }
         let route = match action {
             "wake" | "unfreeze" => RouteKind::InternalActivation,
+            "stop-workers" => RouteKind::InternalPoolNode,
+            "member-provision" => RouteKind::InternalMemberProvision,
             _ => RouteKind::InternalControl,
         };
-        self.space(request, peer, SpaceSelector::Id(id), route)
+        let target_pod = match target_pod_query(request.uri()) {
+            Ok(target_pod) => target_pod,
+            Err(status) => return status.into_response(),
+        };
+        self.space(request, peer, SpaceSelector::Id(id), route, target_pod)
             .await
     }
 
@@ -1482,6 +1648,7 @@ impl State {
         peer: SocketAddr,
         selector: SpaceSelector<'_>,
         route: RouteKind,
+        target_pod: Option<Uuid>,
     ) -> Response {
         let mut snapshot = match self.snapshot() {
             Ok(snapshot) => snapshot,
@@ -1540,8 +1707,24 @@ impl State {
                 StatusCode::NOT_FOUND.into_response()
             };
         };
+        if !self.is_local_pool(&placement.compute_pool) {
+            return self.forward_remote_or_loop(request, peer, &placement).await;
+        }
+        if let Some(target_pod) = target_pod {
+            let Some(node) = snapshot.node_by_pod(&placement.compute_pool, target_pod) else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            return self.forward_exact_node(request, peer, node.addr).await;
+        }
         let mut owner = self.owner(&placement, &snapshot);
-        if owner.is_none() && route == RouteKind::InternalControl {
+        if owner.is_none()
+            && matches!(
+                route,
+                RouteKind::InternalControl
+                    | RouteKind::InternalMemberProvision
+                    | RouteKind::InternalPoolNode
+            )
+        {
             if self.refresh_nodes().await.is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
@@ -1556,11 +1739,19 @@ impl State {
             };
             owner = self.owner(&placement, &snapshot);
             if owner.is_none() {
-                return StatusCode::NO_CONTENT.into_response();
+                if route == RouteKind::InternalControl {
+                    return StatusCode::NO_CONTENT.into_response();
+                }
+                if route == RouteKind::InternalMemberProvision {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
             }
         }
         if owner.is_none()
-            && route != RouteKind::InternalControl
+            && matches!(
+                route,
+                RouteKind::Public | RouteKind::PublicSingle | RouteKind::InternalActivation
+            )
             && owner_needs_node_refresh(&placement, &snapshot)
         {
             let (next_snapshot, next_placement) =
@@ -1579,23 +1770,46 @@ impl State {
             placement = current;
             owner = self.owner(&placement, &snapshot);
         }
-        if owner.is_none() && route == RouteKind::InternalActivation {
-            let Some(node) = rendezvous::select(&placement.id.to_string(), &snapshot.nodes) else {
+        if owner.is_none()
+            && matches!(
+                route,
+                RouteKind::InternalActivation | RouteKind::InternalPoolNode
+            )
+        {
+            let Some(node) = rendezvous::select(
+                &placement.id.to_string(),
+                &placement.compute_pool,
+                &snapshot.nodes,
+            ) else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
-            tracing::info!(
-                target: "neha::gateway",
-                event = "gateway.wake.cold",
-                space = %placement.id,
-                upstream = %node.addr,
-                "forwarding an internal activation to a cold Space"
-            );
+            if route == RouteKind::InternalActivation {
+                tracing::info!(
+                    target: "neha::gateway",
+                    event = "gateway.wake.cold",
+                    space = %placement.id,
+                    upstream = %node.addr,
+                    "forwarding an internal activation to a cold Space"
+                );
+            } else {
+                tracing::info!(
+                    target: "neha::gateway",
+                    event = "gateway.pool_node.cold",
+                    space = %placement.id,
+                    upstream = %node.addr,
+                    "forwarding cold worker cleanup to a compute-pool Pod"
+                );
+            }
             return self
                 .forward_space(request, peer, &placement, node.addr, route, selector)
                 .await;
         }
         let Some(owner) = owner else {
-            let Some(node) = rendezvous::select(&placement.id.to_string(), &snapshot.nodes) else {
+            let Some(node) = rendezvous::select(
+                &placement.id.to_string(),
+                &placement.compute_pool,
+                &snapshot.nodes,
+            ) else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
             let host = match single_host(request.headers()) {
@@ -1603,7 +1817,7 @@ impl State {
                 Err(status) => return status.into_response(),
             };
             match self
-                .wake(selector, node.addr, placement.id, &host, peer, &[])
+                .wake(selector, &placement, node.addr, &host, peer, &[])
                 .await
             {
                 WakeOutcome::Ready(addr) | WakeOutcome::Owner(addr) => {
@@ -1624,12 +1838,14 @@ impl State {
     async fn wake(
         &self,
         selector: SpaceSelector<'_>,
+        placement: &SpacePlacement,
         addr: SocketAddr,
-        space_id: Id,
         host: &str,
         peer: SocketAddr,
         exclude: &[SocketAddr],
     ) -> WakeOutcome {
+        let space_id = placement.id;
+        let compute_pool = placement.compute_pool.as_str();
         let mut tried = Vec::with_capacity(exclude.len() + MAX_WAKE_ATTEMPTS);
         tried.extend_from_slice(exclude);
         let mut node = addr;
@@ -1640,7 +1856,10 @@ impl State {
             }
             attempts += 1;
             let before_snapshot = self.snapshot_fetched_at();
-            let reported = match self.wake_once(node, space_id, host, peer, &tried).await {
+            let reported = match self
+                .wake_once(node, space_id, compute_pool, host, peer, &tried)
+                .await
+            {
                 WakeAttempt::Ready => return WakeOutcome::Ready(node),
                 WakeAttempt::Owner(owner) => return WakeOutcome::Owner(owner),
                 WakeAttempt::Failed(status) => return WakeOutcome::Failed(status),
@@ -1673,11 +1892,14 @@ impl State {
             let space_id_text = space_id.to_string();
             if let Some(owner) = refreshed
                 .and_then(|placement| placement.owner)
-                .filter(|owner| snapshot.node(*owner).is_some() && !tried.contains(owner))
+                .filter(|owner| {
+                    snapshot.node(compute_pool, *owner).is_some() && !tried.contains(owner)
+                })
             {
                 return WakeOutcome::Owner(owner);
             }
-            let Some(next) = rendezvous_excluding(&space_id_text, &snapshot, &tried) else {
+            let Some(next) = rendezvous_excluding(&space_id_text, compute_pool, &snapshot, &tried)
+            else {
                 return WakeOutcome::Failed(StatusCode::SERVICE_UNAVAILABLE);
             };
             tracing::info!(
@@ -1696,6 +1918,7 @@ impl State {
         &self,
         addr: SocketAddr,
         space_id: Id,
+        compute_pool: &str,
         host: &str,
         peer: SocketAddr,
         tried: &[SocketAddr],
@@ -1720,10 +1943,11 @@ impl State {
             method: Method::POST,
             uri,
             headers,
+            pool_forwarded: false,
         };
         let response = tokio::time::timeout(
             Duration::from_secs(2),
-            self.send(head, Body::empty(), addr, peer, None),
+            self.send(head, Body::empty(), Upstream::http(addr), peer, None),
         )
         .await;
         let response = match response {
@@ -1740,7 +1964,7 @@ impl State {
                 && self
                     .snapshot()
                     .ok()
-                    .is_some_and(|snapshot| snapshot.node(owner).is_some())
+                    .is_some_and(|snapshot| snapshot.node(compute_pool, owner).is_some())
             {
                 return WakeAttempt::Owner(owner);
             }
@@ -1752,6 +1976,9 @@ impl State {
     }
 
     async fn forward_root(&self, request: Request<Body>, peer: SocketAddr) -> Response {
+        if self.config.pool_only || self.config.root_upstreams.is_empty() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let (parts, body) = request.into_parts();
         let on_upgrade = parts.extensions.get::<HyperOnUpgrade>().cloned();
         let replay = root_replay_policy(&parts.method, &body);
@@ -1759,6 +1986,7 @@ impl State {
             method: parts.method,
             uri: parts.uri,
             headers: parts.headers,
+            pool_forwarded: false,
         };
         let upstream = self.select_root();
         let first_body = if replay != RootReplay::None {
@@ -1767,7 +1995,9 @@ impl State {
             Body::from_stream(body.into_data_stream())
         };
         let retry_head = (replay != RootReplay::None).then(|| head.clone());
-        let response = self.send(head, first_body, upstream, peer, None).await;
+        let response = self
+            .send(head, first_body, upstream.clone(), peer, None)
+            .await;
         let error = match response {
             Ok(response) => return self.finish_response(response, on_upgrade).await,
             Err(error) => error,
@@ -1822,6 +2052,7 @@ impl State {
             method: parts.method,
             uri: parts.uri,
             headers: parts.headers,
+            pool_forwarded: false,
         };
         let first_abandoned = Arc::new(AtomicBool::new(false));
         let first_body = match &replay {
@@ -1839,7 +2070,13 @@ impl State {
         let mut answered = addr;
         let mut before_snapshot = self.snapshot_fetched_at();
         let first = match self
-            .send(head.clone(), first_body, addr, peer, continue_gate.clone())
+            .send(
+                head.clone(),
+                first_body,
+                Upstream::http(addr),
+                peer,
+                continue_gate.clone(),
+            )
             .await
         {
             Ok(response) => response,
@@ -1883,7 +2120,7 @@ impl State {
                 answered = target;
                 before_snapshot = self.snapshot_fetched_at();
                 match self
-                    .send(head.clone(), retry_body, target, peer, None)
+                    .send(head.clone(), retry_body, Upstream::http(target), peer, None)
                     .await
                 {
                     Ok(response) => response,
@@ -1910,7 +2147,7 @@ impl State {
         };
         let reported = owner_addr_header(first.headers()).filter(|owner| *owner != answered);
         let target = match self
-            .valid_owner(first.headers(), &current)
+            .valid_owner(first.headers(), &current, &placement.compute_pool)
             .filter(|owner| *owner != answered)
         {
             // The fast path: the answer already names a live Pod other than
@@ -1969,7 +2206,10 @@ impl State {
             shared.gate.allowed.store(true, Ordering::SeqCst);
             head.headers.remove(EXPECT);
         }
-        let second = match self.send(head, retry_body, target, peer, None).await {
+        let second = match self
+            .send(head, retry_body, Upstream::http(target), peer, None)
+            .await
+        {
             Ok(response) => response,
             Err(error) => return error.status().into_response(),
         };
@@ -2006,9 +2246,11 @@ impl State {
         {
             return Err(StatusCode::NOT_FOUND);
         }
-        let owner = current_placement
-            .owner
-            .filter(|addr| current.node(*addr).is_some());
+        let owner = current_placement.owner.filter(|addr| {
+            current
+                .node(&current_placement.compute_pool, *addr)
+                .is_some()
+        });
         if let Some(owner) = owner {
             if owner == failed_addr {
                 self.forget_owner(placement.id);
@@ -2071,10 +2313,11 @@ impl State {
         {
             return Err(StatusCode::NOT_FOUND);
         }
-        if let Some(owner) = current_placement
-            .owner
-            .filter(|addr| current.node(*addr).is_some())
-            && owner != answered
+        if let Some(owner) = current_placement.owner.filter(|addr| {
+            current
+                .node(&current_placement.compute_pool, *addr)
+                .is_some()
+        }) && owner != answered
         {
             self.remember_owner(&current_placement, &current, owner);
             return Ok(owner);
@@ -2109,16 +2352,24 @@ impl State {
     ) -> Result<SocketAddr, StatusCode> {
         match route {
             RouteKind::InternalControl => Err(StatusCode::NO_CONTENT),
-            RouteKind::InternalActivation => {
-                rendezvous_excluding(&placement.id.to_string(), current, exclude.as_slice())
-                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)
-            }
+            RouteKind::InternalMemberProvision => Err(StatusCode::SERVICE_UNAVAILABLE),
+            RouteKind::InternalActivation | RouteKind::InternalPoolNode => rendezvous_excluding(
+                &placement.id.to_string(),
+                &placement.compute_pool,
+                current,
+                exclude.as_slice(),
+            )
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE),
             RouteKind::Public | RouteKind::PublicSingle => {
-                let node =
-                    rendezvous_excluding(&placement.id.to_string(), current, exclude.as_slice())
-                        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                let node = rendezvous_excluding(
+                    &placement.id.to_string(),
+                    &placement.compute_pool,
+                    current,
+                    exclude.as_slice(),
+                )
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
                 match self
-                    .wake(selector, node, placement.id, host, peer, exclude.as_slice())
+                    .wake(selector, placement, node, host, peer, exclude.as_slice())
                     .await
                 {
                     WakeOutcome::Ready(addr) => {
@@ -2144,16 +2395,18 @@ impl State {
         &self,
         head: RequestHead,
         body: Body,
-        upstream: impl ToString,
+        upstream: Upstream,
         peer: SocketAddr,
         continue_gate: Option<Arc<ContinueGate>>,
     ) -> Result<hyper::Response<Incoming>, SendError> {
-        let upstream = upstream.to_string();
         let host = single_host(&head.headers)
             .map_err(|_| SendError::Other("the request has no valid Host header".to_owned()))?;
         let target = raw_target(&head.uri);
         let (client_ip, proto) = forwarded(&self.config, peer, &head.headers);
         let mut headers = end_to_end_headers(&head.headers);
+        if head.pool_forwarded {
+            headers.insert(POOL_FORWARDED_HEADER, HeaderValue::from_static("1"));
+        }
         headers.insert(
             HOST,
             HeaderValue::from_str(&host).expect("the Host header is valid"),
@@ -2173,8 +2426,8 @@ impl State {
             headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
         }
         let uri = Uri::builder()
-            .scheme("http")
-            .authority(upstream.as_str())
+            .scheme(upstream.scheme)
+            .authority(upstream.authority.as_str())
             .path_and_query(target)
             .build()
             .map_err(|error| SendError::Other(format!("invalid upstream target: {error}")))?;
@@ -2218,8 +2471,149 @@ impl State {
         }
     }
 
-    fn valid_owner(&self, headers: &HeaderMap, snapshot: &NodeSnapshot) -> Option<SocketAddr> {
-        owner_addr_header(headers).filter(|addr| snapshot.node(*addr).is_some())
+    fn valid_owner(
+        &self,
+        headers: &HeaderMap,
+        snapshot: &NodeSnapshot,
+        compute_pool: &str,
+    ) -> Option<SocketAddr> {
+        owner_addr_header(headers).filter(|addr| snapshot.node(compute_pool, *addr).is_some())
+    }
+
+    /// Routes a request whose Space belongs to another compute pool, or rejects
+    /// a loop when a trusted, signed request already crossed a pool boundary.
+    async fn forward_remote_or_loop(
+        &self,
+        request: Request<Body>,
+        peer: SocketAddr,
+        placement: &SpacePlacement,
+    ) -> Response {
+        if self.trusted_pool_forwarded(&request, peer) {
+            tracing::warn!(
+                target: "neha::gateway",
+                event = "gateway.pool.forward_loop",
+                space = %placement.id,
+                pool = %placement.compute_pool,
+                "refusing a forwarded request whose compute pool is still remote"
+            );
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        let Some(upstream) = self.select_pool_gateway(&placement.compute_pool) else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        self.forward_pool(request, peer, placement, upstream).await
+    }
+
+    /// Forwards one request to a remote compute-pool Gateway over HTTP or HTTPS.
+    ///
+    /// Bodies stream through, WebSocket upgrades tunnel through the pooled
+    /// HTTPS client, and a connect or upstream failure stays a Gateway error
+    /// with no fallback to a local Pod.
+    async fn forward_pool(
+        &self,
+        request: Request<Body>,
+        peer: SocketAddr,
+        placement: &SpacePlacement,
+        upstream: PoolGatewayUrl,
+    ) -> Response {
+        let (parts, body) = request.into_parts();
+        let on_upgrade = parts.extensions.get::<HyperOnUpgrade>().cloned();
+        let mut body = body;
+        let replay = Replay::new(&parts.headers, &mut body);
+        let head = RequestHead {
+            method: parts.method,
+            uri: parts.uri,
+            headers: parts.headers,
+            pool_forwarded: true,
+        };
+        let first_body = match &replay {
+            Replay::Empty => Body::empty(),
+            Replay::Continue(shared) => Body::new(ReplayBody::new(
+                Arc::clone(shared),
+                Arc::new(AtomicBool::new(false)),
+            )),
+            Replay::Never => Body::from_stream(body.into_data_stream()),
+        };
+        let continue_gate = match &replay {
+            Replay::Continue(shared) => Some(Arc::clone(&shared.gate)),
+            Replay::Empty | Replay::Never => None,
+        };
+        let target = Upstream::from_pool_gateway(&upstream);
+        match self
+            .send(head, first_body, target, peer, continue_gate)
+            .await
+        {
+            Ok(response) => self.finish_response(response, on_upgrade).await,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::gateway",
+                    event = "gateway.pool.forward_failed",
+                    space = %placement.id,
+                    pool = %placement.compute_pool,
+                    upstream = %upstream.authority,
+                    error = %error.message(),
+                    connect = %error.is_connect(),
+                    timeout = %error.is_timeout(),
+                    "the remote compute-pool Gateway could not receive the request"
+                );
+                error.status().into_response()
+            }
+        }
+    }
+
+    /// Delivers one internal control request to the exact Pod named by
+    /// `target_pod` in the Space's compute pool, without owner lookup, wake, or
+    /// cold-control fallback. A dead Pod returns 503 instead of a false 204.
+    async fn forward_exact_node(
+        &self,
+        request: Request<Body>,
+        peer: SocketAddr,
+        addr: SocketAddr,
+    ) -> Response {
+        let (parts, body) = request.into_parts();
+        let on_upgrade = parts.extensions.get::<HyperOnUpgrade>().cloned();
+        let mut body = body;
+        let replay = Replay::new(&parts.headers, &mut body);
+        let head = RequestHead {
+            method: parts.method,
+            uri: parts.uri,
+            headers: parts.headers,
+            pool_forwarded: false,
+        };
+        let first_body = match &replay {
+            Replay::Empty => Body::empty(),
+            Replay::Continue(shared) => Body::new(ReplayBody::new(
+                Arc::clone(shared),
+                Arc::new(AtomicBool::new(false)),
+            )),
+            Replay::Never => Body::from_stream(body.into_data_stream()),
+        };
+        let continue_gate = match &replay {
+            Replay::Continue(shared) => Some(Arc::clone(&shared.gate)),
+            Replay::Empty | Replay::Never => None,
+        };
+        match self
+            .send(head, first_body, Upstream::http(addr), peer, continue_gate)
+            .await
+        {
+            Ok(response) => self.finish_response(response, on_upgrade).await,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::gateway",
+                    event = "gateway.internal_target_pod_failed",
+                    upstream = %addr,
+                    error = %error.message(),
+                    connect = %error.is_connect(),
+                    timeout = %error.is_timeout(),
+                    "the target_pod control request could not reach the Pod"
+                );
+                if error.is_connect() {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    error.status().into_response()
+                }
+            }
+        }
     }
 
     async fn finish_response(
@@ -2435,6 +2829,41 @@ struct RequestHead {
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    /// Whether this request crosses a compute-pool boundary to a remote Gateway.
+    pool_forwarded: bool,
+}
+
+/// One upstream authority plus the scheme used to reach it.
+#[derive(Clone, Debug)]
+struct Upstream {
+    scheme: &'static str,
+    authority: String,
+}
+
+impl Upstream {
+    fn http(authority: impl ToString) -> Self {
+        Self {
+            scheme: "http",
+            authority: authority.to_string(),
+        }
+    }
+
+    fn from_pool_gateway(url: &PoolGatewayUrl) -> Self {
+        Self {
+            scheme: if url.scheme == "https" {
+                "https"
+            } else {
+                "http"
+            },
+            authority: url.authority.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for Upstream {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}://{}", self.scheme, self.authority)
+    }
 }
 
 fn rate_limited() -> Response {
@@ -2473,6 +2902,26 @@ fn authority_host(host: &str) -> Option<String> {
 fn raw_target(uri: &Uri) -> String {
     uri.path_and_query()
         .map_or_else(|| uri.path().to_owned(), |value| value.as_str().to_owned())
+}
+
+/// Extracts the optional exact `?target_pod=<uuid>` selector from an internal
+/// control request.
+fn target_pod_query(uri: &Uri) -> Result<Option<Uuid>, StatusCode> {
+    let Some(query) = uri.query() else {
+        return Ok(None);
+    };
+    let mut target = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key != "target_pod" {
+            continue;
+        }
+        if target.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        target = Some(value.parse::<Uuid>().map_err(|_| StatusCode::BAD_REQUEST)?);
+    }
+    Ok(target)
 }
 
 fn forwarded(
@@ -2542,6 +2991,7 @@ fn end_to_end_headers(headers: &HeaderMap) -> HeaderMap {
         HeaderName::from_static(OWNER_ADDR_HEADER),
         HeaderName::from_static("x-forwarded-for"),
         HeaderName::from_static("x-forwarded-proto"),
+        HeaderName::from_static(POOL_FORWARDED_HEADER),
     ] {
         removed.insert(name);
     }
@@ -3010,28 +3460,14 @@ where
     }
 }
 
+/// Wraps any upgraded stream as Tokio I/O.
+///
+/// `Upgraded` already rewinds bytes Hyper buffered before the upgrade and
+/// implements Hyper I/O traits for both plain TCP and TLS connections, so the
+/// same tunnel code carries WebSockets over local HTTP and cross-pool HTTPS.
 fn upgraded_io(upgraded: Upgraded) -> std::io::Result<(BoxRead, BoxWrite)> {
-    let upgraded = match hyper_util::server::conn::auto::upgrade::downcast::<
-        TokioIo<tokio::net::TcpStream>,
-    >(upgraded)
-    {
-        Ok(parts) => return split_upgraded(WithTokioIo::new(parts.io), parts.read_buf),
-        Err(upgraded) => upgraded,
-    };
-    let parts = upgraded
-        .downcast::<TokioIo<tokio::net::TcpStream>>()
-        .map_err(|_| std::io::Error::other("the upgraded connection is not TCP"))?;
-    split_upgraded(WithTokioIo::new(parts.io), parts.read_buf)
-}
-
-fn split_upgraded<T>(io: T, read_buf: Bytes) -> std::io::Result<(BoxRead, BoxWrite)>
-where
-    T: AsyncRead + AsyncWrite + Send + 'static,
-{
-    let (read, write) = tokio::io::split(io);
-    let read = Box::pin(AsyncReadExt::chain(std::io::Cursor::new(read_buf), read));
-    let write = Box::pin(write);
-    Ok((read, write))
+    let (read, write) = tokio::io::split(WithTokioIo::new(upgraded));
+    Ok((Box::pin(read), Box::pin(write)))
 }
 
 async fn copy_direction<R, W>(
@@ -3084,6 +3520,7 @@ mod tests {
     use futures_util::future::BoxFuture;
     use http_body::Body as _;
     use neha::id::Id;
+    use std::collections::HashMap;
     use std::future::poll_fn;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -3124,6 +3561,9 @@ mod tests {
             domain: "neha.example".to_owned(),
             root_upstreams: Vec::new(),
             single_space_address: None,
+            local_compute_pools: vec!["default".to_owned()],
+            compute_pool_gateways: HashMap::new(),
+            pool_only: false,
             secret: b"test-secret".to_vec(),
             trusted_proxies: Vec::new(),
             connect_timeout: Duration::from_millis(750),
@@ -3205,6 +3645,7 @@ mod tests {
                     id: Id::from_deterministic(index as u64, &[]),
                     owner: None,
                     active: true,
+                    compute_pool: "default".to_owned(),
                 },
                 base,
                 fetched_at,
@@ -3223,6 +3664,7 @@ mod tests {
                 id: Id::from_deterministic(MAX_SPACE_CACHE_ENTRIES as u64 + 1, &[]),
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
             base,
             later,
@@ -3255,6 +3697,7 @@ mod tests {
                     id: Id::from_deterministic(1_000_000 + index as u64, &[]),
                     owner: None,
                     active: true,
+                    compute_pool: "default".to_owned(),
                 },
                 base,
                 fetched_at,
@@ -3268,6 +3711,7 @@ mod tests {
                 id: newest,
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
             base,
             later,
@@ -3293,6 +3737,7 @@ mod tests {
                     id: Id::from_deterministic(4_000_000 + index as u64, &[]),
                     owner: None,
                     active: true,
+                    compute_pool: "default".to_owned(),
                 },
                 old,
                 old,
@@ -3305,6 +3750,7 @@ mod tests {
                 id: Id::from_deterministic(5_000_000, &[]),
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
             base,
             base,
@@ -3322,6 +3768,7 @@ mod tests {
                 id: first,
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
             base,
             base,
@@ -3333,6 +3780,7 @@ mod tests {
                 id: second,
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
             base,
             base,
@@ -3343,6 +3791,7 @@ mod tests {
                 id: first,
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
             base,
             base,
@@ -3360,7 +3809,7 @@ mod tests {
             nodes: Mutex::new(Vec::new()),
             reads: AtomicUsize::new(0),
         });
-        let state = Arc::new(State::new(config(), directory.clone()).await.unwrap());
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
         let refresh_lock = state.refresh_lock.lock().await;
         let first_state = Arc::clone(&state);
         let first = tokio::spawn(async move { first_state.refresh().await });

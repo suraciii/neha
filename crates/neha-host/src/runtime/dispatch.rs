@@ -225,6 +225,19 @@ impl DeploymentRuntime {
         if !allowed {
             return StatusCode::FORBIDDEN.into_response();
         }
+        // Every internal Space route belongs to exactly one compute pool. A
+        // Space Pod refuses another pool's Space before it can claim a lease,
+        // wake or unfreeze it, or command this pool's Supervisor. The refusal
+        // is a bare 421 that names no other-pool owner or address.
+        if let Some(id) = internal_space_id(request.uri().path()) {
+            match self.cp.store.space(id).await {
+                Ok(Some(space)) if space.compute_pool != self.compute_pool => {
+                    return StatusCode::MISDIRECTED_REQUEST.into_response();
+                }
+                Ok(_) => {}
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
         if request.method() == axum::http::Method::POST
             && let Some(id) = request
                 .uri()
@@ -307,9 +320,7 @@ impl DeploymentRuntime {
         if self.cp.cluster_pool.is_some() {
             match self.owner(id).await {
                 Ok(Owner::Local { .. }) | Ok(Owner::Cold { .. }) => {}
-                Ok(Owner::Remote { address }) => {
-                    return Self::owner_moved_response_with(Some(address));
-                }
+                Ok(Owner::Remote { .. }) => return self.owner_moved_response(id).await,
                 Ok(Owner::Unavailable) | Err(_) => {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
@@ -367,6 +378,12 @@ impl DeploymentRuntime {
             }
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
+        // The pool ownership guard precedes every state check: a Space Pod
+        // must answer another pool's default Space with a bare 421, leaking
+        // neither its status nor falling back to the Host plane.
+        if default.compute_pool != self.compute_pool {
+            return StatusCode::MISDIRECTED_REQUEST.into_response();
+        }
         let active = default.deleted_at.is_none() && default.status == "active";
         if !active {
             if is_metrics {
@@ -524,6 +541,13 @@ impl DeploymentRuntime {
             None => StatusCode::MISDIRECTED_REQUEST.into_response(),
         }
     }
+}
+
+/// Returns the Space identifier of one `/internal/spaces/{id}/*` request path.
+fn internal_space_id(path: &str) -> Option<Id> {
+    path.strip_prefix("/internal/spaces/")?
+        .split_once('/')
+        .and_then(|(id, _)| id.parse::<Id>().ok())
 }
 
 #[cfg(test)]

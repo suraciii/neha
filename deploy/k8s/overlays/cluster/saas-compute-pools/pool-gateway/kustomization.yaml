@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Optional remote Pool Gateway component for a pure compute cluster. Compose it
+# with the Cluster overlay in a deployment-owned kustomization:
+#
+#   resources:
+#     - deploy/k8s/overlays/cluster
+#   components:
+#     - deploy/k8s/overlays/cluster/saas-compute-pools/pool-gateway
+#
+# It removes the Host and public Ingress, configures the Gateway as pool-only
+# for one pool, and admits only the Edge Gateway source network on TCP 7337.
+# It is not part of the default Cluster or cluster-single render.
+#
+# Replace the example remote pool name, Edge source CIDR, PostgreSQL endpoint,
+# object store, and domain before applying. See README.md and
+# docs/cluster.md#run-more-than-one-compute-pool.
+resources:
+  - pool-ingress-policy.yaml
+
+patches:
+  - path: gateway-patch.yaml
+  - path: space-patch.yaml
+  - path: delete-host-deployment.yaml
+  - path: delete-host-service.yaml
+  - path: delete-host-pdb.yaml
+  - path: delete-public-ingress.yaml
+  - path: delete-public-certificate.yaml
+  - path: delete-ingress-controller-policy.yaml

@@ -1,0 +1,7 @@
+# Removes the Host Deployment: a pure compute cluster runs no Host.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-host
+  namespace: neha-system
+$patch: delete

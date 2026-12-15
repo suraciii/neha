@@ -2534,3 +2534,29 @@ fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
         assert!(policy.is_active());
     }
 }
+
+#[test]
+fn compute_pool_helpers_delegate_to_the_canonical_contract() {
+    let cases = [
+        "", "default", "a", "0", "pool-a", "a-", "a--b", "A", "a_b", "-a", "a b", "é", "\0",
+        "a\u{7f}",
+    ];
+    for value in cases {
+        assert_eq!(
+            super::valid_compute_pool(value),
+            neha::compute_pool::valid_compute_pool(value),
+            "{value:?}"
+        );
+    }
+    let boundary = "a".repeat(super::COMPUTE_POOL_MAX_LEN);
+    assert!(super::valid_compute_pool(&boundary));
+    assert!(!super::valid_compute_pool(&format!("{boundary}a")));
+    assert_eq!(
+        super::DEFAULT_COMPUTE_POOL,
+        neha::compute_pool::DEFAULT_COMPUTE_POOL
+    );
+    assert_eq!(
+        super::COMPUTE_POOL_MAX_LEN,
+        neha::compute_pool::COMPUTE_POOL_MAX_LEN
+    );
+}

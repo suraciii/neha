@@ -146,6 +146,7 @@ pub(crate) fn space_from_row(row: &DbRow) -> Result<HostSpace, sqlx::Error> {
             .get_opt_i64("directory_synced_seq")?
             .and_then(Seq::from_i64)
             .filter(|seq| *seq > Seq::ZERO),
+        compute_pool: row.get_str("compute_pool")?,
     })
 }
 

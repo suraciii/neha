@@ -405,6 +405,30 @@ fn utf8_env(
 /// The address one deployment gives its only Space when it hosts one.
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
+pub use neha::compute_pool::{
+    COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, default_compute_pool, valid_compute_pool,
+};
+
+/// Reads `NEHA_COMPUTE_POOL`; an unset or empty value names the default pool.
+pub fn compute_pool_from_env() -> Result<String, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_COMPUTE_POOL") else {
+        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_COMPUTE_POOL is not UTF-8".to_owned()))?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
+    }
+    if !valid_compute_pool(trimmed) {
+        return Err(ConfigError::Invalid(
+            "NEHA_COMPUTE_POOL must match [a-z0-9][a-z0-9-]{0,31}".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 /// Reads the optional `NEHA_DEFAULT_SPACE_QUOTA` environment default for open registration.
 pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
     let Some(value) = std::env::var_os("NEHA_DEFAULT_SPACE_QUOTA") else {

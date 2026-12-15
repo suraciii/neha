@@ -589,6 +589,11 @@ impl From<HostingError> for HostApiError {
                 message,
             },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
+            HostingError::ComputePoolUnavailable(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "space_creation_unavailable",
+                message: "Space creation is temporarily unavailable; retry later".to_owned(),
+            },
             HostingError::NotificationPending => Self {
                 status: StatusCode::ACCEPTED,
                 code: "notification_pending",

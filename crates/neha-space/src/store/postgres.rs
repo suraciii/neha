@@ -267,9 +267,12 @@ impl PostgresStore {
         let node = if let Some(node) = node {
             node
         } else {
+            let compute_pool = crate::config::compute_pool_from_env()
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?;
             ClusterNode::start(
                 control_pool.clone(),
                 std::env::var("NEHA_POD_ADDR").unwrap_or_default(),
+                &compute_pool,
             )
             .await?
         };

@@ -1,0 +1,7 @@
+# Removes the public Gateway Certificate: the Pool Gateway has no public Ingress.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+$patch: delete

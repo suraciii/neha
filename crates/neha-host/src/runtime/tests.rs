@@ -857,10 +857,13 @@ async fn a_fenced_pod_returns_503_over_421_and_skips_drain_checkpoint() {
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
-    let node =
-        neha_space::postgres::cluster::ClusterNode::start(control, "127.0.0.1:7337".to_owned())
-            .await
-            .unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        control,
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
         runtime.placement =
             SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
@@ -1155,10 +1158,13 @@ async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
-    let node =
-        neha_space::postgres::cluster::ClusterNode::start(control, "127.0.0.1:7337".to_owned())
-            .await
-            .unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        control,
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
     crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
         runtime.placement =
             SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));

@@ -1,9 +1,11 @@
 //! Gateway environment configuration.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::Duration;
 
 use ipnet::IpNet;
+use neha::compute_pool::DEFAULT_COMPUTE_POOL;
 use thiserror::Error;
 
 /// A Gateway configuration value is invalid.
@@ -137,6 +139,56 @@ impl GatewayDatabaseConfig {
     }
 }
 
+/// One validated remote compute-pool Gateway endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoolGatewayUrl {
+    /// The URL scheme: `http` or `https`.
+    pub scheme: String,
+    /// The upstream authority (`host` or `host:port`).
+    pub authority: String,
+}
+
+impl PoolGatewayUrl {
+    /// Parses one `http(s)://host[:port]` endpoint with no path or query.
+    pub fn parse(value: &str) -> Result<Self, ConfigError> {
+        let uri: axum::http::Uri = value
+            .parse()
+            .map_err(|_| ConfigError(format!("invalid compute-pool Gateway URL {value}")))?;
+        let parts = uri.into_parts();
+        let scheme = match parts.scheme.as_ref().map(|scheme| scheme.as_str()) {
+            Some(scheme @ ("http" | "https")) => scheme.to_owned(),
+            _ => {
+                return Err(ConfigError(format!(
+                    "compute-pool Gateway URL {value} must use http:// or https://"
+                )));
+            }
+        };
+        let Some(authority) = parts.authority else {
+            return Err(ConfigError(format!(
+                "compute-pool Gateway URL {value} must have an authority"
+            )));
+        };
+        if authority.as_str().contains('@') {
+            return Err(ConfigError(format!(
+                "compute-pool Gateway URL {value} must not carry userinfo"
+            )));
+        }
+        let path = parts
+            .path_and_query
+            .as_ref()
+            .map_or("", |value| value.as_str());
+        if !matches!(path, "" | "/") {
+            return Err(ConfigError(format!(
+                "compute-pool Gateway URL {value} must not carry a path or query"
+            )));
+        }
+        Ok(Self {
+            scheme,
+            authority: authority.as_str().to_owned(),
+        })
+    }
+}
+
 /// The validated settings of one Gateway listener.
 #[derive(Clone)]
 pub struct Config {
@@ -149,6 +201,15 @@ pub struct Config {
     /// The Gateway reads this mode from its deployment configuration, never from
     /// a request header. The Space id and Owner still come from the Directory.
     pub single_space_address: Option<String>,
+    /// Compute pools whose Pod IPs this Gateway can reach directly.
+    pub local_compute_pools: Vec<String>,
+    /// Remote compute-pool Gateway endpoints keyed by compute pool name.
+    ///
+    /// A pool may list multiple endpoints; requests rotate through them in
+    /// configuration order without cross-endpoint retries.
+    pub compute_pool_gateways: HashMap<String, Vec<PoolGatewayUrl>>,
+    /// Whether this Gateway serves only compute-pool traffic with no Host root.
+    pub pool_only: bool,
     /// The HMAC credential shared with Space Pods.
     pub secret: Vec<u8>,
     /// CIDRs whose forwarded headers the Gateway believes.
@@ -185,11 +246,14 @@ impl Config {
         if let Some(address) = &single_space_address {
             validate_address(address)?;
         }
-        if root_upstreams.is_empty() {
-            return Err(ConfigError(
-                "NEHA_GATEWAY_ROOT_UPSTREAMS is required for the Control Plane".to_owned(),
-            ));
-        }
+        let pool_only = parse_pool_only(optional("NEHA_GATEWAY_POOL_ONLY")?.as_deref())?;
+        validate_topology(&root_upstreams, single_space_address.as_deref(), pool_only)?;
+        let local_compute_pools =
+            parse_local_compute_pools(optional("NEHA_LOCAL_COMPUTE_POOLS")?.as_deref())?;
+        let compute_pool_gateways = parse_compute_pool_gateways(
+            optional("NEHA_COMPUTE_POOL_GATEWAYS")?.as_deref(),
+            &local_compute_pools,
+        )?;
         let secret = std::env::var("NEHA_GATEWAY_SECRET")
             .map_err(|_| ConfigError("NEHA_GATEWAY_SECRET is required".to_owned()))?
             .into_bytes();
@@ -225,6 +289,9 @@ impl Config {
             domain,
             root_upstreams,
             single_space_address,
+            local_compute_pools,
+            compute_pool_gateways,
+            pool_only,
             secret,
             trusted_proxies,
             connect_timeout,
@@ -256,6 +323,124 @@ fn optional(name: &str) -> Result<Option<String>, ConfigError> {
         Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(ConfigError(format!("{name} is not usable: {error}"))),
     }
+}
+
+fn parse_pool_only(raw: Option<&str>) -> Result<bool, ConfigError> {
+    match raw.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("0") | Some("false") => Ok(false),
+        Some("1") | Some("true") => Ok(true),
+        Some(_) => Err(ConfigError(
+            "NEHA_GATEWAY_POOL_ONLY must be 1, true, 0, or false".to_owned(),
+        )),
+    }
+}
+
+fn validate_topology(
+    root_upstreams: &[String],
+    single_space_address: Option<&str>,
+    pool_only: bool,
+) -> Result<(), ConfigError> {
+    if pool_only && single_space_address.is_some() {
+        return Err(ConfigError(
+            "NEHA_GATEWAY_POOL_ONLY cannot be combined with NEHA_GATEWAY_SINGLE_SPACE_ADDRESS"
+                .to_owned(),
+        ));
+    }
+    if root_upstreams.is_empty() && !pool_only {
+        return Err(ConfigError(
+            "NEHA_GATEWAY_ROOT_UPSTREAMS is required for the Control Plane".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_compute_pool_name(value: &str) -> Result<(), ConfigError> {
+    if !neha::compute_pool::valid_compute_pool(value) {
+        return Err(ConfigError(format!(
+            "compute pool name {value:?} must match [a-z0-9][a-z0-9-]{{0,31}}"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_local_compute_pools(raw: Option<&str>) -> Result<Vec<String>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(vec![DEFAULT_COMPUTE_POOL.to_owned()]);
+    };
+    let mut pools = Vec::new();
+    for entry in raw
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        validate_compute_pool_name(entry).map_err(|_| {
+            ConfigError(format!(
+                "NEHA_LOCAL_COMPUTE_POOLS entry {entry:?} must match [a-z0-9][a-z0-9-]{{0,31}}"
+            ))
+        })?;
+        if pools.iter().any(|pool| pool == entry) {
+            return Err(ConfigError(format!(
+                "NEHA_LOCAL_COMPUTE_POOLS lists {entry} more than once"
+            )));
+        }
+        pools.push(entry.to_owned());
+    }
+    if pools.is_empty() {
+        return Err(ConfigError(
+            "NEHA_LOCAL_COMPUTE_POOLS must list at least one compute pool".to_owned(),
+        ));
+    }
+    Ok(pools)
+}
+
+/// Parses `<pool>=<http(s)://url>` entries separated by commas.
+///
+/// Repeating a pool name appends another endpoint to that pool in order, so
+/// `pool-b=https://a,pool-b=https://b` load-balances across both endpoints.
+fn parse_compute_pool_gateways(
+    raw: Option<&str>,
+    local_compute_pools: &[String],
+) -> Result<HashMap<String, Vec<PoolGatewayUrl>>, ConfigError> {
+    let mut gateways: HashMap<String, Vec<PoolGatewayUrl>> = HashMap::new();
+    let Some(raw) = raw else {
+        return Ok(gateways);
+    };
+    for entry in raw
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let Some((pool, url)) = entry.split_once('=') else {
+            return Err(ConfigError(format!(
+                "NEHA_COMPUTE_POOL_GATEWAYS entry {entry:?} must be <pool>=<http(s)://host[:port]>"
+            )));
+        };
+        let pool = pool.trim();
+        let url = url.trim();
+        validate_compute_pool_name(pool).map_err(|_| {
+            ConfigError(format!(
+                "NEHA_COMPUTE_POOL_GATEWAYS compute pool {pool:?} must match [a-z0-9][a-z0-9-]{{0,31}}"
+            ))
+        })?;
+        if local_compute_pools.iter().any(|local| local == pool) {
+            return Err(ConfigError(format!(
+                "NEHA_COMPUTE_POOL_GATEWAYS must not name local compute pool {pool}"
+            )));
+        }
+        let endpoint = PoolGatewayUrl::parse(url).map_err(|_| {
+            ConfigError(format!(
+                "NEHA_COMPUTE_POOL_GATEWAYS URL {url:?} must be an http:// or https:// authority with no path"
+            ))
+        })?;
+        let urls = gateways.entry(pool.to_owned()).or_default();
+        if urls.contains(&endpoint) {
+            return Err(ConfigError(format!(
+                "NEHA_COMPUTE_POOL_GATEWAYS lists {url} more than once for compute pool {pool}"
+            )));
+        }
+        urls.push(endpoint);
+    }
+    Ok(gateways)
 }
 
 fn parse_integer<T: std::str::FromStr + PartialOrd>(
@@ -414,8 +599,11 @@ pub fn forwarded_address(value: &str) -> Option<IpAddr> {
 mod tests {
     use super::{
         DEFAULT_GATEWAY_ROLE, DEFAULT_MAX_CONNECTIONS, DEFAULT_RUNTIME_ROLE, GatewayDatabaseConfig,
-        parse_response_header_timeout, validate_upstream,
+        PoolGatewayUrl, parse_compute_pool_gateways, parse_local_compute_pools, parse_pool_only,
+        parse_response_header_timeout, validate_compute_pool_name, validate_topology,
+        validate_upstream,
     };
+    use neha::compute_pool::{COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, valid_compute_pool};
 
     #[test]
     fn response_header_timeout_validates_defaults_and_bounds() {
@@ -456,6 +644,112 @@ mod tests {
             "neha-host:7337",
         ] {
             assert!(validate_upstream(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn compute_pool_environment_defaults_and_validates_pool_names() {
+        assert_eq!(
+            parse_local_compute_pools(None).unwrap(),
+            vec![DEFAULT_COMPUTE_POOL.to_owned()]
+        );
+        assert_eq!(
+            parse_local_compute_pools(Some("pool-a, pool-b")).unwrap(),
+            vec!["pool-a".to_owned(), "pool-b".to_owned()]
+        );
+        for invalid in ["Pool-A", "-pool", "pool_1", "pool-a,pool-a", ","] {
+            assert!(
+                parse_local_compute_pools(Some(invalid)).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(
+            parse_local_compute_pools(Some(&"a".repeat(COMPUTE_POOL_MAX_LEN))).is_ok(),
+            "the canonical maximum length is accepted"
+        );
+        assert!(
+            parse_local_compute_pools(Some(&"a".repeat(COMPUTE_POOL_MAX_LEN + 1))).is_err(),
+            "one byte over the canonical maximum length is rejected"
+        );
+        for value in [
+            "a", "0", "pool-1", "a-", "a--b", "A", "_", "a_b", "-a", "a/b", "",
+        ] {
+            assert_eq!(
+                validate_compute_pool_name(value).is_ok(),
+                valid_compute_pool(value),
+                "{value:?} must follow the canonical compute-pool contract"
+            );
+        }
+
+        assert!(!parse_pool_only(None).unwrap());
+        for disabled in ["0", "false", "FALSE"] {
+            assert!(!parse_pool_only(Some(disabled)).unwrap(), "{disabled}");
+        }
+        for enabled in ["1", "true", "TRUE"] {
+            assert!(parse_pool_only(Some(enabled)).unwrap(), "{enabled}");
+        }
+        for invalid in ["yes", "2", "on"] {
+            assert!(parse_pool_only(Some(invalid)).is_err(), "{invalid}");
+        }
+
+        assert!(validate_topology(&[], None, true).is_ok());
+        assert!(validate_topology(&[], None, false).is_err());
+        assert!(validate_topology(&["host:7337".to_owned()], Some("default"), true).is_err());
+        assert!(validate_topology(&["host:7337".to_owned()], Some("default"), false).is_ok());
+    }
+
+    #[test]
+    fn compute_pool_gateways_merge_repeated_pools_and_reject_bad_entries() {
+        let local = vec!["pool-a".to_owned()];
+        assert!(
+            parse_compute_pool_gateways(None, &local)
+                .unwrap()
+                .is_empty()
+        );
+        let parsed = parse_compute_pool_gateways(
+            Some(
+                "pool-b=https://a.internal:8443, pool-b=https://b.internal:8443, pool-c=http://10.0.0.5:7337,",
+            ),
+            &local,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed["pool-b"],
+            vec![
+                PoolGatewayUrl {
+                    scheme: "https".to_owned(),
+                    authority: "a.internal:8443".to_owned(),
+                },
+                PoolGatewayUrl {
+                    scheme: "https".to_owned(),
+                    authority: "b.internal:8443".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(
+            parsed["pool-c"],
+            vec![PoolGatewayUrl {
+                scheme: "http".to_owned(),
+                authority: "10.0.0.5:7337".to_owned(),
+            }]
+        );
+        for invalid in [
+            "pool-b",
+            "pool-b=",
+            "=https://a",
+            "Pool-B=https://a",
+            "pool-b=a.internal:8443",
+            "pool-b=ftp://a.internal",
+            "pool-b=https://a.internal/path",
+            "pool-b=https://user@a.internal",
+            "pool-b=https://a.internal?x=1",
+            "pool-b=https://a.internal,pool-b=https://a.internal",
+            "pool-a=https://a.internal",
+        ] {
+            assert!(
+                parse_compute_pool_gateways(Some(invalid), &local).is_err(),
+                "{invalid}"
+            );
         }
     }
 

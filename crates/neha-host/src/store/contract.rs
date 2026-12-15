@@ -13,6 +13,7 @@ use crate::store::{
     HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentConfigExt as _, HostModelRecord,
     HostProviderRecord, SpaceInvitationKind, SpaceInvitationStatus, email_change_code_purpose,
     hash_token, reset_code_purpose, security_tests, space_invitation_code_purpose,
+    valid_compute_pool,
 };
 use crate::{HostError, HostStore, SpaceLeave};
 
@@ -3904,6 +3905,105 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
     );
 }
 
+async fn spaces_carry_their_compute_pool_without_leaking_it<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let host = &fixture.host;
+    let owner = host
+        .create_account("pool-owner@example.com", "Pool Owner", "hash", false, 4)
+        .await
+        .unwrap();
+    let default_space = host
+        .insert_space(Id::new(), "default-pool", "Default Pool", owner.id)
+        .await
+        .unwrap();
+    assert_eq!(default_space.compute_pool, "default");
+    let pool_space = host
+        .reserve_space_in_pool(
+            Id::new(),
+            "pool-space",
+            "Pool Space",
+            owner.id,
+            4,
+            None,
+            "pool-a",
+        )
+        .await
+        .unwrap();
+    assert_eq!(pool_space.compute_pool, "pool-a");
+    let inserted = host
+        .insert_space_in_pool(Id::new(), "pool-b-space", "Pool B", owner.id, "pool-b")
+        .await
+        .unwrap();
+    assert_eq!(inserted.compute_pool, "pool-b");
+
+    assert_eq!(
+        host.space(inserted.id).await.unwrap().unwrap().compute_pool,
+        "pool-b"
+    );
+    assert_eq!(
+        host.space_by_address("pool-space")
+            .await
+            .unwrap()
+            .unwrap()
+            .compute_pool,
+        "pool-a"
+    );
+    assert_eq!(
+        host.spaces_by_status("creating")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|space| space.id == inserted.id)
+            .unwrap()
+            .compute_pool,
+        "pool-b"
+    );
+    for space in [default_space.id, pool_space.id, inserted.id] {
+        host.activate_space(space).await.unwrap();
+    }
+    let listed: Vec<(Id, String)> = host
+        .spaces_for_account(owner.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|space| (space.id, space.compute_pool))
+        .collect();
+    assert!(listed.contains(&(pool_space.id, "pool-a".to_owned())));
+    assert!(listed.contains(&(inserted.id, "pool-b".to_owned())));
+
+    for invalid in ["", "Upper", "-leading", "has space", &"a".repeat(33)] {
+        assert!(matches!(
+            host.insert_space_in_pool(Id::new(), "bad-pool", "Bad", owner.id, invalid)
+                .await,
+            Err(HostError::Invalid(_))
+        ));
+        assert!(matches!(
+            host.reserve_space_in_pool(Id::new(), "bad-pool", "Bad", owner.id, 4, None, invalid)
+                .await,
+            Err(HostError::Invalid(_))
+        ));
+    }
+    assert!(host.space_by_address("bad-pool").await.unwrap().is_none());
+
+    let json = serde_json::to_value(&pool_space).unwrap();
+    assert!(
+        json.get("compute_pool").is_none(),
+        "the public Space JSON must not leak its compute pool: {json}"
+    );
+    let decoded: crate::HostSpace = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        decoded.compute_pool, "default",
+        "a payload without compute_pool decodes as the default pool"
+    );
+
+    for valid in ["a", "0", "pool-1", &"a".repeat(32)] {
+        assert!(valid_compute_pool(valid), "{valid}");
+    }
+    for invalid in ["", "A", "-a", "a_b", "a.b", &"a".repeat(33)] {
+        assert!(!valid_compute_pool(invalid), "{invalid}");
+    }
+}
+
 macro_rules! host_storage_contract_tests {
     ($name:ident, $fixture:ty) => {
         mod $name {
@@ -4008,6 +4108,15 @@ macro_rules! host_storage_contract_tests {
                 }
                 super::received_direct_invitations_filter_member_state_and_token_rows::<$fixture>()
                     .await;
+            }
+
+            #[tokio::test]
+            async fn spaces_carry_their_compute_pool_without_leaking_it() {
+                if let Some(reason) = skip_reason() {
+                    eprintln!("skipping PostgreSQL contract: {reason}");
+                    return;
+                }
+                super::spaces_carry_their_compute_pool_without_leaking_it::<$fixture>().await;
             }
         }
     };

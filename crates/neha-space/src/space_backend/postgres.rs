@@ -434,9 +434,19 @@ impl PgSpaceBackend {
         space_id: Id,
         subject: &str,
         display_name: &str,
+        compute_pool: &str,
     ) -> Result<(), SpaceBackendError> {
-        let node =
-            ClusterNode::start_without_override(self.control_pool.clone(), String::new()).await?;
+        if !crate::config::valid_compute_pool(compute_pool) {
+            return Err(SpaceBackendError::Store(crate::store::StoreError::Corrupt(
+                format!("invalid compute pool name {compute_pool:?}"),
+            )));
+        }
+        let node = ClusterNode::start_without_override(
+            self.control_pool.clone(),
+            String::new(),
+            compute_pool,
+        )
+        .await?;
         let mut store: Option<Arc<ProjectedStore>> = None;
         let result = async {
             let opened = Store::open_postgres_with_node(
@@ -446,6 +456,8 @@ impl PgSpaceBackend {
                 Some(node.clone()),
             )
             .await?;
+            #[cfg(any(test, feature = "test-support"))]
+            cold_provision_pause::pause(space_id).await;
             let opened = ProjectedStore::open(Arc::new(opened)).await?;
             store = Some(Arc::clone(&opened));
             let lease = opened
@@ -680,14 +692,57 @@ impl SpaceBackend for PgSpaceBackend {
         space_id: Id,
         subject: &str,
         display_name: &str,
+        compute_pool: &str,
     ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
         let subject = subject.to_owned();
         let display_name = display_name.to_owned();
+        let compute_pool = compute_pool.to_owned();
         let this = self.clone();
         Box::pin(async move {
-            this.provision_cold_inner(space_id, &subject, &display_name)
+            this.provision_cold_inner(space_id, &subject, &display_name, &compute_pool)
                 .await
         })
+    }
+}
+
+/// A deterministic pause between a cold provision's temporary Cluster node and
+/// its Record work, so a test can observe the node and lease while they exist.
+#[cfg(any(test, feature = "test-support"))]
+mod cold_provision_pause {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex};
+
+    use neha::id::Id;
+    use tokio::sync::Notify;
+
+    type Pause = (Arc<Notify>, Arc<Notify>);
+
+    static PAUSES: LazyLock<Mutex<HashMap<Id, Pause>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    /// Installs one pause and returns `(reached, resume)`.
+    #[cfg(test)]
+    pub(super) fn install(space_id: Id) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        PAUSES
+            .lock()
+            .expect("cold provision pauses")
+            .insert(space_id, (Arc::clone(&reached), Arc::clone(&resume)));
+        (reached, resume)
+    }
+
+    /// Waits for the installed pause, if any.
+    pub(super) async fn pause(space_id: Id) {
+        let pause = PAUSES
+            .lock()
+            .expect("cold provision pauses")
+            .remove(&space_id);
+        let Some((reached, resume)) = pause else {
+            return;
+        };
+        reached.notify_one();
+        resume.notified().await;
     }
 }
 
@@ -2024,5 +2079,99 @@ mod tests {
             .await
             .unwrap();
         fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_cold_provision_uses_the_space_compute_pool() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL cold provision test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
+        let space = Id::new();
+        // The Host process's own `NEHA_COMPUTE_POOL` is not installed here; the
+        // explicit Space pool is the only source the temporary node may use.
+        let (reached, resume) = super::cold_provision_pause::install(space);
+        let task = tokio::spawn({
+            let backend = backend.clone();
+            async move {
+                backend
+                    .provision_cold(space, "owner-subject", "Owner", "pool-b")
+                    .await
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+            .await
+            .expect("cold provision reaches the pause before failing");
+        let temporary: (String, Option<String>) = sqlx::query_as(
+            "SELECT n.compute_pool, l.owner_pod_id::text FROM cluster_nodes n \
+             JOIN space_leases l ON l.owner_pod_id = n.pod_id \
+             WHERE l.space_id = $1",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            temporary.0, "pool-b",
+            "the temporary cold-start node must belong to the Space's pool"
+        );
+        assert!(
+            temporary.1.is_some(),
+            "the temporary cold-start node owns the Space lease"
+        );
+
+        resume.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("cold provision finishes after resume")
+            .expect("cold provision task")
+            .expect("cold provision result");
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM cluster_nodes WHERE compute_pool = 'pool-b'")
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            remaining, 0,
+            "the temporary node must not outlive cold provisioning"
+        );
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_cold_provision_refuses_an_invalid_compute_pool() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL invalid cold pool test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
+        for invalid in ["", "Pool_B", "-a", "a_b", &"a".repeat(33)] {
+            let error = backend
+                .provision_cold(Id::new(), "owner-subject", "Owner", invalid)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, SpaceBackendError::Store(StoreError::Corrupt(_))),
+                "{invalid:?}: {error}"
+            );
+        }
+        let nodes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cluster_nodes")
+            .fetch_one(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            nodes, 0,
+            "an invalid compute pool is refused before any node is registered"
+        );
     }
 }

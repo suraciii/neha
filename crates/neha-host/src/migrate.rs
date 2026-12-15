@@ -16,7 +16,9 @@ use sqlx::Connection as _;
 use sqlx::postgres::{PgConnection, PgPool};
 
 use crate::store::schema::HOST_SHARED_TABLES;
-use crate::store::{DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION};
+use crate::store::{
+    DATABASE_FILE as HOST_DATABASE_FILE, SCHEMA_VERSION as HOST_SCHEMA_VERSION, valid_compute_pool,
+};
 use neha_space::kek::{EnvKek, FileKek, KekProvider};
 pub use neha_space::migration::{MigrationError, MigrationReport};
 use neha_space::migration::{
@@ -26,8 +28,8 @@ use neha_space::migration::{
     regular_file, require, table_columns, table_exists, target_columns, target_space_catalog_ids,
     target_spaces_have_data, validate_source_plan, validate_spaces_resume,
     verify_archive_source_target_gate, verify_catalog_identity, verify_runtime_identity,
-    verify_source_version, verify_space_read_only, verify_target_space_objects,
-    verify_target_space_version, version_label,
+    verify_space_read_only, verify_target_space_objects, verify_target_space_version,
+    version_label,
 };
 use neha_space::postgres;
 use neha_space::schema::SCHEMA_VERSION;
@@ -514,7 +516,17 @@ impl SourceHost {
         let mut connection = open_sqlite(path).await?;
         // A stopped source from the previous Host schema is the ordinary
         // case: its security, billing, and sign-in tables were added in place.
-        verify_source_version(&mut connection, HOST_SCHEMA_VERSION, "Host", true).await?;
+        // Host sources may be two minor versions behind the target because
+        // every column added since is covered by OPTIONAL_HOST_SOURCE_COLUMNS.
+        let found: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await?;
+        let oldest = HOST_SCHEMA_VERSION - 2;
+        require(found >= oldest && found <= HOST_SCHEMA_VERSION, || {
+            format!(
+                "Host schema version {found} is not a supported baseline {oldest} through {HOST_SCHEMA_VERSION}; open it with this build before migrating"
+            )
+        })?;
         let tables = list_tables(&mut connection).await?;
         for table in HOST_SHARED_TABLES {
             if OPTIONAL_HOST_SOURCE_TABLES.contains(&table) && !tables.contains(table) {
@@ -552,6 +564,20 @@ impl SourceHost {
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM host_spaces")
             .fetch_all(&mut connection)
             .await?;
+        if columns
+            .get("host_spaces")
+            .is_some_and(|present| present.contains("compute_pool"))
+        {
+            let pools: Vec<Option<String>> =
+                sqlx::query_scalar("SELECT DISTINCT compute_pool FROM host_spaces")
+                    .fetch_all(&mut connection)
+                    .await?;
+            for pool in pools {
+                require(pool.as_deref().is_some_and(valid_compute_pool), || {
+                    "host_spaces.compute_pool contains an invalid compute pool name".to_owned()
+                })?;
+            }
+        }
         let space_ids = ids
             .into_iter()
             .map(|id| parse_id(&id))
@@ -575,8 +601,9 @@ impl SourceHost {
 /// absent from the source, PostgreSQL supplies `NULL` or the mutable column's
 /// default and backfills lazily on demand; when present, migration copies them
 /// faithfully.
-const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 8] = [
+const OPTIONAL_HOST_SOURCE_COLUMNS: [(&str, &str); 9] = [
     ("host_spaces", "directory_synced_seq"),
+    ("host_spaces", "compute_pool"),
     ("space_members", "subject"),
     (
         "host_deployment_config",
@@ -639,7 +666,8 @@ async fn verify_target_versions(
         || crate::postgres::host_v12_schema_present(connection).await?;
     let host_schema_ready = host_previous_ready
         && crate::postgres::host_v13_schema_present(connection).await?
-        && crate::postgres::host_v14_schema_present(connection).await?;
+        && crate::postgres::host_v14_schema_present(connection).await?
+        && crate::postgres::host_v15_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -648,7 +676,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, and 14 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 and 46 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, 14, and 15 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,

@@ -286,9 +286,24 @@ assert peer["podSelector"] == regular
 assert ingress["spec"]["ingress"][0]["ports"] == [
     {"protocol": "TCP", "port": 7337}
 ]
+space = next(
+    document
+    for document in documents
+    if document["kind"] == "Deployment"
+    and document["metadata"]["name"] == "neha-space"
+)
+space_env = {
+    entry["name"]: entry.get("value", "")
+    for entry in space["spec"]["template"]["spec"]["containers"][0]["env"]
+}
+assert space_env["NEHA_COMPUTE_POOL"] == "default"
+assert space_env["NEHA_COMPUTE_POOLS"] == "default"
+assert "NEHA_COMPUTE_POOL_GATEWAYS" not in space_env
+assert "NEHA_GATEWAY_POOL_ONLY" not in space_env
 print(
     "Kind network policies valid: regular and transfer selectors, TCP 443 "
-    "object-store egress, and the special-range exclusions are intact."
+    "object-store egress, the special-range exclusions, and the default "
+    "compute pool are intact."
 )
 PY
 

@@ -54,6 +54,30 @@ spec:
               value: neha.example.com
             - name: NEHA_GATEWAY_ROOT_UPSTREAMS
               value: http://neha-host.neha-system.svc.cluster.local:7337
+            # Local compute pools whose Space Pod IPs this Gateway may dial
+            # directly. The default Gateway serves the single `default` pool.
+            # A single cluster with several pools lists them all, for example
+            # NEHA_LOCAL_COMPUTE_POOLS=pool-a,pool-b. A remote pool stays out
+            # of this list and is reached through NEHA_COMPUTE_POOL_GATEWAYS.
+            - name: NEHA_LOCAL_COMPUTE_POOLS
+              value: "default"
+            # Remote compute pools this Edge Gateway forwards to, for example
+            # NEHA_COMPUTE_POOL_GATEWAYS=pool-b=https://pool-b.example.net.
+            # Only the Edge Gateway holds this mapping: Host Pods keep no
+            # cross-cluster egress and reach remote pools through the local
+            # Gateway. The endpoint must pass any Host header to the pool
+            # Gateway (L4 TCP/NLB/PrivateLink/VPC private link), not an L7
+            # ingress that requires SNI == Host. See
+            # deploy/k8s/overlays/cluster/saas-compute-pools/.
+            - name: NEHA_COMPUTE_POOL_GATEWAYS
+              value: ""
+            # A root-serving Gateway keeps this off. Only a remote pool-only
+            # Gateway with no Host sets it to "1"; that mode permits an empty
+            # NEHA_GATEWAY_ROOT_UPSTREAMS and forbids
+            # NEHA_GATEWAY_SINGLE_SPACE_ADDRESS. See
+            # deploy/k8s/overlays/cluster/saas-compute-pools/pool-gateway/.
+            - name: NEHA_GATEWAY_POOL_ONLY
+              value: "0"
             - name: NEHA_GATEWAY_SECRET
               valueFrom:
                 secretKeyRef:

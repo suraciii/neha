@@ -1,0 +1,39 @@
+# A remote compute pool has no Host. Its Gateway serves only Space traffic for
+# this pool and forwards control requests to the local Space Pods. It must not
+# hold a remote-pool mapping of its own.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: gateway
+          env:
+            # Pool-only mode permits no root upstreams and requires that
+            # NEHA_GATEWAY_SINGLE_SPACE_ADDRESS stay unset. `/healthz`,
+            # `/readyz`, Space subdomains, and `/internal/*` keep working;
+            # HostPlane and SingleOriginMetrics answer 404.
+            - name: NEHA_GATEWAY_ROOT_UPSTREAMS
+              value: ""
+            - name: NEHA_GATEWAY_POOL_ONLY
+              value: "1"
+            - name: NEHA_LOCAL_COMPUTE_POOLS
+              value: pool-b
+            - name: NEHA_COMPUTE_POOL_GATEWAYS
+              value: ""
+            # Trusted peers serve two paths. Local Space Pods in this pool
+            # call `/internal/*` (wake, handoff, and control) through the local
+            # Gateway, so this cluster's Pod CIDR must stay trusted. The Edge
+            # Gateway source network must also be trusted for forwarded
+            # requests, X-Forwarded-For/X-Forwarded-Proto, and `/internal/*`
+            # from the Edge side (the same CIDR as pool-ingress-policy.yaml).
+            # Replace both example CIDRs; add no public or unrelated range.
+            # When the L4 endpoint re-originates TCP, list the source CIDR the
+            # Pod actually sees for the Edge path. A pool cluster's Pod CIDR
+            # may overlap the Edge cluster's Pod CIDR; this Gateway only dials
+            # local Pods and forwards cross-cluster traffic by URL.
+            - name: NEHA_GATEWAY_TRUSTED_PROXIES
+              value: 198.51.100.0/24,10.244.0.0/16

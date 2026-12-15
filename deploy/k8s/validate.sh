@@ -50,6 +50,53 @@ else
   echo "==> kubeconform not found; strict schema validation skipped"
 fi
 
+for component in edge-gateway pool-gateway; do
+  wrapper="$tmp/compute-pools-$component"
+  mkdir -p "$wrapper"
+  "$python_bin" - "$root/overlays/cluster" \
+    "$root/overlays/cluster/saas-compute-pools/$component" "$wrapper" <<'PY'
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+cluster, component, wrapper = sys.argv[1:]
+Path(wrapper, "kustomization.yaml").write_text(
+    yaml.safe_dump(
+        {
+            "apiVersion": "kustomize.config.k8s.io/v1beta1",
+            "kind": "Kustomization",
+            "resources": [os.path.relpath(cluster, wrapper)],
+            "components": [os.path.relpath(component, wrapper)],
+        }
+    ),
+    encoding="utf-8",
+)
+PY
+  echo "==> render saas-compute-pools/$component"
+  "$kubectl_bin" kustomize --load-restrictor LoadRestrictionsNone "$wrapper" \
+    > "$tmp/compute-pools-$component.yaml"
+
+  if "$kubectl_bin" get --raw=/readyz --request-timeout=5s >/dev/null 2>&1; then
+    echo "==> kubectl apply --dry-run=client saas-compute-pools/$component"
+    "$kubectl_bin" apply --dry-run=client --validate=false \
+      -f "$tmp/compute-pools-$component.yaml"
+  else
+    echo "==> no reachable cluster; kubectl client dry-run skipped for saas-compute-pools/$component"
+  fi
+
+  if command -v "$kubeconform_bin" >/dev/null; then
+    echo "==> kubeconform -strict saas-compute-pools/$component"
+    "$kubeconform_bin" -strict -summary -kubernetes-version 1.33.0 \
+      -schema-location default \
+      -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/cert-manager.io/{{.ResourceKind}}_v1.json' \
+      "$tmp/compute-pools-$component.yaml"
+  else
+    echo "==> kubeconform not found; strict schema validation skipped"
+  fi
+done
+
 for manifest in "$root/overlays/cluster/jobs/expand/job.yaml" "$root/overlays/cluster/jobs/contract/job.yaml"; do
   "$python_bin" - "$manifest" <<'PY'
 import sys
@@ -69,7 +116,7 @@ done
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/expand" > "$tmp/cluster-expand.yaml"
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/contract" > "$tmp/cluster-contract.yaml"
 
-"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-single.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" "$tmp/saas-addons.yaml" <<'PY'
+"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-single.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" "$tmp/saas-addons.yaml" "$tmp/compute-pools-edge-gateway.yaml" "$tmp/compute-pools-pool-gateway.yaml" <<'PY'
 import sys
 
 import yaml
@@ -162,6 +209,8 @@ cluster_single = load(sys.argv[4])
 cluster_expand = load(sys.argv[5])
 cluster_contract = load(sys.argv[6])
 addons = load(sys.argv[7])
+compute_pools_edge = load(sys.argv[8])
+compute_pools_pool = load(sys.argv[9])
 
 assert not any(document["kind"] == "Job" for document in cluster)
 for name in ("neha-host", "neha-space"):
@@ -194,6 +243,8 @@ for documents in (kind, production):
     space_env = env(space_container)
     assert space_env["NEHA_DEPLOYMENT_MODE"] == "standalone"
     assert space_env["NEHA_PG_RUNTIME_ROLE"] == "neha_runtime"
+    assert space_env["NEHA_COMPUTE_POOL"] == "default"
+    assert space_env["NEHA_COMPUTE_POOLS"] == "default"
     assert any(
         entry["name"] == "NEHA_DATABASE_URL"
         and entry["valueFrom"]["secretKeyRef"] == {
@@ -444,6 +495,9 @@ gateway_settings = env(gateway_container)
 assert gateway_settings["NEHA_GATEWAY_ROOT_UPSTREAMS"] == (
     "http://neha-host.neha-system.svc.cluster.local:7337"
 )
+assert gateway_settings["NEHA_LOCAL_COMPUTE_POOLS"] == "default"
+assert gateway_settings["NEHA_COMPUTE_POOL_GATEWAYS"] == ""
+assert gateway_settings["NEHA_GATEWAY_POOL_ONLY"] == "0"
 assert gateway_settings["NEHA_PG_GATEWAY_ROLE"] == "neha_gateway"
 assert any(
     entry["name"] == "NEHA_GATEWAY_SECRET"
@@ -473,6 +527,9 @@ assert host_env["NEHA_OPERATOR_TOKEN"]["valueFrom"]["secretKeyRef"] == {
     "name": "neha-operator-token",
     "key": "token",
 }
+assert host_env["NEHA_COMPUTE_POOL"]["value"] == "default"
+assert host_env["NEHA_COMPUTE_POOLS"]["value"] == "default"
+assert host_env["NEHA_LOCAL_COMPUTE_POOLS"]["value"] == "default"
 one(cluster, "Service", "neha-host", "neha-system")
 
 space = one(cluster, "Deployment", "neha-space", "neha-system")
@@ -483,6 +540,8 @@ assert space_container["args"] == ["--role", "space"]
 space_env = {entry["name"]: entry for entry in space_container["env"]}
 assert space_env["NEHA_DEPLOYMENT_MODE"]["value"] == "cluster"
 assert space_env["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"]["value"] == "0"
+assert space_env["NEHA_COMPUTE_POOL"]["value"] == "default"
+assert space_env["NEHA_COMPUTE_POOLS"]["value"] == "default"
 assert space_env["NEHA_BOT_SPACE_URL"]["value"] == (
     "http://neha-gateway.neha-system.svc.cluster.local:7337"
 )
@@ -778,6 +837,9 @@ assert single_gateway_env["NEHA_GATEWAY_SINGLE_SPACE_ADDRESS"] == "default"
 assert single_gateway_env["NEHA_GATEWAY_ROOT_UPSTREAMS"] == (
     "http://neha-host.neha-system.svc.cluster.local:7337"
 )
+assert single_gateway_env["NEHA_LOCAL_COMPUTE_POOLS"] == "default"
+assert single_gateway_env["NEHA_COMPUTE_POOL_GATEWAYS"] == ""
+assert single_gateway_env["NEHA_GATEWAY_POOL_ONLY"] == "0"
 for name, role in (("neha-host", "host"), ("neha-space", "space")):
     deployment = one(cluster_single, "Deployment", name, "neha-system")
     container = deployment["spec"]["template"]["spec"]["containers"][0]
@@ -810,6 +872,99 @@ assert {
     for document in cluster
     if document["kind"] == "NetworkPolicy"
 }
+for label, documents in (("cluster", cluster), ("cluster-single", cluster_single)):
+    assert not any(
+        document["kind"] == "NetworkPolicy"
+        and document["metadata"]["name"]
+        in {
+            "allow-gateway-to-remote-compute-pools",
+            "allow-pool-gateway-from-edge",
+        }
+        for document in documents
+    ), f"{label} must not include the optional compute-pool NetworkPolicies"
+
+edge_gateway = one(
+    compute_pools_edge, "Deployment", "neha-gateway", "neha-system"
+)
+edge_gateway_env = env(edge_gateway["spec"]["template"]["spec"]["containers"][0])
+assert edge_gateway_env["NEHA_LOCAL_COMPUTE_POOLS"] == "default"
+assert edge_gateway_env["NEHA_GATEWAY_TRUSTED_PROXIES"] == "10.42.0.0/16"
+assert edge_gateway_env["NEHA_COMPUTE_POOL_GATEWAYS"] == (
+    "pool-b=https://pool-b.neha.example.com"
+)
+assert edge_gateway_env["NEHA_GATEWAY_POOL_ONLY"] == "0"
+edge_host_env = env(
+    one(compute_pools_edge, "Deployment", "neha-host", "neha-system")["spec"][
+        "template"
+    ]["spec"]["containers"][0]
+)
+assert edge_host_env["NEHA_COMPUTE_POOLS"] == "default,pool-b"
+assert edge_host_env["NEHA_LOCAL_COMPUTE_POOLS"] == "default"
+edge_policy = one(
+    compute_pools_edge,
+    "NetworkPolicy",
+    "allow-gateway-to-remote-compute-pools",
+    "neha-system",
+)
+assert edge_policy["spec"]["egress"] == [
+    {
+        "to": [{"ipBlock": {"cidr": "203.0.113.10/32"}}],
+        "ports": [{"protocol": "TCP", "port": 443}],
+    }
+]
+assert not any(
+    document["metadata"]["name"] == "allow-pool-gateway-from-edge"
+    for document in compute_pools_edge
+    if document["kind"] == "NetworkPolicy"
+)
+
+pool_gateway = one(
+    compute_pools_pool, "Deployment", "neha-gateway", "neha-system"
+)
+pool_gateway_env = env(pool_gateway["spec"]["template"]["spec"]["containers"][0])
+assert pool_gateway_env["NEHA_GATEWAY_POOL_ONLY"] == "1"
+assert pool_gateway_env["NEHA_GATEWAY_ROOT_UPSTREAMS"] == ""
+assert pool_gateway_env["NEHA_LOCAL_COMPUTE_POOLS"] == "pool-b"
+assert pool_gateway_env["NEHA_COMPUTE_POOL_GATEWAYS"] == ""
+assert pool_gateway_env["NEHA_GATEWAY_TRUSTED_PROXIES"] == (
+    "198.51.100.0/24,10.244.0.0/16"
+)
+assert "NEHA_GATEWAY_SINGLE_SPACE_ADDRESS" not in pool_gateway_env
+pool_space_env = env(
+    one(compute_pools_pool, "Deployment", "neha-space", "neha-system")["spec"][
+        "template"
+    ]["spec"]["containers"][0]
+)
+assert pool_space_env["NEHA_COMPUTE_POOL"] == "pool-b"
+assert not any(
+    document["kind"] == "Deployment"
+    and document["metadata"]["name"] == "neha-host"
+    for document in compute_pools_pool
+), "the Pool Gateway overlay must not render a Host"
+assert not any(
+    document["kind"] in {"Ingress", "Certificate"}
+    for document in compute_pools_pool
+), "the Pool Gateway overlay must not expose public ingress"
+pool_edge_policy = one(
+    compute_pools_pool,
+    "NetworkPolicy",
+    "allow-pool-gateway-from-edge",
+    "neha-system",
+)
+assert pool_edge_policy["spec"]["ingress"] == [
+    {
+        "from": [{"ipBlock": {"cidr": "198.51.100.0/24"}}],
+        "ports": [{"protocol": "TCP", "port": 7337}],
+    }
+]
+assert not any(
+    document["metadata"]["name"] == "allow-ingress-controller"
+    for document in compute_pools_pool
+    if document["kind"] == "NetworkPolicy"
+), "the Pool Gateway overlay must not admit the ingress controller"
+one(compute_pools_pool, "Deployment", "neha-supervisor", "neha-system")
+one(compute_pools_pool, "NetworkPolicy", "allow-supervisor-apiserver", "neha-system")
+one(compute_pools_pool, "NetworkPolicy", "allow-gateway-to-system", "neha-system")
 
 print("Structural checks passed: single-active Deployments, scoped RBAC, deny-by-default policies, storage, and ingress.")
 PY

@@ -176,7 +176,19 @@ pub struct HostSpace {
     #[serde(default, skip_serializing)]
     #[ts(skip)]
     pub directory_synced_seq: Option<Seq>,
+    /// The compute pool that serves this Space.
+    ///
+    /// Internal scheduling state: it is absent from every public response and
+    /// generated wire type. A value saved before the field existed, or decoded
+    /// from JSON that omits it, reads as the default pool.
+    #[serde(default = "default_compute_pool", skip_serializing)]
+    #[ts(skip)]
+    pub compute_pool: String,
 }
+
+pub use neha::compute_pool::{
+    COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, default_compute_pool, valid_compute_pool,
+};
 
 /// Whether a Space invitation is a reusable link or addresses one recipient.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -304,5 +316,39 @@ impl HostSpaceInvitation {
         } else {
             SpaceInvitationStatus::Pending
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, valid_compute_pool};
+
+    #[test]
+    fn the_control_plane_pool_helpers_delegate_to_the_canonical_contract() {
+        let cases = [
+            "", "default", "a", "0", "pool-a", "a-", "a--b", "A", "a_b", "-a", "a b", "é", "\0",
+            "a\u{7f}",
+        ];
+        for value in cases {
+            assert_eq!(
+                valid_compute_pool(value),
+                neha::compute_pool::valid_compute_pool(value),
+                "{value:?}"
+            );
+        }
+        let boundary = "a".repeat(COMPUTE_POOL_MAX_LEN);
+        assert_eq!(
+            valid_compute_pool(&boundary),
+            neha::compute_pool::valid_compute_pool(&boundary)
+        );
+        assert!(!valid_compute_pool(&format!("{boundary}a")));
+        assert_eq!(
+            DEFAULT_COMPUTE_POOL,
+            neha::compute_pool::DEFAULT_COMPUTE_POOL
+        );
+        assert_eq!(
+            COMPUTE_POOL_MAX_LEN,
+            neha::compute_pool::COMPUTE_POOL_MAX_LEN
+        );
     }
 }
