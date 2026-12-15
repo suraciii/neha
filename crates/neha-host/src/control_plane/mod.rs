@@ -327,14 +327,17 @@ impl ControlPlane {
         self.config.mailer.is_some()
     }
 
-    /// Returns whether this Deployment offers direct (named-recipient) Space
-    /// invitations.
+    /// Returns whether this process's own configuration offers direct
+    /// (named-recipient) Space invitations.
     ///
     /// A Local deployment has no Console inbox, and a Hosted deployment without
     /// a way to verify an email address cannot finish an email-addressed
-    /// invitation, so both rely on invitation links only.
+    /// invitation, so both rely on invitation links only. A Cluster Space Pod
+    /// holds neither mail nor identity-provider secrets, so it publishes this
+    /// local answer through [`Self::direct_space_invitations_enabled`] instead
+    /// and reads the Host Pod's answer from shared auth state.
     #[must_use]
-    pub fn direct_space_invitations_enabled(&self) -> bool {
+    pub fn local_direct_space_invitations_enabled(&self) -> bool {
         if self.proxy.deployment() == neha_space::config::DeploymentMode::Local {
             return false;
         }
@@ -342,6 +345,34 @@ impl ControlPlane {
             return false;
         }
         self.mailer().is_some() || !self.external_providers().is_empty()
+    }
+
+    /// Returns whether this Deployment offers direct (named-recipient) Space
+    /// invitations.
+    ///
+    /// A Local deployment or a deployment that verifies no email address relies
+    /// on invitation links only. A process that holds a mailer or an external
+    /// identity provider answers from its own configuration. The remaining case
+    /// is a Cluster Space Pod, which never receives mail or identity-provider
+    /// secrets: it reads the capability a Host Pod published to shared auth
+    /// state, and fails closed when the row is absent, unreadable, or anything
+    /// other than `1`.
+    #[must_use]
+    pub async fn direct_space_invitations_enabled(&self) -> bool {
+        if self.proxy.deployment() == neha_space::config::DeploymentMode::Local
+            || !self.policy.security.require_email
+        {
+            return false;
+        }
+        if self.local_direct_space_invitations_enabled() {
+            return true;
+        }
+        matches!(
+            self.auth_state
+                .get("deployment_capability", "direct_space_invitations")
+                .await,
+            Ok(Some(value)) if value == b"1"
+        )
     }
 
     /// Returns the configured Account email gateway, if any.

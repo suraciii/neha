@@ -539,6 +539,28 @@ test("validates /api/space/bootstrap responses fail-closed against the Space ori
     }),
     { addressMode: "subdomain", rootOrigin: "http://localhost:7337" },
   );
+  // A reported deployment mode is kept so callers can tell Local from Hosted.
+  assert.deepEqual(
+    validateSpaceBootstrap("https://neha.example.com", {
+      address_mode: "single_origin",
+      deployment_mode: "local",
+      root_origin: "https://neha.example.com",
+    }),
+    { addressMode: "single_origin", rootOrigin: null, deploymentMode: "local" },
+  );
+  assert.deepEqual(
+    validateSpaceBootstrap("https://team.example.com", {
+      address_mode: "subdomain",
+      deployment_mode: "cluster",
+      root_origin: "https://example.com",
+    }),
+    { addressMode: "subdomain", rootOrigin: "https://example.com", deploymentMode: "cluster" },
+  );
+  // An older bootstrap without deployment_mode keeps the previous shape.
+  assert.deepEqual(
+    validateSpaceBootstrap("https://neha.example.com", { address_mode: "single_origin" }),
+    { addressMode: "single_origin", rootOrigin: null },
+  );
 
   // Rejects foreign root spoofing, multi-label subdomains, and malformed bodies fail-closed.
   for (const [spaceOrigin, body] of [
@@ -553,6 +575,8 @@ test("validates /api/space/bootstrap responses fail-closed against the Space ori
     ["https://team.example.com", { address_mode: "subdomain" }],
     ["https://team.example.com", { address_mode: "subdomain", root_origin: null }],
     ["https://team.example.com", { address_mode: "unknown", root_origin: "https://example.com" }],
+    ["https://team.example.com", { address_mode: "single_origin", deployment_mode: "bogus" }],
+    ["https://team.example.com", { address_mode: "single_origin", deployment_mode: 1 }],
     ["https://team.example.com", {}],
     ["https://team.example.com", null],
     ["https://team.example.com", "single_origin"],
@@ -565,6 +589,32 @@ test("validates /api/space/bootstrap responses fail-closed against the Space ori
       `${spaceOrigin} -> ${JSON.stringify(body)}`,
     );
   }
+});
+
+test("a Local deployment bootstrap never stamps Hosted SingleOrigin metadata", () => {
+  const model = withRemote(emptyModel(), "https://neha.example.com/console/account", {
+    addressMode: "single_origin",
+    rootOrigin: null,
+    deploymentMode: "local",
+  });
+  assert.equal(model.remotes[0].addressMode, undefined);
+  assert.equal(model.remotes[0].rootOrigin, undefined);
+  assert.equal(
+    setRemoteBootstrap(model, "https://neha.example.com", {
+      addressMode: "single_origin",
+      rootOrigin: null,
+      deploymentMode: "local",
+    }),
+    model,
+  );
+
+  // Standalone Hosted bootstraps keep the SingleOrigin metadata.
+  const hosted = withRemote(emptyModel(), "https://neha.example.com/console/account", {
+    addressMode: "single_origin",
+    rootOrigin: null,
+    deploymentMode: "standalone",
+  });
+  assert.equal(hosted.remotes[0].addressMode, "single_origin");
 });
 
 test("allows only the root login page for a Space's verified deployment root", () => {

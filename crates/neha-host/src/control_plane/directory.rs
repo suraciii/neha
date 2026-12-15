@@ -395,7 +395,7 @@ impl ControlPlane {
         recipient: &str,
         request_id: Option<&str>,
     ) -> Result<HostSpaceInvitation, HostingError> {
-        if !self.direct_space_invitations_enabled() {
+        if !self.direct_space_invitations_enabled().await {
             return Err(HostingError::DirectInvitationsUnavailable);
         }
         let recipient = self.normalize_invitation_recipient(recipient)?;
@@ -561,7 +561,7 @@ impl ControlPlane {
     ///
     /// A gate refusal or store failure reads as zero: the badge is a hint.
     pub(crate) async fn received_space_invitation_count(&self, account: &HostAccount) -> u32 {
-        if !self.direct_space_invitations_enabled() {
+        if !self.direct_space_invitations_enabled().await {
             return 0;
         }
         let Ok(recipient) = self.received_invitation_recipient(account) else {
@@ -580,7 +580,7 @@ impl ControlPlane {
         account: &HostAccount,
     ) -> Result<Vec<ReceivedSpaceInvitationView>, HostingError> {
         let recipient = self.received_invitation_recipient(account)?;
-        if !self.direct_space_invitations_enabled() {
+        if !self.direct_space_invitations_enabled().await {
             return Ok(Vec::new());
         }
         let now = Timestamp::now().as_microseconds();
@@ -625,7 +625,7 @@ impl ControlPlane {
         local_name: Option<&str>,
     ) -> Result<ReceivedSpaceInvitationAccepted, HostingError> {
         let recipient = self.received_invitation_recipient(account)?;
-        if !self.direct_space_invitations_enabled() {
+        if !self.direct_space_invitations_enabled().await {
             return Err(HostingError::DirectInvitationsUnavailable);
         }
         let local_name = match local_name.map(str::trim) {
@@ -666,7 +666,7 @@ impl ControlPlane {
         invitation_id: Id,
     ) -> Result<(), HostingError> {
         let recipient = self.received_invitation_recipient(account)?;
-        if !self.direct_space_invitations_enabled() {
+        if !self.direct_space_invitations_enabled().await {
             return Err(HostingError::DirectInvitationsUnavailable);
         }
         self.store

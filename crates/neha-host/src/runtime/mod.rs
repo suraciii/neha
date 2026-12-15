@@ -1613,6 +1613,7 @@ impl DeploymentRuntime {
         }
         let initialized = self.cp.store.has_accounts().await?;
         self.validate_single_origin_layout(initialized).await?;
+        self.publish_deployment_capabilities().await;
         if let Err(error) = self.maintenance_round().await {
             tracing::warn!(
                 target: "neha::hosting",
@@ -1691,6 +1692,45 @@ impl DeploymentRuntime {
             #[cfg(feature = "postgres")]
             cluster_task,
         })
+    }
+
+    /// Publishes the deployment-wide direct-invitation capability into shared
+    /// authentication state.
+    ///
+    /// A Host or All Pod owns the authoritative configuration and overwrites
+    /// the row on every start, so a Host Pod restart takes effect without a
+    /// lease renewal or SQL migration. A Space Pod never holds mail or
+    /// identity-provider secrets and never writes the capability: it reads this
+    /// row and fails closed when the row is absent.
+    async fn publish_deployment_capabilities(&self) {
+        if !self.placement.serves_host_plane() {
+            return;
+        }
+        let enabled = self.cp.local_direct_space_invitations_enabled();
+        let value = if enabled {
+            b"1".to_vec()
+        } else {
+            b"0".to_vec()
+        };
+        if let Err(error) = self
+            .cp
+            .auth_state
+            .put(
+                "deployment_capability",
+                "direct_space_invitations",
+                value,
+                i64::MAX,
+            )
+            .await
+        {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.deployment_capability.publish_failed",
+                capability = "direct_space_invitations",
+                error = %error,
+                "the deployment capability could not be published; Space Pods keep direct invitations off until a Host Pod publishes it"
+            );
+        }
     }
 
     /// Starts a real PostgreSQL Cluster Hosting listener for integration tests.

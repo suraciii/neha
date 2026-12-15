@@ -192,6 +192,29 @@ describe("AccountSection email verification", () => {
       expect(view.getByRole("alert").textContent).toBe("The code could not be sent. Try again."),
     );
   });
+
+  it("reports a verified email to its page after re-reading the identity", async () => {
+    vi.spyOn(api, "requestEmailVerification").mockResolvedValue({ sent: true });
+    const verify = vi.spyOn(api, "verifyEmail").mockImplementation(async () => {
+      const verified = { ...identity, email_verified: true };
+      hostMe.mockResolvedValue(verified);
+      return verified;
+    });
+    const onEmailVerified = vi.fn();
+    const view = renderSection({}, { onEmailVerified });
+
+    const send = await view.findByRole("button", { name: "Send code" });
+    flush(() => fireEvent.click(send));
+    const code = (await view.findByLabelText("Verification code")) as HTMLInputElement;
+    flush(() => fireEvent.input(code, { target: { value: "123456" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Verify" })));
+
+    await waitFor(() => expect(onEmailVerified).toHaveBeenCalledOnce());
+    expect(verify).toHaveBeenCalledWith("123456");
+    await waitFor(() =>
+      expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull(),
+    );
+  });
 });
 
 describe("AccountSection external sign-in", () => {

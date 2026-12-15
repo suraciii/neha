@@ -46,10 +46,9 @@ pub use control_plane::routes::{
     AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
     AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
-    EmailChangeResponse, HostMe, HostSpaceMemberView, HostSpaceMembersResponse,
-    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete,
-    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse, EmailChangeResponse, HostMe,
+    InvitationsResponse, MailTestResponse, SessionView, SpaceInvitationComplete, SpaceView,
+    SpacesResponse, UrlResponse,
 };
 pub use control_plane::security::HostLogin;
 pub use runtime::{

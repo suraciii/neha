@@ -4,7 +4,10 @@ import {
   consoleHref,
   isConsolePath,
   isLegacyConsolePath,
+  pushConsoleHistory,
   readConsoleAddress,
+  replaceConsoleHistory,
+  seedConsoleHistory,
 } from "./consoleRoute";
 
 function at(path: string, search = "", hash = "") {
@@ -90,5 +93,58 @@ describe("consoleRoute", () => {
     expect(consoleHref("spaces")).toBe("/console/spaces");
     expect(consoleHref("admin")).toBe("/console/admin");
     expect(consoleHref("admin", "system")).toBe("/console/admin/system");
+  });
+});
+
+describe("console history state", () => {
+  afterEach(() => at("/"));
+
+  it("seeds the first Console entry with step 0 and keeps its address", () => {
+    window.history.replaceState(null, "", "/console/spaces?tab=1#top");
+    seedConsoleHistory();
+
+    expect(window.history.state).toMatchObject({
+      surface: "console",
+      step: 0,
+      entry: expect.any(Boolean),
+    });
+    expect(window.location.pathname).toBe("/console/spaces");
+    expect(window.location.search).toBe("?tab=1");
+    expect(window.location.hash).toBe("#top");
+  });
+
+  it("keeps a state an earlier Console entry already recorded", () => {
+    window.history.replaceState(
+      { surface: "console", step: 2, entry: false },
+      "",
+      "/console/account",
+    );
+    seedConsoleHistory();
+    expect(window.history.state).toEqual({ surface: "console", step: 2, entry: false });
+  });
+
+  it("pushes monotonically and replaces without moving the step", () => {
+    at("/console/spaces");
+    seedConsoleHistory();
+    const entry = window.history.state.entry;
+
+    pushConsoleHistory("/console/admin");
+    expect(window.history.state).toEqual({ surface: "console", step: 1, entry });
+
+    replaceConsoleHistory("/console/admin/accounts");
+    expect(window.history.state).toEqual({ surface: "console", step: 1, entry });
+
+    pushConsoleHistory("/console/account");
+    expect(window.history.state).toEqual({ surface: "console", step: 2, entry });
+  });
+
+  it("starts a new step when the current state is not the Console's", () => {
+    window.history.replaceState({ chat: "c1" }, "", "/console/spaces");
+    replaceConsoleHistory("/console/account");
+    expect(window.history.state).toMatchObject({ surface: "console", step: 0 });
+
+    window.history.replaceState({ chat: "c1" }, "", "/console/spaces");
+    pushConsoleHistory("/console/admin");
+    expect(window.history.state).toMatchObject({ surface: "console", step: 1 });
   });
 });

@@ -12,6 +12,7 @@ import {
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import PageHeader from "@/shared/ui/PageHeader";
+import { pushConsoleHistory } from "../model/consoleRoute";
 
 export default function HostAccountPage(props: {
   account: HostAccount;
@@ -19,6 +20,8 @@ export default function HostAccountPage(props: {
   onSignedOut: () => void;
   /** Reports the Account after it moves to a new email address. */
   onEmailChanged?: (account: HostAccount) => void;
+  /** Runs after the Account verifies its email address. */
+  onEmailVerified?: () => void | Promise<void>;
 }) {
   const [sessions, setSessions] = createSignal<Session[]>([]);
   const [sessionsStatus, setSessionsStatus] = createSignal<SessionsStatus>("idle");
@@ -168,7 +171,7 @@ export default function HostAccountPage(props: {
         onSignOut={signOut}
         onSessionExpired={props.onSignedOut}
         onEnterDeviceCode={() => {
-          window.history.pushState(null, "", "/device");
+          pushConsoleHistory("/device");
           window.dispatchEvent(new PopStateEvent("popstate"));
         }}
         onSignOutEverywhere={signOutEverywhere}
@@ -186,6 +189,7 @@ export default function HostAccountPage(props: {
           void refreshIdentity();
           props.onEmailChanged?.(account);
         }}
+        onEmailVerified={props.onEmailVerified}
       />
       <Show when={error()}>
         {(reason) => (

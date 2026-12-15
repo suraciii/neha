@@ -467,9 +467,13 @@ function isDirectSubdomainOf(spaceUrl, rootOrigin) {
  * Validates a Space's `GET /api/space/bootstrap` response against its own
  * origin, failing closed on any unrecognized or spoofed claim.
  *
+ * A reported `deployment_mode` is kept so callers can tell a Local deployment
+ * from a Hosted one. Older bootstraps that omit it keep their previous shape
+ * and behavior.
+ *
  * @param {string} spaceOrigin
  * @param {unknown} body
- * @returns {{ addressMode: "single_origin", rootOrigin: null } | { addressMode: "subdomain", rootOrigin: string } | null}
+ * @returns {{ addressMode: "single_origin", rootOrigin: null, deploymentMode?: "local" | "standalone" | "cluster" } | { addressMode: "subdomain", rootOrigin: string, deploymentMode?: "local" | "standalone" | "cluster" } | null}
  */
 function validateSpaceBootstrap(spaceOrigin, body) {
   if (typeof body !== "object" || body === null) return null;
@@ -487,14 +491,27 @@ function validateSpaceBootstrap(spaceOrigin, body) {
     return null;
   }
   const payload = /** @type {Record<string, any>} */ (body);
+  /** @type {"local" | "standalone" | "cluster" | undefined} */
+  let deploymentMode;
+  if (payload.deployment_mode !== undefined) {
+    if (
+      typeof payload.deployment_mode !== "string" ||
+      !["local", "standalone", "cluster"].includes(payload.deployment_mode)
+    ) {
+      return null;
+    }
+    deploymentMode = /** @type {"local" | "standalone" | "cluster"} */ (payload.deployment_mode);
+  }
   if (payload.address_mode === "single_origin") {
-    return { addressMode: "single_origin", rootOrigin: null };
+    if (deploymentMode === undefined) return { addressMode: "single_origin", rootOrigin: null };
+    return { addressMode: "single_origin", rootOrigin: null, deploymentMode };
   }
   if (payload.address_mode === "subdomain") {
     if (typeof payload.root_origin !== "string") return null;
     const root = normalizedRoot(payload.root_origin);
     if (root === null || !isDirectSubdomainOf(spaceOrigin, root)) return null;
-    return { addressMode: "subdomain", rootOrigin: root };
+    if (deploymentMode === undefined) return { addressMode: "subdomain", rootOrigin: root };
+    return { addressMode: "subdomain", rootOrigin: root, deploymentMode };
   }
   return null;
 }
@@ -502,7 +519,10 @@ function validateSpaceBootstrap(spaceOrigin, body) {
 /** Reads and validates optional bootstrap metadata stored on one remote entry. */
 function readBootstrapFields(url, entry) {
   if (typeof entry !== "object" || entry === null) return {};
-  if (entry.addressMode === "single_origin") {
+  // A Local deployment serves its Console inside its Space, never as a Hosted
+  // SingleOrigin Console, so its bootstrap never stamps that topology. Older
+  // bootstraps without a deploymentMode keep the prior Hosted behavior.
+  if (entry.addressMode === "single_origin" && entry.deploymentMode !== "local") {
     return { addressMode: "single_origin" };
   }
   if (entry.addressMode === "subdomain" && typeof entry.rootOrigin === "string") {

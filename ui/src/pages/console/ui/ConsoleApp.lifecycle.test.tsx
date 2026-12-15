@@ -74,6 +74,7 @@ function mockLifecycle(options: {
   initialized?: boolean;
   emailDelivery?: boolean;
   pending?: (account: HostAccount) => number;
+  redeemAccount?: HostAccount;
 }) {
   let current = options.current;
   let initialized = options.initialized ?? true;
@@ -118,6 +119,36 @@ function mockLifecycle(options: {
     }
     if (path === "/api/host/spaces" && method === "GET") {
       return jsonAnswer({ spaces: [] });
+    }
+    if (path === "/api/host/me" && method === "GET") {
+      if (!current) throw new Error("the Account page requires an Account");
+      return jsonAnswer({ ...current, has_authenticator: false, has_password: false });
+    }
+    if (path === "/api/host/sessions" && method === "GET") {
+      return jsonAnswer([]);
+    }
+    if (path === "/api/host/passkeys" && method === "GET") {
+      return jsonAnswer([]);
+    }
+    if (path === "/api/host/identities" && method === "GET") {
+      return jsonAnswer({ identities: [] });
+    }
+    if (path === "/api/host/admin/accounts" && method === "GET") {
+      return jsonAnswer({ accounts: [] });
+    }
+    if (path === "/api/host/invitations/lookup" && method === "POST") {
+      return jsonAnswer({ quota: 1 });
+    }
+    if (path === "/api/host/invitations/redeem" && method === "POST") {
+      if (!options.redeemAccount) throw new Error("this test has no redeem answer");
+      current = options.redeemAccount;
+      return jsonAnswer(current);
+    }
+    if (path === "/api/host/email/change/request" && method === "POST") {
+      if (!current) throw new Error("email change requires an Account");
+      const body = JSON.parse(String(init?.body)) as { email: string };
+      current = { ...current, email: body.email, email_verified: true };
+      return jsonAnswer({ sent: false, account: current });
     }
     if (path === "/api/host/email/verify/request" && method === "POST") {
       return jsonAnswer({ sent: true });
@@ -227,6 +258,153 @@ describe("ConsoleApp account lifecycle", () => {
     expect(
       fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refreshes the Administration banner and pending badge after verifying in Account & security", async () => {
+    window.history.replaceState(null, "", "/console/admin/invitations");
+    const { fetchSpy } = mockLifecycle({
+      current: { ...operator, email_verified: false },
+      emailDelivery: true,
+      pending: (account) => (account.email_verified ? 2 : 0),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Verify your Operator email")).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Verify email" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/account"));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Verify your email" })).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Send code" })));
+    const codeInput = await waitFor(() => view.getByLabelText("Verification code"));
+    flush(() => fireEvent.input(codeInput, { target: { value: "123456" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Verify" })));
+
+    await waitFor(() =>
+      expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("2"),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Administration" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/admin/invitations"));
+    await waitFor(() => expect(view.queryByText("Verify your Operator email")).toBeNull());
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refreshes pending counts after the Account changes its email", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const { fetchSpy } = mockLifecycle({
+      current: member,
+      emailDelivery: false,
+      pending: (account) => (account.email === "new@example.test" ? 3 : 0),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Change email" })).toBeTruthy());
+    expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    const newEmail = await waitFor(() => view.getByLabelText("New email"));
+    flush(() => fireEvent.input(newEmail, { target: { value: "new@example.test" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+
+    await waitFor(() => expect(view.getByText("Email changed.")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("3"),
+    );
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refreshes Console capabilities after redeeming an invitation while signed out", async () => {
+    window.history.replaceState(null, "", "/invite#invite-secret");
+    const { fetchSpy } = mockLifecycle({
+      current: null,
+      redeemAccount: member,
+      pending: (account) => (account.id === member.id ? 1 : 0),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Create account" })).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "member@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Member" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form") as HTMLFormElement));
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("1"),
+    );
+    expect(
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it("refreshes Console capabilities after signing in from an invitation link", async () => {
+    window.history.replaceState(null, "", "/invite#invite-secret");
+    const { fetchSpy } = mockLifecycle({
+      current: null,
+      pending: (account) => (account.is_operator ? 2 : 0),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Already have an account? Sign in" })).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: "Already have an account? Sign in" })),
+    );
+    await signIn(view, operator.email ?? "");
+    await waitFor(() => expect(view.getByText(/Signed in as/)).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Console" })));
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("2"),
+    );
+  });
+
+  it("writes an explicit monotonic Console history step and returns to the entry", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    mockLifecycle({ current: operator });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.getByRole("link", { name: "Administration" })).toBeTruthy();
+    const entry = window.history.state?.entry;
+    expect(typeof entry).toBe("boolean");
+    expect(window.history.state).toMatchObject({ surface: "console", step: 0 });
+
+    flush(() => fireEvent.click(view.getByRole("link", { name: "Administration" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/admin/invitations"));
+    expect(window.history.state).toEqual({ surface: "console", step: 1, entry });
+
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/admin/accounts"));
+    expect(window.history.state).toEqual({ surface: "console", step: 1, entry });
+
+    window.history.back();
+    await waitFor(() => expect(window.location.pathname).toBe("/console/spaces"));
+    expect(window.history.state).toEqual({ surface: "console", step: 0, entry });
   });
 
   it("refreshes capabilities after first-run setup so the Operator sees Administration", async () => {

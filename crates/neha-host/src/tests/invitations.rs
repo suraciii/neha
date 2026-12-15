@@ -2734,7 +2734,8 @@ async fn an_unverified_account_cannot_hijack_a_direct_invitation_by_changing_its
             ._running
             .hosting
             .cp
-            .direct_space_invitations_enabled(),
+            .direct_space_invitations_enabled()
+            .await,
         "a deployment without mail or an external provider offers no direct invitations"
     );
     let seeded = fixture
@@ -2831,6 +2832,129 @@ async fn an_unverified_account_cannot_hijack_a_direct_invitation_by_changing_its
         .await
         .expect("the Account config");
     assert_eq!(config["console"]["invitations"]["received"], json!(false));
+    assert_eq!(config["console"]["invitations"]["pending_count"], json!(0));
+}
+
+#[tokio::test]
+async fn oidc_only_deployments_offer_direct_invitations_but_keep_the_email_verification_gate() {
+    let fixture = Fixture::start_multi_with_auth(neha_space::config::AuthConfig {
+        password_login: true,
+        providers: vec![neha_space::config::ExternalProvider {
+            id: "corp".to_owned(),
+            kind: neha_space::config::ExternalProviderKind::Oidc,
+            display_name: "Corp SSO".to_owned(),
+            client_id: "neha-test-client".to_owned(),
+            client_secret: "test-client-secret".to_owned(),
+            issuer: Some("https://idp.example.test".to_owned()),
+            tenant: None,
+            scopes: vec![
+                "openid".to_owned(),
+                "email".to_owned(),
+                "profile".to_owned(),
+            ],
+            allowed_email_domains: Vec::new(),
+            allow_sign_up: None,
+            trust_unverified_email: false,
+        }],
+    })
+    .await;
+    assert!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .direct_space_invitations_enabled()
+            .await,
+        "an external provider verifies email even without SMTP"
+    );
+    let root_cookie = fixture.set_up().await;
+    let space = fixture.create_space(&root_cookie, "OIDC Space").await;
+    let space_id = space["id"].as_str().expect("a Space id");
+    let address = space["address"].as_str().expect("a Space address");
+    let config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&root_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Owner config");
+    assert_eq!(config["direct_invitations"], json!(true));
+    assert_eq!(config["console"]["invitations"]["received"], json!(true));
+
+    let (host, space_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
+    let created = fixture
+        .post(
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
+            json!({"recipient": "victim@example.com"}),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let created: Value = created.json().await.expect("the direct invitation");
+    assert_eq!(created["invitation"]["kind"], json!("direct"));
+    let invitation_id = created["invitation"]["id"]
+        .as_str()
+        .expect("an invitation id")
+        .to_owned();
+
+    // A password Account that never proved its address cannot redirect a
+    // direct invitation to itself by changing its email to the recipient.
+    let (attacker, attacker_cookie) = fixture
+        .redeem_account(&root_cookie, "attacker@example.com", 1)
+        .await;
+    assert_eq!(attacker["email_verified"], json!(false));
+    let changed = fixture
+        .post(
+            "/api/host/email/change/request",
+            DOMAIN,
+            Some(&attacker_cookie),
+            json!({
+                "email": "victim@example.com",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    let changed: Value = changed.json().await.expect("the changed Account");
+    assert_eq!(changed["sent"], json!(false));
+    assert_eq!(changed["account"]["email"], json!("victim@example.com"));
+    assert_eq!(changed["account"]["email_verified"], json!(false));
+
+    let refused = fixture
+        .get(
+            "/api/host/space-invitations/received",
+            DOMAIN,
+            Some(&attacker_cookie),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        refused.json::<Value>().await.expect("the inbox refusal"),
+        json!({
+            "code": "email_unverified",
+            "message": "verify your email address before opening Space invitations",
+        })
+    );
+    for path in [
+        format!("/api/host/space-invitations/received/{invitation_id}/accept"),
+        format!("/api/host/space-invitations/received/{invitation_id}/decline"),
+    ] {
+        let refused = fixture
+            .post(&path, DOMAIN, Some(&attacker_cookie), json!({}))
+            .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(
+            refused.json::<Value>().await.expect("the gate refusal")["code"],
+            json!("email_unverified")
+        );
+    }
+    let config: Value = fixture
+        .get("/api/host/config", DOMAIN, Some(&attacker_cookie))
+        .await
+        .json()
+        .await
+        .expect("the Account config");
+    assert_eq!(config["console"]["invitations"]["received"], json!(true));
     assert_eq!(config["console"]["invitations"]["pending_count"], json!(0));
 }
 

@@ -23,7 +23,10 @@ import {
   type ConsoleSection,
   consoleHref,
   isConsolePath,
+  pushConsoleHistory,
   readConsoleAddress,
+  replaceConsoleHistory,
+  seedConsoleHistory,
 } from "../model/consoleRoute";
 import { createEmailVerification } from "../model/emailVerification";
 import { call, HostError } from "../model/hostApi";
@@ -173,11 +176,12 @@ export default function ConsoleApp() {
     setInviteToken,
     setJoining,
     onJoined: () => {
-      window.history.replaceState(null, "", consoleHref("spaces"));
+      replaceConsoleHistory(consoleHref("spaces"));
       syncRoute();
     },
     resetEmailVerification,
     loadAccountData,
+    refreshConfig,
     refs: joinRefs,
   });
 
@@ -187,7 +191,6 @@ export default function ConsoleApp() {
     adminSpaces,
     setAdminSpaces,
     adminSystem,
-    setAdminSystem,
     loadingSystem,
     adminTab,
     armedAccount,
@@ -201,6 +204,7 @@ export default function ConsoleApp() {
     loadAdminAccounts,
     loadAdminSpaces,
     loadAdminSystem,
+    resetAdminActions,
     selectAdminTab,
     protectedAccount,
     toggleAccount,
@@ -278,8 +282,8 @@ export default function ConsoleApp() {
   }
 
   const navigate = (path: string, replace = false): void => {
-    if (replace) window.history.replaceState(null, "", path);
-    else window.history.pushState(null, "", path);
+    if (replace) replaceConsoleHistory(path);
+    else pushConsoleHistory(path);
     syncRoute();
   };
 
@@ -319,7 +323,7 @@ export default function ConsoleApp() {
     if (!adminTabsFor(config()).includes(tab)) return;
     selectAdminTab(tab);
     const href = consoleHref("admin", tab);
-    if (window.location.pathname !== href) window.history.replaceState(null, "", href);
+    if (window.location.pathname !== href) replaceConsoleHistory(href);
     adminBilling.disarmBilling();
     void ensureAdminTabLoaded(tab, config());
   }
@@ -350,15 +354,13 @@ export default function ConsoleApp() {
 
   const {
     invitations,
-    setInvitations,
     invitationQuota,
     setInvitationQuota,
-    setGenerated,
     copyState,
-    resetCopy,
     armedRevoke,
     setArmedRevoke,
     loadInvitations,
+    resetInvitations,
     generateInvitation,
     generatedLink,
     copyInvitation,
@@ -445,6 +447,22 @@ export default function ConsoleApp() {
     return value;
   }
 
+  // After the Account verifies its email, the capability counts and the
+  // Administration banner come from a fresh config, and any inbox or Admin
+  // list already loaded follows the verified Account.
+  async function refreshVerifiedAccountData(): Promise<void> {
+    let fresh: Config | null = null;
+    try {
+      fresh = await refreshConfig();
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+    const work: Promise<unknown>[] = [];
+    if (reloadInvitationsInbox !== undefined) work.push(reloadInvitationsInbox());
+    if (capabilitiesOf(fresh ?? config())?.administration?.accounts) work.push(loadAdminAccounts());
+    await Promise.allSettled(work);
+  }
+
   // A sign-out or account switch must never leave the previous Account's
   // capabilities or Administration data in memory.
   function clearConfigAccount(): void {
@@ -467,18 +485,9 @@ export default function ConsoleApp() {
   function clearConsoleData(): void {
     resetEmailVerification();
     setSpaces([]);
-    setInvitations([]);
-    setGenerated(null);
-    resetCopy();
-    setArmedRevoke(null);
-    setAdminAccounts([]);
-    setAdminSpaces([]);
-    setAdminSystem(null);
+    resetInvitations();
+    resetAdminActions();
     adminBilling.resetAdminBilling();
-    setArmedAccount(null);
-    setArmedResetAuthenticator(null);
-    setArmedSpace(null);
-    setArmedReleaseAddress(null);
   }
 
   async function ensureAdminTabLoaded(
@@ -545,7 +554,7 @@ export default function ConsoleApp() {
     // moves to the first tab it may open.
     if (requestedTab !== null) {
       const href = consoleHref("admin", resolved);
-      if (window.location.pathname !== href) window.history.replaceState(null, "", href);
+      if (window.location.pathname !== href) replaceConsoleHistory(href);
     }
     void ensureAdminTabLoaded(resolved, configValue);
   }
@@ -555,7 +564,7 @@ export default function ConsoleApp() {
   function settleBarePath(): void {
     const path = window.location.pathname.replace(/\/+$/, "") || "/";
     if (path !== "/" && path !== "/login") return;
-    window.history.replaceState(null, "", consoleHref(defaultSection()));
+    replaceConsoleHistory(consoleHref(defaultSection()));
     syncRoute();
   }
 
@@ -575,7 +584,7 @@ export default function ConsoleApp() {
     setLoginReturnTo(returnToFromLocation());
     const address = readConsoleAddress();
     if (address.canonical !== null) {
-      window.history.replaceState(null, "", address.canonical);
+      replaceConsoleHistory(address.canonical);
     }
     const current = address.canonical === null ? address : readConsoleAddress();
     setSection(current.section);
@@ -601,11 +610,11 @@ export default function ConsoleApp() {
       syncRoute();
       const entry = consoleEntryTarget(value);
       if (entry !== null) {
-        window.history.replaceState(null, "", entry);
+        replaceConsoleHistory(entry);
         syncRoute();
       }
       if (value.account && loginReturnTo() !== "") {
-        window.history.replaceState(null, "", loginReturnTo());
+        replaceConsoleHistory(loginReturnTo());
         syncRoute();
         if (device()) return;
       }
@@ -668,13 +677,14 @@ export default function ConsoleApp() {
     const url = new URL(window.location.href);
     url.searchParams.delete("space");
     url.searchParams.delete("failed");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    replaceConsoleHistory(`${url.pathname}${url.search}${url.hash}`);
   }
 
-  async function enterReturnSpace() {
-    const spaceId = returnSpaceId();
-    if (!spaceId || returnFailed()) {
-      const failed = returnFailed();
+  async function enterReturnSpace(
+    spaceId: string = returnSpaceId(),
+    failed: boolean = returnFailed(),
+  ) {
+    if (!spaceId || failed) {
       clearSpaceReturn();
       setError(failed ? t("console.login.return_failed") : null);
       await loadAccountData();
@@ -749,24 +759,34 @@ export default function ConsoleApp() {
   }
 
   async function afterLogin(value: Account) {
+    // Shared sign-in helpers may clear the address bar before this runs; put
+    // the Console's history state back if they did.
+    seedConsoleHistory();
     resetEmailVerification();
     const next = await latestConfig(value);
     let routeSettled = false;
     if (loginReturnTo() !== "") {
-      window.history.replaceState(null, "", loginReturnTo());
+      replaceConsoleHistory(loginReturnTo());
       syncRoute();
       routeSettled = true;
       if (device()) return;
     }
     if (returnSpaceId() !== "") {
-      await enterReturnSpace();
+      // LoginView.restoreReturn() already dropped `failed=1` from the address:
+      // this sign-in is new, so retry the Space handoff instead of showing the
+      // previous attempt's failure for a session that just succeeded.
+      const spaceId = spaceReturnFromLocation() || returnSpaceId();
+      const failed = spaceReturnFailedFromLocation();
+      setReturnSpaceId(spaceId);
+      setReturnFailed(failed);
+      await enterReturnSpace(spaceId, failed);
       settleBarePath();
       return;
     }
     if (next === null) return;
     const entry = consoleEntryTarget(next);
     if (entry !== null) {
-      window.history.replaceState(null, "", entry);
+      replaceConsoleHistory(entry);
       routeSettled = false;
     }
     if (!routeSettled) syncRoute();
@@ -778,7 +798,7 @@ export default function ConsoleApp() {
     const next = await latestConfig(value, true);
     if (next === null) return;
     const entry = consoleEntryTarget(next);
-    if (entry !== null) window.history.replaceState(null, "", entry);
+    if (entry !== null) replaceConsoleHistory(entry);
     syncRoute();
     await loadAccountData();
   }
@@ -794,7 +814,7 @@ export default function ConsoleApp() {
   function signedOut() {
     clearConfigAccount();
     clearConsoleData();
-    window.history.replaceState(null, "", "/login");
+    replaceConsoleHistory("/login");
     syncRoute();
   }
 
@@ -805,6 +825,9 @@ export default function ConsoleApp() {
   }
 
   onSettled(() => {
+    // Seed the Console's explicit history state before its first route write;
+    // the Android shell reads it to step back inside the Console.
+    seedConsoleHistory();
     // The Host page draws the same theme as the client: while System is chosen
     // it follows the device instead of holding the preference it opened with.
     const stopTheme = watchSystemTheme();
@@ -826,7 +849,7 @@ export default function ConsoleApp() {
       const code = deviceCodeFromLocation();
       const target = `/device${code === null ? "" : `?code=${encodeURIComponent(code)}`}`;
       setLoginReturnTo(target);
-      window.history.replaceState(null, "", `/login?return_to=${encodeURIComponent(target)}`);
+      replaceConsoleHistory(`/login?return_to=${encodeURIComponent(target)}`);
     },
   );
 
@@ -1018,7 +1041,9 @@ export default function ConsoleApp() {
           <div class="host__bar-actions">
             <Show when={singleOrigin() && account()}>
               <a class="btn btn--quiet console__back" href="/">
-                ← {t("console.backToSpace", { name: spaceLabel() })}
+                <span class="console__back-label">
+                  ← {t("console.backToSpace", { name: spaceLabel() })}
+                </span>
               </a>
             </Show>
             <Show when={account()}>
@@ -1110,7 +1135,10 @@ export default function ConsoleApp() {
                     config={known()}
                     accountInvitationToken={inviteToken()}
                     clearFragmentOnSubmit
-                    onAuthed={resumeAfterLogin}
+                    onAuthed={async (value) => {
+                      await resumeAfterLogin(value);
+                      seedConsoleHistory();
+                    }}
                   />
                 </Show>
 
@@ -1225,9 +1253,11 @@ export default function ConsoleApp() {
                     account={account() as HostAccount}
                     config={known()}
                     onSignedOut={signedOut}
-                    onEmailChanged={(value) =>
-                      setConfig((current) => (current ? { ...current, account: value } : current))
-                    }
+                    onEmailChanged={(value) => {
+                      setConfig((current) => (current ? { ...current, account: value } : current));
+                      void refreshConfig().catch((reason) => setError(errorText(reason)));
+                    }}
+                    onEmailVerified={() => refreshVerifiedAccountData()}
                   />
                 </Show>
 

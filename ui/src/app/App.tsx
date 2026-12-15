@@ -826,7 +826,15 @@ export default function App() {
         // load its copy before the lazy Console takes the page.
         await useCatalog("console").catch(() => undefined);
         setHostFallback(true);
-        if (location.pathname === "/") history.replaceState(null, "", "/console/spaces");
+        // A root return names the Space to enter after signing in (`?space=`).
+        // Keep that address and its query for the Console to consume instead
+        // of replacing it with a plain Your Spaces entry.
+        if (
+          location.pathname === "/" &&
+          new URLSearchParams(location.search).get("space") === null
+        ) {
+          history.replaceState(null, "", "/console/spaces");
+        }
         setReady(true);
         return;
       }

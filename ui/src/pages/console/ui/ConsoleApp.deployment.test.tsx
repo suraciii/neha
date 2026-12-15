@@ -1823,6 +1823,46 @@ describe("ConsoleApp Space return", () => {
       fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
     ).toBe(false);
   });
+
+  it("enters the Space after signing in from a failed root return", async () => {
+    window.history.replaceState(null, "", "/?space=space-1&failed=1");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      loginAccount: account,
+      quota: 1,
+      spaces: [space],
+      spaceEnterUrl: handoffUrl,
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(window.location.pathname).toBe("/");
+    expect(window.location.search).toBe("?space=space-1&failed=1");
+
+    const form = formWithInput(view.baseElement, 'input[autocomplete="current-password"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: account.email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config")).toHaveLength(
+      2,
+    );
+  });
 });
 
 describe("ConsoleApp email verification", () => {

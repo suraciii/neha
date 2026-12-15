@@ -112,7 +112,9 @@ function pathnameOf(value) {
  * The deployment config names both the address mode and the deployment mode;
  * when that endpoint is unavailable, a validated `/api/space/bootstrap` that
  * claims single-origin is the same proof the Space's own load uses. Anything
- * else stays unproven so the caller fails closed.
+ * else stays unproven so the caller fails closed. A Local deployment is never
+ * a Hosted SingleOrigin, even when its bootstrap claims single-origin; only an
+ * older bootstrap without a deployment mode keeps the previous Hosted proof.
  */
 async function probeHostedSingleOrigin(origin) {
   let config = null;
@@ -127,7 +129,7 @@ async function probeHostedSingleOrigin(origin) {
   try {
     const bootstrap =
       typeof ctx.fetchSpaceBootstrap === "function" ? await ctx.fetchSpaceBootstrap(origin) : null;
-    return bootstrap?.addressMode === "single_origin";
+    return bootstrap?.addressMode === "single_origin" && bootstrap?.deploymentMode !== "local";
   } catch (error) {
     ctx.log("the Space bootstrap could not be read:", error.message);
     return false;

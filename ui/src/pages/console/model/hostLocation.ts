@@ -1,5 +1,7 @@
 //! Reading the current Console route and its return/invite state.
 
+import { pushConsoleHistory } from "./consoleRoute";
+
 export function isJoinLocation(): boolean {
   return window.location.pathname.replace(/\/+$/, "") === "/invite";
 }
@@ -95,6 +97,6 @@ export function spaceInviteTokenFromLocation(): string {
  */
 export function enterInvitationRoute(url: string): void {
   const next = new URL(url);
-  window.history.pushState(null, "", `${next.pathname}${next.search}${next.hash}`);
+  pushConsoleHistory(`${next.pathname}${next.search}${next.hash}`);
   window.dispatchEvent(new Event("popstate"));
 }

@@ -1028,6 +1028,7 @@ test("a saved Console address without metadata probes its Space and still opens 
   assert.ok(rootView, "the probed Console address opens the root view");
   assert.equal(rootView.webContents.url, consoleUrl);
   assert.deepEqual(bridged, [], "no Space renderer loads the Console page");
+  assert.equal(shell.readSaved().roots, undefined);
 });
 
 test("an unverifiable Console address falls back to the Space root, never bridged", async (t) => {
@@ -1469,6 +1470,84 @@ test("an unproven remote Space never loads a Console path in its bridged view", 
     "a Local deployment is not probed into a Hosted root view",
   );
   assert.equal(shell.readSaved().remotes[0].addressMode, undefined);
+  assert.ok(
+    shell.logLines.some((line) => line.includes("blocked a navigation to https://neha.example.com")),
+  );
+});
+
+test("a Local deployment bootstrap never proves a Hosted SingleOrigin Console while config is unavailable", async (t) => {
+  const singleSpace = "https://neha.example.com";
+  const consoleUrl = `${singleSpace}/console/account`;
+  const shell = await bootShell(t, {
+    savedModel: {
+      version: 3,
+      remotes: [{ url: `${singleSpace}/` }],
+      last: singleSpace,
+    },
+    onRequest: async (origin, options) => {
+      if (origin !== singleSpace) return { status: 404, body: "" };
+      if (options.path === "/api/space/bootstrap") {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            address_mode: "single_origin",
+            deployment_mode: "local",
+            root_origin: singleSpace,
+          }),
+        };
+      }
+      // The deployment config is transiently unavailable, so the probe must
+      // fall back to the Space bootstrap.
+      return { status: 404, body: "" };
+    },
+  });
+  const spaceView = shell.views.find((view) =>
+    view.options.webPreferences.additionalArguments.includes("--neha-space"),
+  );
+  assert.ok(spaceView);
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(
+    shell.readSaved().remotes[0].addressMode,
+    undefined,
+    "a Local deployment's bootstrap is not saved as Hosted SingleOrigin",
+  );
+  assert.equal(shell.readSaved().roots, undefined);
+
+  let prevented = false;
+  spaceView.webContents.emit(
+    "will-navigate",
+    { preventDefault: () => (prevented = true) },
+    consoleUrl,
+  );
+  assert.equal(prevented, true);
+  await flush();
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(spaceView.webContents.url, `${singleSpace}/`);
+  assert.equal(
+    spaceView.webContents.loads.includes(consoleUrl),
+    false,
+    "a Local deployment is never loaded as a bridged Console",
+  );
+  assert.equal(
+    shell.views.some((view) =>
+      view.options.webPreferences.additionalArguments.includes("--neha-root"),
+    ),
+    false,
+    "a Local deployment is not probed into a Hosted root view",
+  );
+  assert.equal(shell.readSaved().remotes[0].addressMode, undefined);
+  assert.ok(
+    shell.requests.some((req) => req.origin === singleSpace && req.path === "/api/host/config"),
+    "the probe asks the deployment config first",
+  );
+  assert.ok(
+    shell.requests.filter(
+      (req) => req.origin === singleSpace && req.path === "/api/space/bootstrap",
+    ).length >= 2,
+    "the probe falls back to the Space bootstrap",
+  );
   assert.ok(
     shell.logLines.some((line) => line.includes("blocked a navigation to https://neha.example.com")),
   );

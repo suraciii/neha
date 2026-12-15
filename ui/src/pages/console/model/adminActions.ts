@@ -2,6 +2,7 @@
 
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
+import { messageFor } from "@/shared/lib/errors";
 import { call, HostError } from "./hostApi";
 import type {
   Account,
@@ -35,26 +36,52 @@ export function createAdminActions(deps: AdminActionsDeps) {
   const [armedSpace, setArmedSpace] = createSignal<string | null>(null);
   const [armedReleaseAddress, setArmedReleaseAddress] = createSignal<string | null>(null);
 
+  // A sign-out may land while an Administration read is still in flight. Only
+  // the latest read may publish, so the next Operator never inherits the
+  // previous session's rows or error.
+  let accountsGeneration = 0;
+  let spacesGeneration = 0;
+  let systemGeneration = 0;
+
   async function loadAdminAccounts() {
+    const generation = ++accountsGeneration;
     const value = await call<AdminAccountsResponse>("GET", "/api/host/admin/accounts");
+    if (generation !== accountsGeneration) return;
     setAdminAccounts(value.accounts);
   }
 
   async function loadAdminSpaces() {
+    const generation = ++spacesGeneration;
     const value = await call<AdminSpacesResponse>("GET", "/api/host/admin/spaces");
+    if (generation !== spacesGeneration) return;
     setAdminSpaces(value.spaces);
   }
 
   async function loadAdminSystem() {
+    const generation = ++systemGeneration;
     setLoadingSystem(true);
     try {
       const value = await call<AdminSystemView>("GET", "/api/host/admin/system");
-      setAdminSystem(value);
+      if (generation === systemGeneration) setAdminSystem(value);
     } catch (reason) {
-      deps.setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+      if (generation === systemGeneration) deps.setError(messageFor(reason));
     } finally {
-      setLoadingSystem(false);
+      if (generation === systemGeneration) setLoadingSystem(false);
     }
+  }
+
+  function resetAdminActions() {
+    accountsGeneration += 1;
+    spacesGeneration += 1;
+    systemGeneration += 1;
+    setAdminAccounts([]);
+    setAdminSpaces([]);
+    setAdminSystem(null);
+    setLoadingSystem(false);
+    setArmedAccount(null);
+    setArmedResetAuthenticator(null);
+    setArmedSpace(null);
+    setArmedReleaseAddress(null);
   }
 
   function selectAdminTab(tab: AdminTab) {
@@ -244,6 +271,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
     loadAdminAccounts,
     loadAdminSpaces,
     loadAdminSystem,
+    resetAdminActions,
     selectAdminTab,
     protectedAccount,
     toggleAccount,

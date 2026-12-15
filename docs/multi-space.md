@@ -167,7 +167,7 @@ line that says where an invitation comes from. A single-Space Hosted Deployment
 does not show this form; its invitation links open at the root origin.
 
 **Create Space** appears only while the Account's Space quota has room. With no
-quota the page says so and points at **Join a Space**; with the whole quota
+quota the page says so and points at **Invitations**; with the whole quota
 used it states the count and offers deletion instead of a form the Space would
 refuse.
 
