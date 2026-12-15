@@ -136,25 +136,34 @@ impl RemoteConnector {
             .workers
             .as_ref()
             .ok_or_else(|| "this Space does not run managed Desktops".to_owned())?;
+        let restore = worker.needs_workspace_restore(self.computer);
         // A Worker already online is hot: hold demand for this turn and go.
         if let Some(link) = self.links.link(self.computer)
             && !link.is_closed()
             && worker.draining_reason(self.computer).is_none()
         {
+            let kind = if restore { "restore" } else { "hot" };
             if let Some((outcome, message)) = self.stopped_or_inactive() {
-                self.record(outcome, 0);
+                self.record(kind, outcome, 0);
                 return Err(message);
             }
             if self.budget.is_some_and(|budget| {
                 budget.as_microseconds() <= neha::time::Timestamp::now().as_microseconds()
             }) {
-                self.record("timeout", 0);
+                self.record(kind, "timeout", 0);
                 return Err("the run exceeded its time budget".to_owned());
             }
-            self.record("ready", 0);
+            self.record(kind, "ready", 0);
             let guard = worker.acquire_run_demand(self.computer, self.run, self.acting);
             return Ok((link, Some(guard)));
         }
+        let kind = if restore { "restore" } else { "cold" };
+        // A restoring Workspace gets the relaxed five-minute restore budget,
+        // an archiving one the archive timeout plus the restore budget; every
+        // ordinary wake keeps the 60-second attach window.
+        let wake_timeout = worker
+            .workspace_wake_timeout(self.computer)
+            .map_or(self.wake_timeout, |budget| budget.max(self.wake_timeout));
 
         let started = std::time::Instant::now();
         let mut stop = self.stop.clone();
@@ -166,11 +175,8 @@ impl RemoteConnector {
         let drain_generation = worker.drain_generation(self.computer);
         let mut status_tick = tokio::time::interval(Duration::from_millis(100));
         status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut window = WaitWindow::new(
-            tokio::time::Instant::now(),
-            self.wake_timeout,
-            self.pull_timeout,
-        );
+        let mut window =
+            WaitWindow::new(tokio::time::Instant::now(), wake_timeout, self.pull_timeout);
         window.observe(worker.pulling(self.computer), tokio::time::Instant::now());
         let budget_deadline = self.budget.map(|budget| {
             let remaining = budget
@@ -182,7 +188,7 @@ impl RemoteConnector {
         // the already-set values explicitly keeps a pre-set stop or Pod drain
         // from being missed by a receiver that treats them as already read.
         if let Some((outcome, message)) = self.stopped_or_inactive() {
-            self.record(outcome, started.elapsed().as_millis() as u64);
+            self.record(kind, outcome, started.elapsed().as_millis() as u64);
             return Err(message);
         }
 
@@ -199,19 +205,19 @@ impl RemoteConnector {
                         result = &mut admission => break match result {
                             Ok(()) => true,
                             Err(refusal) => {
-                                self.record("billing_refused", started.elapsed().as_millis() as u64);
+                                self.record(kind, "billing_refused", started.elapsed().as_millis() as u64);
                                 return Err(refusal.privacy_safe().message());
                             }
                         },
                         _ = stop.changed() => {
                             if *stop.borrow() {
-                                self.record("cancelled", started.elapsed().as_millis() as u64);
+                                self.record(kind, "cancelled", started.elapsed().as_millis() as u64);
                                 return Err("the run was stopped".to_owned());
                             }
                         }
                         _ = runs_drain.changed() => {
                             if *runs_drain.borrow() {
-                                self.record("pod_draining", started.elapsed().as_millis() as u64);
+                                self.record(kind, "pod_draining", started.elapsed().as_millis() as u64);
                                 return Err("this Space is moving to another host".to_owned());
                             }
                         }
@@ -222,7 +228,7 @@ impl RemoteConnector {
                             if worker.drain_generation(self.computer) != drain_generation
                                 && let Some(view) = worker.drain(self.computer)
                             {
-                                self.record("draining", started.elapsed().as_millis() as u64);
+                                self.record(kind, "draining", started.elapsed().as_millis() as u64);
                                 return Err(view.reason);
                             }
                         }
@@ -232,7 +238,7 @@ impl RemoteConnector {
                         _ = status_tick.tick() => {
                             window.observe(worker.pulling(self.computer), tokio::time::Instant::now());
                             if let Some((outcome, message)) = self.stopped_or_inactive() {
-                                self.record(outcome, started.elapsed().as_millis() as u64);
+                                self.record(kind, outcome, started.elapsed().as_millis() as u64);
                                 return Err(message);
                             }
                         }
@@ -250,7 +256,7 @@ impl RemoteConnector {
                             if tokio::time::Instant::now() < extended {
                                 continue;
                             }
-                            self.record("timeout", started.elapsed().as_millis() as u64);
+                            self.record(kind, "timeout", started.elapsed().as_millis() as u64);
                             return Err("the Computer did not come online in time".to_owned());
                         }
                     }
@@ -263,11 +269,11 @@ impl RemoteConnector {
         let wait_deadline =
             budget_deadline.map_or(window.deadline(), |budget| budget.min(window.deadline()));
         if now >= wait_deadline {
-            self.record("timeout", started.elapsed().as_millis() as u64);
+            self.record(kind, "timeout", started.elapsed().as_millis() as u64);
             return Err("the Computer did not come online in time".to_owned());
         }
         if let Some((outcome, message)) = self.stopped_or_inactive() {
-            self.record(outcome, started.elapsed().as_millis() as u64);
+            self.record(kind, outcome, started.elapsed().as_millis() as u64);
             return Err(message);
         }
         // A drain that appeared or changed while Billing was asked belongs to
@@ -279,26 +285,26 @@ impl RemoteConnector {
                 // Clearing the drain here and binding would dispatch work to
                 // the container that is already going away.
                 if self.links.online(self.computer) {
-                    self.record("draining", started.elapsed().as_millis() as u64);
+                    self.record(kind, "draining", started.elapsed().as_millis() as u64);
                     return Err(view.reason);
                 }
                 let Some(generation) = drain_generation else {
-                    self.record("draining", started.elapsed().as_millis() as u64);
+                    self.record(kind, "draining", started.elapsed().as_millis() as u64);
                     return Err(view.reason);
                 };
                 if !worker.clear_draining_if_generation(self.computer, generation) {
-                    self.record("draining", started.elapsed().as_millis() as u64);
+                    self.record(kind, "draining", started.elapsed().as_millis() as u64);
                     return Err(worker
                         .drain(self.computer)
                         .map_or(view.reason, |now| now.reason));
                 }
             }
         } else if let Some(view) = worker.drain(self.computer) {
-            self.record("draining", started.elapsed().as_millis() as u64);
+            self.record(kind, "draining", started.elapsed().as_millis() as u64);
             return Err(view.reason);
         }
         if let Some((outcome, message)) = self.stopped_or_inactive() {
-            self.record(outcome, started.elapsed().as_millis() as u64);
+            self.record(kind, outcome, started.elapsed().as_millis() as u64);
             return Err(message);
         }
         // Subscribe before reading start-failure generation and acquiring
@@ -314,7 +320,7 @@ impl RemoteConnector {
         // two is seen by the check, and one that comes later by the change.
         loop {
             if let Some((outcome, message)) = self.stopped_or_inactive() {
-                self.record(outcome, started.elapsed().as_millis() as u64);
+                self.record(kind, outcome, started.elapsed().as_millis() as u64);
                 drop(guard);
                 return Err(message);
             }
@@ -324,7 +330,7 @@ impl RemoteConnector {
             // A ready link and the deadline can become ready in the same
             // select turn; the deadline wins so a bind never exceeds its wait.
             if tokio::time::Instant::now() >= deadline {
-                self.record("timeout", started.elapsed().as_millis() as u64);
+                self.record(kind, "timeout", started.elapsed().as_millis() as u64);
                 drop(guard);
                 return Err("the Computer did not come online in time".to_owned());
             }
@@ -332,18 +338,18 @@ impl RemoteConnector {
                 && !link.is_closed()
                 && worker.draining_reason(self.computer).is_none()
             {
-                self.record("ready", started.elapsed().as_millis() as u64);
+                self.record(kind, "ready", started.elapsed().as_millis() as u64);
                 return Ok((link, Some(guard)));
             }
             if let Some(reason) = worker.draining_reason(self.computer) {
-                self.record("draining", started.elapsed().as_millis() as u64);
+                self.record(kind, "draining", started.elapsed().as_millis() as u64);
                 drop(guard);
                 return Err(reason);
             }
             if let Some((message, at)) = worker.pull_failure(self.computer)
                 && at >= started
             {
-                self.record("pull_failed", started.elapsed().as_millis() as u64);
+                self.record(kind, "pull_failed", started.elapsed().as_millis() as u64);
                 drop(guard);
                 return Err(message);
             }
@@ -359,21 +365,21 @@ impl RemoteConnector {
                     error_message = detail.as_str(),
                     "a lazy Computer bind ended because the Worker could not start"
                 );
-                self.record("start_failed", started.elapsed().as_millis() as u64);
+                self.record(kind, "start_failed", started.elapsed().as_millis() as u64);
                 drop(guard);
                 return Err("the Computer could not be started".to_owned());
             }
             tokio::select! {
                 _ = stop.changed() => {
                     if *stop.borrow() {
-                        self.record("cancelled", started.elapsed().as_millis() as u64);
+                        self.record(kind, "cancelled", started.elapsed().as_millis() as u64);
                         drop(guard);
                         return Err("the run was stopped".to_owned());
                     }
                 }
                 _ = runs_drain.changed() => {
                     if *runs_drain.borrow() {
-                        self.record("pod_draining", started.elapsed().as_millis() as u64);
+                        self.record(kind, "pod_draining", started.elapsed().as_millis() as u64);
                         drop(guard);
                         return Err("this Space is moving to another host".to_owned());
                     }
@@ -395,7 +401,7 @@ impl RemoteConnector {
                     if tokio::time::Instant::now() < extended {
                         continue;
                     }
-                    self.record("timeout", started.elapsed().as_millis() as u64);
+                    self.record(kind, "timeout", started.elapsed().as_millis() as u64);
                     drop(guard);
                     return Err("the Computer did not come online in time".to_owned());
                 }
@@ -426,7 +432,13 @@ impl RemoteConnector {
         None
     }
 
-    fn record(&self, outcome: &'static str, wait_ms: u64) {
+    fn record(&self, kind: &'static str, outcome: &'static str, wait_ms: u64) {
+        let metrics = crate::metrics::install();
+        if outcome == "ready" {
+            metrics.worker_wake_ready(kind, wait_ms as f64 / 1000.0);
+        } else {
+            metrics.worker_wake_failure(kind, outcome);
+        }
         tracing::debug!(
             target: "neha::worker",
             event = "worker.demand.wake",

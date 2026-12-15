@@ -33,7 +33,7 @@ pub use schema::initialize;
 pub(crate) use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub(crate) use schema::{
     v37_tables_present, v38_tables_present, v40_tables_present, v42_tables_present,
-    v44_tables_present,
+    v44_tables_present, v45_tables_present,
 };
 
 static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
@@ -260,9 +260,10 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v40_tables_present(&mut connection).await?
             || !schema::v42_tables_present(&mut connection).await?
             || !schema::v44_tables_present(&mut connection).await?
+            || !schema::v45_tables_present(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema has no schema 37, 38, 40, 42, or 44 objects; run migrate-schema --expand before startup"
+                "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, or 45 objects; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

@@ -210,7 +210,7 @@ export default function ActivityCard(props: ActivityCardProps) {
       props.computers?.find((computer) => computer.id === targetId) ??
       (props.homeComputerView?.id === targetId ? props.homeComputerView : null);
     const state = hostedWorkerState(known, false);
-    if (state === "starting" || state === "asleep") return known;
+    if (state === "restoring" || state === "starting" || state === "asleep") return known;
     return null;
   };
   const wakingComputer = (): Computer | null => {

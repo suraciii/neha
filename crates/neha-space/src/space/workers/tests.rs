@@ -1499,3 +1499,2276 @@ async fn an_idle_computer_without_demand_never_provisions_and_demand_recovers() 
     supervisor_task.abort();
     close_space(&server).await;
 }
+
+// ---------------------------------------------------------------------------
+// Workspace archive and restore state machine
+// ---------------------------------------------------------------------------
+
+mod archive_tests {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+    use neha::time::Timestamp;
+
+    use crate::space::workers::test_support::{
+        FakeStore, FakeSupervisor, archive_space, close_space, fake_s3, fake_supervisor,
+        recorded_operations, run_manager_tick, test_archive_timings,
+    };
+    use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+    use crate::workers::{WorkerConfig, WorkerRuntime, WorkspaceArchiveTimings};
+
+    use super::super::{ManagerSpawn, ManagerState};
+
+    const DAY_MICROS: i64 = 86_400_000_000;
+
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        server: Arc<crate::server::SpaceServer>,
+        runtime: Arc<WorkerRuntime>,
+        config: WorkerConfig,
+        computer: Id,
+        supervisor: FakeSupervisor,
+        objects: FakeStore,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Fixture {
+        async fn open(timings: WorkspaceArchiveTimings) -> Self {
+            let (supervisor, task) = fake_supervisor().await;
+            let (endpoint, objects) = fake_s3().await;
+            let (directory, server, runtime, config, computer) =
+                archive_space(&supervisor, &endpoint, timings).await;
+            Self {
+                _directory: directory,
+                server,
+                runtime,
+                config,
+                computer,
+                supervisor,
+                objects,
+                task,
+            }
+        }
+
+        async fn close(self) {
+            self.task.abort();
+            close_space(&self.server).await;
+        }
+
+        fn manager(&self) -> ManagerSpawn<'_> {
+            ManagerSpawn {
+                server: &self.server,
+                runtime: &self.runtime,
+                config: &self.config,
+            }
+        }
+
+        async fn tick(&self, state: &mut ManagerState) {
+            let manager = self.manager();
+            let mut tasks = tokio::task::JoinSet::new();
+            run_manager_tick(state, &manager, &mut tasks, &self.server, self.computer).await;
+        }
+
+        fn stopped_state(&self) -> ManagerState {
+            let mut state = ManagerState::default();
+            state.provisioned.insert(self.computer);
+            state.stopped.insert(self.computer);
+            state
+        }
+
+        async fn row(&self) -> WorkspaceArchiveRow {
+            self.server
+                .store
+                .computer_workspace_archive(self.computer)
+                .await
+                .unwrap()
+                .expect("the Computer has a ledger row")
+        }
+
+        async fn seed_active_due(&self) {
+            let now = Timestamp::now().as_microseconds();
+            self.server
+                .store
+                .upsert_workspace_archive(WorkspaceArchiveRow {
+                    computer_id: self.computer,
+                    state: WorkspaceArchiveState::Active,
+                    last_awake_at: now - 10 * DAY_MICROS,
+                    unassigned_since: None,
+                    archive_generation: 0,
+                    object_key: None,
+                    sha256: None,
+                    bytes: None,
+                    updated_at: now,
+                })
+                .await
+                .unwrap();
+        }
+
+        async fn seed_row(
+            &self,
+            state: WorkspaceArchiveState,
+            generation: i64,
+            object_key: Option<String>,
+            sha256: Option<String>,
+            bytes: Option<i64>,
+            updated_at: i64,
+        ) {
+            self.server
+                .store
+                .upsert_workspace_archive(WorkspaceArchiveRow {
+                    computer_id: self.computer,
+                    state,
+                    last_awake_at: Timestamp::now().as_microseconds() - 10 * DAY_MICROS,
+                    unassigned_since: None,
+                    archive_generation: generation,
+                    object_key,
+                    sha256,
+                    bytes,
+                    updated_at,
+                })
+                .await
+                .unwrap();
+        }
+
+        fn object_key(&self, generation: u64) -> String {
+            crate::blobs::workspace_archive_key(self.computer, generation, "000000000001")
+        }
+
+        fn object_in_store(&self, generation: u64, bytes: &[u8]) {
+            self.objects.objects.lock().unwrap().insert(
+                format!("test/{}", self.object_key(generation)),
+                bytes.to_vec(),
+            );
+        }
+
+        fn calls(&self, operation: &str) -> usize {
+            recorded_operations(&self.supervisor.calls, operation, self.computer)
+        }
+    }
+
+    fn timings() -> WorkspaceArchiveTimings {
+        test_archive_timings()
+    }
+
+    /// Gate 3 and 6: the full archive → release → wake → restore → start
+    /// round trip, including the presigned headers and object key, and an
+    /// archived Computer with no demand making no Supervisor call.
+    #[tokio::test]
+    async fn an_archive_uploads_verifies_releases_and_restores_on_wake() {
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(row.archive_generation, 1);
+        assert_eq!(
+            row.object_key.as_deref(),
+            Some(fixture.object_key(1).as_str()),
+            "the begin CAS persists the nonce key before any upload"
+        );
+        assert_eq!(
+            fixture.runtime.workspace_archive_state(fixture.computer),
+            WorkspaceArchiveState::Archiving
+        );
+        let request = fixture
+            .supervisor
+            .archive_request(fixture.computer)
+            .expect("the Space posted an archive request");
+        assert_eq!(request.generation, 1);
+        assert_eq!(
+            request.workspace,
+            format!("workspaces/{}", fixture.computer)
+        );
+        assert_eq!(
+            fixture.supervisor.archive_state(fixture.computer),
+            ("running", 1)
+        );
+        assert!(
+            request.url.contains("gen-1-000000000001.tar.gz"),
+            "{}",
+            request.url
+        );
+        assert!(
+            request.headers.contains_key("x-amz-server-side-encryption"),
+            "the presigned request carries the SSE-KMS headers: {:?}",
+            request.headers
+        );
+        assert_eq!(
+            request
+                .headers
+                .get("x-amz-server-side-encryption")
+                .map(String::as_str),
+            Some("aws:kms")
+        );
+        assert_eq!(
+            request
+                .headers
+                .get("x-amz-server-side-encryption-aws-kms-key-id")
+                .map(String::as_str),
+            Some("alias/neha-test")
+        );
+        assert_eq!(fixture.calls("delete"), 0, "the PVC is still authoritative");
+
+        // Still running: the ledger and the PVC stay.
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(fixture.calls("delete"), 0);
+
+        // The Job uploads and reports its termination-log metadata.
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, b"archive-payload-0123456789abcdef")
+            .await;
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(
+            row.object_key.as_deref(),
+            Some(fixture.object_key(1).as_str())
+        );
+        assert_eq!(
+            row.sha256.as_deref(),
+            Some(crate::blobs::digest(b"archive-payload-0123456789abcdef").as_str())
+        );
+        assert_eq!(row.bytes, Some(32));
+        assert_eq!(
+            fixture
+                .objects
+                .len(&format!("test/{}", fixture.object_key(1))),
+            Some(32),
+            "the verified object exists under the Space prefix"
+        );
+        assert_eq!(fixture.calls("delete"), 1, "the verified PVC is released");
+        assert!(!state.provisioned.contains(&fixture.computer));
+        assert_eq!(
+            fixture.runtime.workspace_archive_state(fixture.computer),
+            WorkspaceArchiveState::Archived
+        );
+
+        // An archived Computer with no demand makes no Supervisor call at all.
+        let calls_before = fixture.supervisor.calls.lock().unwrap().len();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.supervisor.calls.lock().unwrap().len(), calls_before);
+        assert_eq!(fixture.calls("create"), 0);
+        assert_eq!(fixture.calls("start"), 0);
+
+        // A Wake triggers the independent restore from the verified object.
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Restoring);
+        assert_eq!(row.archive_generation, 1);
+        assert!(fixture.runtime.is_workspace_restoring(fixture.computer));
+        let restore = fixture
+            .supervisor
+            .restore_request(fixture.computer)
+            .expect("the Space posted a restore request");
+        assert_eq!(restore.generation, 1);
+        assert_eq!(
+            restore.workspace,
+            format!("workspaces/{}", fixture.computer)
+        );
+        assert_eq!(
+            fixture.supervisor.restore_state(fixture.computer),
+            ("running", 1)
+        );
+        assert_eq!(
+            restore.sha256,
+            crate::blobs::digest(b"archive-payload-0123456789abcdef")
+        );
+        assert!(restore.download_url.contains("gen-1-000000000001.tar.gz"));
+        assert!(
+            restore.download_url.contains("X-Amz-Signature="),
+            "the restore download is a presigned request: {}",
+            restore.download_url
+        );
+        assert!(!restore.token.is_empty());
+        assert_eq!(
+            fixture.calls("delete"),
+            2,
+            "residual PVC cleanup before restore"
+        );
+        assert_eq!(
+            fixture.calls("create"),
+            0,
+            "no Worker starts while restoring"
+        );
+
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+
+        fixture.supervisor.complete_restore(fixture.computer).await;
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.object_key, None);
+        assert_eq!(row.sha256, None);
+        assert_eq!(row.bytes, None);
+        assert!(
+            row.last_awake_at > Timestamp::now().as_microseconds() - 60_000_000,
+            "the restore records a fresh awake time"
+        );
+        assert_eq!(
+            fixture
+                .supervisor
+                .restored_object(fixture.computer)
+                .as_deref(),
+            Some(&b"archive-payload-0123456789abcdef"[..])
+        );
+        assert!(!fixture.runtime.is_workspace_restoring(fixture.computer));
+
+        // The next tick runs the ordinary Worker create/start path.
+        fixture.tick(&mut state).await;
+        assert!(
+            fixture.calls("create") >= 1,
+            "the restored Worker is created"
+        );
+        assert!(
+            fixture.calls("start") >= 1,
+            "the restored Worker is started"
+        );
+        assert!(state.running.contains(&fixture.computer));
+        fixture.close().await;
+    }
+
+    /// Gate 1: upload failure, S3 HEAD failure, and an over-limit archive
+    /// failure keep the PVC, return the ledger to active, and back off.
+    #[tokio::test]
+    async fn archive_failures_keep_the_pvc_and_defer_the_next_idle_window() {
+        // A failed upload Job.
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture.supervisor.fail_archive(fixture.computer);
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.object_key, None);
+        assert_eq!(
+            fixture.calls("delete"),
+            0,
+            "a failed archive never deletes the PVC"
+        );
+        let now = neha::time::Timestamp::now().as_microseconds();
+        assert!(
+            row.archive_due_at(7)
+                .is_some_and(|due| due.as_microseconds() > now),
+            "a failed archive defers to the next idle window: {:?}",
+            row.archive_due_at(7)
+        );
+        let retries_before = fixture.calls("archive");
+        fixture.tick(&mut state).await;
+        assert_eq!(
+            fixture.calls("archive"),
+            retries_before,
+            "a failed archive is not retried before the deferred idle window"
+        );
+        // Explicitly make the deferred window due: the next attempt is a new
+        // generation with a fresh nonce key.
+        let mut due_row = row.clone();
+        due_row.last_awake_at = now - 8 * DAY_MICROS;
+        due_row.updated_at = now;
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(due_row)
+            .await
+            .unwrap();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(row.archive_generation, 2, "a retry is a new generation");
+        assert!(
+            row.object_key
+                .as_deref()
+                .is_some_and(|key| key.contains("gen-2-")),
+            "the next archive uses a fresh nonce key: {:?}",
+            row.object_key
+        );
+        fixture.close().await;
+
+        // A mismatched S3 HEAD after a completed Job.
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture
+            .supervisor
+            .complete_archive_with_wrong_size(
+                fixture.computer,
+                b"payload-0123456789abcdef0123456789",
+            )
+            .await;
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert!(
+            row.archive_due_at(7)
+                .is_some_and(|due| due.as_microseconds() > now)
+        );
+        assert_eq!(
+            fixture.calls("delete"),
+            0,
+            "HEAD verification failed before release"
+        );
+        assert_eq!(fixture.calls("archive"), 1);
+        fixture.close().await;
+
+        // A missing S3 object (HEAD 404) after a completed Job.
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, b"payload-0123456789abcdef0123456789")
+            .await;
+        fixture.objects.objects.lock().unwrap().clear();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert!(
+            row.archive_due_at(7)
+                .is_some_and(|due| due.as_microseconds() > now)
+        );
+        assert_eq!(fixture.calls("delete"), 0);
+        fixture.close().await;
+    }
+
+    /// A demand that arrives while the archive Job is running waits for its
+    /// terminal state; a failure starts the original PVC, a success restores
+    /// from the verified object. Neither loses the Workspace.
+    #[tokio::test]
+    async fn demand_during_archive_waits_for_terminal_state_and_never_loses_data() {
+        // Failure while demanded: the original PVC starts.
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(fixture.calls("delete"), 0);
+        assert_eq!(
+            fixture.calls("start"),
+            0,
+            "the archive Job still owns the volume"
+        );
+        fixture.supervisor.fail_archive(fixture.computer);
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        assert_eq!(
+            fixture.calls("delete"),
+            0,
+            "the original PVC was never deleted"
+        );
+        fixture.tick(&mut state).await;
+        assert!(
+            fixture.calls("start") >= 1,
+            "the original PVC starts after rollback"
+        );
+        assert!(fixture.calls("create") >= 1);
+        fixture.close().await;
+
+        // Success while demanded: the archive is completed, released, and the
+        // Computer is restored before its Worker starts.
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, b"demanded-archive-0123456789abcdef")
+            .await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+        assert_eq!(fixture.calls("delete"), 1);
+        assert_eq!(
+            fixture.calls("start"),
+            0,
+            "the restored Worker does not start yet"
+        );
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        fixture.supervisor.complete_restore(fixture.computer).await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        fixture.tick(&mut state).await;
+        assert!(fixture.calls("start") >= 1);
+        assert_eq!(
+            fixture
+                .supervisor
+                .restored_object(fixture.computer)
+                .as_deref(),
+            Some(&b"demanded-archive-0123456789abcdef"[..])
+        );
+        fixture.close().await;
+    }
+
+    /// Gate 2: an older Supervisor answers `/restore` with 404. The Computer
+    /// stays archived, no empty PVC is created, and the wake fails closed.
+    #[tokio::test]
+    async fn an_older_supervisor_restore_404_keeps_the_workspace_archived() {
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"precious-workspace";
+        let sha = crate::blobs::digest(bytes);
+        fixture.object_in_store(1, bytes);
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Archived,
+                1,
+                Some(fixture.object_key(1)),
+                Some(sha.clone()),
+                Some(bytes.len() as i64),
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        fixture.supervisor.set_restore_supported(false);
+        let mut state = ManagerState::default();
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.tick(&mut state).await;
+
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(row.object_key, Some(fixture.object_key(1)));
+        assert_eq!(row.sha256, Some(sha));
+        assert_eq!(row.archive_generation, 1);
+        assert!(
+            !fixture
+                .supervisor
+                .state()
+                .restore_requests
+                .iter()
+                .any(|request| request.computer == fixture.computer.to_string()
+                    && request.generation > 0)
+        );
+        assert_eq!(fixture.calls("restore"), 1, "the POST restore returned 404");
+        assert_eq!(fixture.calls("create"), 0, "no empty PVC is ever created");
+        assert_eq!(fixture.calls("start"), 0);
+        assert!(fixture.runtime.has_start_failure(fixture.computer));
+        assert_eq!(
+            fixture.runtime.workspace_archive_state(fixture.computer),
+            WorkspaceArchiveState::Archived
+        );
+        // The failed restore does not storm the old Supervisor.
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.calls("restore"), 1);
+        assert_eq!(
+            fixture.calls("delete"),
+            1,
+            "residual PVC cleanup ran before the POST"
+        );
+        fixture.close().await;
+    }
+
+    /// Gate 4: an `archiving` crash recovers from the Supervisor status;
+    /// without a PVC the ledger rolls back to active.
+    #[tokio::test]
+    async fn an_archiving_crash_recovers_or_rolls_back_without_losing_the_pvc() {
+        // Supervisor still has the PVC and the Job completed: complete and
+        // release from the verified object.
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"recovered-archive-0123456789abcdef";
+        let sha = crate::blobs::digest(bytes);
+        let key = fixture.object_key(1);
+        fixture.object_in_store(1, bytes);
+        fixture.supervisor.seed_archive_complete(
+            fixture.computer,
+            1,
+            sha.clone(),
+            bytes.len() as u64,
+        );
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Archiving,
+                1,
+                Some(key.clone()),
+                None,
+                None,
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(row.object_key.as_deref(), Some(key.as_str()));
+        assert_eq!(fixture.calls("delete"), 1);
+        assert_eq!(fixture.calls("archive"), 0, "the recovered Job is adopted");
+        fixture.close().await;
+
+        // Supervisor lost the PVC and has no job: roll back to active without
+        // deleting anything (there is nothing to delete), so the next demand
+        // provisions normally.
+        let fixture = Fixture::open(timings()).await;
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Archiving,
+                1,
+                None,
+                None,
+                None,
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.archive_generation, 1);
+        assert_eq!(fixture.calls("delete"), 0);
+        fixture.close().await;
+
+        // The Job failed in a previous process: roll back active, keep PVC.
+        let fixture = Fixture::open(timings()).await;
+        fixture
+            .supervisor
+            .seed_archive(fixture.computer, 1, "failed");
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Archiving,
+                1,
+                None,
+                None,
+                None,
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        assert_eq!(fixture.calls("delete"), 0);
+        assert_eq!(
+            fixture.calls("archive"),
+            0,
+            "a failed recorded Job is not re-posted"
+        );
+        fixture.close().await;
+    }
+
+    /// Gate 4: an `archived` row with a residual old PVC deletes it before the
+    /// standard restore, never hitting the Supervisor's 409.
+    #[tokio::test]
+    async fn archived_with_residual_pvc_deletes_it_before_restoring() {
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"residual-pvc-workspace";
+        let sha = crate::blobs::digest(bytes);
+        fixture.object_in_store(1, bytes);
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Archived,
+                1,
+                Some(fixture.object_key(1)),
+                Some(sha.clone()),
+                Some(bytes.len() as i64),
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        // Leave a residual PVC from a crash before the archive release.
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = ManagerState::default();
+        fixture.tick(&mut state).await;
+
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        let calls = fixture.supervisor.calls.lock().unwrap().clone();
+        let delete_at = calls
+            .iter()
+            .position(|call| *call == format!("delete {}", fixture.computer))
+            .expect("the residual PVC is deleted");
+        let restore_at = calls
+            .iter()
+            .position(|call| *call == format!("restore {}", fixture.computer))
+            .expect("the restore POST follows");
+        assert!(
+            delete_at < restore_at,
+            "delete precedes the restore POST: {calls:?}"
+        );
+        let restore = fixture
+            .supervisor
+            .restore_request(fixture.computer)
+            .expect("a restore request");
+        assert_eq!(restore.generation, 1);
+        assert_eq!(restore.sha256, sha);
+        fixture.supervisor.complete_restore(fixture.computer).await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        fixture.close().await;
+    }
+
+    /// Gate 4: a `restoring` crash completes when the Job finished, or
+    /// deletes the partial PVC and starts the next restore generation.
+    #[tokio::test]
+    async fn a_restoring_crash_completes_or_starts_the_next_generation() {
+        // Completed while the Space was down.
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"restored-after-crash";
+        let sha = crate::blobs::digest(bytes);
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Restoring,
+                1,
+                Some(fixture.object_key(1)),
+                Some(sha),
+                Some(bytes.len() as i64),
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        fixture
+            .supervisor
+            .seed_restore_complete(fixture.computer, 1, true);
+        let mut state = ManagerState::default();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.object_key, None);
+        fixture.close().await;
+
+        // Failed while the Space was down: clean the partial PVC and retry as
+        // the next restore generation.
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"failed-after-crash";
+        let sha = crate::blobs::digest(bytes);
+        fixture.object_in_store(1, bytes);
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Restoring,
+                1,
+                Some(fixture.object_key(1)),
+                Some(sha),
+                Some(bytes.len() as i64),
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        fixture
+            .supervisor
+            .seed_restore(fixture.computer, 1, "failed", true);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = ManagerState::default();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(row.archive_generation, 2);
+        assert_eq!(fixture.calls("delete"), 1);
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Restoring);
+        let restore = fixture
+            .supervisor
+            .restore_request(fixture.computer)
+            .expect("the next restore generation was posted");
+        assert_eq!(restore.generation, 2);
+        fixture.close().await;
+    }
+
+    /// A failed restore retries with the next generation, then backs off and
+    /// reports the failure to a waiting Run.
+    #[tokio::test]
+    async fn restore_failures_retry_with_the_next_generation_then_back_off() {
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"retry-restore";
+        let sha = crate::blobs::digest(bytes);
+        fixture.object_in_store(1, bytes);
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Archived,
+                1,
+                Some(fixture.object_key(1)),
+                Some(sha),
+                Some(bytes.len() as i64),
+                Timestamp::now().as_microseconds(),
+            )
+            .await;
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = ManagerState::default();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        let mut expected_generation = 1;
+        for attempt in 1..=3 {
+            fixture.supervisor.fail_restore(fixture.computer);
+            fixture.tick(&mut state).await;
+            let row = fixture.row().await;
+            assert_eq!(row.state, WorkspaceArchiveState::Archived);
+            assert_eq!(row.archive_generation, expected_generation + 1);
+            expected_generation += 1;
+            if attempt < 3 {
+                fixture.tick(&mut state).await;
+                assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+                let restore = fixture
+                    .supervisor
+                    .restore_request(fixture.computer)
+                    .expect("a restore request");
+                assert_eq!(restore.generation, expected_generation);
+            }
+        }
+        assert_eq!(fixture.calls("restore"), 3, "attempts are bounded");
+        assert!(fixture.runtime.has_start_failure(fixture.computer));
+        fixture.tick(&mut state).await;
+        assert_eq!(
+            fixture.calls("restore"),
+            3,
+            "the backoff stops further attempts"
+        );
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+        // A new explicit demand clears the backoff and retries the next generation.
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture
+            .runtime
+            .clear_workspace_restore_backoff(fixture.computer);
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        assert_eq!(
+            fixture
+                .supervisor
+                .restore_request(fixture.computer)
+                .unwrap()
+                .generation,
+            4
+        );
+        fixture.close().await;
+    }
+
+    /// A restore that outlives the waiting budget keeps the archive state and
+    /// retries cleanup until an active Job becomes terminal.
+    #[tokio::test]
+    async fn a_timed_out_restore_waits_for_an_active_job_then_retries() {
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"slow-restore";
+        let sha = crate::blobs::digest(bytes);
+        fixture.object_in_store(1, bytes);
+        let old = Timestamp::now().as_microseconds() - 10 * 60 * 1_000_000;
+        fixture
+            .seed_row(
+                WorkspaceArchiveState::Restoring,
+                1,
+                Some(fixture.object_key(1)),
+                Some(sha),
+                Some(bytes.len() as i64),
+                old,
+            )
+            .await;
+        fixture
+            .supervisor
+            .seed_restore(fixture.computer, 1, "running", true);
+        fixture.supervisor.set_delete_conflicts(true);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = ManagerState::default();
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(
+            row.state,
+            WorkspaceArchiveState::Restoring,
+            "an active restore Job cannot be deleted; the Space keeps waiting"
+        );
+        assert!(fixture.runtime.has_start_failure(fixture.computer));
+        assert_eq!(fixture.calls("delete"), 1);
+        assert_eq!(
+            fixture.calls("restore"),
+            0,
+            "no second restore while the Job runs"
+        );
+
+        // The Job becomes terminal: the cleanup succeeds and the next
+        // generation is archived for a later retry.
+        fixture.supervisor.set_delete_conflicts(false);
+        fixture.supervisor.fail_restore(fixture.computer);
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(row.archive_generation, 2);
+        fixture.close().await;
+    }
+
+    fn archive_payload() -> &'static [u8] {
+        b"archive-payload-0123456789abcdef"
+    }
+
+    fn row(
+        computer: Id,
+        state: WorkspaceArchiveState,
+        key: Option<String>,
+        payload: &[u8],
+        generation: i64,
+    ) -> WorkspaceArchiveRow {
+        let now = Timestamp::now().as_microseconds();
+        WorkspaceArchiveRow {
+            computer_id: computer,
+            state,
+            last_awake_at: now - 10 * DAY_MICROS,
+            unassigned_since: None,
+            archive_generation: generation,
+            sha256: key.as_ref().map(|_| crate::blobs::digest(payload)),
+            bytes: key.as_ref().map(|_| payload.len() as i64),
+            object_key: key,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_success_and_archive_failure_clean_the_old_object_and_retry_deletes() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, payload)
+            .await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        fixture.supervisor.complete_restore(fixture.computer).await;
+        fixture.objects.set_delete_failure(true);
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        let stored = format!("test/{}", fixture.object_key(1));
+        assert!(
+            fixture.objects.len(&stored).is_some(),
+            "a failed object delete never blocks the restore"
+        );
+        assert!(
+            fixture
+                .runtime
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == fixture.object_key(1))
+        );
+        fixture.objects.set_delete_failure(false);
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert!(
+            fixture.objects.len(&stored).is_none(),
+            "the background retry deletes the orphan"
+        );
+        assert!(fixture.runtime.archive_memory().orphan_objects.is_empty());
+        fixture.close().await;
+
+        // A failed archive generation whose object was uploaded is cleaned
+        // best effort, and a failed first delete is retried.
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture.objects.set_delete_failure(true);
+        fixture
+            .supervisor
+            .complete_archive_with_wrong_size(fixture.computer, payload)
+            .await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        let stored = format!("test/{}", fixture.object_key(1));
+        assert!(fixture.objects.len(&stored).is_some());
+        assert!(
+            fixture
+                .runtime
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == fixture.object_key(1))
+        );
+        fixture.objects.set_delete_failure(false);
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert!(
+            fixture.objects.len(&stored).is_none(),
+            "the failed archive generation's object is retried by the background task"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn orphan_sweep_deletes_only_unreferenced_archive_objects() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let archived_key = fixture.object_key(1);
+        fixture.object_in_store(1, payload);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(archived_key.clone()),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+        let other = Id::new();
+        let in_flight_computer = Id::new();
+        fixture.server.state.write().unwrap().computers.insert(
+            in_flight_computer,
+            serde_json::from_value(serde_json::json!({
+                "id": in_flight_computer,
+                "owner": Id::new(),
+                "kind": "hosted",
+                "online": false,
+                "workspace": format!("workspaces/{in_flight_computer}"),
+                "name": "InFlight",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+        let in_flight_key = format!("workspaces/{in_flight_computer}/gen-2-000000000002.tar.gz");
+        let orphan_key = format!("workspaces/{other}/gen-7-000000000007.tar.gz");
+        let foreign_key = format!("workspaces/{other}/notes.txt");
+        {
+            let mut objects = fixture.objects.objects.lock().unwrap();
+            objects.insert(format!("test/{in_flight_key}"), payload.to_vec());
+            objects.insert(format!("test/{orphan_key}"), payload.to_vec());
+            objects.insert(format!("test/{foreign_key}"), b"notes".to_vec());
+        }
+        let now = Timestamp::now().as_microseconds();
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: in_flight_computer,
+                state: WorkspaceArchiveState::Archiving,
+                last_awake_at: now,
+                unassigned_since: None,
+                archive_generation: 2,
+                object_key: Some(in_flight_key.clone()),
+                sha256: None,
+                bytes: None,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        // No mirror sync here: the sweep reads the durable ledger, so the
+        // references hold even with a stale/empty mirror.
+        crate::space::workers::archive::sweep_orphans(&fixture.server, &fixture.runtime).await;
+        assert!(
+            fixture
+                .objects
+                .len(&format!("test/{archived_key}"))
+                .is_some(),
+            "an archived row's object is referenced"
+        );
+        assert!(
+            fixture
+                .objects
+                .len(&format!("test/{in_flight_key}"))
+                .is_some(),
+            "an archiving generation's expected object is in flight"
+        );
+        assert!(
+            fixture.objects.len(&format!("test/{orphan_key}")).is_none(),
+            "an unreferenced archive object is deleted"
+        );
+        assert!(
+            fixture
+                .objects
+                .len(&format!("test/{foreign_key}"))
+                .is_some(),
+            "non-archive keys under the prefix are left alone"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn startup_cleanup_clears_a_residual_pvc_once_and_a_demand_restore_takes_over() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let key = fixture.object_key(1);
+        fixture.object_in_store(1, payload);
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(key.clone()),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+        crate::space::workers::archive::sync(&fixture.server, &fixture.runtime).await;
+        crate::space::workers::archive::cleanup_archived_on_startup(
+            &fixture.server,
+            &fixture.runtime,
+        )
+        .await;
+        assert_eq!(fixture.calls("delete"), 1);
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+        let mut state = fixture.stopped_state();
+        for _ in 0..2 {
+            fixture.tick(&mut state).await;
+        }
+        assert_eq!(
+            fixture.calls("delete"),
+            1,
+            "the startup cleanup runs once, not every tick"
+        );
+        assert_eq!(fixture.calls("create"), 0);
+        assert_eq!(fixture.calls("start"), 0);
+        fixture.close().await;
+
+        // A failed startup cleanup leaves a quick retry flag, and a later
+        // demand still clears the PVC before posting the restore.
+        let fixture = Fixture::open(timings()).await;
+        let key = fixture.object_key(1);
+        fixture.object_in_store(1, payload);
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(key),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+        crate::space::workers::archive::sync(&fixture.server, &fixture.runtime).await;
+        fixture.supervisor.set_delete_failure(Some(503));
+        crate::space::workers::archive::cleanup_archived_on_startup(
+            &fixture.server,
+            &fixture.runtime,
+        )
+        .await;
+        assert!(
+            fixture
+                .runtime
+                .archive_memory()
+                .runs
+                .get(&fixture.computer)
+                .is_some_and(|run| run.pending_cleanup)
+        );
+        fixture.supervisor.set_delete_failure(None);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.calls("restore"), 1);
+        assert!(fixture.calls("delete") >= 2);
+        assert_eq!(fixture.calls("create"), 0);
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_unknown_archive_ledger_blocks_workers_until_sync_recovers() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let key = fixture.object_key(1);
+        fixture.object_in_store(1, payload);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(key),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.runtime.set_archive_sync_failure_for_test(true);
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        assert!(fixture.runtime.archive_ledger_unknown());
+        assert_eq!(fixture.calls("create"), 0);
+        assert_eq!(fixture.calls("start"), 0);
+        assert_eq!(fixture.calls("restore"), 0);
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+        fixture.runtime.set_archive_sync_failure_for_test(false);
+        fixture.tick(&mut state).await;
+        assert!(!fixture.runtime.archive_ledger_unknown());
+        assert_eq!(fixture.calls("restore"), 1);
+        assert_eq!(fixture.calls("create"), 0, "the archived row is restored");
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_archived_row_still_restores_when_archiving_is_disabled_later() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let key = fixture.object_key(1);
+        fixture.object_in_store(1, payload);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(key),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+        // Startup preload would have loaded this row before the feature was
+        // switched off; the mirror then still requires periodic ledger reads.
+        crate::space::workers::archive::sync(&fixture.server, &fixture.runtime).await;
+        fixture.server.store.set_workspace_archive_idle_days(0);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = fixture.stopped_state();
+        fixture.runtime.set_archive_sync_failure_for_test(true);
+        fixture.tick(&mut state).await;
+        assert!(fixture.runtime.archive_ledger_unknown());
+        assert_eq!(fixture.calls("create"), 0);
+        assert_eq!(fixture.calls("start"), 0);
+        assert_eq!(fixture.calls("restore"), 0);
+        fixture.runtime.set_archive_sync_failure_for_test(false);
+        fixture.tick(&mut state).await;
+        assert!(!fixture.runtime.archive_ledger_unknown());
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        assert_eq!(fixture.calls("restore"), 1);
+        assert_eq!(fixture.calls("create"), 0);
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn default_disabled_archiving_does_not_sync_or_block_workers() {
+        let fixture = Fixture::open(timings()).await;
+        fixture.server.store.set_workspace_archive_idle_days(0);
+        fixture.server.store.set_workspace_archive_enabled(false);
+        // Even a forced ledger-read failure must not be triggered or block a
+        // default deployment with no archive rows.
+        fixture.runtime.set_archive_sync_failure_for_test(true);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = ManagerState::default();
+        fixture.tick(&mut state).await;
+        assert!(!fixture.runtime.archive_ledger_unknown());
+        assert!(
+            fixture.calls("create") + fixture.calls("start") >= 1,
+            "the disabled default path still creates and starts Workers"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_refreshes_last_awake_without_clearing_last_bot_unassigned() {
+        let fixture = Fixture::open(timings()).await;
+        let now = Timestamp::now().as_microseconds();
+        let unassigned = now - 3_600_000_000;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: fixture.computer,
+                state: WorkspaceArchiveState::Active,
+                last_awake_at: now - 2 * DAY_MICROS,
+                unassigned_since: Some(unassigned),
+                archive_generation: 0,
+                object_key: None,
+                sha256: None,
+                bytes: None,
+                updated_at: now - 3_600_000_000,
+            })
+            .await
+            .unwrap();
+        let mut state = ManagerState::default();
+        state.provisioned.insert(fixture.computer);
+        state.running.insert(fixture.computer);
+        fixture.tick(&mut state).await;
+        let stopped = fixture.row().await;
+        assert_eq!(stopped.state, WorkspaceArchiveState::Active);
+        assert_eq!(
+            stopped.unassigned_since,
+            Some(unassigned),
+            "an idle stop keeps the last-Bot acceleration"
+        );
+        assert!(
+            stopped.last_awake_at > now - 60_000_000,
+            "the stop still refreshes last_awake_at"
+        );
+        assert_eq!(
+            stopped.archive_due_at(7).map(|due| due.as_microseconds()),
+            Some(unassigned),
+            "the earliest deadline stays unassigned_since"
+        );
+        crate::space::workers::archive::record_workspace_awake(
+            &fixture.server.store,
+            Some(&fixture.runtime),
+            fixture.computer,
+        )
+        .await;
+        let awake = fixture.row().await;
+        assert_eq!(awake.unassigned_since, None, "a real wake clears it");
+        assert!(
+            awake
+                .archive_due_at(7)
+                .is_some_and(|due| due.as_microseconds() > now),
+            "after the wake the deadline is last_awake_at + idle_days"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn stop_and_bot_unassign_do_not_lose_each_others_activity_fields() {
+        let fixture = Fixture::open(timings()).await;
+        let now = Timestamp::now().as_microseconds();
+        let old = now - 2 * DAY_MICROS;
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: fixture.computer,
+                state: WorkspaceArchiveState::Active,
+                last_awake_at: old,
+                unassigned_since: None,
+                archive_generation: 0,
+                object_key: None,
+                sha256: None,
+                bytes: None,
+                updated_at: old,
+            })
+            .await
+            .unwrap();
+        let unassigned_at = now + 1;
+        let ((), ()) = tokio::join!(
+            crate::space::workers::archive::record_workspace_stop(
+                &fixture.server.store,
+                Some(&fixture.runtime),
+                fixture.computer,
+            ),
+            async {
+                fixture
+                    .server
+                    .store
+                    .record_computer_unassigned(fixture.computer, unassigned_at)
+                    .await
+                    .unwrap();
+            }
+        );
+        let row = fixture.row().await;
+        assert_eq!(
+            row.unassigned_since,
+            Some(unassigned_at),
+            "the stop's atomic activity update never cleared the concurrent unassign"
+        );
+        assert!(
+            row.last_awake_at > old,
+            "the stop refreshed last_awake_at atomically"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn in_flight_transfers_block_passivation_with_bounded_windows_and_relax_wake_budgets() {
+        use std::time::Duration;
+
+        let fixture = Fixture::open(timings()).await;
+        let timings = fixture.config.workspace_archive;
+        let now = Timestamp::now().as_microseconds();
+        let mut archiving = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Archiving,
+            last_awake_at: now,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        };
+        fixture.runtime.set_workspace_archive_row(archiving.clone());
+        assert!(fixture.runtime.workspace_transfer_blocks_passivation());
+        assert!(fixture.runtime.needs_workspace_restore(fixture.computer));
+        assert_eq!(
+            fixture.runtime.workspace_wake_timeout(fixture.computer),
+            Some(timings.archive_timeout + timings.restore_timeout)
+        );
+        archiving.updated_at = now
+            - i64::try_from((timings.archive_timeout + Duration::from_secs(6 * 60)).as_micros())
+                .unwrap();
+        fixture.runtime.set_workspace_archive_row(archiving);
+        assert!(
+            !fixture.runtime.workspace_transfer_blocks_passivation(),
+            "a stuck archiving row stops blocking passivation after its timeout"
+        );
+
+        let mut restoring = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Restoring,
+            last_awake_at: now,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some(fixture.object_key(1)),
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        };
+        fixture.runtime.set_workspace_archive_row(restoring.clone());
+        assert!(fixture.runtime.workspace_transfer_blocks_passivation());
+        assert_eq!(
+            fixture.runtime.workspace_wake_timeout(fixture.computer),
+            Some(timings.restore_timeout)
+        );
+        restoring.updated_at = now - 36 * 60 * 1_000_000;
+        fixture.runtime.set_workspace_archive_row(restoring);
+        assert!(!fixture.runtime.workspace_transfer_blocks_passivation());
+
+        let archived = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: now,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some(fixture.object_key(1)),
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        };
+        fixture.runtime.set_workspace_archive_row(archived);
+        assert!(!fixture.runtime.workspace_transfer_blocks_passivation());
+        {
+            let mut memory = fixture.runtime.archive_memory();
+            memory.rows.clear();
+            memory
+                .runs
+                .entry(fixture.computer)
+                .or_default()
+                .pending_cleanup = true;
+            memory
+                .runs
+                .entry(fixture.computer)
+                .or_default()
+                .cleanup_pending_since = Some(now);
+        }
+        assert!(fixture.runtime.workspace_transfer_blocks_passivation());
+        fixture
+            .runtime
+            .archive_memory()
+            .runs
+            .entry(fixture.computer)
+            .or_default()
+            .cleanup_pending_since = Some(now - 6 * 60 * 1_000_000);
+        assert!(!fixture.runtime.workspace_transfer_blocks_passivation());
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_tiny_archive_object_is_rejected_without_releasing_the_pvc() {
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, b"tiny")
+            .await;
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.object_key, None);
+        assert_eq!(
+            fixture.calls("delete"),
+            0,
+            "an impossibly small object never releases the PVC"
+        );
+        assert_eq!(fixture.calls("create"), 0);
+        let stored = format!("test/{}", fixture.object_key(1));
+        assert!(
+            fixture.objects.len(&stored).is_some(),
+            "the rejected generation's object waits in the background queue"
+        );
+        assert!(
+            fixture
+                .runtime
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == fixture.object_key(1))
+        );
+        fixture.objects.set_delete_failure(false);
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert!(
+            fixture.objects.len(&stored).is_none(),
+            "the background retry deletes the rejected generation's object"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_commit_unknown_archive_stays_archived_and_keeps_its_object_for_restore() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+
+        // Simulate `complete_workspace_archive` having committed the archived
+        // row while returning an ambiguous error: the durable ledger is
+        // archived, the mirror still says archiving.
+        let key = fixture.object_key(1);
+        fixture.object_in_store(1, payload);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(key.clone()),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+        // The Supervisor no longer has the PVC, so the next archive advance
+        // takes the Missing branch and calls fail_archive.
+        fixture.supervisor.set_pvc(fixture.computer, false);
+        let tick = crate::space::workers::ComputerTick {
+            computer: fixture.computer,
+            workspace: format!("workspaces/{}", fixture.computer),
+            provisioned: false,
+            running: false,
+            stopped: true,
+            last_work_active: None,
+            reconcile_pending: false,
+            held: false,
+            active: false,
+            last_start: None,
+            now: std::time::Instant::now(),
+            always_on: false,
+            idle: std::time::Duration::from_secs(60),
+            watcher_idle: std::time::Duration::from_secs(60),
+        };
+        crate::space::workers::archive::tick(&fixture.server, &fixture.runtime, &tick)
+            .await
+            .expect("the archiving mirror advances");
+        let stored = fixture.row().await;
+        assert_eq!(
+            stored.state,
+            WorkspaceArchiveState::Archived,
+            "a failed CAS never rolls the committed archived row back"
+        );
+        assert_eq!(stored.object_key, Some(key.clone()));
+        assert!(
+            fixture.objects.len(&format!("test/{key}")).is_some(),
+            "the archived generation's object must not be deleted when the CAS is false"
+        );
+        assert_eq!(
+            fixture.runtime.workspace_archive_state(fixture.computer),
+            WorkspaceArchiveState::Archived,
+            "the mirror is refreshed from the durable ledger"
+        );
+
+        // A later demand restores the archived Workspace from the retained
+        // object instead of failing against missing bytes.
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        fixture.supervisor.complete_restore(fixture.computer).await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        assert_eq!(
+            fixture
+                .supervisor
+                .restored_object(fixture.computer)
+                .as_deref(),
+            Some(payload)
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn orphan_delete_retries_are_bounded_and_never_block_computer_ticks() {
+        let fixture = Fixture::open(timings()).await;
+        for generation in 0..20_u64 {
+            let key = format!(
+                "workspaces/{}/gen-{generation}-000000000001.tar.gz",
+                Id::new()
+            );
+            fixture
+                .objects
+                .objects
+                .lock()
+                .unwrap()
+                .insert(format!("test/{key}"), b"orphan".to_vec());
+            fixture.runtime.queue_orphan_object(&key);
+        }
+        fixture.objects.set_delete_failure(true);
+        let attempts_before = fixture.objects.delete_attempts();
+        // A Computer tick advances (create/start) while orphans wait and S3
+        // deletes fail: the orphan retry is not on the tick's path.
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        let mut state = ManagerState::default();
+        fixture.tick(&mut state).await;
+        assert!(
+            fixture.calls("create") + fixture.calls("start") >= 1,
+            "the Computer tick is not blocked by orphan S3 deletes"
+        );
+        assert_eq!(
+            fixture.objects.delete_attempts(),
+            attempts_before,
+            "a Computer tick never performs an orphan S3 delete"
+        );
+        assert!(fixture.server.is_live_owner(), "the fixture owns its Space");
+        assert_eq!(
+            fixture.runtime.archive_memory().orphan_objects.len(),
+            20,
+            "the queued orphans survive the Computer tick"
+        );
+
+        // First retry pass: at most 16 attempts; every failed key is backed
+        // off, so immediate follow-up passes make bounded progress.
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert_eq!(
+            fixture.objects.delete_attempts(),
+            attempts_before + 16,
+            "one retry pass is capped at 16"
+        );
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert_eq!(
+            fixture.objects.delete_attempts(),
+            attempts_before + 20,
+            "the remaining four eligible keys run next"
+        );
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert_eq!(
+            fixture.objects.delete_attempts(),
+            attempts_before + 20,
+            "failed keys respect their per-key backoff"
+        );
+        assert_eq!(fixture.runtime.archive_memory().orphan_objects.len(), 20);
+
+        // Once S3 recovers and the keys are due, two capped passes drain the
+        // queue and remove every entry.
+        fixture.objects.set_delete_failure(false);
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert_eq!(fixture.runtime.archive_memory().orphan_objects.len(), 4);
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert!(
+            fixture.runtime.archive_memory().orphan_objects.is_empty(),
+            "the recovered retry clears the queue"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn deleted_computer_archive_rows_are_cleaned_and_their_objects_queued() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let gone = Id::new();
+        let gone_key = crate::blobs::workspace_archive_key(gone, 1, "0000000000aa");
+        fixture
+            .objects
+            .objects
+            .lock()
+            .unwrap()
+            .insert(format!("test/{gone_key}"), payload.to_vec());
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                gone,
+                WorkspaceArchiveState::Archived,
+                Some(gone_key.clone()),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+        let live_key = fixture.object_key(1);
+        fixture.object_in_store(1, payload);
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(live_key.clone()),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+
+        crate::space::workers::archive::cleanup_deleted_computer_archives(
+            &fixture.server,
+            &fixture.runtime,
+        )
+        .await;
+        assert!(
+            fixture
+                .server
+                .store
+                .computer_workspace_archive(gone)
+                .await
+                .unwrap()
+                .is_none(),
+            "the deleted Computer's stale archive row is removed"
+        );
+        assert!(
+            fixture
+                .runtime
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == gone_key),
+            "its nonce object is queued as an orphan"
+        );
+        assert!(
+            fixture
+                .server
+                .store
+                .computer_workspace_archive(fixture.computer)
+                .await
+                .unwrap()
+                .is_some(),
+            "a live Computer's row is untouched"
+        );
+        fixture.objects.set_delete_failure(false);
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert!(
+            fixture.objects.len(&format!("test/{gone_key}")).is_none(),
+            "the background delete removes the deleted Computer's object"
+        );
+        assert!(
+            fixture.objects.len(&format!("test/{live_key}")).is_some(),
+            "the live Computer's referenced object is kept"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_closed_or_non_owner_space_never_deletes_archive_objects() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000bb");
+        fixture
+            .objects
+            .objects
+            .lock()
+            .unwrap()
+            .insert(format!("test/{key}"), payload.to_vec());
+        fixture.runtime.queue_orphan_object(&key);
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        let attempts_before = fixture.objects.delete_attempts();
+        // Closing the runtime makes it non-live under the same ownership check
+        // a lost lease takes; neither the sweep nor the background retry may
+        // delete another owner's objects.
+        fixture.server.close();
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        crate::space::workers::archive::sweep_orphans(&fixture.server, &fixture.runtime).await;
+        assert_eq!(
+            fixture.objects.delete_attempts(),
+            attempts_before,
+            "a non-live owner never issues an S3 delete"
+        );
+        assert!(fixture.objects.len(&format!("test/{key}")).is_some());
+        assert_eq!(fixture.runtime.archive_memory().orphan_objects.len(), 1);
+        fixture.task.abort();
+    }
+
+    #[tokio::test]
+    async fn archive_nonce_keys_keep_old_orphans_from_deleting_a_new_generation() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        let key_a = fixture
+            .row()
+            .await
+            .object_key
+            .expect("the first archive persists its nonce key");
+        assert!(key_a.contains("gen-1-000000000001"), "{key_a}");
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, payload)
+            .await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archived);
+
+        // Simulate the archived reset: delete the ledger and queue the old
+        // nonce object as a delayed orphan (the reset path is covered in
+        // commands::computers::tests).
+        fixture
+            .server
+            .store
+            .delete_computer_workspace_archive(fixture.computer)
+            .await
+            .unwrap();
+        fixture.runtime.forget_workspace_archive(fixture.computer);
+        fixture.runtime.queue_orphan_object(&key_a);
+
+        // A new archive for the same Computer starts at generation 1 again,
+        // but with a fresh nonce key.
+        let now = Timestamp::now().as_microseconds();
+        let mut new_row = row(
+            fixture.computer,
+            WorkspaceArchiveState::Active,
+            None,
+            payload,
+            0,
+        );
+        new_row.last_awake_at = now - 10 * DAY_MICROS;
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(new_row)
+            .await
+            .unwrap();
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.tick(&mut state).await;
+        let row_b = fixture.row().await;
+        let key_b = row_b
+            .object_key
+            .clone()
+            .expect("the new archive persists its nonce key");
+        assert_ne!(key_a, key_b, "the reused generation gets a fresh nonce");
+        assert!(key_b.contains("gen-1-000000000002"), "{key_b}");
+
+        // The old orphan delete is delayed by an S3 failure; meanwhile the
+        // new archive uploads under key_b and becomes archived.
+        fixture.objects.set_delete_failure(true);
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert!(
+            fixture.objects.len(&format!("test/{key_a}")).is_some(),
+            "the failed delete keeps the old orphan queued"
+        );
+        fixture.objects.set_delete_failure(false);
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, payload)
+            .await;
+        fixture.tick(&mut state).await;
+        let archived = fixture.row().await;
+        assert_eq!(archived.state, WorkspaceArchiveState::Archived);
+        assert_eq!(archived.object_key.as_deref(), Some(key_b.as_str()));
+        assert!(fixture.objects.len(&format!("test/{key_b}")).is_some());
+
+        // The delayed old-orphan delete removes only key_a; key_b and its
+        // archived reference remain intact.
+        for entry in &mut fixture.runtime.archive_memory().orphan_objects {
+            entry.next_retry_at = 0;
+        }
+        crate::space::workers::archive::retry_orphan_deletes(&fixture.server, &fixture.runtime)
+            .await;
+        assert!(
+            fixture.objects.len(&format!("test/{key_a}")).is_none(),
+            "the old nonce object is deleted"
+        );
+        assert!(
+            fixture.objects.len(&format!("test/{key_b}")).is_some(),
+            "the reused generation's new object is never deleted by the old orphan"
+        );
+        assert_eq!(
+            fixture.row().await.object_key.as_deref(),
+            Some(key_b.as_str())
+        );
+        fixture.runtime.wake(fixture.computer).await.unwrap();
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        fixture.supervisor.complete_restore(fixture.computer).await;
+        fixture.tick(&mut state).await;
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Active);
+        assert_eq!(
+            fixture
+                .supervisor
+                .restored_object(fixture.computer)
+                .as_deref(),
+            Some(payload)
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_archiving_crash_reuses_the_persisted_nonce_key() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        let mut state = fixture.stopped_state();
+        fixture.tick(&mut state).await;
+        let key = fixture
+            .row()
+            .await
+            .object_key
+            .expect("begin persisted the pending key");
+        assert!(key.contains("gen-1-000000000001"), "{key}");
+
+        // Restart: forget the in-memory mirror/runs and reload the durable row.
+        fixture.runtime.forget_workspace_archive(fixture.computer);
+        crate::space::workers::archive::sync(&fixture.server, &fixture.runtime).await;
+        let reloaded = fixture
+            .runtime
+            .workspace_archive_row(fixture.computer)
+            .expect("the archiving row reloads");
+        assert_eq!(reloaded.object_key.as_deref(), Some(key.as_str()));
+
+        fixture
+            .supervisor
+            .complete_archive(fixture.computer, payload)
+            .await;
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(
+            row.object_key.as_deref(),
+            Some(key.as_str()),
+            "the recovered Job completes under the same persisted key"
+        );
+        fixture.close().await;
+    }
+
+    #[test]
+    fn orphan_sweep_waterline_requires_an_old_known_timestamp() {
+        let margin = crate::space::workers::archive::ORPHAN_SWEEP_CLOCK_MARGIN_SECONDS * 1_000_000;
+        let snapshot = 2_000_000_000_000_000_i64;
+        assert!(
+            crate::space::workers::archive::sweep_object_is_old_enough(
+                Some(snapshot - margin),
+                snapshot
+            ),
+            "exactly at the waterline is old enough"
+        );
+        assert!(
+            !crate::space::workers::archive::sweep_object_is_old_enough(
+                Some(snapshot - margin + 1),
+                snapshot
+            ),
+            "one microsecond newer than the waterline is skipped"
+        );
+        assert!(!crate::space::workers::archive::sweep_object_is_old_enough(
+            Some(snapshot),
+            snapshot
+        ));
+        assert!(
+            !crate::space::workers::archive::sweep_object_is_old_enough(None, snapshot),
+            "an object without a timestamp is never deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn orphan_sweep_skips_objects_newer_than_the_ledger_snapshot_waterline() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let old_id = Id::new();
+        let new_id = Id::new();
+        let old_key = crate::blobs::workspace_archive_key(old_id, 1, "0000000000c1");
+        let new_key = crate::blobs::workspace_archive_key(new_id, 1, "0000000000c2");
+        let referenced_key = fixture.object_key(1);
+        {
+            let mut objects = fixture.objects.objects.lock().unwrap();
+            for key in [&old_key, &new_key, &referenced_key] {
+                objects.insert(format!("test/{key}"), payload.to_vec());
+            }
+        }
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{old_key}"), Some("2015-10-21T07:28:00.000Z"));
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{new_key}"), Some("2035-01-01T00:00:00.000Z"));
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(referenced_key.clone()),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+
+        // Simulates failover: the old owner's ledger snapshot has no key_new
+        // (its store timestamp is after the snapshot waterline), while an old
+        // unreferenced key and a timestamp-less object are also present.
+        crate::space::workers::archive::sweep_orphans(&fixture.server, &fixture.runtime).await;
+        assert!(
+            fixture.objects.len(&format!("test/{old_key}")).is_none(),
+            "an old unreferenced object is swept"
+        );
+        assert!(
+            fixture.objects.len(&format!("test/{new_key}")).is_some(),
+            "a new-owner object newer than the snapshot waterline is kept"
+        );
+        assert!(
+            fixture
+                .objects
+                .len(&format!("test/{referenced_key}"))
+                .is_some(),
+            "a referenced archived object is kept"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn orphan_sweep_fails_closed_when_an_object_has_no_last_modified() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let old_key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000c4");
+        let missing_key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000c5");
+        {
+            let mut objects = fixture.objects.objects.lock().unwrap();
+            for key in [&old_key, &missing_key] {
+                objects.insert(format!("test/{key}"), payload.to_vec());
+            }
+        }
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{old_key}"), Some("2015-10-21T07:28:00.000Z"));
+        // opendal's S3 lister requires LastModified on every entry, so one
+        // unparseable/missing timestamp fails the whole LIST page; the sweep
+        // logs and deletes nothing that round (fail-closed).
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{missing_key}"), None);
+        crate::space::workers::archive::sweep_orphans(&fixture.server, &fixture.runtime).await;
+        assert!(
+            fixture
+                .objects
+                .len(&format!("test/{missing_key}"))
+                .is_some(),
+            "an object without LastModified is never deleted"
+        );
+        assert!(
+            fixture.objects.len(&format!("test/{old_key}")).is_some(),
+            "a failed listing skips the whole round instead of deleting blindly"
+        );
+        fixture.close().await;
+    }
+}
+
+mod archive_endpoint_tests {
+    use neha::time::Timestamp;
+
+    use crate::space::workers::test_support::{
+        FakeSupervisor, archive_space, close_space, fake_s3, fake_supervisor, recorded_operations,
+        run_manager_tick, test_archive_timings,
+    };
+    use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+    use crate::workers::{WorkerConfig, WorkerRuntime};
+
+    use super::super::{ManagerSpawn, ManagerState};
+
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        server: std::sync::Arc<crate::server::SpaceServer>,
+        runtime: std::sync::Arc<WorkerRuntime>,
+        config: WorkerConfig,
+        computer: neha::id::Id,
+        supervisor: FakeSupervisor,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Fixture {
+        async fn open() -> Self {
+            let (supervisor, task) = fake_supervisor().await;
+            let (endpoint, _objects) = fake_s3().await;
+            let (directory, server, runtime, config, computer) =
+                archive_space(&supervisor, &endpoint, test_archive_timings()).await;
+            Self {
+                _directory: directory,
+                server,
+                runtime,
+                config,
+                computer,
+                supervisor,
+                task,
+            }
+        }
+
+        async fn close(self) {
+            self.task.abort();
+            close_space(&self.server).await;
+        }
+
+        fn manager(&self) -> ManagerSpawn<'_> {
+            ManagerSpawn {
+                server: &self.server,
+                runtime: &self.runtime,
+                config: &self.config,
+            }
+        }
+
+        async fn tick(&self, state: &mut ManagerState) {
+            let manager = self.manager();
+            let mut tasks = tokio::task::JoinSet::new();
+            run_manager_tick(state, &manager, &mut tasks, &self.server, self.computer).await;
+        }
+
+        async fn seed_active_due(&self) {
+            let now = Timestamp::now().as_microseconds();
+            self.server
+                .store
+                .upsert_workspace_archive(WorkspaceArchiveRow {
+                    computer_id: self.computer,
+                    state: WorkspaceArchiveState::Active,
+                    last_awake_at: now - 10 * 86_400_000_000,
+                    unassigned_since: None,
+                    archive_generation: 0,
+                    object_key: None,
+                    sha256: None,
+                    bytes: None,
+                    updated_at: now,
+                })
+                .await
+                .unwrap();
+        }
+
+        async fn row(&self) -> WorkspaceArchiveRow {
+            self.server
+                .store
+                .computer_workspace_archive(self.computer)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        fn calls(&self, operation: &str) -> usize {
+            recorded_operations(&self.supervisor.calls, operation, self.computer)
+        }
+    }
+
+    /// An older or non-Kubernetes Supervisor answers GET /archive with 404:
+    /// the Computer stays active with no generation bump and no retry storm.
+    #[tokio::test]
+    async fn an_archive_without_a_supervisor_endpoint_is_skipped_without_churning() {
+        let fixture = Fixture::open().await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.supervisor.set_archive_supported(false);
+        fixture.seed_active_due().await;
+        let mut state = ManagerState::default();
+        state.provisioned.insert(fixture.computer);
+        state.stopped.insert(fixture.computer);
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.archive_generation, 0);
+        assert_eq!(fixture.calls("archive"), 0);
+        assert_eq!(fixture.calls("delete"), 0);
+        assert_eq!(fixture.calls("archive_status"), 1);
+        let now = neha::time::Timestamp::now().as_microseconds();
+        assert!(
+            row.archive_due_at(7)
+                .is_some_and(|due| due.as_microseconds() > now),
+            "an unsupported archive defers to the next idle window"
+        );
+        fixture.tick(&mut state).await;
+        assert_eq!(
+            fixture.calls("archive_status"),
+            1,
+            "the missing endpoint is not polled again before its deferred window"
+        );
+        fixture.close().await;
+    }
+
+    /// A transient POST failure keeps `archiving` and retries the same
+    /// generation instead of rolling back and risking an orphan upload.
+    #[tokio::test]
+    async fn a_transient_archive_post_failure_defers_the_next_idle_window() {
+        let fixture = Fixture::open().await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        fixture.seed_active_due().await;
+        fixture.supervisor.set_archive_post_unavailable_once(true);
+        let mut state = ManagerState::default();
+        state.provisioned.insert(fixture.computer);
+        state.stopped.insert(fixture.computer);
+        fixture.tick(&mut state).await;
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.archive_generation, 1);
+        assert_eq!(row.object_key, None);
+        let now = neha::time::Timestamp::now().as_microseconds();
+        assert!(
+            row.archive_due_at(7)
+                .is_some_and(|due| due.as_microseconds() > now),
+            "a failed POST defers the next idle window"
+        );
+        assert_eq!(fixture.calls("delete"), 0);
+        assert!(
+            fixture
+                .supervisor
+                .archive_request(fixture.computer)
+                .is_none(),
+            "the unavailable Supervisor never recorded the Job"
+        );
+        fixture.supervisor.set_archive_post_unavailable_once(false);
+        let archives_before = fixture.calls("archive");
+        fixture.tick(&mut state).await;
+        assert_eq!(
+            fixture.calls("archive"),
+            archives_before,
+            "no archive POST runs before the deferred idle window"
+        );
+        let mut due_row = row;
+        due_row.last_awake_at = now - 8 * 86_400_000_000;
+        due_row.updated_at = now;
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(due_row)
+            .await
+            .unwrap();
+        fixture.tick(&mut state).await;
+        let request = fixture
+            .supervisor
+            .archive_request(fixture.computer)
+            .expect("the next idle window posts a new generation");
+        assert_eq!(request.generation, 2);
+        assert!(
+            request.url.contains("gen-2-"),
+            "the retry uses a fresh nonce key: {}",
+            request.url
+        );
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(fixture.calls("delete"), 0);
+        fixture.close().await;
+    }
+}

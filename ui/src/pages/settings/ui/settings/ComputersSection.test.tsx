@@ -410,6 +410,33 @@ describe("ComputersSection confirmations", () => {
     }
   });
 
+  it("shows a restoring Workspace as a wait, neither asleep nor offline", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "restoring",
+          name: "Restoring",
+          online: false,
+          asleep: true,
+          starting: false,
+          restoring: true,
+        }),
+      ],
+      computersCapability: { ...capability, compute_supported: true },
+    });
+    const row = view.container.querySelector<HTMLElement>(".computers-row");
+    if (!row) throw new Error("no restoring Computer row");
+    expect(row.textContent).toContain("Restoring workspace");
+    expect(row.querySelector(".computer-state")?.className).toContain("is-wait");
+    expect(row.textContent).not.toContain("Asleep");
+
+    rowMenu(view, "Restoring");
+    const menu = document.querySelector<HTMLElement>(".action-menu");
+    if (!menu) throw new Error("no actions menu for Restoring");
+    expect(within(menu).queryByRole("menuitem", { name: "Wake Restoring" })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: "Stop Restoring" })).toBeTruthy();
+  });
+
   it("shows the Default Computer first and offers only Wake and Stop in a worker-backed Space", () => {
     const awakeSince = new Date(Date.now() - 14 * 60_000).toISOString();
     const view = renderSection({

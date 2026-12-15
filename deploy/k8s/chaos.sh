@@ -1580,7 +1580,7 @@ for document in documents:
         name = metadata.get("name")
         if name == "allow-cluster-postgres":
             document["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] = f"{pg_ip}/32"
-        if name == "allow-cluster-object-store":
+        if name in {"allow-cluster-object-store", "allow-cluster-transfer-object-store"}:
             document["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"] = f"{s3_ip}/32"
             document["spec"]["egress"][0]["ports"][0]["port"] = 8333
     if kind in {"Deployment", "Job"}:
@@ -1779,6 +1779,52 @@ space_env = {
 }
 assert space_env["NEHA_WORKER_IMAGE"] == expected_worker
 assert space_env["NEHA_ALLOW_PRIVATE_ENDPOINTS"] == "1"
+assert space_env["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"] == "0"
+system_store = next(
+    document
+    for document in documents
+    if document.get("kind") == "NetworkPolicy"
+    and document["metadata"]["name"] == "allow-cluster-object-store"
+)
+transfer_store = next(
+    document
+    for document in documents
+    if document.get("kind") == "NetworkPolicy"
+    and document["metadata"]["name"] == "allow-cluster-transfer-object-store"
+)
+assert transfer_store["metadata"]["namespace"] == "neha-workers"
+assert transfer_store["spec"]["podSelector"]["matchLabels"] == {"neha.worker": "1"}
+assert transfer_store["spec"]["podSelector"]["matchExpressions"] == [
+    {"key": "neha.role", "operator": "In", "values": ["transfer"]}
+]
+assert (
+    transfer_store["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"]
+    == system_store["spec"]["egress"][0]["to"][0]["ipBlock"]["cidr"]
+)
+assert (
+    transfer_store["spec"]["egress"][0]["ports"][0]["port"]
+    == system_store["spec"]["egress"][0]["ports"][0]["port"]
+)
+allow_space = next(
+    document
+    for document in documents
+    if document.get("kind") == "NetworkPolicy"
+    and document["metadata"]["name"] == "allow-space"
+    and document["metadata"]["namespace"] == "neha-workers"
+)
+assert allow_space["spec"]["podSelector"]["matchExpressions"] == [
+    {"key": "neha.role", "operator": "NotIn", "values": ["transfer"]}
+]
+allow_workers = next(
+    document
+    for document in documents
+    if document.get("kind") == "NetworkPolicy"
+    and document["metadata"]["name"] == "allow-workers"
+    and document["metadata"]["namespace"] == "neha-system"
+)
+assert allow_workers["spec"]["ingress"][0]["from"][0]["podSelector"][
+    "matchExpressions"
+] == [{"key": "neha.role", "operator": "NotIn", "values": ["transfer"]}]
 host_env = {
     entry["name"]: entry.get("value", "")
     for entry in deployments["neha-host"]["spec"]["template"]["spec"]["containers"][0]["env"]

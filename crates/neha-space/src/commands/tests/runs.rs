@@ -1968,6 +1968,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         asleep: false,
         starting: false,
         start_failed: None,
+        restoring: None,
         awake_since: None,
         draining_reason: None,
         supports_grants: false,

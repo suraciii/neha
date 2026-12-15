@@ -419,6 +419,39 @@ describe("SpaceComputersSection managed inventory", () => {
     }
   });
 
+  it("shows a restoring Workspace apart from Setting up and keeps Stop", () => {
+    const view = renderSection({
+      adminComputers: [
+        makeAdminComputer({
+          id: "restoring",
+          name: "Restoring",
+          owner_name: "Ada",
+          online: false,
+          starting: true,
+          restoring: true,
+        }),
+        makeAdminComputer({
+          id: "starting",
+          name: "Starting",
+          owner_name: "Bob",
+          online: false,
+          starting: true,
+        }),
+      ],
+    });
+    const rows = view.container.querySelectorAll<HTMLElement>(".admin-computers .row");
+    expect(rows).toHaveLength(2);
+    const restoring = rows[0];
+    const starting = rows[1];
+    if (!restoring || !starting) throw new Error("missing managed Computer row");
+
+    expect(within(restoring).getByText("Ada · Restoring workspace")).toBeTruthy();
+    expect(within(restoring).queryByText(/Setting up/)).toBeNull();
+    expect(within(restoring).getByRole("button", { name: "Stop Restoring" })).toBeTruthy();
+    expect(within(starting).getByText("Bob · Setting up")).toBeTruthy();
+    expect(within(starting).queryByText(/Restoring workspace/)).toBeNull();
+  });
+
   it("offers Stop only for online or starting managed Computers", () => {
     const view = renderSection({
       adminComputers: [

@@ -5,6 +5,7 @@
 //! knows the Supervisor's URLs, headers, and status codes. The reset tracking
 //! types live in `reset.rs`; the runtime and its phases stay in `workers.rs`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,11 @@ use neha::id::Id;
 
 use super::reset::{
     ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
+};
+use super::transfer::{
+    ArchiveStatus, ArchiveStatusWire, ArchiveWireRequest, RestoreStart, RestoreStatus,
+    RestoreStatusWire, RestoreWireRequest, TransferAcceptedWire, TransferPostOutcome,
+    TransferStatusOutcome,
 };
 use super::{
     ConnectRetryPolicy, CreateOutcome, DEFAULT_IMAGE_PULL_RETRY, IMAGE_PULL_RETRY_MAX,
@@ -189,6 +195,20 @@ impl SupervisorClient {
     }
 
     pub(super) async fn delete(&self, computer: Id, epoch: u64) -> Result<(), String> {
+        self.delete_worker(computer, epoch, false).await
+    }
+
+    /// Removes one Worker for a cleanup path where 404 and 422 both mean there
+    /// is no volume left to clear.
+    pub(super) async fn delete_treating_gone(
+        &self,
+        computer: Id,
+        epoch: u64,
+    ) -> Result<(), String> {
+        self.delete_worker(computer, epoch, true).await
+    }
+
+    async fn delete_worker(&self, computer: Id, epoch: u64, gone_422: bool) -> Result<(), String> {
         let mut request = self
             .client
             .delete(format!("{}/v1/workers/{computer}", self.base))
@@ -198,12 +218,15 @@ impl SupervisorClient {
             request = request.query(&[("space_id", space_id)]);
         }
         let response = self.send("delete", request).await?.response("delete")?;
+        let status = response.status();
         // The Supervisor answers 404 when the worker is already gone, which is
-        // the state the caller asked for.
-        if response.status() == reqwest::StatusCode::NOT_FOUND {
+        // the state the caller asked for. Cleanup paths treat 422 the same way.
+        if status == reqwest::StatusCode::NOT_FOUND
+            || (gone_422 && status == reqwest::StatusCode::UNPROCESSABLE_ENTITY)
+        {
             return Ok(());
         }
-        if response.status().is_success() {
+        if status.is_success() {
             Ok(())
         } else {
             Err(supervisor_response_failure("delete", response).await)
@@ -453,6 +476,199 @@ impl SupervisorClient {
             return ResetPostOutcome::Accepted(accepted.generation);
         }
         ResetPostOutcome::Unknown
+    }
+
+    /// Sends one `POST /v1/workers/{computer}/archive`.
+    pub(super) async fn archive_start(
+        &self,
+        computer: Id,
+        epoch: u64,
+        generation: i64,
+        workspace: &str,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> TransferPostOutcome {
+        let Ok(generation) = u64::try_from(generation) else {
+            return TransferPostOutcome::Rejected("the archive generation is invalid".to_owned());
+        };
+        let body = ArchiveWireRequest {
+            space_id: self.space_id.clone(),
+            workspace: workspace.to_owned(),
+            public_host: self.public_host.clone(),
+            generation,
+            url: url.to_owned(),
+            headers: headers.clone(),
+        };
+        let request = self
+            .client
+            .post(format!("{}/v1/workers/{computer}/archive", self.base))
+            .bearer_auth(&self.token)
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
+            .json(&body);
+        self.post_transfer("archive", request).await
+    }
+
+    /// Reads one `GET /v1/workers/{computer}/archive`.
+    pub(super) async fn archive_status(
+        &self,
+        computer: Id,
+    ) -> TransferStatusOutcome<ArchiveStatus> {
+        let mut request = self
+            .client
+            .get(format!("{}/v1/workers/{computer}/archive", self.base))
+            .bearer_auth(&self.token);
+        if let Some(space_id) = &self.space_id {
+            request = request.query(&[("space_id", space_id)]);
+        }
+        match self
+            .get_transfer::<ArchiveStatusWire>("read archive", request)
+            .await
+        {
+            TransferStatusOutcome::Status(wire) => TransferStatusOutcome::Status(ArchiveStatus {
+                state: wire.state,
+                generation: wire.generation,
+                sha256: wire.sha256,
+                bytes: wire.bytes,
+            }),
+            TransferStatusOutcome::Missing => TransferStatusOutcome::Missing,
+            TransferStatusOutcome::Invalid(error) => TransferStatusOutcome::Invalid(error),
+            TransferStatusOutcome::Unavailable(error) => TransferStatusOutcome::Unavailable(error),
+        }
+    }
+
+    /// Sends one `POST /v1/workers/{computer}/restore`.
+    pub(super) async fn restore_start(
+        &self,
+        computer: Id,
+        epoch: u64,
+        start: RestoreStart<'_>,
+    ) -> TransferPostOutcome {
+        let Ok(generation) = u64::try_from(start.generation) else {
+            return TransferPostOutcome::Rejected("the restore generation is invalid".to_owned());
+        };
+        let body = RestoreWireRequest {
+            space_id: self.space_id.clone(),
+            workspace: start.workspace.to_owned(),
+            public_host: self.public_host.clone(),
+            token: start.token.to_owned(),
+            image: self.image.clone(),
+            generation,
+            download_url: start.download_url.to_owned(),
+            download_headers: start.download_headers.clone(),
+            sha256: start.sha256.to_owned(),
+        };
+        let request = self
+            .client
+            .post(format!("{}/v1/workers/{computer}/restore", self.base))
+            .bearer_auth(&self.token)
+            .header(neha::cluster::EPOCH_HEADER, epoch.to_string())
+            .json(&body);
+        self.post_transfer("restore", request).await
+    }
+
+    /// Reads one `GET /v1/workers/{computer}/restore`.
+    pub(super) async fn restore_status(
+        &self,
+        computer: Id,
+    ) -> TransferStatusOutcome<RestoreStatus> {
+        let mut request = self
+            .client
+            .get(format!("{}/v1/workers/{computer}/restore", self.base))
+            .bearer_auth(&self.token);
+        if let Some(space_id) = &self.space_id {
+            request = request.query(&[("space_id", space_id)]);
+        }
+        match self
+            .get_transfer::<RestoreStatusWire>("read restore", request)
+            .await
+        {
+            TransferStatusOutcome::Status(wire) => TransferStatusOutcome::Status(RestoreStatus {
+                state: wire.state,
+                generation: wire.generation,
+            }),
+            TransferStatusOutcome::Missing => TransferStatusOutcome::Missing,
+            TransferStatusOutcome::Invalid(error) => TransferStatusOutcome::Invalid(error),
+            TransferStatusOutcome::Unavailable(error) => TransferStatusOutcome::Unavailable(error),
+        }
+    }
+
+    /// Classifies one transfer POST answer.
+    async fn post_transfer(
+        &self,
+        operation: &str,
+        request: reqwest::RequestBuilder,
+    ) -> TransferPostOutcome {
+        let response = match self.send(operation, request).await {
+            Ok(SupervisorReply::Response(response)) => response,
+            Ok(SupervisorReply::ImagePulling { .. }) => {
+                return TransferPostOutcome::Unavailable(format!(
+                    "the Supervisor {operation} request answered 503: the Worker image is being pulled"
+                ));
+            }
+            Err(error) => return TransferPostOutcome::Unavailable(error),
+        };
+        let status = response.status();
+        if status.is_success() {
+            match response.json::<TransferAcceptedWire>().await {
+                Ok(_) => TransferPostOutcome::Accepted,
+                Err(_) => TransferPostOutcome::Unavailable(format!(
+                    "the Supervisor {operation} request answered an unreadable body"
+                )),
+            }
+        } else if status == reqwest::StatusCode::NOT_FOUND {
+            TransferPostOutcome::Missing
+        } else if status == reqwest::StatusCode::CONFLICT {
+            TransferPostOutcome::Conflict(supervisor_response_failure(operation, response).await)
+        } else if status.is_server_error() {
+            TransferPostOutcome::Unavailable(supervisor_response_failure(operation, response).await)
+        } else {
+            TransferPostOutcome::Rejected(supervisor_response_failure(operation, response).await)
+        }
+    }
+
+    /// Reads and validates one transfer status answer.
+    async fn get_transfer<T: serde::de::DeserializeOwned>(
+        &self,
+        operation: &str,
+        request: reqwest::RequestBuilder,
+    ) -> TransferStatusOutcome<T> {
+        let response = match self.send(operation, request).await {
+            Ok(SupervisorReply::Response(response)) => response,
+            Ok(SupervisorReply::ImagePulling { .. }) => {
+                return TransferStatusOutcome::Unavailable(format!(
+                    "the Supervisor {operation} request answered 503: the Worker image is being pulled"
+                ));
+            }
+            Err(error) => return TransferStatusOutcome::Unavailable(error),
+        };
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return TransferStatusOutcome::Missing;
+        }
+        if !status.is_success() {
+            return TransferStatusOutcome::Unavailable(
+                supervisor_response_failure(operation, response).await,
+            );
+        }
+        let value: serde_json::Value = match response.json().await {
+            Ok(value) => value,
+            Err(_) => {
+                return TransferStatusOutcome::Invalid(format!(
+                    "the Supervisor {operation} answer is not JSON"
+                ));
+            }
+        };
+        if !value.is_object() || !value.get("state").is_some_and(serde_json::Value::is_string) {
+            return TransferStatusOutcome::Invalid(format!(
+                "the Supervisor {operation} answer is not a status object"
+            ));
+        }
+        match serde_json::from_value::<T>(value) {
+            Ok(status) => TransferStatusOutcome::Status(status),
+            Err(_) => TransferStatusOutcome::Invalid(format!(
+                "the Supervisor {operation} answer is malformed"
+            )),
+        }
     }
 
     pub(super) async fn wait_for_reset(

@@ -37,7 +37,8 @@ PREPULL_DAEMONSET = "neha-worker-image-prepull"
 OVERPROVISION_PRIORITY_CLASS = "neha-worker-overprovision"
 OVERPROVISION_DEPLOYMENT = "neha-worker-overprovision"
 # The Supervisor Reflectors watch these four resources in neha-workers. The
-# write rules stay unchanged; secrets are not watched.
+# write rules cover Worker Pods, cleanup and transfer Jobs, PVCs, ConfigMaps,
+# and the one-shot transfer token Secret; secrets are not watched.
 SUPERVISOR_WORKER_VERBS = {
     "configmaps": {"create", "get", "list", "patch", "watch"},
     "persistentvolumeclaims": {"create", "delete", "get", "list", "patch", "watch"},
@@ -45,6 +46,56 @@ SUPERVISOR_WORKER_VERBS = {
     "pods": {"create", "delete", "get", "list", "watch"},
     "jobs": {"create", "delete", "get", "list", "watch"},
 }
+WORKER_LABEL = "neha.worker"
+WORKER_ROLE_LABEL = "neha.role"
+WORKER_ROLE = "worker"
+TRANSFER_ROLE = "transfer"
+ARCHIVE_IDLE_ENV = "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"
+MAX_ARCHIVE_IDLE_DAYS = 3650
+REGULAR_PUBLIC_IPV4_EXCEPT = frozenset(
+    {
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "100.64.0.0/10",
+        "169.254.0.0/16",
+    }
+)
+REGULAR_PUBLIC_IPV6_EXCEPT = frozenset(
+    {
+        "fc00::/7",
+        "fe80::/10",
+        "fd00:ec2::254/128",
+    }
+)
+# Transfer Jobs reach an object store directly, so their public HTTPS rules also
+# exclude loopback, unspecified, IPv4-mapped, and NAT64 ranges that could reach
+# a cluster service, a pod-local listener, or a metadata endpoint.
+TRANSFER_IPV4_EXCEPT = REGULAR_PUBLIC_IPV4_EXCEPT | frozenset(
+    {
+        "0.0.0.0/8",
+        "127.0.0.0/8",
+    }
+)
+TRANSFER_IPV6_EXCEPT = REGULAR_PUBLIC_IPV6_EXCEPT | frozenset(
+    {
+        "::/128",
+        "::1/128",
+        "::ffff:0:0/96",
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+    }
+)
+TRANSFER_HTTPS_PORT = 443
+TRANSFER_EXPECTED_PORTS = frozenset({("TCP", TRANSFER_HTTPS_PORT)})
+# Mirrors TransferKind::active_deadline_seconds() in neha-supervisor-k8s. The
+# Rust unit test owns the real values; this audit models them so the docs,
+# policy, and Space timeout contract stay aligned. The restore Job ends at
+# RESTORE_TIMEOUT so it is terminal when the Space gives up and cleans it.
+TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS = 1800
+TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS = 300
+TRANSFER_BACKOFF_LIMIT = 0
+SPACE_RESTORE_TIMEOUT_SECONDS = 300
 SUPERVISOR_POD_ENV_NAMES = (
     "NEHA_SUPERVISOR_TOKEN",
     "POD_IP",
@@ -72,6 +123,15 @@ WORKER_RESOURCES = ("cpu", "memory", "ephemeral-storage")
 # test owns the real shape; this audit models it for admission checks.
 CLEANUP_REQUESTS = {"cpu": "50m", "memory": "64Mi", "ephemeral-storage": "128Mi"}
 CLEANUP_LIMITS = {"cpu": "200m", "memory": "128Mi", "ephemeral-storage": "128Mi"}
+# Mirrors transfer_resource_requirements() in neha-supervisor-k8s for the
+# archive-pack and archive-unpack Job containers. The Rust unit test owns the
+# real shape; this audit models it for admission checks.
+TRANSFER_REQUESTS = {
+    "cpu": "100m",
+    "memory": "128Mi",
+    "ephemeral-storage": "128Mi",
+}
+TRANSFER_LIMITS = {"cpu": "1", "memory": "1Gi", "ephemeral-storage": "1Gi"}
 HOST_SECRETS = {
     "neha-database",
     "neha-gateway-secret",
@@ -365,6 +425,42 @@ def egress_allows(
     return False
 
 
+def egress_allows_specific_endpoint(
+    policy: dict[str, Any],
+    source: dict[str, Any],
+    *,
+    cidr: str,
+    port: int,
+) -> bool:
+    """True when a rule explicitly names an ipBlock for the endpoint.
+
+    Unlike `egress_allows`, a catch-all public range does not satisfy this:
+    a private self-hosted object-store endpoint needs its own ipBlock rule.
+    """
+    if not selects(policy, source):
+        return False
+    expected = ipaddress.ip_network(cidr)
+    for rule in policy["spec"].get("egress", []):
+        if not port_allows(rule.get("ports"), port):
+            continue
+        for peer in rule.get("to", []):
+            block = peer.get("ipBlock")
+            if not block:
+                continue
+            network = ipaddress.ip_network(block["cidr"])
+            if (
+                network.prefixlen > 0
+                and network.version == expected.version
+                and expected.subnet_of(network)
+                and not any(
+                    expected.subnet_of(ipaddress.ip_network(excluded))
+                    for excluded in block.get("except", [])
+                )
+            ):
+                return True
+    return False
+
+
 def ingress_allows(
     policy: dict[str, Any],
     destination: dict[str, Any],
@@ -463,6 +559,10 @@ def managed_container_shapes(
         "cleanup Job": {
             "requests": dict(CLEANUP_REQUESTS),
             "limits": dict(CLEANUP_LIMITS),
+        },
+        "transfer Job": {
+            "requests": dict(TRANSFER_REQUESTS),
+            "limits": dict(TRANSFER_LIMITS),
         },
     }
 
@@ -581,6 +681,22 @@ def audit_limit_range_negative_controls(
         "Worker Pod limit above the LimitRange max", worker_limit_above_max
     )
 
+    def transfer_without_requests() -> None:
+        shape = copy.deepcopy(shapes["transfer Job"])
+        shape["requests"] = {}
+        assert_managed_shape_is_explicit(shape, "transfer Job")
+
+    assert_rejected("transfer Job without requests", transfer_without_requests)
+
+    def transfer_limit_above_max() -> None:
+        shape = copy.deepcopy(shapes["transfer Job"])
+        shape["limits"]["memory"] = "3Gi"
+        container_admission("transfer Job", shape, entry)
+
+    assert_rejected(
+        "transfer Job limit above the LimitRange max", transfer_limit_above_max
+    )
+
 
 def audit_worker_resource_boundaries(
     cluster: list[dict[str, Any]], settings: dict[str, Any]
@@ -691,6 +807,23 @@ def in_selector(key: str, values: list[str]) -> tuple:
     )
 
 
+def worker_selector(*, transfer: bool) -> tuple:
+    """Selects regular Workers (N-1 included) or transfer Jobs by role."""
+    return selector_key(
+        {
+            "matchLabels": {WORKER_LABEL: "1"},
+            "matchExpressions": [
+                {
+                    "key": WORKER_ROLE_LABEL,
+                    "operator": "In" if transfer else "NotIn",
+                    "values": [TRANSFER_ROLE],
+                }
+            ],
+        },
+        "expected selector",
+    )
+
+
 def peer_key(peer: Any, policy_namespace: str, label: str) -> tuple:
     assert isinstance(peer, dict), f"{label} must be a mapping: {peer!r}"
     assert set(peer) <= {"namespaceSelector", "podSelector", "ipBlock"}, (
@@ -791,6 +924,100 @@ def worker_egress_whitelist() -> frozenset:
     )
 
 
+def transfer_dns_peer() -> tuple:
+    return (
+        "namespaced",
+        labels_selector({"kubernetes.io/metadata.name": "kube-system"}),
+        labels_selector({"k8s-app": "kube-dns"}),
+    )
+
+
+def validate_transfer_egress_rule(
+    rule: Any, policy_namespace: str, label: str
+) -> None:
+    """Fail-closed: transfer Jobs reach only DNS and HTTPS on TCP 443.
+
+    A catch-all public range must carry the exact private, loopback,
+    unspecified, IPv4-mapped, and NAT64 exclusions that keep the transfer Job
+    away from cluster, link-local, and metadata addresses. A narrower ipBlock
+    names one operator-configured object-store endpoint on TCP 443.
+    """
+    assert isinstance(rule, dict), f"{label} must be a mapping"
+    assert set(rule) <= {"to", "ports"}, f"{label} has unsupported fields: {sorted(rule)}"
+    destinations = rule.get("to")
+    assert isinstance(destinations, list) and len(destinations) == 1, (
+        f"{label} must name exactly one destination peer"
+    )
+    peer = destinations[0]
+    assert isinstance(peer, dict), f"{label} to[0] must be a mapping"
+    ports = port_keys(rule.get("ports"), f"{label} ports")
+    if "ipBlock" in peer:
+        assert set(peer) == {"ipBlock"}, f"{label} ipBlock must stand alone"
+        block = peer["ipBlock"]
+        assert isinstance(block, dict) and set(block) <= {"cidr", "except"}, (
+            f"{label} ipBlock has unsupported fields: {block!r}"
+        )
+        assert "cidr" in block, f"{label} ipBlock must name a cidr"
+        try:
+            network = ipaddress.ip_network(block["cidr"], strict=True)
+        except ValueError as error:
+            raise AssertionError(
+                f"{label} ipBlock cidr {block['cidr']!r} is not a network"
+            ) from error
+        assert ports == TRANSFER_EXPECTED_PORTS, (
+            f"{label} may use an ipBlock only on TCP {TRANSFER_HTTPS_PORT}"
+        )
+        if network.prefixlen == 0:
+            expected = (
+                TRANSFER_IPV4_EXCEPT if network.version == 4 else TRANSFER_IPV6_EXCEPT
+            )
+            excluded = block.get("except")
+            assert isinstance(excluded, list) and excluded, (
+                f"{label} catch-all ipBlock must exclude private and special ranges"
+            )
+            assert set(excluded) == expected, (
+                f"{label} catch-all ipBlock must exclude exactly {sorted(expected)}"
+            )
+            assert all(
+                ipaddress.ip_network(entry).version == network.version
+                for entry in excluded
+            ), f"{label} ipBlock exclusions must match the address family"
+            return
+        assert "except" not in block, (
+            f"{label} specific ipBlock must not carry except"
+        )
+        return
+    assert ports == frozenset({("UDP", 53), ("TCP", 53)}), (
+        f"{label} may reach only DNS on a pod or namespace peer"
+    )
+    assert peer_key(peer, policy_namespace, f"{label} to[0]") == transfer_dns_peer(), (
+        f"{label} may reach only the kube-dns peer"
+    )
+
+
+def validate_transfer_job_contract(
+    *,
+    archive_deadline: int,
+    restore_deadline: int,
+    backoff_limit: int,
+    restore_timeout: int,
+) -> None:
+    """Checks the Supervisor transfer Job deadline and retry contract."""
+    assert archive_deadline == 1800, (
+        f"the archive transfer Job deadline must be 1800 seconds, not {archive_deadline}"
+    )
+    assert restore_deadline == 300, (
+        "the restore transfer Job deadline must be 300 seconds, matching the "
+        f"{restore_timeout}-second Space restore timeout, not {restore_deadline}"
+    )
+    assert restore_deadline <= restore_timeout, (
+        "the restore Job deadline must not exceed the Space restore timeout"
+    )
+    assert backoff_limit == 0, (
+        f"a transfer Job must not retry with backoff, not backoffLimit {backoff_limit}"
+    )
+
+
 def cluster_ingress_whitelist() -> frozenset:
     """The only ingress shapes the Cluster overlay admits into neha-system."""
     gateway = labels_selector({"app.kubernetes.io/name": "neha-gateway"})
@@ -801,7 +1028,7 @@ def cluster_ingress_whitelist() -> frozenset:
     ingress_namespace = labels_selector({"kubernetes.io/metadata.name": "ingress-nginx"})
     ingress_pod = labels_selector({"app.kubernetes.io/name": "ingress-nginx"})
     workers_namespace = labels_selector({"kubernetes.io/metadata.name": WORKERS})
-    worker_pod = labels_selector({"neha.worker": "1"})
+    worker_pod = worker_selector(transfer=False)
     port_7337 = frozenset({("TCP", 7337)})
     port_8787 = frozenset({("TCP", 8787)})
     return frozenset(
@@ -823,7 +1050,8 @@ def validate_worker_egress(policies: list[dict[str, Any]]) -> None:
     """Fail-closed: every Worker egress rule must be one allowed shape."""
     allowed = worker_egress_whitelist()
     proxy_ports = frozenset({("TCP", EGRESS_PROXY_PORT)})
-    worker_selector = labels_selector({"neha.worker": "1"})
+    regular_selector = worker_selector(transfer=False)
+    transfer_selector = worker_selector(transfer=True)
     for policy in policies:
         if policy["metadata"].get("namespace") != WORKERS:
             continue
@@ -849,11 +1077,16 @@ def validate_worker_egress(policies: list[dict[str, Any]]) -> None:
         assert "Egress" in policy_types, (
             f"{label} has egress rules without the Egress policy type"
         )
-        assert selector_key(spec.get("podSelector"), f"{label} podSelector") == worker_selector, (
-            f"{label} must select only neha.worker=1 Pods"
+        selector = selector_key(spec.get("podSelector"), f"{label} podSelector")
+        assert selector in (regular_selector, transfer_selector), (
+            f"{label} must select regular Workers (neha.worker=1 with "
+            f"neha.role not transfer) or transfer Jobs (neha.role=transfer)"
         )
         for index, rule in enumerate(egress):
             rule_label = f"{label} egress[{index}]"
+            if selector == transfer_selector:
+                validate_transfer_egress_rule(rule, WORKERS, rule_label)
+                continue
             peer, ports = egress_rule_key(rule, WORKERS, rule_label)
             if peer[0] == "ipblock":
                 assert ports == proxy_ports, (
@@ -992,6 +1225,38 @@ def audit_worker_egress_negative_controls(policies: list[dict[str, Any]]) -> Non
 
     assert_rejected("widened neha-system ingress", widened_system_ingress)
 
+    def system_ingress_admits_transfer() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == SYSTEM
+                and policy["metadata"]["name"] == "allow-workers"
+            ):
+                policy["spec"]["ingress"][0]["from"][0]["podSelector"].pop(
+                    "matchExpressions"
+                )
+        validate_cluster_ingress(mutated)
+
+    assert_rejected(
+        "neha-system allow-workers admitting transfer Jobs",
+        system_ingress_admits_transfer,
+    )
+
+    def worker_egress_selector_admits_transfer() -> None:
+        mutated = copy.deepcopy(policies)
+        for policy in mutated:
+            if (
+                policy["metadata"].get("namespace") == WORKERS
+                and policy["metadata"]["name"] == "allow-space"
+            ):
+                policy["spec"]["podSelector"].pop("matchExpressions")
+        validate_worker_egress(mutated)
+
+    assert_rejected(
+        "Worker egress selector admitting transfer Jobs",
+        worker_egress_selector_admits_transfer,
+    )
+
     def without_default_deny(namespace: str) -> list[dict[str, Any]]:
         return [
             policy
@@ -1061,6 +1326,13 @@ def audit_worker_egress_proxy(egress: list[dict[str, Any]]) -> None:
     validate_worker_egress(policies)
     validate_cluster_ingress(policies)
     audit_worker_egress_negative_controls(policies)
+    audit_transfer_network(
+        egress,
+        "SaaS egress hardening",
+        object_store_cidr="192.0.2.21/32",
+        hardened=True,
+    )
+    audit_hardened_transfer_negative_controls(egress)
     worker = {
         "kind": "Deployment",
         "metadata": {"name": "neha-worker", "namespace": WORKERS},
@@ -1109,9 +1381,612 @@ def audit_worker_egress_proxy(egress: list[dict[str, Any]]) -> None:
                 egress_allows(policy, worker, destination=destination, port=port)
                 for policy in worker_policies
             ), f"the Worker egress policies must not permit SMTP on TCP {port}"
+    assert not any(
+        egress_allows(policy, worker, cidr="203.0.113.10", port=443)
+        for policy in worker_policies
+    ), "the SaaS egress hardening must not admit direct public Worker egress"
     print(
         "SaaS egress audit passed: Workers reach only DNS, the Gateway, and "
-        f"the Egress Proxy on TCP {EGRESS_PROXY_PORT}."
+        f"the Egress Proxy on TCP {EGRESS_PROXY_PORT}; transfer Jobs keep only "
+        "DNS and TCP 443 to the object store."
+    )
+
+
+def transfer_workload(name: str = "neha-archive-example-g1") -> dict[str, Any]:
+    """A synthetic transfer Job Pod with the Supervisor's labels."""
+    return {
+        "kind": "Job",
+        "metadata": {"name": name, "namespace": WORKERS},
+        "spec": {
+            "template": {
+                "metadata": {
+                    "labels": {
+                        WORKER_LABEL: "1",
+                        WORKER_ROLE_LABEL: TRANSFER_ROLE,
+                        "neha.computer": "example",
+                        "neha.space_id": "00000000-0000-0000-0000-000000000001",
+                    }
+                },
+                "spec": {"containers": []},
+            }
+        },
+    }
+
+
+def worker_workload(*, role: str | None) -> dict[str, Any]:
+    """A synthetic Worker Pod; `role=None` models a pre-upgrade N-1 Pod."""
+    labels = {WORKER_LABEL: "1"}
+    if role is not None:
+        labels[WORKER_ROLE_LABEL] = role
+    return {
+        "kind": "Deployment",
+        "metadata": {"name": "neha-worker-example", "namespace": WORKERS},
+        "spec": {
+            "template": {
+                "metadata": {"labels": labels},
+                "spec": {"containers": []},
+            }
+        },
+    }
+
+
+def expected_workload(
+    name: str, namespace: str, labels: dict[str, str]
+) -> dict[str, Any]:
+    return {
+        "kind": "Deployment",
+        "metadata": {"name": name, "namespace": namespace},
+        "spec": {
+            "template": {
+                "metadata": {"labels": dict(labels)},
+                "spec": {"containers": []},
+            }
+        },
+    }
+
+
+def expected_destination(name: str, namespace: str) -> dict[str, Any]:
+    return expected_workload(name, namespace, {"app.kubernetes.io/name": name})
+
+
+def validate_worker_policy_selectors(policies: list[dict[str, Any]]) -> None:
+    """Every Worker egress policy selects regular Workers or transfer Jobs."""
+    regular_selector = worker_selector(transfer=False)
+    transfer_selector = worker_selector(transfer=True)
+    for policy in policies:
+        if policy["metadata"].get("namespace") != WORKERS:
+            continue
+        spec = policy["spec"]
+        egress = spec.get("egress")
+        if not egress:
+            continue
+        label = f"NetworkPolicy {WORKERS}/{policy['metadata']['name']}"
+        selector = selector_key(spec.get("podSelector"), f"{label} podSelector")
+        assert selector in (regular_selector, transfer_selector), (
+            f"{label} must select regular Workers (neha.worker=1 with "
+            f"neha.role not transfer) or transfer Jobs (neha.role=transfer)"
+        )
+
+
+def audit_transfer_network(
+    documents: list[dict[str, Any]],
+    label: str,
+    *,
+    object_store_cidr: str | None,
+    hardened: bool = False,
+) -> None:
+    """Checks the transfer role's egress and the target-side ingress denial."""
+    policies = [document for document in documents if document["kind"] == "NetworkPolicy"]
+    validate_worker_policy_selectors(policies)
+    worker_policies = [
+        policy for policy in policies if policy["metadata"].get("namespace") == WORKERS
+    ]
+    transfer = transfer_workload()
+    regular = worker_workload(role=WORKER_ROLE)
+    legacy = worker_workload(role=None)
+    transfer_policies = [
+        policy
+        for policy in worker_policies
+        if policy["spec"].get("egress") and selects(policy, transfer)
+    ]
+    assert transfer_policies, f"{label}: no NetworkPolicy selects transfer Jobs"
+    transfer_selector = worker_selector(transfer=True)
+    for policy in transfer_policies:
+        name = policy["metadata"]["name"]
+        assert selector_key(policy["spec"].get("podSelector"), name) == transfer_selector, (
+            f"{label}: {name} must select transfer Jobs only"
+        )
+        ingress = policy["spec"].get("ingress")
+        assert ingress is None or ingress == [], (
+            f"{label}: {name} must not define transfer ingress rules"
+        )
+        for index, rule in enumerate(policy["spec"].get("egress", [])):
+            validate_transfer_egress_rule(
+                rule, WORKERS, f"{label}: {name} egress[{index}]"
+            )
+
+    dns = expected_workload("kube-dns", "kube-system", {"k8s-app": "kube-dns"})
+    gateway = expected_destination("neha-gateway", SYSTEM)
+    space = expected_destination("neha-space", SYSTEM)
+    proxy = expected_workload(
+        "neha-egress-proxy", EGRESS_PROXY_NAMESPACE, EGRESS_PROXY_LABELS
+    )
+
+    # Transfer Jobs need DNS and direct HTTPS to the object store.
+    assert any(
+        egress_allows(policy, transfer, destination=dns, port=53)
+        for policy in worker_policies
+    ), f"{label}: transfer Jobs lost DNS on TCP/UDP 53"
+    for cidr in (
+        "203.0.113.10",
+        "1.1.1.1",
+        "2606:4700:4700::1111",
+        "2001:4860:4860::8888",
+    ):
+        assert any(
+            egress_allows(policy, transfer, cidr=cidr, port=TRANSFER_HTTPS_PORT)
+            for policy in worker_policies
+        ), f"{label}: transfer Jobs lost public HTTPS on TCP {TRANSFER_HTTPS_PORT}"
+    if object_store_cidr is not None:
+        assert any(
+            egress_allows_specific_endpoint(
+                policy, transfer, cidr=object_store_cidr, port=TRANSFER_HTTPS_PORT
+            )
+            for policy in worker_policies
+        ), f"{label}: transfer Jobs lost the object-store endpoint on TCP 443"
+
+    # Transfer Jobs get no Gateway, Space, Supervisor, PostgreSQL, proxy, or
+    # arbitrary-port path, and the public rules keep private ranges excluded.
+    for destination, port in (
+        (gateway, 7337),
+        (space, 7337),
+        (proxy, EGRESS_PROXY_PORT),
+    ):
+        assert not any(
+            egress_allows(policy, transfer, destination=destination, port=port)
+            for policy in worker_policies
+        ), f"{label}: transfer Jobs can reach {destination['metadata']['name']} on {port}"
+    for cidr, port in (
+        ("192.0.2.20", 5432),
+        ("192.0.2.10", 8787),
+        ("203.0.113.10", 22),
+        ("203.0.113.10", 25),
+        ("203.0.113.10", 80),
+        ("203.0.113.10", 465),
+        ("203.0.113.10", 587),
+        ("203.0.113.10", 3128),
+        ("203.0.113.10", 8080),
+    ):
+        assert not any(
+            egress_allows(policy, transfer, cidr=cidr, port=port)
+            for policy in worker_policies
+        ), f"{label}: transfer Jobs can reach {cidr} on TCP {port}"
+    for cidr in (
+        "0.0.0.0",
+        "0.255.255.255",
+        "10.0.0.5",
+        "127.0.0.1",
+        "127.255.255.254",
+        "172.16.0.5",
+        "192.168.1.5",
+        "100.64.0.5",
+        "169.254.169.254",
+        "::",
+        "::1",
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "64:ff9b::a9fe:a9fe",
+        "64:ff9b:1::a9fe:a9fe",
+        "fc00::1",
+        "fe80::1",
+        "fd00:ec2::254",
+    ):
+        assert not any(
+            egress_allows(policy, transfer, cidr=cidr, port=TRANSFER_HTTPS_PORT)
+            for policy in worker_policies
+        ), f"{label}: transfer Jobs can reach excluded address {cidr}"
+
+    # Regular Workers (including N-1 Pods with no role label) keep their path
+    # to the Gateway or Space, and transfer Jobs are rejected at the target.
+    gateway_present = any(
+        document["kind"] == "Deployment"
+        and document["metadata"]["name"] == "neha-gateway"
+        for document in documents
+    )
+    target = gateway if gateway_present else space
+    for worker, worker_label in ((regular, "neha.role=worker"), (legacy, "N-1 Worker")):
+        assert any(
+            egress_allows(policy, worker, destination=target, port=7337)
+            for policy in worker_policies
+        ), f"{label}: {worker_label} lost its TCP 7337 egress"
+        assert any(
+            ingress_allows(policy, target, worker, 7337) for policy in policies
+        ), f"{label}: {worker_label} is not admitted to {target['metadata']['name']}"
+    assert not any(
+        ingress_allows(policy, target, transfer, 7337) for policy in policies
+    ), f"{label}: transfer Jobs are admitted to {target['metadata']['name']} on 7337"
+    for worker, worker_label in ((regular, "neha.role=worker"), (legacy, "N-1 Worker")):
+        assert any(
+            egress_allows(policy, worker, destination=dns, port=53)
+            for policy in worker_policies
+        ), f"{label}: {worker_label} lost DNS"
+        if hardened:
+            assert any(
+                egress_allows(
+                    policy, worker, destination=proxy, port=EGRESS_PROXY_PORT
+                )
+                for policy in worker_policies
+            ), f"{label}: {worker_label} lost the Egress Proxy"
+            assert not any(
+                egress_allows(policy, worker, cidr="203.0.113.10", port=443)
+                for policy in worker_policies
+            ), f"{label}: {worker_label} kept direct public egress"
+        else:
+            public_policies = [
+                policy
+                for policy in worker_policies
+                if policy["metadata"]["name"]
+                in {"allow-public-ipv4", "allow-public-ipv6"}
+            ]
+            assert len(public_policies) == 2, (
+                f"{label}: {worker_label} lost public egress"
+            )
+            regular_exclusions = {
+                "allow-public-ipv4": REGULAR_PUBLIC_IPV4_EXCEPT,
+                "allow-public-ipv6": REGULAR_PUBLIC_IPV6_EXCEPT,
+            }
+            for policy in public_policies:
+                assert selects(policy, worker) and not selects(policy, transfer), (
+                    f"{label}: {policy['metadata']['name']} must select regular "
+                    "Workers only"
+                )
+                block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+                assert set(block["except"]) == regular_exclusions[
+                    policy["metadata"]["name"]
+                ], (
+                    f"{label}: {policy['metadata']['name']} must keep the "
+                    "regular Worker exclusions"
+                )
+
+
+def audit_hardened_transfer_negative_controls(
+    egress: list[dict[str, Any]],
+) -> None:
+    """Proves the hardened transfer checks reject realistic regressions."""
+
+    def rejects(label: str, mutator: Any) -> None:
+        documents = copy.deepcopy(egress)
+        mutator(documents)
+        assert_rejected(
+            label,
+            lambda: audit_transfer_network(
+                documents,
+                "hardened control",
+                object_store_cidr="192.0.2.21/32",
+                hardened=True,
+            ),
+        )
+
+    def remove_transfer_https(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document
+            for document in documents
+            if not (
+                document["kind"] == "NetworkPolicy"
+                and document["metadata"].get("namespace") == WORKERS
+                and document["metadata"]["name"] == "allow-transfer-https-ipv4"
+            )
+        ]
+
+    rejects("hardened render dropping transfer HTTPS", remove_transfer_https)
+
+    def proxy_selects_transfer(documents: list[dict[str, Any]]) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-egress-proxy", WORKERS)
+        policy["spec"]["podSelector"] = {
+            "matchLabels": {WORKER_LABEL: "1"},
+            "matchExpressions": [
+                {
+                    "key": WORKER_ROLE_LABEL,
+                    "operator": "In",
+                    "values": [TRANSFER_ROLE],
+                }
+            ],
+        }
+
+    rejects("Egress Proxy policy selecting transfer Jobs", proxy_selects_transfer)
+
+    def transfer_smtp(documents: list[dict[str, Any]]) -> None:
+        policy = one(
+            documents, "NetworkPolicy", "allow-transfer-https-ipv4", WORKERS
+        )
+        policy["spec"]["egress"] = [
+            {
+                "to": [{"ipBlock": {"cidr": "203.0.113.10/32"}}],
+                "ports": [{"protocol": "TCP", "port": 587}],
+            }
+        ]
+
+    rejects("transfer egress on SMTP port", transfer_smtp)
+
+    def allow_workers_without_role(documents: list[dict[str, Any]]) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-workers", SYSTEM)
+        policy["spec"]["ingress"][0]["from"][0]["podSelector"].pop(
+            "matchExpressions"
+        )
+
+    rejects(
+        "neha-system allow-workers admitting transfer Jobs",
+        allow_workers_without_role,
+    )
+
+
+def validate_archive_idle_option(
+    documents: list[dict[str, Any]], label: str, *, expected: int = 0
+) -> int:
+    space = one(documents, "Deployment", "neha-space", SYSTEM)
+    container = pod_template(space)["spec"]["containers"][0]
+    settings = env(container)
+    assert ARCHIVE_IDLE_ENV in settings, (
+        f"{label}: neha-space must set {ARCHIVE_IDLE_ENV}"
+    )
+    raw = value(settings[ARCHIVE_IDLE_ENV])
+    assert raw.isascii() and raw.isdigit() and 0 <= int(raw) <= MAX_ARCHIVE_IDLE_DAYS, (
+        f"{label}: {ARCHIVE_IDLE_ENV} must be an integer from 0 through "
+        f"{MAX_ARCHIVE_IDLE_DAYS} days, not {raw!r}"
+    )
+    assert int(raw) == expected, (
+        f"{label}: {ARCHIVE_IDLE_ENV} must default to {expected}, got {raw!r}"
+    )
+    return int(raw)
+
+
+def audit_archive_idle_option_files() -> None:
+    env_example = (ROOT.parent / ".env.example").read_text(encoding="utf-8")
+    assert re.search(
+        rf"^{ARCHIVE_IDLE_ENV}=0$", env_example, flags=re.MULTILINE
+    ), f"deploy/.env.example must show {ARCHIVE_IDLE_ENV}=0"
+    compose = (ROOT.parent / "compose.yml").read_text(encoding="utf-8")
+    assert f"{ARCHIVE_IDLE_ENV}: ${{{ARCHIVE_IDLE_ENV}:-0}}" in compose, (
+        f"deploy/compose.yml must pass {ARCHIVE_IDLE_ENV} with default 0"
+    )
+
+
+def audit_archive_idle_negative_controls(cluster: list[dict[str, Any]]) -> None:
+    def mutated(mutator: Any) -> list[dict[str, Any]]:
+        documents = copy.deepcopy(cluster)
+        space = one(documents, "Deployment", "neha-space", SYSTEM)
+        container = pod_template(space)["spec"]["containers"][0]
+        mutator(container)
+        return documents
+
+    def remove_option(container: dict[str, Any]) -> None:
+        container["env"] = [
+            entry
+            for entry in container["env"]
+            if entry["name"] != ARCHIVE_IDLE_ENV
+        ]
+
+    assert_rejected(
+        "missing NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+        lambda: validate_archive_idle_option(mutated(remove_option), "cluster"),
+    )
+
+    def set_option(raw: str) -> Any:
+        def mutate(container: dict[str, Any]) -> None:
+            for entry in container["env"]:
+                if entry["name"] == ARCHIVE_IDLE_ENV:
+                    entry["value"] = raw
+
+        return lambda: validate_archive_idle_option(mutated(mutate), "cluster")
+
+    assert_rejected("negative archive idle days", set_option("-1"))
+    assert_rejected("non-numeric archive idle days", set_option("seven"))
+
+
+def audit_transfer_negative_controls(cluster: list[dict[str, Any]]) -> None:
+    """Proves the transfer NetworkPolicy checks reject realistic regressions."""
+
+    def rejects(label: str, mutator: Any) -> None:
+        documents = copy.deepcopy(cluster)
+        mutator(documents)
+        assert_rejected(
+            label,
+            lambda: audit_transfer_network(
+                documents, "control", object_store_cidr="192.0.2.21/32"
+            ),
+        )
+
+    def transfer_ingress_allowed(documents: list[dict[str, Any]]) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-workers", SYSTEM)
+        policy["spec"]["ingress"][0]["from"][0]["podSelector"].pop(
+            "matchExpressions"
+        )
+
+    rejects("allow-workers admitting transfer Jobs", transfer_ingress_allowed)
+
+    def transfer_gateway(documents: list[dict[str, Any]]) -> None:
+        documents.append(
+            {
+                "kind": "NetworkPolicy",
+                "metadata": {
+                    "name": "allow-transfer-gateway",
+                    "namespace": WORKERS,
+                },
+                "spec": {
+                    "podSelector": {
+                        "matchLabels": {WORKER_LABEL: "1"},
+                        "matchExpressions": [
+                            {
+                                "key": WORKER_ROLE_LABEL,
+                                "operator": "In",
+                                "values": [TRANSFER_ROLE],
+                            }
+                        ],
+                    },
+                    "policyTypes": ["Egress"],
+                    "egress": [
+                        {
+                            "to": [
+                                {
+                                    "namespaceSelector": {
+                                        "matchLabels": {
+                                            "kubernetes.io/metadata.name": SYSTEM
+                                        }
+                                    },
+                                    "podSelector": {
+                                        "matchLabels": {
+                                            "app.kubernetes.io/name": "neha-gateway"
+                                        }
+                                    },
+                                }
+                            ],
+                            "ports": [{"protocol": "TCP", "port": 7337}],
+                        }
+                    ],
+                },
+            }
+        )
+
+    rejects("transfer egress to Gateway TCP 7337", transfer_gateway)
+
+    def transfer_http_port(documents: list[dict[str, Any]]) -> None:
+        policy = one(
+            documents, "NetworkPolicy", "allow-transfer-https-ipv4", WORKERS
+        )
+        policy["spec"]["egress"][0]["ports"] = [{"protocol": "TCP", "port": 80}]
+
+    rejects("transfer egress on TCP 80", transfer_http_port)
+
+    def transfer_without_private_exclusions(
+        documents: list[dict[str, Any]],
+    ) -> None:
+        policy = one(
+            documents, "NetworkPolicy", "allow-transfer-https-ipv4", WORKERS
+        )
+        policy["spec"]["egress"][0]["to"][0]["ipBlock"].pop("except")
+
+    rejects(
+        "transfer catch-all egress without private exclusions",
+        transfer_without_private_exclusions,
+    )
+
+    def transfer_exclusion_removed(policy_name: str, cidr: str) -> Any:
+        def mutate(documents: list[dict[str, Any]]) -> None:
+            policy = one(documents, "NetworkPolicy", policy_name, WORKERS)
+            block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+            block["except"].remove(cidr)
+
+        return mutate
+
+    for policy_name, cidr in (
+        ("allow-transfer-https-ipv4", "0.0.0.0/8"),
+        ("allow-transfer-https-ipv4", "127.0.0.0/8"),
+        ("allow-transfer-https-ipv6", "::/128"),
+        ("allow-transfer-https-ipv6", "::1/128"),
+        ("allow-transfer-https-ipv6", "::ffff:0:0/96"),
+        ("allow-transfer-https-ipv6", "64:ff9b::/96"),
+        ("allow-transfer-https-ipv6", "64:ff9b:1::/48"),
+    ):
+        rejects(
+            f"transfer egress without the {cidr} exclusion",
+            transfer_exclusion_removed(policy_name, cidr),
+        )
+
+    def regular_public_egress_widened(
+        documents: list[dict[str, Any]],
+    ) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-public-ipv4", WORKERS)
+        policy["spec"]["egress"][0]["to"][0]["ipBlock"]["except"].remove(
+            "10.0.0.0/8"
+        )
+
+    rejects(
+        "regular Worker public egress widened",
+        regular_public_egress_widened,
+    )
+
+    def transfer_missing_dns(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document
+            for document in documents
+            if not (
+                document["kind"] == "NetworkPolicy"
+                and document["metadata"].get("namespace") == WORKERS
+                and document["metadata"]["name"] == "allow-transfer-dns"
+            )
+        ]
+
+    rejects("transfer Jobs without DNS", transfer_missing_dns)
+
+    def regular_selector_includes_transfer(documents: list[dict[str, Any]]) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-space", WORKERS)
+        policy["spec"]["podSelector"].pop("matchExpressions")
+
+    rejects(
+        "regular Worker egress selecting transfer Jobs",
+        regular_selector_includes_transfer,
+    )
+
+    def public_egress_selects_transfer(documents: list[dict[str, Any]]) -> None:
+        policy = one(documents, "NetworkPolicy", "allow-public-ipv4", WORKERS)
+        policy["spec"]["podSelector"] = {"matchLabels": {WORKER_LABEL: "1"}}
+
+    rejects(
+        "allow-public-ipv4 selecting transfer Jobs",
+        public_egress_selects_transfer,
+    )
+
+    def object_store_endpoint_missing(documents: list[dict[str, Any]]) -> None:
+        documents[:] = [
+            document
+            for document in documents
+            if not (
+                document["kind"] == "NetworkPolicy"
+                and document["metadata"].get("namespace") == WORKERS
+                and document["metadata"]["name"]
+                == "allow-cluster-transfer-object-store"
+            )
+        ]
+
+    rejects(
+        "transfer Jobs without the object-store endpoint policy",
+        object_store_endpoint_missing,
+    )
+
+
+def audit_transfer_job_contract_negative_controls() -> None:
+    """Proves the transfer Job deadline and retry checks reject regressions."""
+
+    def contract(**overrides: int) -> Any:
+        values = {
+            "archive_deadline": TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS,
+            "restore_deadline": TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS,
+            "backoff_limit": TRANSFER_BACKOFF_LIMIT,
+            "restore_timeout": SPACE_RESTORE_TIMEOUT_SECONDS,
+        }
+        values.update(overrides)
+        return lambda: validate_transfer_job_contract(**values)
+
+    assert_rejected(
+        "restore Job deadline beyond the Space restore timeout",
+        contract(restore_deadline=301),
+    )
+    assert_rejected(
+        "restore Job sharing the archive Job deadline",
+        contract(restore_deadline=1800),
+    )
+    assert_rejected(
+        "archive Job using the restore Job deadline",
+        contract(archive_deadline=300),
+    )
+    assert_rejected(
+        "transfer Job with retry backoff",
+        contract(backoff_limit=1),
+    )
+    assert_rejected(
+        "Space restore timeout shorter than the contract",
+        contract(restore_timeout=280),
     )
 
 
@@ -1142,6 +2017,11 @@ def validate_supervisor_worker_rbac(documents: list[dict[str, Any]]) -> None:
     for resource in ("pods", "jobs", "persistentvolumeclaims", "configmaps"):
         assert "watch" in verbs[resource], f"the Supervisor must watch {resource}"
     assert "watch" not in verbs["secrets"], "the Supervisor must not watch secrets"
+    for resource in ("secrets", "jobs"):
+        assert {"create", "delete"} <= verbs[resource], (
+            f"the Supervisor needs create and delete on {resource} for archive "
+            "and restore transfer Jobs and their one-shot token Secret"
+        )
 
 
 def validate_supervisor_self_policies(documents: list[dict[str, Any]]) -> None:
@@ -1555,6 +2435,42 @@ def audit_supervisor_negative_controls(
                 rule["verbs"].append("watch")
 
     rejects("Supervisor neha-workers Role watching secrets", secret_watch)
+
+    def secret_create_removed(documents: list[dict[str, Any]]) -> None:
+        role = one(documents, "Role", "neha-supervisor", WORKERS)
+        for rule in role["rules"]:
+            if "secrets" in rule["resources"]:
+                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "create"]
+
+    rejects(
+        "Supervisor neha-workers Role without secrets create", secret_create_removed
+    )
+
+    def secret_delete_removed(documents: list[dict[str, Any]]) -> None:
+        role = one(documents, "Role", "neha-supervisor", WORKERS)
+        for rule in role["rules"]:
+            if "secrets" in rule["resources"]:
+                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "delete"]
+
+    rejects(
+        "Supervisor neha-workers Role without secrets delete", secret_delete_removed
+    )
+
+    def job_create_removed(documents: list[dict[str, Any]]) -> None:
+        role = one(documents, "Role", "neha-supervisor", WORKERS)
+        for rule in role["rules"]:
+            if "jobs" in rule["resources"]:
+                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "create"]
+
+    rejects("Supervisor neha-workers Role without jobs create", job_create_removed)
+
+    def job_delete_removed(documents: list[dict[str, Any]]) -> None:
+        role = one(documents, "Role", "neha-supervisor", WORKERS)
+        for rule in role["rules"]:
+            if "jobs" in rule["resources"]:
+                rule["verbs"] = [verb for verb in rule["verbs"] if verb != "delete"]
+
+    rejects("Supervisor neha-workers Role without jobs delete", job_delete_removed)
 
     def single_active_election(documents: list[dict[str, Any]]) -> None:
         container(documents)["env"].append(
@@ -2025,6 +2941,11 @@ def audit(
     policies = [document for document in cluster if document["kind"] == "NetworkPolicy"]
     validate_default_deny(policies)
     validate_cluster_ingress(policies)
+    audit_transfer_network(
+        cluster,
+        f"Cluster overlay (multi_space={multi_space})",
+        object_store_cidr="192.0.2.21/32",
+    )
     workloads = [*deployments.values(), *jobs]
     for workload in workloads:
         container = pod_template(workload)["spec"]["containers"][0]
@@ -2192,6 +3113,7 @@ def main() -> None:
     kind = render(ROOT / "overlays" / "kind")
     production = render(ROOT / "overlays" / "production")
     addons = render(SAAS_ADDONS)
+    audit_archive_idle_option_files()
     for label, documents in (
         ("base", base),
         ("kind", kind),
@@ -2199,12 +3121,24 @@ def main() -> None:
     ):
         validate_supervisor_availability(documents, multi_replica=False)
         assert_saas_addons_absent(documents, label)
+        audit_transfer_network(documents, label, object_store_cidr=None)
+        validate_archive_idle_option(documents, label)
     for label, documents in (
         ("cluster", cluster),
         ("cluster-single", cluster_single),
     ):
         validate_supervisor_availability(documents, multi_replica=True)
         assert_saas_addons_absent(documents, label)
+        validate_archive_idle_option(documents, label)
+    audit_archive_idle_negative_controls(cluster)
+    audit_transfer_negative_controls(cluster)
+    validate_transfer_job_contract(
+        archive_deadline=TRANSFER_ARCHIVE_ACTIVE_DEADLINE_SECONDS,
+        restore_deadline=TRANSFER_RESTORE_ACTIVE_DEADLINE_SECONDS,
+        backoff_limit=TRANSFER_BACKOFF_LIMIT,
+        restore_timeout=SPACE_RESTORE_TIMEOUT_SECONDS,
+    )
+    audit_transfer_job_contract_negative_controls()
     audit_supervisor_negative_controls(cluster, kind)
     validate_saas_addon_objects(addons, cluster)
     audit_saas_addon_negative_controls(addons, cluster)

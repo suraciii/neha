@@ -430,6 +430,92 @@ pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
     Ok(Some(quota))
 }
 
+/// The default number of silent days before a Hosted Computer Workspace is
+/// archived. Zero disables archiving, which keeps Local, Docker, and existing
+/// deployments unchanged.
+pub const DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS: u32 = 0;
+
+/// The largest accepted `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` value (ten years).
+pub const MAX_WORKSPACE_ARCHIVE_IDLE_DAYS: u32 = 3_650;
+
+/// Whether Hosted Computer Workspaces should be archived, and after how many
+/// silent days.
+///
+/// `enabled` is false when the deployment keeps every Desktop awake with
+/// `NEHA_WORKER_ALWAYS_ON`; an always-on deployment must neither archive a
+/// Workspace nor schedule a wakeup to consider archiving it. `idle_days` is
+/// zero when the feature is off, so the default configuration produces no
+/// archive deadlines at all.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkspaceArchivePolicy {
+    /// Silent days before an eligible Workspace is due for archiving.
+    pub idle_days: u32,
+    /// False when the deployment keeps every Worker awake.
+    pub enabled: bool,
+}
+
+impl Default for WorkspaceArchivePolicy {
+    fn default() -> Self {
+        Self {
+            idle_days: DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
+            enabled: true,
+        }
+    }
+}
+
+impl WorkspaceArchivePolicy {
+    /// Returns whether archiving is configured to produce archive deadlines.
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        self.enabled && self.idle_days > 0
+    }
+}
+
+/// Reads the Workspace archive policy from the process environment.
+///
+/// `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is an integer number of days from 0
+/// through [`MAX_WORKSPACE_ARCHIVE_IDLE_DAYS`]; unset, empty, or `0` disables
+/// archiving. A malformed value refuses the start, the same way every other
+/// deployment setting is validated. `NEHA_WORKER_ALWAYS_ON` is read with the
+/// same values as the Worker configuration, because an always-on deployment
+/// never archives a Workspace.
+pub fn workspace_archive_policy_from_env() -> Result<WorkspaceArchivePolicy, ConfigError> {
+    workspace_archive_policy_from_lookup(|name| std::env::var_os(name))
+}
+
+pub(crate) fn workspace_archive_policy_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<WorkspaceArchivePolicy, ConfigError> {
+    let idle_days = match utf8_env(&mut lookup, "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS")? {
+        None => DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS
+            } else {
+                let days = trimmed.parse::<u32>().map_err(|_| {
+                    ConfigError::Invalid(format!(
+                        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
+                    ))
+                })?;
+                if days > MAX_WORKSPACE_ARCHIVE_IDLE_DAYS {
+                    return Err(ConfigError::Invalid(format!(
+                        "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS must be an integer from 0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS} days"
+                    )));
+                }
+                days
+            }
+        }
+    };
+    let always_on = lookup("NEHA_WORKER_ALWAYS_ON")
+        .and_then(|value| value.into_string().ok())
+        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
+    Ok(WorkspaceArchivePolicy {
+        idle_days,
+        enabled: !always_on,
+    })
+}
+
 /// Reads the optional `NEHA_ALLOW_PRIVATE_ENDPOINTS` override.
 pub fn private_endpoints_override_from_env() -> Result<Option<bool>, ConfigError> {
     private_endpoints_override_from_lookup(|name| std::env::var_os(name))
@@ -1481,6 +1567,15 @@ impl Default for CatalogConfig {
 }
 
 impl Config {
+    /// Reads the deployment's Workspace archive policy from the environment.
+    ///
+    /// This is the single getter a Space startup or the archive state machine
+    /// needs: `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` and `NEHA_WORKER_ALWAYS_ON`
+    /// are deployment settings, not `config.toml` sections.
+    pub fn workspace_archive_policy() -> Result<WorkspaceArchivePolicy, ConfigError> {
+        workspace_archive_policy_from_env()
+    }
+
     /// Reads `<home>/config.toml`; deployment storage values override its
     /// `[storage]` section, and an absent file uses the defaults.
     pub fn load(home: &Home) -> Result<Self, ConfigError> {

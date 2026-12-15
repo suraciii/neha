@@ -1313,7 +1313,14 @@ async fn wait_for_link(
         .as_ref()
         .map(|runtime| runtime.drain_changes());
     let started = tokio::time::Instant::now();
-    let mut window = WaitWindow::new(started, limit, pull_limit);
+    // A restoring Workspace gets the relaxed five-minute restore budget, an
+    // archiving one the archive timeout plus the restore budget; every
+    // ordinary wake keeps the 60-second attach window.
+    let attach = worker_runtime
+        .as_ref()
+        .and_then(|runtime| runtime.workspace_wake_timeout(computer))
+        .map_or(limit, |budget| budget.max(limit));
+    let mut window = WaitWindow::new(started, attach, pull_limit);
     let mut told_pulling = false;
     loop {
         if let Some(runtime) = &worker_runtime

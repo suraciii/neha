@@ -1,9 +1,10 @@
 use super::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, V42_TABLES, V44_TABLES, VERSION_EIGHT_STATEMENTS, VERSION_FIVE_STATEMENTS,
-    VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS, VERSION_ONE_STATEMENTS,
-    VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS, VERSION_SIX_STATEMENTS,
-    VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS, VERSION_TWO_STATEMENTS, migrate,
+    V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, VERSION_EIGHT_STATEMENTS,
+    VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS,
+    VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS,
+    VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS,
+    VERSION_TWO_STATEMENTS, migrate,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -546,6 +547,7 @@ async fn upgrades_a_version_forty_two_database_with_the_channel_and_background_t
     // Return the database to the schema 42 shape, before the channel and
     // background tables.
     for statement in [
+        "DROP TABLE computer_workspace_archives",
         "DROP INDEX background_processes_chat",
         "DROP INDEX background_processes_owner",
         "DROP TABLE background_processes",
@@ -577,14 +579,20 @@ async fn upgrades_a_version_forty_two_database_with_the_channel_and_background_t
             "the schema 42 fixture still has {table}"
         );
     }
+    for table in V45_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "the schema 42 fixture still has {table}"
+        );
+    }
 
     migrate(&mut connection).await.unwrap();
 
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "crossing the N-2 boundary advances the reader gate"
+        42,
+        "a schema older than N-2 keeps its existing reader gate"
     );
     for table in V42_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
@@ -599,6 +607,18 @@ async fn upgrades_a_version_forty_two_database_with_the_channel_and_background_t
         assert_eq!(unsupported, 0, "{table} has a non-portable column type");
     }
     for table in V44_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    for table in V45_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
         let unsupported: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info(?) \
@@ -1618,6 +1638,7 @@ async fn upgrades_a_version_forty_three_database_with_the_background_processes_t
     migrate(&mut connection).await.unwrap();
     // Return the database to the schema 43 shape, before the background table.
     for statement in [
+        "DROP TABLE computer_workspace_archives",
         "DROP INDEX background_processes_chat",
         "DROP INDEX background_processes_owner",
         "DROP TABLE background_processes",
@@ -1635,6 +1656,12 @@ async fn upgrades_a_version_forty_three_database_with_the_background_processes_t
             "the schema 43 fixture still has {table}"
         );
     }
+    for table in V45_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "the schema 43 fixture still has {table}"
+        );
+    }
 
     migrate(&mut connection).await.unwrap();
 
@@ -1645,6 +1672,18 @@ async fn upgrades_a_version_forty_three_database_with_the_background_processes_t
         "crossing the v43 boundary advances the reader gate"
     );
     for table in V44_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    for table in V45_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
         let unsupported: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info(?) \
@@ -1767,6 +1806,128 @@ async fn upgrades_a_version_forty_three_database_with_the_background_processes_t
         .await
         .unwrap();
     assert_eq!(rows, 1, "a repeated migration keeps background rows");
+}
+
+#[tokio::test]
+async fn upgrades_a_version_forty_four_database_with_the_workspace_archive_table() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    // Return the database to the schema 44 shape, before the archive ledger.
+    for statement in [
+        "DROP TABLE computer_workspace_archives",
+        "PRAGMA user_version = 44",
+        "UPDATE meta SET value = '44' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+    for table in V45_TABLES {
+        assert!(
+            !table_exists(&mut connection, table).await,
+            "the schema 44 fixture still has {table}"
+        );
+    }
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        SCHEMA_VERSION,
+        "crossing the v44 boundary advances the reader gate"
+    );
+    for table in V45_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+        let unsupported: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info(?) \
+             WHERE upper(type) NOT IN ('TEXT', 'BIGINT', 'INTEGER')",
+        )
+        .bind(table)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(unsupported, 0, "{table} has a non-portable column type");
+    }
+    // The archive ledger is one portable row per Hosted Computer; the store
+    // decodes every column by name on both dialects.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('computer_workspace_archives') ORDER BY cid",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        columns,
+        [
+            "computer_id",
+            "state",
+            "last_awake_at",
+            "unassigned_since",
+            "archive_generation",
+            "object_key",
+            "sha256",
+            "bytes",
+            "updated_at",
+        ]
+    );
+    let key: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('computer_workspace_archives') \
+         WHERE pk > 0 ORDER BY pk",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(key, ["computer_id"]);
+    let defaults: (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT type, \"notnull\", dflt_value \
+         FROM pragma_table_info('computer_workspace_archives') \
+         WHERE name = 'archive_generation'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        defaults,
+        ("INTEGER".to_owned(), 1, Some("0".to_owned())),
+        "a fresh row starts at archive generation zero"
+    );
+
+    sqlx::query(
+        "INSERT INTO computer_workspace_archives \
+         (computer_id, state, last_awake_at, updated_at) \
+         VALUES ('computer', 'active', 100, 200)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    let row: (String, i64, Option<i64>, i64) = sqlx::query_as(
+        "SELECT state, last_awake_at, unassigned_since, archive_generation \
+         FROM computer_workspace_archives WHERE computer_id = 'computer'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(row, ("active".to_owned(), 100, None, 0));
+    let metadata: (Option<String>, Option<String>, Option<i64>, i64) = sqlx::query_as(
+        "SELECT object_key, sha256, bytes, updated_at \
+         FROM computer_workspace_archives WHERE computer_id = 'computer'",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(metadata, (None, None, None, 200));
+
+    // Re-running the migration on the upgraded database changes nothing.
+    migrate(&mut connection).await.unwrap();
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM computer_workspace_archives")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "a repeated migration keeps archive rows");
 }
 
 #[tokio::test]
@@ -2100,6 +2261,9 @@ async fn creates_every_table_from_an_empty_database() {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     for table in V44_TABLES {
+        assert!(table_exists(&mut connection, table).await, "no {table}");
+    }
+    for table in V45_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
     }
     for table in RETIRED_V39_TABLES {

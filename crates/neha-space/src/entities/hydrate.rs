@@ -83,6 +83,7 @@ pub(crate) fn recorded_computer(
         asleep: false,
         starting: false,
         start_failed: None,
+        restoring: None,
         awake_since: None,
         draining_reason: None,
         // A Local Computer declares what it serves at its handshake; a Hosted

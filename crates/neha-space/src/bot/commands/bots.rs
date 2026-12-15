@@ -33,6 +33,95 @@ use crate::commands::{
     viewed_computer_for,
 };
 
+/// Notes that a Bot was assigned to a Hosted Computer.
+///
+/// A non-default Hosted Computer clears `unassigned_since` so its archive
+/// deadline is the full idle window again. An `archived` Computer is restored
+/// when a Bot is assigned to it: the owner clearly intends to use it, and the
+/// next Run would need its Workspace anyway.
+async fn note_bot_assigned(
+    context: &CommandContext<'_>,
+    computer: Id,
+    hosted: bool,
+    non_default_hosted: bool,
+) {
+    let now = neha::time::Timestamp::now().as_microseconds();
+    if hosted && non_default_hosted && context.store.workspace_archive_policy().is_active() {
+        if let Err(error) = context.store.clear_computer_unassigned(computer, now).await {
+            tracing::warn!(
+                target: "neha::worker",
+                event = "worker.archive.assigned_failed",
+                computer_id = %computer,
+                error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
+                "a Bot assignment could not clear the Computer's unassigned time"
+            );
+        } else if let Some(worker) = context.worker {
+            let mut memory = worker.archive_memory();
+            if let Some(row) = memory.rows.get_mut(&computer) {
+                row.unassigned_since = None;
+                row.updated_at = now;
+            }
+        }
+    }
+    if hosted
+        && let Some(worker) = context.worker
+        && worker.workspace_archive_state(computer)
+            == crate::store::archive::WorkspaceArchiveState::Archived
+    {
+        worker.clear_workspace_restore_backoff(computer);
+        if worker.wake(computer).await.is_ok() {
+            context.links.notify_change(computer);
+        }
+    }
+}
+
+/// Notes that the last Bot was removed from a non-default Hosted Computer.
+async fn note_bot_unassigned(context: &CommandContext<'_>, computer: Id) {
+    if !context.store.workspace_archive_policy().is_active() {
+        return;
+    }
+    let now = neha::time::Timestamp::now().as_microseconds();
+    if let Err(error) = context
+        .store
+        .record_computer_unassigned(computer, now)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::worker",
+            event = "worker.archive.unassigned_failed",
+            computer_id = %computer,
+            error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
+            "removing the last Bot could not record the Computer's unassigned time"
+        );
+        return;
+    }
+    if let Some(worker) = context.worker {
+        let mut memory = worker.archive_memory();
+        match memory.rows.get_mut(&computer) {
+            Some(row) => {
+                row.unassigned_since.get_or_insert(now);
+                row.updated_at = now;
+            }
+            None => {
+                memory.rows.insert(
+                    computer,
+                    crate::store::archive::WorkspaceArchiveRow {
+                        computer_id: computer,
+                        state: crate::store::archive::WorkspaceArchiveState::Active,
+                        last_awake_at: now,
+                        unassigned_since: Some(now),
+                        archive_generation: 0,
+                        object_key: None,
+                        sha256: None,
+                        bytes: None,
+                        updated_at: now,
+                    },
+                );
+            }
+        }
+    }
+}
+
 /// Reads one Bot's retained token usage together with caller-scoped ledger costs.
 async fn bot_usage_for_caller(
     context: &CommandContext<'_>,
@@ -413,6 +502,8 @@ pub(crate) async fn bot_create(
         }
     };
     let computer_created = created_computer.is_some();
+    let assigned_hosted = computer_view.kind == "hosted";
+    let assigned_non_default_hosted = assigned_hosted && !computer_view.space;
     let mut drafts = Vec::new();
     if let Some(draft) = created_computer {
         drafts.push(draft);
@@ -494,6 +585,13 @@ pub(crate) async fn bot_create(
             .await?
             .ok_or_else(|| ApiError::internal("the recorded Bot create vanished"));
     }
+    note_bot_assigned(
+        context,
+        computer,
+        assigned_hosted,
+        assigned_non_default_hosted,
+    )
+    .await;
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -566,6 +664,8 @@ pub async fn ensure_primary_bot(
     let name = "Neha".to_owned();
     let picture = random_bot_picture();
     let (computer, created_computer) = offer_computer(context, account)?;
+    let assigned_hosted = computer.kind == "hosted";
+    let assigned_non_default_hosted = assigned_hosted && !computer.space;
     let computer_created = created_computer.is_some();
     let workspace = local_workspace_rollback(context, created_computer.is_some(), &computer);
     let mut drafts = Vec::new();
@@ -651,6 +751,13 @@ pub async fn ensure_primary_bot(
         }
         return Ok(None);
     }
+    note_bot_assigned(
+        context,
+        computer.id,
+        assigned_hosted,
+        assigned_non_default_hosted,
+    )
+    .await;
     Ok(Some(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,
@@ -786,7 +893,7 @@ pub(crate) async fn bot_move(
     // a ComputerUpdate that holds it could otherwise switch this Computer to
     // Exclusive between the snapshot and the move.
     let _assignment = context.locks.computer_assignments().await;
-    let (bot_view, from_view, to_view) = {
+    let (bot_view, from_view, to_view, from_last) = {
         let state = context
             .state
             .read()
@@ -813,7 +920,11 @@ pub(crate) async fn bot_move(
         if to_view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
-        (bot_view, from_view, to_view)
+        let from_last = state
+            .bots
+            .values()
+            .all(|other| other.id == bot || other.computer != from_view.id);
+        (bot_view, from_view, to_view, from_last)
     };
     if bot_view.computer == computer {
         return Err(ApiError::invalid_argument(
@@ -906,6 +1017,11 @@ pub(crate) async fn bot_move(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    if from_last && from_view.kind == "hosted" && !from_view.space {
+        note_bot_unassigned(context, from_view.id).await;
+    }
+    let to_hosted = to_view.kind == "hosted";
+    note_bot_assigned(context, to_view.id, to_hosted, to_hosted && !to_view.space).await;
 
     // A watch on the old Computer ends with the move: the Bot's screen is on
     // its new Computer now, whatever a client's list of Computers says. The
@@ -1366,6 +1482,26 @@ pub(crate) async fn bot_delete_inner(
     // repeats exactly the Boards this commit touched.
     let mut result = json!({"bot": bot, "deleted": true, "user": account.id});
     result["boards"] = json!(scheduled_boards);
+    // The last Bot on a non-default Hosted Computer leaves it unassigned;
+    // the deletion itself commits below, so this is read before the record
+    // drops the Bot.
+    let unassigned_computer = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let computer = state.bots.get(&bot).map(|view| view.computer);
+        computer.filter(|computer| {
+            state
+                .computers
+                .get(computer)
+                .is_some_and(|view| view.kind == "hosted" && !view.space)
+                && state
+                    .bots
+                    .values()
+                    .all(|other| other.id == bot || other.computer != *computer)
+        })
+    };
     let appended = append_confirming(
         context.store,
         command_id,
@@ -1411,6 +1547,9 @@ pub(crate) async fn bot_delete_inner(
     drop(_decisions);
     drop(_library);
     drop(_management);
+    if let Some(computer) = unassigned_computer {
+        note_bot_unassigned(context, computer).await;
+    }
 
     // Releasing a claimed Task or clearing an assignee can make a ready Task
     // runnable on a Board that still has an idle claimant. The channel target
@@ -3493,5 +3632,117 @@ mod tests {
         let state = space.plane.state.read().unwrap();
         assert!(state.computers.is_empty());
         assert!(!state.primary_bot_initialized(member));
+    }
+
+    #[tokio::test]
+    async fn a_non_default_hosted_computer_tracks_assignment_for_archive() {
+        use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let now = neha::time::Timestamp::now().as_microseconds();
+        space
+            .record(
+                Id::new(),
+                "archive-assignment-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": format!("workspaces/{computer}"),
+                            "name": "Desktop",
+                            "sharing": "shared",
+                            "space": false,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        space.plane.store.set_workspace_archive_idle_days(7);
+        space.plane.store.set_workspace_archive_enabled(true);
+        space
+            .plane
+            .store
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: computer,
+                state: WorkspaceArchiveState::Active,
+                last_awake_at: now - 10 * 86_400_000_000,
+                unassigned_since: Some(now - 10 * 86_400_000_000),
+                archive_generation: 0,
+                object_key: None,
+                sha256: None,
+                bytes: None,
+                updated_at: now - 10 * 86_400_000_000,
+            })
+            .await
+            .unwrap();
+
+        let created = bot_create(
+            &space.context(),
+            &account,
+            Id::new(),
+            "archive-assignment-create".to_owned(),
+            BotCreate {
+                description: None,
+                name: "Scout".to_owned(),
+                computer: Some(BotComputer::Id(computer)),
+                thinking: None,
+                model: None,
+                picture: None,
+                instructions: None,
+            },
+        )
+        .await
+        .unwrap();
+        let bot: Id = serde_json::from_value(created.result["bot"]["id"].clone()).unwrap();
+        let row = space
+            .plane
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.unassigned_since, None,
+            "assigning a Bot clears the accelerated archive deadline"
+        );
+
+        bot_delete(
+            &space.context(),
+            &account,
+            Id::new(),
+            "archive-assignment-delete".to_owned(),
+            bot,
+        )
+        .await
+        .unwrap();
+        let row = space
+            .plane
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            row.unassigned_since.is_some_and(|at| at > now),
+            "removing the last Bot records when the Computer became unassigned"
+        );
     }
 }
