@@ -159,8 +159,21 @@ describe("one Bot's screen", () => {
     expect(viewer().viewOnly).toBe(true);
     screen.claim();
     screen.send({ kind: "pointer", x: 100, y: 50 });
+    screen.vaultFill("corp login", "password");
     screen.release();
     expect(transport().sent).toEqual([]);
+  });
+
+  it("asks the Space to fill a Vault field with the entry name verbatim", () => {
+    const { screen, transport } = open();
+    screen.vaultFill("corp login", "password");
+    expect(transport().sent).toEqual([
+      '{"type":"vault_fill","entry":"corp login","field":"password"}',
+    ]);
+    // A closed screen sends nothing, and a read-only one is covered above.
+    screen.close();
+    screen.vaultFill("corp login", "username");
+    expect(transport().sent).toHaveLength(1);
   });
 
   it("takes the Space's word for who holds the screen", () => {
@@ -173,6 +186,8 @@ describe("one Bot's screen", () => {
     // A text frame outside the control protocol is not the panel's.
     transport().receive("not json");
     transport().receive('{"type":"heartbeat"}');
+    // A viewer-side frame is never the Space's answer either.
+    transport().receive('{"type":"vault_fill","entry":"corp login","field":"password"}');
     expect(controls).toEqual([true, false]);
     expect(errors).toEqual(["another viewer is using this screen"]);
   });

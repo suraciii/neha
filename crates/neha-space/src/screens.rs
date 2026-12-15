@@ -75,25 +75,32 @@ pub const SCREEN_QUEUE: usize = 32;
 /// One viewer's message on a screen connection.
 ///
 /// The picture travels as binary frames and is relayed untouched. A text frame
-/// is control, and a viewer sends only these three:
+/// is control, and a viewer sends only these four:
 ///
 /// ```text
 /// {"type":"control","action":"claim"}
 /// {"type":"control","action":"release"}
 /// {"type":"input","event":{"kind":"pointer","x":100,"y":50}}
+/// {"type":"vault_fill","entry":"bank","field":"password"}
 /// ```
 ///
 /// The event inside an input frame is the Computer's `ControlEvent`: a
 /// `pointer` in display coordinates, a `button` press or release, a wheel
 /// `delta` (and horizontal `dx`), a `key` by keysym, or submitted `text`. The
 /// Space forwards an input frame only while that session holds control and
-/// drops every other viewer's silently. The Space answers a claim or a release
-/// with `/api/screens` JSON carrying `{"type":"control","controlled":true}` or
-/// `...false`, and answers a refused claim with `{"error":"..."}`. It also
-/// states the Computer's input capabilities once per watch as
-/// `{"type":"capabilities","text":...,"wheel_x":...,"vault_fill":false,...}`.
+/// drops every other viewer's silently. A vault fill asks the Space to type one
+/// field of the viewer's own Vault entry into the controlled screen: the value
+/// is resolved in the Space and never returns to the viewer. A fill is refused
+/// with `{"error":"...","code":"not_controlling"}` when the session does not
+/// hold control, `text_unsupported` when its Computer cannot take a text event,
+/// and `vault_fill_failed` when the entry, field, or value cannot be used. The
+/// Space answers a claim or a release with `/api/screens` JSON carrying
+/// `{"type":"control","controlled":true}` or `...false`, and answers a refused
+/// claim with `{"error":"..."}`. It also states the Computer's input
+/// capabilities once per watch as
+/// `{"type":"capabilities","text":...,"wheel_x":...,"vault_fill":...,...}`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewerFrame {
     /// Takes the screen's keyboard and mouse, or gives them back.
     Control {
@@ -104,6 +111,17 @@ pub enum ViewerFrame {
     Input {
         /// The event the desktop should see.
         event: ControlEvent,
+    },
+    /// Asks the Space to type one field of the viewer's own Vault entry into
+    /// the controlled screen.
+    ///
+    /// A successful fill sends no frame back; a refusal names a stable code
+    /// and never carries the value.
+    VaultFill {
+        /// The Vault entry's name, owned by the signed-in account.
+        entry: String,
+        /// The schema field key, or `value` for a schema-less single value.
+        field: String,
     },
 }
 
@@ -1061,6 +1079,27 @@ mod tests {
                     pressed: true,
                 }
             }
+        );
+        let fill: ViewerFrame =
+            serde_json::from_str(r#"{"type":"vault_fill","entry":"bank","field":"password"}"#)
+                .unwrap();
+        assert_eq!(
+            fill,
+            ViewerFrame::VaultFill {
+                entry: "bank".to_owned(),
+                field: "password".to_owned(),
+            }
+        );
+        // A fill names both its entry and its field, and neither frame takes
+        // fields the protocol does not declare.
+        assert!(
+            serde_json::from_str::<ViewerFrame>(r#"{"type":"vault_fill","entry":"bank"}"#).is_err()
+        );
+        assert!(
+            serde_json::from_str::<ViewerFrame>(
+                r#"{"type":"vault_fill","entry":"bank","field":"password","extra":true}"#
+            )
+            .is_err()
         );
         // The picture is binary, so a text frame is never anything else.
         assert!(serde_json::from_str::<ViewerFrame>(r#"{"type":"picture"}"#).is_err());

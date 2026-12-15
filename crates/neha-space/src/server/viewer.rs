@@ -287,8 +287,9 @@ fn draining_refusal(drain: &crate::workers::DrainView) -> String {
 ///
 /// The picture travels as binary frames and is relayed untouched. Text frames
 /// are the control protocol ([`crate::screens::ViewerFrame`]): a claim or a
-/// release changes who holds the screen, and input reaches the Computer only
-/// from the session that holds it.
+/// release changes who holds the screen, input reaches the Computer only from
+/// the session that holds it, and a Vault fill types one field of the viewer's
+/// own entry without the value ever returning to the viewer.
 /// Drops one registered screen when the Hot state cannot be read.
 ///
 /// Called on the poison paths: removing the registration keeps a later request
@@ -623,6 +624,9 @@ async fn serve_viewer(
                                 flush.as_mut().reset(due);
                             }
                         }
+                        crate::screens::ViewerFrame::VaultFill { entry, field } => {
+                            watch.on_vault_fill(account, &entry, &field).await;
+                        }
                     }
                 }
                 Some(Ok(Message::Close(_))) | None => break,
@@ -757,6 +761,7 @@ fn notify_control(
 }
 
 /// What forwarding one viewer input event did.
+#[derive(Clone, Copy)]
 enum Forwarded {
     /// The Computer's bounded queue took the frame.
     Sent,
@@ -806,13 +811,14 @@ async fn forward_control(
 ///
 /// The fields are the daemon's greeting, not a guess: a daemon that declared
 /// no text input or horizontal axis reports false, and a daemon that named no
-/// operating system leaves the field out.
+/// operating system leaves the field out. A Vault fill is typed as a text
+/// event, so the daemon's text capability decides it too.
 fn viewer_capabilities(link: &crate::computer_link::ComputerLink) -> String {
     let mut frame = serde_json::json!({
         "type": "capabilities",
         "text": link.supports_text_input(),
         "wheel_x": link.supports_horizontal_wheel(),
-        "vault_fill": false,
+        "vault_fill": link.supports_text_input(),
     });
     if let Some(os) = link.platform_os() {
         frame["os"] = serde_json::json!(os);
@@ -987,9 +993,13 @@ impl ViewerSession {
                     return None;
                 }
                 self.forward_ordered(neha_computer::channel::ControlEvent::Wheel { delta, dx })
-                    .await
+                    .await;
+                None
             }
-            event => self.forward_ordered(event).await,
+            event => {
+                self.forward_ordered(event).await;
+                None
+            }
         }
     }
 
@@ -1005,11 +1015,11 @@ impl ViewerSession {
             return None;
         }
         if self.link.supports_text_input() {
-            return self
-                .forward_ordered(neha_computer::channel::ControlEvent::Text {
-                    text: text.to_owned(),
-                })
-                .await;
+            self.forward_ordered(neha_computer::channel::ControlEvent::Text {
+                text: text.to_owned(),
+            })
+            .await;
+            return None;
         }
         let Some(keysyms) = text_fallback_keysyms(text) else {
             self.refuse(
@@ -1038,11 +1048,73 @@ impl ViewerSession {
         None
     }
 
+    /// Types one field of the viewer's own Vault entry into its screen.
+    ///
+    /// The plaintext never returns to the viewer: it is resolved in the Space
+    /// and forwarded as one text event through the same ordered path as viewer
+    /// input. Every refusal keeps the watch and its control in place.
+    async fn on_vault_fill(&mut self, account: Id, entry: &str, field: &str) {
+        if !self.server.screens.controls(&self.session)
+            || !crate::screens::control::session_can_control(
+                &self.server,
+                &self.session,
+                self.computer,
+            )
+        {
+            self.refuse(
+                "this session does not control the screen",
+                Some("not_controlling"),
+            )
+            .await;
+            return;
+        }
+        if !self.link.supports_text_input() {
+            self.refuse(
+                "this Computer cannot type text; update the Computer to send text input",
+                Some("text_unsupported"),
+            )
+            .await;
+            return;
+        }
+        let resolved = match crate::vault::resolve_owner_vault_field(
+            &self.server.store,
+            &self.server.state,
+            &self.server.secrets,
+            account,
+            entry,
+            field,
+        )
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(reason) => {
+                self.refuse(&reason, Some("vault_fill_failed")).await;
+                return;
+            }
+        };
+        let text = resolved.value;
+        // The resolved field already fits the typing bound; the text input
+        // rule stays the authority on what may leave as one text event.
+        if let Some(reason) = control_text_error(&text) {
+            self.refuse(reason, Some("vault_fill_failed")).await;
+            return;
+        }
+        let forwarded = self
+            .forward_ordered(neha_computer::channel::ControlEvent::Text { text })
+            .await;
+        if matches!(forwarded, Forwarded::NotControlling) {
+            // Control ended while the Vault field was being read: the text was
+            // never owed to the desktop, and the viewer learns why.
+            self.refuse(
+                "this session does not control the screen",
+                Some("not_controlling"),
+            )
+            .await;
+        }
+    }
+
     /// Forwards one non-pointer event behind the position it was made at.
-    async fn forward_ordered(
-        &mut self,
-        event: neha_computer::channel::ControlEvent,
-    ) -> Option<tokio::time::Instant> {
+    async fn forward_ordered(&mut self, event: neha_computer::channel::ControlEvent) -> Forwarded {
         // A click, a wheel turn, a key, or a text submission stays behind the
         // position it was made at. The flush is three-way: a queue that cannot
         // take the waiting move loses the ordered transition too, and a key or
@@ -1053,7 +1125,7 @@ impl ViewerSession {
             forwarded = self.forward(event).await;
         }
         self.settle_forward(forwarded).await;
-        None
+        forwarded
     }
 
     /// Sends the pointer move the throttle was holding, if one waits.
