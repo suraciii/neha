@@ -106,8 +106,6 @@ export default function BoardView(props: BoardViewProps) {
   let boardGeneration = 0;
   let taskGeneration = 0;
   let moreTrigger: HTMLButtonElement | undefined;
-  let archiveTrigger: HTMLButtonElement | undefined;
-  let deleteTrigger: HTMLButtonElement | undefined;
   let bodyElement: HTMLDivElement | undefined;
   let returnScroll = 0;
   let returnBoard: string | null = null;
@@ -405,20 +403,12 @@ export default function BoardView(props: BoardViewProps) {
     setDeleteArmed(true);
   }
 
-  function overflowItems(): ActionMenuItem[] {
-    const items: ActionMenuItem[] = [
-      {
-        label: muted() ? t("boards.unmute") : t("boards.mute"),
-        icon: "bell",
-        disabled: props.notificationBusy(muteScope()),
-        onSelect: () => void toggleMute(),
-      },
-    ];
+  // Lifecycle actions always live behind one More menu: the Board head keeps
+  // notifications and Share direct, Archive or Restore leads the menu, and the
+  // owner's Delete comes last as the one danger item.
+  function lifecycleItems(): ActionMenuItem[] {
+    const items: ActionMenuItem[] = [];
     if (manage()) {
-      items.push({
-        label: t("boards.share"),
-        onSelect: () => setSettingsOpen(true),
-      });
       if (!archived()) {
         items.push({
           label: t("boards.archive"),
@@ -441,6 +431,25 @@ export default function BoardView(props: BoardViewProps) {
         onSelect: armDelete,
       });
     }
+    return items;
+  }
+
+  function overflowItems(): ActionMenuItem[] {
+    const items: ActionMenuItem[] = [
+      {
+        label: muted() ? t("boards.unmute") : t("boards.mute"),
+        icon: "bell",
+        disabled: props.notificationBusy(muteScope()),
+        onSelect: () => void toggleMute(),
+      },
+    ];
+    if (manage()) {
+      items.push({
+        label: t("boards.share"),
+        onSelect: () => setSettingsOpen(true),
+      });
+    }
+    items.push(...lifecycleItems());
     return items;
   }
 
@@ -551,37 +560,15 @@ export default function BoardView(props: BoardViewProps) {
                           {t("boards.share")}
                         </button>
                       </Show>
-                      <Show when={manage() && !archived()}>
-                        <button
-                          ref={archiveTrigger}
-                          class="btn btn--quiet"
-                          type="button"
+                      <Show when={lifecycleItems().length > 0}>
+                        <ActionMenu
+                          label={t("boards.more", { name: current().name })}
+                          items={lifecycleItems()}
                           disabled={actionBusy()}
-                          onClick={armArchive}
-                        >
-                          {t("boards.archive")}
-                        </button>
-                      </Show>
-                      <Show when={manage() && archived()}>
-                        <button
-                          class="btn btn--quiet"
-                          type="button"
-                          disabled={actionBusy()}
-                          onClick={() => void restore()}
-                        >
-                          {t("boards.restore")}
-                        </button>
-                      </Show>
-                      <Show when={owner()}>
-                        <button
-                          ref={deleteTrigger}
-                          class="btn btn--quiet"
-                          type="button"
-                          disabled={actionBusy()}
-                          onClick={armDelete}
-                        >
-                          {t("boards.delete")}
-                        </button>
+                          onTrigger={(trigger) => {
+                            moreTrigger = trigger;
+                          }}
+                        />
                       </Show>
                     </div>
                   </Show>
@@ -617,7 +604,7 @@ export default function BoardView(props: BoardViewProps) {
                   confirmLabel={t("boards.archive")}
                   hint={t("boards.archiveConfirm", { name: current().name })}
                   disabled={actionBusy()}
-                  fallback={() => (narrow() ? moreTrigger : archiveTrigger)}
+                  fallback={() => moreTrigger}
                   onArm={armArchive}
                   onCancel={() => setArchiveArmed(false)}
                   onConfirm={archive}
@@ -631,7 +618,7 @@ export default function BoardView(props: BoardViewProps) {
                   confirmLabel={t("boards.delete")}
                   hint={t("boards.deleteConfirm", { name: current().name })}
                   disabled={actionBusy()}
-                  fallback={() => (narrow() ? moreTrigger : deleteTrigger)}
+                  fallback={() => moreTrigger}
                   onArm={armDelete}
                   onCancel={() => setDeleteArmed(false)}
                   onConfirm={remove}
