@@ -3821,6 +3821,7 @@ mod tests {
                 model: None,
                 picture: None,
                 instructions: None,
+                working_dir: None,
             },
         )
         .await
