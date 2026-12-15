@@ -1246,9 +1246,10 @@ pub async fn verify_target_space_version(
     connection: &mut PgConnection,
 ) -> Result<(i64, Option<i64>, bool), MigrationError> {
     let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
-    // An expanded pre-contract target cannot carry a migrated archive wakeup
-    // while an N-1 Pod may still serve it; refuse it in every migration path
-    // (dry-run, preflight, and the real copy) when archiving is enabled.
+    // Archive wakeups are gated on the fixed schema 45 baseline: an expanded
+    // 45/45 target already preserves them, and only a target below schema 45 is
+    // refused in every migration path (dry-run, preflight, and the real copy)
+    // when archiving is enabled.
     let archive_policy = migration_archive_policy()?;
     if let Some(minimum) = space_minimum {
         verify_archive_target_gate(archive_policy, minimum)?;

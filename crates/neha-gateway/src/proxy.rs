@@ -60,6 +60,12 @@ const MAX_REMEMBERED_OWNERS: usize = 65_536;
 /// How many oldest remembered owners are evicted together when the table is
 /// full, matching [`SpaceCache`]'s batch eviction.
 const REMEMBERED_OWNERS_EVICT_BATCH: usize = 64;
+/// Maximum number of confirmed-absent Space entries remembered across the
+/// selector/address aliases of each Space.
+const MAX_ABSENT_SPACES: usize = 1_024;
+/// Minimum time a confirmed-absent Space is excluded from stale fallbacks;
+/// extended to the configured owner-refresh cooldown when that is longer.
+const ABSENT_SPACE_TTL: Duration = Duration::from_secs(30);
 /// The least interval between membership refreshes forced by an unresolved
 /// Space owner, such as a cold Space on a newly registered Pod.
 const OWNER_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
@@ -679,6 +685,13 @@ struct FailedMisdirectedRefresh {
     message: String,
 }
 
+/// A Space an authoritative directory read confirmed absent.
+struct AbsentSpace {
+    expires_at: Instant,
+    /// The Space id behind an address-keyed absence, when known.
+    space_id: Option<Id>,
+}
+
 /// Single-flight state for membership refreshes forced by an unresolved owner.
 ///
 /// `last_completed` is recorded after the attempt finishes (success or
@@ -686,12 +699,129 @@ struct FailedMisdirectedRefresh {
 /// queued or subsequent requests query again. Requests that were already
 /// waiting for `refresh_lock` reuse a completion that happened after they
 /// arrived.
+///
+/// Absence records are keyed per Space (handler selector plus the placement
+/// id when known) so one Space's authoritative refresh never forgets another
+/// Space's confirmed deletion.
 #[derive(Default)]
 struct OwnerRefreshState {
     last_completed: Option<Instant>,
     last_failure: Option<String>,
-    /// The Space that the latest authoritative refresh confirmed absent.
-    last_absent: Option<OwnedSpaceSelector>,
+    absent: HashMap<OwnedSpaceSelector, AbsentSpace>,
+}
+
+impl OwnerRefreshState {
+    fn prune_absent(&mut self, now: Instant) {
+        self.absent.retain(|_, entry| entry.expires_at > now);
+    }
+
+    fn insert_absent(
+        &mut self,
+        key: OwnedSpaceSelector,
+        space_id: Option<Id>,
+        expires_at: Instant,
+        now: Instant,
+    ) {
+        if !self.absent.contains_key(&key) && self.absent.len() >= MAX_ABSENT_SPACES {
+            self.prune_absent(now);
+            if self.absent.len() >= MAX_ABSENT_SPACES
+                && let Some(oldest) = self
+                    .absent
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.expires_at)
+                    .map(|(key, _)| key.clone())
+            {
+                self.absent.remove(&oldest);
+            }
+        }
+        self.absent.insert(
+            key,
+            AbsentSpace {
+                expires_at,
+                space_id,
+            },
+        );
+    }
+
+    /// Remembers an authoritatively absent Space under its handler selector
+    /// and, when available, its placement id.
+    fn record_absent(
+        &mut self,
+        selector: SpaceSelector<'_>,
+        fallback: Option<&SpacePlacement>,
+        now: Instant,
+        ttl: Duration,
+    ) {
+        self.prune_absent(now);
+        let expires_at = now + ttl;
+        let space_id = match selector {
+            SpaceSelector::Id(id) => Some(id),
+            SpaceSelector::Address(_) => fallback.map(|placement| placement.id),
+        };
+        self.insert_absent(
+            OwnedSpaceSelector::from(selector),
+            space_id,
+            expires_at,
+            now,
+        );
+        if let Some(placement) = fallback {
+            self.insert_absent(
+                OwnedSpaceSelector::Id(placement.id),
+                Some(placement.id),
+                expires_at,
+                now,
+            );
+        }
+    }
+
+    /// Clears only the absence records matching the Space a refresh found
+    /// alive: the current selector, its placement id, and any alias carrying
+    /// that id.
+    fn clear_absent(
+        &mut self,
+        selector: SpaceSelector<'_>,
+        placement: &SpacePlacement,
+        now: Instant,
+    ) {
+        self.prune_absent(now);
+        let selector_key = OwnedSpaceSelector::from(selector);
+        let id_key = OwnedSpaceSelector::Id(placement.id);
+        self.absent.retain(|key, entry| {
+            *key != selector_key && *key != id_key && entry.space_id != Some(placement.id)
+        });
+    }
+
+    /// Returns whether the current selector or its fallback placement names a
+    /// recently confirmed-absent Space.
+    fn is_absent(
+        &mut self,
+        selector: SpaceSelector<'_>,
+        fallback: Option<&SpacePlacement>,
+        now: Instant,
+    ) -> bool {
+        self.prune_absent(now);
+        if self
+            .absent
+            .contains_key(&OwnedSpaceSelector::from(selector))
+        {
+            return true;
+        }
+        let selector_id = match selector {
+            SpaceSelector::Id(id) => Some(id),
+            SpaceSelector::Address(_) => fallback.map(|placement| placement.id),
+        };
+        for id in [selector_id, fallback.map(|placement| placement.id)]
+            .into_iter()
+            .flatten()
+        {
+            if self.absent.contains_key(&OwnedSpaceSelector::Id(id))
+                || self.absent.values().any(|entry| entry.space_id == Some(id))
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// How a `421`-triggered placement refresh resolved.
@@ -1108,13 +1238,14 @@ impl State {
         self.refresh_waiters.fetch_sub(1, Ordering::SeqCst);
         let now = Instant::now();
         let cooldown = Duration::from_millis(self.owner_refresh_cooldown_ms.load(Ordering::SeqCst));
+        let absent_ttl = self.absent_space_ttl();
         enum Decision {
             Refresh,
-            Reuse { last_absent: bool },
+            Reuse { absent: bool },
             Fail(String),
         }
         let decision = {
-            let state = self
+            let mut state = self
                 .owner_refresh
                 .lock()
                 .expect("Gateway owner refresh state");
@@ -1122,13 +1253,10 @@ impl State {
                 completed >= requested_at || now.saturating_duration_since(completed) < cooldown
             });
             if reusable {
-                match state.last_failure.as_ref() {
-                    Some(message) => Decision::Fail(message.clone()),
+                match state.last_failure.clone() {
+                    Some(message) => Decision::Fail(message),
                     None => Decision::Reuse {
-                        last_absent: state
-                            .last_absent
-                            .as_ref()
-                            .is_some_and(|absent| absent.matches(selector)),
+                        absent: state.is_absent(selector, fallback_placement, now),
                     },
                 }
             } else {
@@ -1137,11 +1265,11 @@ impl State {
         };
         match decision {
             Decision::Fail(message) => Err(DirectoryError(message)),
-            Decision::Reuse { last_absent } => {
+            Decision::Reuse { absent } => {
                 let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
                 let placement = if let Some(placement) = self.cached_space(selector, now) {
                     Some(placement)
-                } else if last_absent {
+                } else if absent {
                     None
                 } else {
                     fallback_placement.cloned()
@@ -1167,14 +1295,28 @@ impl State {
                     Ok(_) => None,
                     Err(error) => Some(error.0.clone()),
                 };
-                state.last_absent = match &result {
-                    Ok((_, None)) => Some(OwnedSpaceSelector::from(selector)),
-                    _ => None,
-                };
+                match &result {
+                    Ok((_, None)) => {
+                        state.record_absent(selector, fallback_placement, completed_at, absent_ttl);
+                    }
+                    Ok((_, Some(placement))) => {
+                        state.clear_absent(selector, placement, completed_at);
+                    }
+                    Err(_) => {}
+                }
                 drop(state);
                 result
             }
         }
+    }
+
+    /// How long a confirmed-absent Space stays excluded from stale fallbacks.
+    ///
+    /// The window always covers the configured owner-refresh cooldown and at
+    /// least as long as a cached placement could still be stale.
+    fn absent_space_ttl(&self) -> Duration {
+        let cooldown = Duration::from_millis(self.owner_refresh_cooldown_ms.load(Ordering::SeqCst));
+        cooldown.max(ABSENT_SPACE_TTL)
     }
 
     /// Drops one Space's cached owner and placement so the next route reads it.
@@ -1677,20 +1819,10 @@ enum SpaceSelector<'a> {
 }
 
 /// An owned Space lookup key remembered across requests.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum OwnedSpaceSelector {
     Address(String),
     Id(Id),
-}
-
-impl OwnedSpaceSelector {
-    fn matches(&self, selector: SpaceSelector<'_>) -> bool {
-        match (self, selector) {
-            (Self::Address(owned), SpaceSelector::Address(address)) => owned == address,
-            (Self::Id(owned), SpaceSelector::Id(id)) => *owned == id,
-            _ => false,
-        }
-    }
 }
 
 impl From<SpaceSelector<'_>> for OwnedSpaceSelector {
@@ -3689,11 +3821,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        CachedOwner, Config, CopyOutcome, FrameProgress, MAX_REMEMBERED_OWNERS,
-        MAX_SPACE_CACHE_ENTRIES, MAX_UNKNOWN_KEYS, NEGATIVE_CACHE_TTL, NegativeCache,
-        REMEMBERED_OWNERS_EVICT_BATCH, Replay, ReplayBody, SNAPSHOT_GRACE, SPACE_CACHE_EVICT_BATCH,
-        SPACE_CACHE_TTL, SpaceCache, SpaceSelector, State, UnknownLimiter, copy_to_client,
-        remember_cached_owner, resolve_placement_owner, snapshot_expired,
+        ABSENT_SPACE_TTL, CachedOwner, Config, CopyOutcome, FrameProgress, MAX_ABSENT_SPACES,
+        MAX_REMEMBERED_OWNERS, MAX_SPACE_CACHE_ENTRIES, MAX_UNKNOWN_KEYS, NEGATIVE_CACHE_TTL,
+        NegativeCache, OwnerRefreshState, REMEMBERED_OWNERS_EVICT_BATCH, Replay, ReplayBody,
+        SNAPSHOT_GRACE, SPACE_CACHE_EVICT_BATCH, SPACE_CACHE_TTL, SpaceCache, SpaceSelector, State,
+        UnknownLimiter, copy_to_client, remember_cached_owner, resolve_placement_owner,
+        snapshot_expired,
     };
     use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
     use axum::body::Body;
@@ -4340,6 +4473,220 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reused, Some(gone));
+    }
+
+    #[test]
+    fn absent_space_records_are_bounded_expire_and_clear_only_the_matching_space() {
+        let base = Instant::now();
+        let mut state = OwnerRefreshState::default();
+        let placement_a = placement(Id::from_deterministic(100, &[]), None);
+        let placement_b = placement(Id::from_deterministic(101, &[]), None);
+
+        state.record_absent(
+            SpaceSelector::Address("alpha"),
+            Some(&placement_a),
+            base,
+            Duration::from_secs(30),
+        );
+        assert!(
+            state.is_absent(SpaceSelector::Id(placement_a.id), None, base),
+            "an address-keyed absence also records the placement id alias"
+        );
+        state.record_absent(
+            SpaceSelector::Id(placement_b.id),
+            Some(&placement_b),
+            base,
+            Duration::from_secs(30),
+        );
+        assert!(
+            state.is_absent(SpaceSelector::Address("beta"), Some(&placement_b), base),
+            "an id-keyed absence is detected through the fallback placement address"
+        );
+
+        state.clear_absent(SpaceSelector::Address("alpha"), &placement_a, base);
+        assert!(!state.is_absent(SpaceSelector::Address("alpha"), Some(&placement_a), base));
+        assert!(!state.is_absent(SpaceSelector::Id(placement_a.id), None, base));
+        assert!(state.is_absent(SpaceSelector::Id(placement_b.id), Some(&placement_b), base));
+        assert!(state.is_absent(SpaceSelector::Address("beta"), Some(&placement_b), base));
+
+        let placement_c = placement(Id::from_deterministic(102, &[]), None);
+        state.record_absent(
+            SpaceSelector::Address("gamma"),
+            Some(&placement_c),
+            base,
+            Duration::from_secs(30),
+        );
+        state.clear_absent(SpaceSelector::Id(placement_c.id), &placement_c, base);
+        assert!(
+            !state.is_absent(SpaceSelector::Address("gamma"), Some(&placement_c), base),
+            "a refresh by id clears the address alias of the same Space"
+        );
+
+        let later = base + Duration::from_secs(31);
+        assert!(!state.is_absent(SpaceSelector::Id(placement_b.id), Some(&placement_b), later));
+        assert!(
+            state.absent.is_empty(),
+            "expired records are pruned on query"
+        );
+
+        let mut bounded = OwnerRefreshState::default();
+        for index in 0..MAX_ABSENT_SPACES {
+            bounded.record_absent(
+                SpaceSelector::Address(&format!("space-{index}")),
+                None,
+                base + Duration::from_nanos(index as u64),
+                ABSENT_SPACE_TTL,
+            );
+        }
+        assert_eq!(bounded.absent.len(), MAX_ABSENT_SPACES);
+        bounded.record_absent(
+            SpaceSelector::Address("space-new"),
+            None,
+            base + Duration::from_secs(1),
+            ABSENT_SPACE_TTL,
+        );
+        assert!(bounded.absent.len() <= MAX_ABSENT_SPACES);
+        assert!(!bounded.is_absent(
+            SpaceSelector::Address("space-0"),
+            None,
+            base + Duration::from_secs(1)
+        ));
+        assert!(bounded.is_absent(
+            SpaceSelector::Address("space-new"),
+            None,
+            base + Duration::from_secs(1)
+        ));
+
+        let mut expired = OwnerRefreshState::default();
+        for index in 0..MAX_ABSENT_SPACES {
+            expired.record_absent(
+                SpaceSelector::Address(&format!("old-{index}")),
+                None,
+                base + Duration::from_nanos(index as u64),
+                Duration::from_secs(1),
+            );
+        }
+        let fresh_at = base + Duration::from_secs(2);
+        expired.record_absent(
+            SpaceSelector::Address("fresh"),
+            None,
+            fresh_at,
+            ABSENT_SPACE_TTL,
+        );
+        assert_eq!(expired.absent.len(), 1);
+        assert!(expired.is_absent(SpaceSelector::Address("fresh"), None, fresh_at));
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_refresh_does_not_clear_a_deleted_spaces_absence() {
+        let gone = placement(Id::from_deterministic(20, &[]), None);
+        let live = placement(Id::from_deterministic(21, &[]), None);
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::from([("live".to_owned(), live.clone())])),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
+        state.owner_refresh_cooldown_ms.store(0, Ordering::SeqCst);
+
+        let (_, resolved) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(resolved.is_none());
+        assert_eq!(directory.reads.load(Ordering::SeqCst), 2);
+
+        let guard = state.refresh_lock.lock().await;
+        let live_state = Arc::clone(&state);
+        let live_for_task = live.clone();
+        let live_task = tokio::spawn(async move {
+            live_state
+                .resolve_unresolved_owner(SpaceSelector::Address("live"), Some(&live_for_task))
+                .await
+        });
+        tokio::task::yield_now().await;
+        let gone_state = Arc::clone(&state);
+        let gone_for_task = gone.clone();
+        let gone_task = tokio::spawn(async move {
+            gone_state
+                .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone_for_task))
+                .await
+        });
+        tokio::task::yield_now().await;
+        drop(guard);
+
+        let (_, live_placement) = live_task.await.unwrap().unwrap();
+        assert_eq!(live_placement, Some(live));
+        let (_, stale) = gone_task.await.unwrap().unwrap();
+        assert!(
+            stale.is_none(),
+            "an unrelated Ok(Some) refresh must not clear the deleted Space's absence"
+        );
+        assert_eq!(
+            directory.reads.load(Ordering::SeqCst),
+            3,
+            "the delayed reuse requested before the refresh completed raises no new read"
+        );
+
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, by_id) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
+            .await
+            .unwrap();
+        assert!(by_id.is_none());
+        assert_eq!(directory.reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn absence_confirmed_by_id_blocks_an_address_reuse_and_vice_versa() {
+        let gone = placement(Id::from_deterministic(30, &[]), None);
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, missing) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+        let (_, by_address) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(
+            by_address.is_none(),
+            "an absence confirmed by id must block an address reuse of the same Space"
+        );
+
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory, None).await.unwrap());
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, missing) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+        let (_, by_id) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
+            .await
+            .unwrap();
+        assert!(
+            by_id.is_none(),
+            "an absence confirmed by address must block an id reuse of the same Space"
+        );
     }
 
     #[tokio::test]

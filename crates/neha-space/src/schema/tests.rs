@@ -4,7 +4,8 @@ use super::{
     VERSION_FIVE_STATEMENTS, VERSION_FOUR_STATEMENTS, VERSION_NINE_STATEMENTS,
     VERSION_ONE_STATEMENTS, VERSION_SEVEN_STATEMENTS, VERSION_SEVENTEEN_STATEMENTS,
     VERSION_SIX_STATEMENTS, VERSION_SIXTEEN_STATEMENTS, VERSION_THREE_STATEMENTS,
-    VERSION_TWO_STATEMENTS, migrate, parse_schema_build_label, schema_build_label,
+    VERSION_TWO_STATEMENTS, build_schema_version, migrate, parse_schema_build_label,
+    schema_build_label,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Row, SqliteConnection};
@@ -2943,6 +2944,8 @@ fn schema_build_labels_parse_only_positive_schema_suffixes() {
         "-schema46",
         "2026.12.1-schema",
         "2026.12.1-schema0",
+        "x-schema-1",
+        "x-schema9223372036854775808",
         "garbage",
         "x-schema46x",
     ] {
@@ -2954,6 +2957,7 @@ fn schema_build_labels_parse_only_positive_schema_suffixes() {
 fn the_current_build_label_parses_within_the_supported_schema_range() {
     let label = schema_build_label();
     let parsed = parse_schema_build_label(&label).expect("the build label carries its schema");
+    assert_eq!(parsed, build_schema_version(), "{label}");
     assert!(
         (1..=SCHEMA_VERSION).contains(&parsed),
         "{label} parsed to {parsed}, outside 1..={SCHEMA_VERSION}"

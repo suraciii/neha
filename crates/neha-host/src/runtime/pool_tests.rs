@@ -3040,11 +3040,31 @@ async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
         fixture
             .seed_node_with_app_version(uuid::Uuid::new_v4(), "10.0.2.1:7337", "pool-a", label)
             .await;
+        let before = fixture
+            .hosting
+            .cp
+            .store
+            .all_space_rows()
+            .await
+            .unwrap()
+            .len();
         let error = fixture
             .hosting
             .create_space(&owner, "Old Pod", None)
             .await
             .unwrap_err();
+        assert_eq!(
+            fixture
+                .hosting
+                .cp
+                .store
+                .all_space_rows()
+                .await
+                .unwrap()
+                .len(),
+            before,
+            "a refused allocation writes no half-reserved Space row for {label:?}"
+        );
         assert!(
             matches!(&error, HostingError::ComputePoolUnavailable(reason)
                 if reason.contains("previous Space Pods")),
@@ -3073,11 +3093,32 @@ async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
         fixture
             .set_schema_contract(space_contract, host_contract)
             .await;
+        let before = fixture
+            .hosting
+            .cp
+            .store
+            .all_space_rows()
+            .await
+            .unwrap()
+            .len();
         let error = fixture
             .hosting
             .create_space(&owner, "Uncontracted", None)
             .await
             .unwrap_err();
+        assert_eq!(
+            fixture
+                .hosting
+                .cp
+                .store
+                .all_space_rows()
+                .await
+                .unwrap()
+                .len(),
+            before,
+            "a refused allocation writes no half-reserved Space row for \
+             {space_contract:?}/{host_contract:?}"
+        );
         assert!(
             matches!(&error, HostingError::ComputePoolUnavailable(reason)
                 if reason.contains("contract")),
@@ -3089,6 +3130,10 @@ async fn non_default_pool_allocation_refuses_old_or_unreadable_schema_state() {
         assert_eq!(
             body["code"],
             serde_json::json!("space_creation_unavailable")
+        );
+        assert_eq!(
+            body["message"],
+            serde_json::json!("Space creation is temporarily unavailable; retry later")
         );
     }
 }

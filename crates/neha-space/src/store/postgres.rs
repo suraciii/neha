@@ -495,8 +495,9 @@ impl PostgresStore {
         }
     }
 
-    /// Reads the contract-version gate from the pool without taking the Space
-    /// semaphore, the same safe path `background_processes_ready` uses.
+    /// Reads the schema 45 archive-baseline gate from the pool without taking
+    /// the Space semaphore, the same safe path `background_processes_ready`
+    /// uses.
     async fn archive_gate(&self) -> Result<bool, StoreError> {
         if self.workspace_archives_ready.is_open() {
             return Ok(true);
@@ -5759,8 +5760,8 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        // Archiving is disabled, as during an offline migration to an expanded
-        // pre-contract target where no archive deadline may be published.
+        // Archiving is disabled to open with no archive deadline, as after a
+        // migration into a target older than schema 45.
         record.set_workspace_archive_idle_days(0);
         let owner = Id::new();
         let computer = Id::new();
@@ -5807,9 +5808,9 @@ mod tests {
         drop(projected);
         drop(record);
 
-        // After contract, a new owner with archiving enabled opens the same
-        // trusted projection; the one-time open refresh installs the ledger's
-        // archive deadline without waiting for an event.
+        // With archiving enabled, a new owner opens the same trusted
+        // projection; the one-time open refresh installs the ledger's archive
+        // deadline without waiting for an event.
         let record = Arc::new(
             crate::store::Store::open_postgres((*pool).clone(), space)
                 .await
