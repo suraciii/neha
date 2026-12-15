@@ -13,7 +13,7 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
 use x11rb::protocol::xtest::{ConnectionExt as _, X11_EXTENSION_NAME};
 
 use crate::channel::ControlEvent;
-use crate::screen_backend::{InjectCancel, InjectError};
+use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
 use crate::screen_driver::{DriverError, ScreenDriver, text_keysym_of};
 
 type ButtonTarget = (Window, u32);
@@ -67,9 +67,9 @@ pub(super) fn inject(
     display: &str,
     event: ControlEvent,
     cancel: &InjectCancel,
-) -> Result<(), InjectError> {
+) -> Result<InjectOutcome, InjectError> {
     if cancel.is_cancelled() {
-        return Ok(());
+        return Ok(InjectOutcome::Cancelled);
     }
     if let ControlEvent::Button { button, .. } = &event
         && !(1..=3).contains(button)
@@ -118,7 +118,7 @@ pub(super) fn inject(
             // synthetic up to deliver, and a destroyed recipient must not keep
             // the desktop blocked forever.
             clear_button(display, *button, original);
-            return Ok(());
+            return Ok(InjectOutcome::Applied);
         }
     }
     let held = held_target(display)?;
@@ -198,7 +198,7 @@ pub(super) fn inject(
             }
         })
         .map_err(protected);
-    if result.is_ok() {
+    if matches!(result, Ok(InjectOutcome::Applied)) {
         match &event {
             ControlEvent::Button {
                 button,
@@ -739,7 +739,7 @@ fn protected(error: impl std::fmt::Display) -> InjectError {
 mod tests {
     use super::{map_pointer, text_keysyms};
     use crate::channel::ControlEvent;
-    use crate::screen_backend::InjectCancel;
+    use crate::screen_backend::{InjectCancel, InjectOutcome};
 
     #[test]
     fn a_frame_point_is_mapped_to_the_display_once() {
@@ -764,16 +764,16 @@ mod tests {
     fn a_cancelled_event_never_opens_the_display() {
         let cancel = InjectCancel::new();
         cancel.cancel();
-        assert!(
+        assert_eq!(
             super::inject(
-                ":99",
+                ":not-a-display",
                 ControlEvent::Button {
                     button: 1,
                     pressed: true,
                 },
                 &cancel,
-            )
-            .is_ok(),
+            ),
+            Ok(InjectOutcome::Cancelled),
             "a cancelled event returns before opening the X display"
         );
     }

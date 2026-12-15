@@ -73,7 +73,7 @@ use ashpd::desktop::{PersistMode, Session};
 
 use crate::Picture;
 use crate::channel::ControlEvent;
-use crate::screen_backend::{InjectCancel, InjectError};
+use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
 use crate::screen_driver::text_keysym_of;
 
 /// How long the bridge waits for one portal screenshot before reporting it.
@@ -203,11 +203,14 @@ fn enabled(value: Option<&str>) -> bool {
 /// coordinates cannot be mapped safely, so control ends instead of clicking at
 /// a guessed position. A release that could not be delivered stays in the
 /// daemon's held input and is retried rather than dropped.
-pub(crate) fn inject(event: ControlEvent, cancel: &InjectCancel) -> Result<(), InjectError> {
+pub(crate) fn inject(
+    event: ControlEvent,
+    cancel: &InjectCancel,
+) -> Result<InjectOutcome, InjectError> {
     // A release that landed before the backend started must not open a
     // consent dialog, touch the portal, or send input.
     if cancel.is_cancelled() {
-        return Ok(());
+        return Ok(InjectOutcome::Cancelled);
     }
     if !unfenced_control_enabled() {
         return Err(InjectError::Protected(
@@ -217,7 +220,7 @@ pub(crate) fn inject(event: ControlEvent, cancel: &InjectCancel) -> Result<(), I
     }
     validate_event(&event)?;
     if is_noop(&event) {
-        return Ok(());
+        return Ok(InjectOutcome::Applied);
     }
     bridge()
         .map_err(InjectError::Protected)?
@@ -279,7 +282,7 @@ enum Command {
         sent_at: Instant,
         event: ControlEvent,
         cancel: InjectCancel,
-        reply: Sender<Result<(), InjectError>>,
+        reply: Sender<Result<InjectOutcome, InjectError>>,
     },
     CloseSession {
         reply: Sender<Result<(), String>>,
@@ -337,7 +340,11 @@ impl Bridge {
         )
     }
 
-    fn inject(&self, event: ControlEvent, cancel: &InjectCancel) -> Result<(), InjectError> {
+    fn inject(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, InjectError> {
         let (reply, response) = mpsc::channel();
         self.send(Command::Inject {
             sent_at: Instant::now(),
@@ -531,9 +538,9 @@ impl Portal {
         sent_at: Instant,
         event: ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<(), InjectError> {
+    ) -> Result<InjectOutcome, InjectError> {
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(InjectOutcome::Cancelled);
         }
         // A close that failed or timed out keeps the old grant alive inside
         // the portal: refuse new input and never open a replacement session
@@ -599,7 +606,7 @@ impl Portal {
             send_event(session, event, captured, cancel).await
         };
         match outcome {
-            Ok(()) => Ok(()),
+            Ok(outcome) => Ok(outcome),
             Err(EventFailure::Refused(reason)) => Err(InjectError::Unsupported(reason)),
             // A screenshot/stream shape mismatch is not one bad event: every
             // pointer coordinate would land at a scaled position.
@@ -826,14 +833,14 @@ async fn send_event(
     event: ControlEvent,
     captured: Option<(u32, u32)>,
     cancel: &InjectCancel,
-) -> Result<(), EventFailure> {
+) -> Result<InjectOutcome, EventFailure> {
     if cancel.is_cancelled() {
-        return Ok(());
+        return Ok(InjectOutcome::Cancelled);
     }
     match event {
         ControlEvent::Pointer { x, y } => {
             if cancel.is_cancelled() {
-                return Ok(());
+                return Ok(InjectOutcome::Cancelled);
             }
             let (x, y) =
                 map_pointer(x, y, session.size, captured).map_err(|error| match error {
@@ -841,50 +848,63 @@ async fn send_event(
                     InjectError::Protected(reason) => EventFailure::Protected(reason),
                 })?;
             if cancel.is_cancelled() {
-                return Ok(());
+                return Ok(InjectOutcome::Cancelled);
             }
             session
                 .pointer_motion_absolute(x, y)
                 .await
                 .map_err(EventFailure::Portal)
+                .map(|()| InjectOutcome::Applied)
         }
         ControlEvent::Button { button, pressed } => {
             if cancel.is_cancelled() {
-                return Ok(());
+                return Ok(InjectOutcome::Cancelled);
             }
             let button = evdev_button(button).map_err(EventFailure::Refused)?;
             if cancel.is_cancelled() {
-                return Ok(());
+                return Ok(InjectOutcome::Cancelled);
             }
             session
                 .pointer_button(button, pressed)
                 .await
                 .map_err(EventFailure::Portal)
+                .map(|()| InjectOutcome::Applied)
         }
         ControlEvent::Wheel { delta, dx } => {
+            let mut sent = false;
             for (axis, steps) in wheel_axes(delta, dx) {
                 if cancel.is_cancelled() {
-                    return Ok(());
+                    return Ok(if sent {
+                        InjectOutcome::Applied
+                    } else {
+                        InjectOutcome::Cancelled
+                    });
                 }
                 session
                     .pointer_axis_discrete(axis, steps)
                     .await
                     .map_err(EventFailure::Portal)?;
+                sent = true;
             }
-            Ok(())
+            Ok(if sent || !cancel.is_cancelled() {
+                InjectOutcome::Applied
+            } else {
+                InjectOutcome::Cancelled
+            })
         }
         ControlEvent::Key { keysym, pressed } => {
             if cancel.is_cancelled() {
-                return Ok(());
+                return Ok(InjectOutcome::Cancelled);
             }
             let keysym = portal_keysym(keysym).map_err(EventFailure::Refused)?;
             if cancel.is_cancelled() {
-                return Ok(());
+                return Ok(InjectOutcome::Cancelled);
             }
             session
                 .keysym(keysym, pressed)
                 .await
                 .map_err(EventFailure::Portal)
+                .map(|()| InjectOutcome::Applied)
         }
         ControlEvent::Text { text } => {
             // Resolve every character before typing any of them, so text the
@@ -894,6 +914,7 @@ async fn send_event(
                 .map(|character| portal_keysym(text_keysym_of(character)))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(EventFailure::Refused)?;
+            let mut sent = false;
             for keysym in keysyms {
                 // Control may end in the middle of a long submission: never
                 // type another character after the viewer no longer holds the
@@ -908,8 +929,13 @@ async fn send_event(
                 if let Err(reason) = press.and(release) {
                     return Err(EventFailure::Portal(reason));
                 }
+                sent = true;
             }
-            Ok(())
+            Ok(if sent || !cancel.is_cancelled() {
+                InjectOutcome::Applied
+            } else {
+                InjectOutcome::Cancelled
+            })
         }
     }
 }
@@ -1341,8 +1367,9 @@ mod tests {
     async fn a_cancelled_event_never_touches_the_portal() {
         let cancel = InjectCancel::new();
         cancel.cancel();
-        assert!(
-            inject(ControlEvent::Pointer { x: 4, y: 4 }, &cancel).is_ok(),
+        assert_eq!(
+            inject(ControlEvent::Pointer { x: 4, y: 4 }, &cancel),
+            Ok(InjectOutcome::Cancelled),
             "a cancelled event returns before opening a session or reading policy"
         );
         assert!(

@@ -6,7 +6,7 @@ use windows_sys::Win32::{
 use super::super::{frame_point, local::verify_input_pid};
 use super::{check_desktop, physical_pixels};
 use crate::channel::ControlEvent;
-use crate::screen_backend::InjectError;
+use crate::screen_backend::{InjectError, InjectOutcome};
 
 const UNKNOWN_TARGET: &str = "refused: the input target cannot be verified";
 
@@ -316,7 +316,7 @@ pub(in super::super) fn control_available() -> bool {
     check_desktop().is_ok() && Display::current().is_ok() && Target::Key.pids().is_ok()
 }
 
-pub(in super::super) fn inject(event: ControlEvent) -> Result<(), InjectError> {
+pub(in super::super) fn inject(event: ControlEvent) -> Result<InjectOutcome, InjectError> {
     let _dpi = physical_pixels().map_err(|error| InjectError::Protected(error.to_string()))?;
     if let ControlEvent::Text { text } = &event {
         let check_route = || {
@@ -328,7 +328,9 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), InjectError> {
                 verify_input_pid,
             )
         };
-        return send_text(text, check_route, send_inputs).map_err(InjectError::Protected);
+        return send_text(text, check_route, send_inputs)
+            .map(|()| InjectOutcome::Applied)
+            .map_err(InjectError::Protected);
     }
     let (target, inputs) = match &event {
         ControlEvent::Key { keysym, pressed } => (
@@ -400,7 +402,9 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), InjectError> {
         )
     };
     check_route().map_err(InjectError::Protected)?;
-    send_inputs(&inputs).map_err(InjectError::Protected)
+    send_inputs(&inputs)
+        .map(|()| InjectOutcome::Applied)
+        .map_err(InjectError::Protected)
 }
 
 /// Sends one batch of input events and refuses a partial acceptance.

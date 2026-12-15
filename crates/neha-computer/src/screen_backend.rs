@@ -67,6 +67,21 @@ impl fmt::Display for InjectError {
 
 impl std::error::Error for InjectError {}
 
+/// What one cancellable injection did.
+///
+/// The daemon must not synthesize a release for a press that a cancelled
+/// backend never sent: a release with no matching press is refused and would
+/// remain pending forever. Backends report `Cancelled` only when nothing
+/// reached the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InjectOutcome {
+    /// The event (or at least the part already delivered of a text submission)
+    /// reached the desktop.
+    Applied,
+    /// Cancellation stopped the event before anything reached the desktop.
+    Cancelled,
+}
+
 /// A shared stop flag for one in-flight screen input injection.
 ///
 /// The channel's reader cancels the flag as soon as control ends, so a long
@@ -203,9 +218,9 @@ impl Desktops {
         bot: &str,
         event: &ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<(), InjectError> {
+    ) -> Result<InjectOutcome, InjectError> {
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(InjectOutcome::Cancelled);
         }
         let address = self
             .address(bot)
@@ -283,6 +298,7 @@ impl LocalScreen {
         pending.extend(held.releases());
         settle_releases(&mut pending, |event| {
             self.inject_event(event, &InjectCancel::new())
+                .map(|_| ())
                 .map_err(InjectError::into_message)
         })
     }
@@ -397,9 +413,9 @@ impl LocalScreen {
         &self,
         event: ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<(), InjectError> {
+    ) -> Result<InjectOutcome, InjectError> {
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(InjectOutcome::Cancelled);
         }
         #[cfg(not(target_os = "linux"))]
         let _ = cancel;
@@ -432,11 +448,11 @@ impl LocalScreen {
         &self,
         event: ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<(), InjectError> {
+    ) -> Result<InjectOutcome, InjectError> {
         // A release that already landed must not even settle pending input:
         // the release job owns what is still down.
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(InjectOutcome::Cancelled);
         }
         self.release_held(&mut crate::HeldInput::default())
             .map_err(InjectError::Protected)?;

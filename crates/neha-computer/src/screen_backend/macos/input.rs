@@ -23,7 +23,7 @@ use core_graphics::{
 
 use crate::{
     channel::ControlEvent,
-    screen_backend::{InjectError, frame_point, local::verify_input_pid},
+    screen_backend::{InjectError, InjectOutcome, frame_point, local::verify_input_pid},
 };
 
 #[path = "keys.rs"]
@@ -274,9 +274,11 @@ fn validate_event(event: &ControlEvent) -> Result<(), String> {
     }
 }
 
-pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<(), InjectError> {
+pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<InjectOutcome, InjectError> {
     validate_event(&event).map_err(InjectError::Unsupported)?;
-    inject_validated(event).map_err(InjectError::Protected)
+    inject_validated(event)
+        .map(|()| InjectOutcome::Applied)
+        .map_err(InjectError::Protected)
 }
 
 fn inject_validated(event: ControlEvent) -> Result<(), String> {

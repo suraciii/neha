@@ -18,12 +18,12 @@
 //! between characters (Wayland text, Hosted `type_text`) so no input is typed
 //! after the screen was given back.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use crate::channel::ControlEvent;
-use crate::screen_backend::{InjectCancel, InjectError, LocalScreen};
+use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome, LocalScreen};
 use crate::{Desktops, DeviceFrame, HeldInput};
 use tokio::sync::mpsc;
 
@@ -56,7 +56,7 @@ pub(crate) trait ScreenInput: Send + Sync {
         bot: &str,
         event: &ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<(), InjectError>;
+    ) -> Result<InjectOutcome, InjectError>;
 
     /// Puts up what one session still holds down and returns the releases it
     /// issued.
@@ -80,7 +80,7 @@ impl ScreenInput for LocalInput {
         _bot: &str,
         event: &ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<(), InjectError> {
+    ) -> Result<InjectOutcome, InjectError> {
         LocalScreen::from_environment().inject_control_event(event.clone(), cancel)
     }
 
@@ -107,7 +107,7 @@ impl ScreenInput for HostedInput {
         bot: &str,
         event: &ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<(), InjectError> {
+    ) -> Result<InjectOutcome, InjectError> {
         self.desktops.inject_cancellable(bot, event, cancel)
     }
 
@@ -170,8 +170,6 @@ struct InjectQueue {
 struct QueueState {
     input: VecDeque<InjectJob>,
     control: VecDeque<InjectJob>,
-    /// Sessions that already have a release waiting in `control`.
-    pending_releases: HashSet<String>,
     closed: bool,
 }
 
@@ -220,17 +218,17 @@ impl InjectQueue {
             return Err("the screen input executor stopped".to_owned());
         }
         if let InjectJob::Release { session } = &job {
-            // A release is idempotent: one waiting release already puts up
-            // everything that session holds, so repeated departures coalesce
-            // instead of growing the queue per frame.
-            if !state.pending_releases.insert(session.clone()) {
+            // Only adjacent releases coalesce: a control notice between two
+            // releases makes the second one meaningful (it releases input
+            // the grant in between may have injected).
+            if matches!(
+                state.control.back(),
+                Some(InjectJob::Release { session: last }) if last == session
+            ) {
                 return Ok(());
             }
         }
         if state.control.len() >= CONTROL_QUEUE {
-            if let InjectJob::Release { session } = &job {
-                state.pending_releases.remove(session);
-            }
             return Err("the screen control queue is full".to_owned());
         }
         state.control.push_back(job);
@@ -248,9 +246,6 @@ impl InjectQueue {
             // Control changes and releases are drained first: they can never
             // wait behind a slow or queued input event.
             if let Some(job) = state.control.pop_front() {
-                if let InjectJob::Release { session } = &job {
-                    state.pending_releases.remove(session);
-                }
                 return Some(job);
             }
             if let Some(job) = state.input.pop_front() {
@@ -268,7 +263,6 @@ impl InjectQueue {
         state.closed = true;
         state.input.clear();
         state.control.clear();
-        state.pending_releases.clear();
         drop(state);
         self.ready.notify_all();
     }
@@ -655,7 +649,7 @@ impl Worker {
         }
         let result = self.input.inject(&bot, &event, guard.cancel());
         match result {
-            Ok(()) => {
+            Ok(InjectOutcome::Applied) => {
                 let recorded = if self.gate.is_current(&session, generation) {
                     match self.controls.lock() {
                         Ok(mut state) if state.routes(&session, &bot) => {
@@ -677,6 +671,11 @@ impl Worker {
                     // recorded as held.
                     self.release_stale_press(&bot, &event);
                 }
+            }
+            Ok(InjectOutcome::Cancelled) => {
+                // Cancellation stopped the event before anything reached the
+                // desktop: there is no press to put back up, and synthesizing
+                // a release for it would wedge a Local button target.
             }
             Err(InjectError::Unsupported(reason)) => {
                 let _ = super::observe(
@@ -757,7 +756,7 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -781,7 +780,7 @@ mod tests {
             bot: &str,
             event: &ControlEvent,
             cancel: &InjectCancel,
-        ) -> Result<(), InjectError> {
+        ) -> Result<InjectOutcome, InjectError> {
             self.route_seen
                 .lock()
                 .unwrap()
@@ -796,10 +795,10 @@ mod tests {
                         break;
                     }
                 }
-                return Ok(());
+                return Ok(InjectOutcome::Applied);
             }
             self.received.lock().unwrap().push(event.clone());
-            Ok(())
+            Ok(InjectOutcome::Applied)
         }
 
         fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
@@ -1051,5 +1050,195 @@ mod tests {
         assert!(!gate.is_current("s1", 0));
         assert!(guard.cancel().is_cancelled());
         assert!(gate.begin("s1", 0).is_none());
+    }
+
+    struct CancelOnceInput {
+        handle: Mutex<Option<InjectHandle>>,
+        cancel_next: AtomicBool,
+        injected: Mutex<Vec<ControlEvent>>,
+        released: Mutex<Vec<ControlEvent>>,
+        wedged: AtomicBool,
+    }
+
+    impl ScreenInput for CancelOnceInput {
+        fn inject(
+            &self,
+            _bot: &str,
+            event: &ControlEvent,
+            cancel: &InjectCancel,
+        ) -> Result<InjectOutcome, InjectError> {
+            if self.cancel_next.swap(false, Ordering::SeqCst) {
+                if let Some(handle) = self.handle.lock().unwrap().as_ref() {
+                    handle.cancel("s1");
+                    let _ = handle.control_mode("s1".into(), "bot-1".into(), false, false, 2);
+                }
+                cancel.cancel();
+                return Ok(InjectOutcome::Cancelled);
+            }
+            if self.wedged.load(Ordering::SeqCst) {
+                return Err(InjectError::Protected(
+                    "an impossible release was retained".to_owned(),
+                ));
+            }
+            self.injected.lock().unwrap().push(event.clone());
+            Ok(InjectOutcome::Applied)
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            let releases = held.releases();
+            self.released.lock().unwrap().extend(releases.clone());
+            // Model the Local X11 wedge: a release for a button with no
+            // verified press would stay pending and fail the next event.
+            if releases
+                .iter()
+                .any(|event| matches!(event, ControlEvent::Button { pressed: false, .. }))
+            {
+                self.wedged.store(true, Ordering::SeqCst);
+            }
+            releases
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_button_press_leaves_no_release_and_later_control_works() {
+        let controls: Controls = Default::default();
+        let input = Arc::new(CancelOnceInput {
+            handle: Mutex::new(None),
+            cancel_next: AtomicBool::new(false),
+            injected: Mutex::new(Vec::new()),
+            released: Mutex::new(Vec::new()),
+            wedged: AtomicBool::new(false),
+        });
+        let (answers, _answers_rx) = mpsc::channel(64);
+        let backend: Arc<dyn ScreenInput> = input.clone();
+        let injector = Injector::start(
+            false,
+            Arc::clone(&controls),
+            backend,
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle = injector.handle();
+        *input.handle.lock().unwrap() = Some(handle.clone());
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if controls.lock().unwrap().routes("s1", "bot-1") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the grant is applied"
+            );
+            tokio::task::yield_now().await;
+        }
+
+        // The backend cancels before sending the button press and reports
+        // `Cancelled`; the worker must not invent a release for it.
+        input.cancel_next.store(true, Ordering::SeqCst);
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                },
+            )
+            .expect("the button queues");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if !controls.lock().unwrap().routes("s1", "bot-1") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the cancelled press ends its route"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            input.released.lock().unwrap().is_empty(),
+            "a cancelled press synthesizes no release"
+        );
+        assert!(!input.wedged.load(Ordering::SeqCst));
+
+        // A new control grant and event work on the same screen.
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 3)
+            .expect("the regrant queues");
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Button {
+                    button: 2,
+                    pressed: true,
+                },
+            )
+            .expect("the later button queues");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if !input.injected.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the later event is injected"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            input.injected.lock().unwrap().as_slice(),
+            &[ControlEvent::Button {
+                button: 2,
+                pressed: true,
+            }]
+        );
+        assert!(controls.lock().unwrap().routes("s1", "bot-1"));
+        injector.shutdown().await;
+    }
+
+    #[test]
+    fn releases_around_a_control_notice_do_not_coalesce() {
+        let queue = InjectQueue::default();
+        queue
+            .push_control(InjectJob::Release {
+                session: "s".into(),
+            })
+            .unwrap();
+        queue
+            .push_control(InjectJob::ControlMode {
+                session: "s".into(),
+                bot: "b".into(),
+                controlled: true,
+                held: false,
+                generation: 1,
+            })
+            .unwrap();
+        queue
+            .push_control(InjectJob::Release {
+                session: "s".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            queue.state.lock().unwrap().control.len(),
+            3,
+            "a release after a control notice is not coalesced with the one before it"
+        );
+        queue
+            .push_control(InjectJob::Release {
+                session: "s".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            queue.state.lock().unwrap().control.len(),
+            3,
+            "adjacent releases still coalesce"
+        );
     }
 }

@@ -11,7 +11,7 @@ use neha::record::ScreenGeometry;
 use neha_computer::channel::ControlEvent;
 use neha_computer::screen::{DesktopSettings, Desktops, ScreenAddress};
 use neha_computer::screen_backend::{
-    InjectCancel, InjectError, LocalScreen, ScreenBackend, ScreenOutput,
+    InjectCancel, InjectError, InjectOutcome, LocalScreen, ScreenBackend, ScreenOutput,
 };
 use neha_computer::screen_driver::ScreenCommand;
 use neha_computer::screen_driver::keysym_of;
@@ -1889,6 +1889,43 @@ async fn a_release_after_route_verification_cancels_the_send() {
         1,
         "no cancelled event reached the terminal"
     );
+
+    desktop.desktops.stop("bot-1").await;
+}
+
+#[tokio::test]
+async fn a_cancelled_button_press_is_reported_cancelled_and_later_input_works() {
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let displays = TestDisplays::new(4);
+    let Some(desktop) = typing_desktop(root.path(), displays.range()).await else {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or xterm");
+        return;
+    };
+
+    // The backend must report `Cancelled` for a press it never sent, so the
+    // worker does not synthesize an impossible release for a button with no
+    // verified target.
+    let cancel = InjectCancel::new();
+    cancel.cancel();
+    assert_eq!(
+        desktop
+            .driver
+            .inject_cancellable_for_test(
+                ControlEvent::Button {
+                    button: 1,
+                    pressed: true,
+                },
+                &cancel,
+            )
+            .expect("a cancelled press is a no-op"),
+        InjectOutcome::Cancelled
+    );
+
+    // The same desktop keeps accepting input afterwards.
+    desktop.driver.key_sym(0x61, true).expect("a goes down");
+    desktop.driver.key_sym(0x61, false).expect("a goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 1).await, "a");
 
     desktop.desktops.stop("bot-1").await;
 }

@@ -2204,7 +2204,7 @@ mod background_channel_tests {
     use crate::channel::AccessFrame;
     use crate::channel::ControlEvent;
     use crate::resident::Runtimes;
-    use crate::screen_backend::{InjectCancel, InjectError};
+    use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
     use crate::{
         DesktopSettings, Desktops, DeviceFrame, HostFrame, ProcessManager, ProcessReply,
         ScreenError,
@@ -2735,26 +2735,32 @@ mod background_channel_tests {
             _bot: &str,
             event: &ControlEvent,
             cancel: &InjectCancel,
-        ) -> Result<(), InjectError> {
+        ) -> Result<InjectOutcome, InjectError> {
             if let Some(failure) = self.failure.lock().unwrap().take() {
                 return Err(failure);
             }
             if let ControlEvent::Text { text } = event {
+                let mut typed_any = false;
                 for character in text.chars() {
                     if cancel.is_cancelled() {
                         break;
                     }
                     self.typed.lock().unwrap().push(character);
+                    typed_any = true;
                     let _ = self.progress.send(character);
                     if self.permits.lock().unwrap().blocking_recv().is_none() {
                         break;
                     }
                 }
-                return Ok(());
+                return Ok(if typed_any || !cancel.is_cancelled() {
+                    InjectOutcome::Applied
+                } else {
+                    InjectOutcome::Cancelled
+                });
             }
             self.received.lock().unwrap().push(event.clone());
             let _ = self.received_notice.send(event.clone());
-            Ok(())
+            Ok(InjectOutcome::Applied)
         }
 
         fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
