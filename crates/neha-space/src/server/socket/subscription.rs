@@ -1157,24 +1157,11 @@ mod tests {
                 .filter(|computer| computer.kind == "local")
                 .map(|computer| (computer.id, computer.owner))
                 .collect(),
-            bot_local_owners: state
-                .bots
-                .values()
-                .map(|bot| {
-                    let owner = state
-                        .computers
-                        .get(&bot.computer)
-                        .and_then(|computer| (computer.kind == "local").then_some(computer.owner));
-                    (bot.id, owner)
-                })
-                .collect(),
             run_local_owners: state
                 .runs
                 .values()
                 .filter_map(|run| {
-                    let bot = state.bots.get(&run.bot)?;
-                    let home = run.computer.unwrap_or(bot.computer);
-                    let computer = state.computers.get(&home)?;
+                    let computer = state.computers.get(&run.computer?)?;
                     Some((run.id, (computer.kind == "local").then_some(computer.owner)))
                 })
                 .collect(),
@@ -1437,6 +1424,7 @@ mod tests {
                 RunRouting {
                     chat: view.chat,
                     acting: view.acting,
+                    computer: view.computer,
                     message: view.message,
                     subagent_title: view.subagent_title.clone(),
                     thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
@@ -1484,6 +1472,7 @@ mod tests {
                 RunRoutingMeta {
                     chat: view.chat,
                     acting: view.acting,
+                    computer: view.computer,
                     thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
                     subagent_title: view.subagent_title.clone(),
                 },

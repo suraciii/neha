@@ -453,12 +453,9 @@ pub(crate) struct Visibility {
     pub(crate) approval_runs: HashMap<Id, Id>,
     /// The owner of each Local Computer an event names.
     pub(crate) local_computer_owners: HashMap<Id, Id>,
-    /// The owner of a Local Computer each Bot runs on, when its Home Computer
-    /// is Local. A Run's Home Computer wins over its Bot's current Computer.
-    pub(crate) bot_local_owners: HashMap<Id, Option<Id>>,
     /// The owner of the Local Computer each Run runs on; `None` when the Run's
-    /// Home Computer is not Local. Absent when the Run and its Computer are
-    /// no longer in Hot State.
+    /// recorded Home Computer is not Local. Absent when neither the Run nor
+    /// its recorded Computer names a known machine.
     pub(crate) run_local_owners: HashMap<Id, Option<Id>>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
@@ -487,6 +484,9 @@ struct RunFacts {
     acting: Id,
     title: Option<String>,
     thread: Option<Id>,
+    /// The Run's recorded Home Computer. Kept by routing even when the Run
+    /// leaves Hot State and its Bot later moves to another Computer.
+    computer: Option<Id>,
 }
 
 /// The routing facts resolved for one Approval.
@@ -533,6 +533,7 @@ impl AudienceContext<'_> {
                         acting: route.acting,
                         title: route.subagent_title.clone(),
                         thread: route.thread_id,
+                        computer: route.computer,
                     })
             }
             Self::CatchUp { authority, .. } => authority
@@ -542,6 +543,7 @@ impl AudienceContext<'_> {
                     acting: route.acting,
                     title: route.subagent_title.clone(),
                     thread: route.thread_id,
+                    computer: route.computer,
                 }),
             Self::FullState(_) => None,
         };
@@ -551,8 +553,12 @@ impl AudienceContext<'_> {
                 acting: view.acting,
                 title: view.subagent_title.clone(),
                 thread: route
+                    .as_ref()
                     .and_then(|route| route.thread)
                     .or_else(|| state.run_thread_id(view)),
+                computer: view
+                    .computer
+                    .or_else(|| route.as_ref().and_then(|route| route.computer)),
             });
         }
         if let Self::CatchUp {
@@ -740,16 +746,16 @@ impl Visibility {
             let Some(facts) = context.run(run) else {
                 continue;
             };
-            if let Some(value) = state.runs.get(&run)
-                && let Some(bot) = state.bots.get(&value.bot)
+            // Resolve the Run's recorded Home Computer, not its Bot's current
+            // one: a Bot moved to a Hosted Computer must not expose the
+            // directory a Run worked in on its old Local Computer.
+            if let Some(computer) = facts.computer
+                && let Some(value) = state.computers.get(&computer)
             {
-                let home = value.computer.unwrap_or(bot.computer);
-                if let Some(computer) = state.computers.get(&home) {
-                    let owner = (computer.kind == "local").then_some(computer.owner);
-                    view.run_local_owners.insert(run, owner);
-                    if let Some(owner) = owner {
-                        view.local_computer_owners.insert(computer.id, owner);
-                    }
+                let owner = (value.kind == "local").then_some(value.owner);
+                view.run_local_owners.insert(run, owner);
+                if let Some(owner) = owner {
+                    view.local_computer_owners.insert(value.id, owner);
                 }
             }
             view.run_conversations.insert(run, facts.chat);
@@ -786,11 +792,6 @@ impl Visibility {
         let bot_ids: Vec<Id> = bots.iter().copied().collect();
         for bot in bots {
             if let Some(bot) = state.bots.get(&bot) {
-                let computer = state.computers.get(&bot.computer);
-                if let Some(computer) = computer {
-                    let owner = (computer.kind == "local").then_some(computer.owner);
-                    view.bot_local_owners.insert(bot.id, owner);
-                }
                 if bot.access.allows(bot.owner, account) {
                     view.usable_bots.insert(bot.id);
                 }
@@ -2206,14 +2207,13 @@ pub(crate) fn project_for_viewer(
         {
             Some(Some(owner)) => owner != account,
             Some(None) => false,
+            // The recorded Home Computer is unknown (an older record or a
+            // machine that left the record): fail closed for everyone but
+            // the Bot's own owner rather than fall back to the Bot's current
+            // machine.
             None => match event.author {
-                Author::Bot(bot) => view
-                    .bot_local_owners
-                    .get(&bot)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|owner| owner != account),
-                _ => false,
+                Author::Bot(bot) => !view.owned_bots.contains(&bot),
+                _ => true,
             },
         };
         if hide && let Some(data) = event.data.as_object_mut() {

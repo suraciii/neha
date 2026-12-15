@@ -149,6 +149,10 @@ pub(super) fn write_access(out: &mut impl Write, bot: &BotView, native_local: bo
     if !bot.granted_computers.is_empty() {
         if native_local {
             writeln!(out, "  home computer: {} (native)", bot.computer)?;
+            writeln!(
+                out,
+                "  file access: native to the Local Computer's machine user"
+            )?;
         } else {
             writeln!(out, "  home computer: {}", bot.computer)?;
             write_one_computer(out, bot.full_access, &bot.grants, &bot.read_grants)?;
@@ -535,5 +539,42 @@ mod tests {
         assert!(!is_native_local("local", Some(true)));
         assert!(!is_native_local("hosted", None));
         assert!(!is_native_local("ssh", None));
+    }
+
+    #[test]
+    fn a_native_local_home_keeps_its_file_access_line_beside_granted_computers() {
+        let mut view = bot(false, Vec::new());
+        let granted = Id::new();
+        view.granted_computers = vec![granted];
+        view.computer_access.insert(
+            granted,
+            neha_space::state::ComputerAccess {
+                full_access: true,
+                grants: vec!["/srv/repo".to_owned()],
+                read_grants: Vec::new(),
+            },
+        );
+
+        let mut shown = Vec::new();
+        write_access(&mut shown, &view, true).unwrap();
+        assert_eq!(
+            String::from_utf8(shown).unwrap(),
+            format!(
+                "  home computer: {} (native)\n  file access: native to the Local Computer's machine user\n  granted computer: {granted}\n    full access: on\n    grant /srv/repo\n",
+                view.computer
+            )
+        );
+
+        // A fenced Hosted or old Local Home Computer keeps its legacy home
+        // block beside the granted Computer's own block.
+        let mut shown = Vec::new();
+        write_access(&mut shown, &view, false).unwrap();
+        assert_eq!(
+            String::from_utf8(shown).unwrap(),
+            format!(
+                "  home computer: {}\n    full access: off\n    grants: none\n  granted computer: {granted}\n    full access: on\n    grant /srv/repo\n",
+                view.computer
+            )
+        );
     }
 }

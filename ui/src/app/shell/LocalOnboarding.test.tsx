@@ -2,7 +2,11 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Commands, type Computer, ProtocolError } from "@/shared/api";
-import type { LocalComputerPairResult, LocalComputerState } from "@/shared/desktop";
+import type {
+  LocalComputerPairResult,
+  LocalComputerState,
+  LocalComputerStatus,
+} from "@/shared/desktop";
 import { setLocale } from "@/shared/i18n";
 import LocalOnboarding from "./LocalOnboarding";
 
@@ -35,6 +39,7 @@ function installBridge(
     picker?: boolean;
     computerId?: string | null;
     retry?: () => Promise<LocalComputerPairResult>;
+    status?: LocalComputerStatus | (() => Promise<LocalComputerStatus>);
   } = {},
 ) {
   const complete = vi.fn(async () => {
@@ -48,13 +53,20 @@ function installBridge(
     options.computerId === undefined ? "p1" : options.computerId,
   );
   let localStateListener: ((state: LocalComputerState) => void) | null = null;
+  let unsubscribed = 0;
   const onLocalComputerState = vi.fn((callback: (state: LocalComputerState) => void) => {
     localStateListener = callback;
     return () => {
+      unsubscribed += 1;
       if (localStateListener === callback) localStateListener = null;
     };
   });
   const retryLocalComputer = vi.fn(options.retry ?? (async () => ({ ok: true })));
+  const localComputerStatus = vi.fn(async () => {
+    const status = options.status;
+    if (status === undefined) throw new Error("no status");
+    return typeof status === "function" ? status() : status;
+  });
   const bridge = {
     openSpaces: () => {},
     localComputerId,
@@ -62,6 +74,7 @@ function installBridge(
     localOnboardingComplete: complete,
     onLocalComputerState,
     retryLocalComputer,
+    ...(options.status === undefined ? {} : { localComputerStatus }),
   };
   Object.defineProperty(window, "nehaDesktop", {
     configurable: true,
@@ -73,6 +86,8 @@ function installBridge(
     localComputerId,
     onLocalComputerState,
     retryLocalComputer,
+    localComputerStatus,
+    unsubscribed: () => unsubscribed,
     emitLocalState: (state: LocalComputerState) => localStateListener?.(state),
   };
 }
@@ -508,6 +523,109 @@ describe("LocalOnboarding", () => {
     await waitFor(() =>
       expect(document.querySelector("[data-local-onboarding-failed]")).toBeNull(),
     );
+  });
+
+  it("shows a failure the shell retained before mount without waiting for an event", async () => {
+    const order: string[] = [];
+    const bridge = installBridge(order, {
+      status: {
+        paired: true,
+        online: false,
+        phase: "offline",
+        message: "the Local Computer did not start",
+      },
+    });
+    renderOnboarding({
+      computers: () => [localComputer({ online: false })],
+      commands: commandsFor(order).commands,
+    });
+
+    await waitFor(() => expect(bridge.localComputerStatus).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")).not.toBeNull(),
+    );
+    const failed = document.querySelector("[data-local-onboarding-failed]");
+    expect(failed?.querySelector("[role='alert']")?.textContent).toBe(
+      "This computer could not finish pairing. Check that the Local Computer is running, then try again.",
+    );
+    expect(failed?.textContent).toContain("the Local Computer did not start");
+    expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull();
+
+    // The retained failure stays retryable even though no event follows it.
+    flush(() => fireEvent.click(dialogButton("Try again")));
+    await waitFor(() => expect(bridge.retryLocalComputer).toHaveBeenCalledTimes(1));
+  });
+
+  it("refreshes the Computers when the initial status read says this computer is online", async () => {
+    const order: string[] = [];
+    installBridge(order, {
+      status: { paired: true, online: true, phase: "online", message: null },
+    });
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer({ online: false })]);
+    const onRefresh = vi.fn(async () => {
+      setComputers([localComputer({ online: true })]);
+    });
+    renderOnboarding({
+      computers,
+      commands: commandsFor(order).commands,
+      onRefresh,
+    });
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull(),
+    );
+    expect(footerButton("Allow and start").disabled).toBe(false);
+  });
+
+  it("keeps a newer pairing event when an older status answer arrives later", async () => {
+    const order: string[] = [];
+    let resolveStatus!: (status: LocalComputerStatus) => void;
+    const statusGate = new Promise<LocalComputerStatus>((resolve) => {
+      resolveStatus = resolve;
+    });
+    const bridge = installBridge(order, { status: () => statusGate });
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer({ online: false })]);
+    const onRefresh = vi.fn(async () => {
+      setComputers([localComputer({ online: true })]);
+    });
+    renderOnboarding({
+      computers,
+      commands: commandsFor(order).commands,
+      onRefresh,
+    });
+
+    await waitFor(() => expect(bridge.localComputerStatus).toHaveBeenCalledTimes(1));
+    flush(() => bridge.emitLocalState({ phase: "connected" }));
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull(),
+    );
+
+    // The snapshot predates the shell event and names a failure; it must not
+    // replace the settled connection.
+    resolveStatus({
+      paired: true,
+      online: false,
+      phase: "offline",
+      message: "a stale failure",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.querySelector("[data-local-onboarding-failed]")).toBeNull();
+    expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull();
+  });
+
+  it("releases the shell's pairing subscription on unmount", async () => {
+    const order: string[] = [];
+    const bridge = installBridge(order);
+    renderOnboarding({
+      computers: () => [localComputer()],
+      commands: commandsFor(order).commands,
+    });
+    await waitFor(() => expect(bridge.onLocalComputerState).toHaveBeenCalledTimes(1));
+    expect(bridge.unsubscribed()).toBe(0);
+    cleanup();
+    expect(bridge.unsubscribed()).toBe(1);
   });
 
   it("keeps the folder field without a picker on an older shell", async () => {

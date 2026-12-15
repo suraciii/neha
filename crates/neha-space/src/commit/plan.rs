@@ -34,6 +34,7 @@ use crate::store::preload::PreloadBatch;
 pub(crate) struct RunRoutingMeta {
     pub(crate) chat: Id,
     pub(crate) acting: Id,
+    pub(crate) computer: Option<Id>,
     pub(crate) thread_id: Option<Id>,
     pub(crate) subagent_title: Option<String>,
 }
@@ -407,6 +408,7 @@ fn capture_routing_meta(
     let run_meta = |run: &RunView| RunRoutingMeta {
         chat: run.chat,
         acting: run.acting,
+        computer: run.computer,
         thread_id: run
             .thread_id
             .or_else(|| base.run_thread_id(run))

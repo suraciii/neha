@@ -966,3 +966,42 @@ fn ensure_lasting_target_exists(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::id::Id;
+    use serde_json::json;
+
+    #[test]
+    fn a_lasting_answer_is_refused_when_the_card_offers_no_lasting_scope() {
+        let owner = Id::new();
+        let view: ApprovalView = serde_json::from_value(json!({
+            "approval": Id::new(),
+            "run": Id::new(),
+            "bot": Id::new(),
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "acting": owner,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "process_write",
+            "arguments": {"session": "bg-1", "input": "x"},
+            "summary": "process_write",
+            "reason": "first_use_local",
+            "ambiguous": false,
+            "cautions": [],
+            "lasting_scope": null,
+            "decided": null,
+            "expired": false,
+            "seq": neha::seq::Seq::from_i64(1).unwrap(),
+        }))
+        .expect("an unattended first-use card");
+        let refused = check_answer_shape(&view, owner, Some(owner), true, true)
+            .expect_err("a lasting answer cannot invent a scope the card never offered");
+        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(format!("{refused}").contains("offers no lasting answer"));
+    }
+}

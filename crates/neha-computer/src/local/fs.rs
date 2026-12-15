@@ -673,12 +673,14 @@ fn resolve_machine_target(target: &Path) -> Result<PathBuf, String> {
                 return Ok(resolved);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // A final component that is a dangling symlink would send the
-                // write to a target nobody named; refuse it instead of
-                // treating the link's own name as an ordinary file.
-                if std::fs::symlink_metadata(&current)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
-                {
+                // A final component that is a dangling symlink or junction
+                // would send the write to a target nobody named; refuse it
+                // instead of treating the link's own name as an ordinary
+                // file. A junction is a reparse point whose file type is not
+                // reported as a symlink.
+                if std::fs::symlink_metadata(&current).is_ok_and(|metadata| {
+                    metadata.file_type().is_symlink() || is_reparse_point(&metadata)
+                }) {
                     return Err(format!(
                         "the path is a symlink that points nowhere: {}",
                         target.display()

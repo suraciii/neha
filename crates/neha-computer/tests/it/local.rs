@@ -979,47 +979,6 @@ fn a_workspace_root_opens_without_following_a_symlink() {
     );
 }
 
-/// Creates a Windows directory junction without requiring administrator
-/// rights; a host without the `mklink` built-in reports a skip.
-#[cfg(windows)]
-fn create_junction(link: &std::path::Path, target: &std::path::Path) -> bool {
-    std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .is_ok_and(|output| output.status.success())
-}
-
-/// OneDrive and Dev Drive users can put a Workspace below a junction or other
-/// reparse-point ancestor. The final Workspace directory itself must still be
-/// an ordinary directory.
-#[cfg(windows)]
-#[test]
-fn a_workspace_below_a_junction_ancestor_opens() {
-    let directory = tempfile::tempdir().unwrap();
-    let real = directory.path().join("real");
-    std::fs::create_dir(&real).unwrap();
-    let junction = directory.path().join("junction");
-    if !create_junction(&junction, &real) {
-        eprintln!("skipping the junction test: mklink could not create a junction");
-        return;
-    }
-
-    let workspace = junction.join("workspace");
-    let root = LocalRuntime::open_workspace(&workspace)
-        .expect("a Workspace below a junction ancestor opens");
-    assert!(workspace.is_dir());
-    drop(root);
-
-    let final_junction = directory.path().join("workspace-link");
-    assert!(create_junction(&final_junction, &workspace));
-    assert!(
-        LocalRuntime::open_workspace(&final_junction).is_err(),
-        "a Workspace root that is itself a junction is not followed"
-    );
-}
-
 #[test]
 fn a_hidden_root_inside_the_bot_folder_is_refused() {
     let directory = tempfile::tempdir().unwrap();

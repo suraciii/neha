@@ -423,6 +423,7 @@ fn catch_up_routing(state: &State) -> Routing {
             RunRouting {
                 chat: view.chat,
                 acting: view.acting,
+                computer: view.computer,
                 message: view.message,
                 subagent_title: view.subagent_title.clone(),
                 thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
@@ -466,6 +467,7 @@ fn commit_routing(state: &State) -> CommitRoutingMeta {
             RunRoutingMeta {
                 chat: view.chat,
                 acting: view.acting,
+                computer: view.computer,
                 thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
                 subagent_title: view.subagent_title.clone(),
             },
@@ -2876,4 +2878,120 @@ fn a_local_run_context_hides_its_directory_from_another_user() {
     let shown = full_projection(&fixture.state, fixture.owner, own, &capabilities)
         .expect("the owner reads its own RunContext");
     assert_eq!(shown.data["working_dir"], json!("/home/ada/private"));
+}
+
+#[test]
+fn a_local_run_context_stays_private_after_hot_loss_and_a_bot_move() {
+    let mut fixture = fixture();
+    let local = Id::new();
+    let hosted = Id::new();
+    for (computer, kind, workspace) in [
+        (local, "local", "/home/ada/Neha"),
+        (hosted, "hosted", "workspaces/hosted"),
+    ] {
+        fixture.state.computers.insert(
+            computer,
+            crate::entities::recorded_computer(
+                computer,
+                fixture.owner,
+                kind.to_owned(),
+                workspace.to_owned(),
+                "Machine".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a Computer view"),
+        );
+    }
+    fixture
+        .state
+        .runs
+        .get_mut(&fixture.group_run)
+        .expect("the Group Run")
+        .computer = Some(local);
+    let own_run = Id::new();
+    let mut own_view = fixture
+        .state
+        .runs
+        .get(&fixture.group_run)
+        .expect("the Group Run")
+        .clone();
+    own_view.id = own_run;
+    own_view.chat = fixture.chat;
+    own_view.acting = fixture.owner;
+    own_view.computer = Some(local);
+    fixture.state.runs.insert(own_run, own_view);
+
+    // Record the Run routing while each Run still names its Local Home
+    // Computer, then let the Runs leave Hot State and the Bot move to a
+    // Hosted Computer.
+    let routing = catch_up_routing(&fixture.state);
+    let meta = commit_routing(&fixture.state);
+    fixture
+        .state
+        .bots
+        .get_mut(&fixture.bot)
+        .expect("the Bot")
+        .computer = hosted;
+    let mut hot = fixture.state.clone();
+    hot.runs.remove(&fixture.group_run);
+    hot.runs.remove(&own_run);
+    let authority = RoutingAuthority {
+        routing,
+        hot: HotPresence::default(),
+    };
+    let contexts = [
+        AudienceContext::Live {
+            state: &hot,
+            routing: Some(&meta),
+        },
+        AudienceContext::CatchUp {
+            state: &hot,
+            authority: Some(&authority),
+        },
+    ];
+    let capabilities = HashSet::new();
+
+    let mut shared = event(
+        EventKind::RunContext,
+        Author::Bot(fixture.bot),
+        json!({
+            "run": fixture.group_run,
+            "working_dir": "/home/ada/private",
+            "writable": false,
+        }),
+    );
+    shared.acting = Some(fixture.member);
+    let mut own = event(
+        EventKind::RunContext,
+        Author::Bot(fixture.bot),
+        json!({
+            "run": own_run,
+            "working_dir": "/home/ada/private",
+            "writable": true,
+        }),
+    );
+    own.acting = Some(fixture.owner);
+    for context in &contexts {
+        let view = Visibility::for_events(context, fixture.member, std::slice::from_ref(&shared));
+        let shown = project_for_viewer(fixture.member, shared.clone(), &view, &capabilities)
+            .expect("the acting User reads its RunContext after eviction");
+        assert!(
+            shown.data.get("working_dir").is_none(),
+            "the recorded Local Home Computer stays private after the Bot moves"
+        );
+
+        let view = Visibility::for_events(context, fixture.owner, std::slice::from_ref(&own));
+        let shown = project_for_viewer(fixture.owner, own.clone(), &view, &capabilities)
+            .expect("the owner reads its own RunContext after eviction");
+        assert_eq!(
+            shown.data["working_dir"],
+            json!("/home/ada/private"),
+            "the owner keeps the directory of its own Run"
+        );
+    }
 }

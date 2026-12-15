@@ -371,6 +371,7 @@ fn plan_approval_bound_with_taint(
     // answer; refuse it outright and say what to change instead.
     if computer_view.kind == "local"
         && run.acting != computer_view.owner
+        && call.tool != neha_loop::tools::PROCESS_STOP
         && !state.local_computer_owner_can_answer(run.chat, run.acting, bot.id, computer_view.owner)
     {
         return Ok(ApprovalPlan::Refuse(LOCAL_OWNER_ONLY_REFUSAL.to_owned()));
@@ -480,6 +481,17 @@ fn plan_approval_bound_with_taint(
     let first_use = local
         && !state.first_use_allowed(bot.id, log.acting, computer)
         && !state.local_run_allowed(log.run);
+    // Stopping a session is cleanup, not new execution. A paused Local
+    // Computer and a shared non-owner Bot still need to end background work
+    // the machine already started; the daemon only stops a session whose
+    // Space-derived owner key matches the Run's, so no approval is needed.
+    if local && call.tool == neha_loop::tools::PROCESS_STOP {
+        return Ok(ApprovalPlan::Allow(Dispatched {
+            script: None,
+            mcp: None,
+            computer: (computer != home).then_some(computer),
+        }));
+    }
     // A paused Local Computer refuses every new action before any policy,
     // stored rule, or same-Run consent can allow it: this is the owner's
     // kill switch, so it runs before every early Allow below.
@@ -595,8 +607,8 @@ fn plan_approval_bound_with_taint(
             };
         // Another User's Local action waits for the machine's owner every
         // time: the consent sets belong to the owner's own conversations, and
-        // a background write is no exception to the one-time confirmation.
-        if local && writes && run.acting != computer_view.owner {
+        // no lifecycle call except the cleanup stop above is an exception.
+        if local && run.acting != computer_view.owner {
             return Ok(if first_use {
                 process_card(ApprovalReason::FirstUseLocal, None, false)
             } else {
@@ -636,7 +648,7 @@ fn plan_approval_bound_with_taint(
             if first_use && (!solo || !attended || policy == LocalExecutionPolicy::AskFirst) {
                 return Ok(process_card(
                     ApprovalReason::FirstUseLocal,
-                    Some(ApprovalScope::LocalComputer { computer }),
+                    attended.then_some(ApprovalScope::LocalComputer { computer }),
                     false,
                 ));
             }
@@ -3197,6 +3209,8 @@ mod tests {
             ("read_file", json!({"path": "notes.txt"})),
             ("write_file", json!({"path": "notes.txt", "content": "x"})),
             ("shell", json!({"command": "pwd"})),
+            ("process_read", json!({"session_id": "bg-1"})),
+            ("process_list", json!({})),
         ] {
             match panel.plan(tool, arguments) {
                 ApprovalPlan::Refuse(reason) => {
@@ -3205,6 +3219,11 @@ mod tests {
                 _ => panic!("a Disabled machine refuses {tool}"),
             }
         }
+        // Ending a running session is cleanup, not new execution.
+        assert!(matches!(
+            panel.plan("process_stop", json!({"session_id": "bg-1"})),
+            ApprovalPlan::Allow(_)
+        ));
     }
 
     #[tokio::test]
@@ -3271,6 +3290,18 @@ mod tests {
         assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
         assert_eq!(card.lasting_scope, None);
         assert!(!card.auto_review);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
 
         // A legacy consent set never turns the non-owner's action into an
         // auto-reviewed card, and even a read asks the machine owner.
@@ -3287,6 +3318,18 @@ mod tests {
         let card = wait_card(panel.plan("read_file", json!({"path": "notes.txt"})));
         assert_eq!(card.reason, ApprovalReason::Review);
         assert!(!card.auto_review);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
 
         // After the owner's one-time answer for this Run, every later action
         // still waits for the owner: the consent sets belong to the owner's
@@ -3301,6 +3344,18 @@ mod tests {
         assert_eq!(card.reason, ApprovalReason::Review);
         assert!(!card.auto_review);
         assert_eq!(card.lasting_scope, None);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
 
         // Minimal prompts is no shortcut for another User's Local action.
         set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
@@ -3329,6 +3384,14 @@ mod tests {
                 _ => panic!("a non-owner private Chat must refuse {tool}"),
             }
         }
+        // Stopping a session is cleanup the daemon owner-key check alone
+        // governs, so it reaches the Computer even in an unanswerable Chat and
+        // on a paused machine.
+        panel.set_policy(LocalExecutionPolicy::Disabled);
+        assert!(matches!(
+            panel.plan("process_stop", json!({"session_id": "bg-1"})),
+            ApprovalPlan::Allow(_)
+        ));
 
         // A shared Group owned by someone else keeps the machine's owner out,
         // so its card could never be answered either.
@@ -3526,6 +3589,21 @@ mod tests {
         assert_eq!(card.reason, ApprovalReason::Rule);
         assert!(card.auto_review);
         assert_eq!(card.lasting_scope, None);
+
+        // An unattended first use offers no lasting machine consent.
+        let panel = panel_with("local", false, None).await;
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert!(!card.auto_review);
+        assert_eq!(
+            card.lasting_scope, None,
+            "an unattended first use must not offer lasting machine consent"
+        );
     }
 
     #[tokio::test]

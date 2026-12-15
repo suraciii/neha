@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, Show, untrack } from "solid-js";
 import type { Commands, Computer } from "@/shared/api";
 import { localComputerId as readLocalComputerId, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
@@ -6,6 +6,11 @@ import { invalidArgumentReason } from "@/shared/lib/errors";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import FolderField from "@/shared/ui/FolderField";
+
+/** A shell failure sentence, trimmed, or null when it gave none. */
+function failureMessage(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
 
 // The Local Space's first-run step. It states plainly what allowing Bots on
 // this computer means, and records the choice once: Allow writes the Allow
@@ -30,6 +35,9 @@ export default function LocalOnboarding(props: {
   // a retry instead of leaving the waiting text on screen forever.
   const [pairingFailed, setPairingFailed] = createSignal<{ message: string | null } | null>(null);
   const [retrying, setRetrying] = createSignal(false);
+  // Bumped by every shell event and User action, so an answer to an older
+  // status read never overwrites a newer pairing state.
+  let pairingStateVersion = 0;
   let confirmButton: HTMLButtonElement | undefined;
   const folderId = createUniqueId();
 
@@ -84,18 +92,14 @@ export default function LocalOnboarding(props: {
     (subscribe) => {
       if (!subscribe) return;
       return subscribe((state) => {
+        pairingStateVersion += 1;
         if (state.phase === "connected") {
           setPairingFailed(null);
           void props.onRefresh().catch(() => {
             // The choice is recorded; a failed refresh keeps what the page shows.
           });
         } else if (state.phase === "failed") {
-          setPairingFailed({
-            message:
-              typeof state.message === "string" && state.message.trim() !== ""
-                ? state.message.trim()
-                : null,
-          });
+          setPairingFailed({ message: failureMessage(state.message) });
         } else {
           setPairingFailed(null);
         }
@@ -103,8 +107,45 @@ export default function LocalOnboarding(props: {
     },
   );
 
+  // The shell keeps the last failure for a page that opens after an attempt
+  // and can say whether this computer is online now. Read that once on mount
+  // so a dialog that opened late shows a retained failure, or refreshes a
+  // Computer whose list read predates the connection. A newer shell event or
+  // User action bumps the version and wins over this snapshot.
+  createEffect(
+    () => spacePageBridge()?.localComputerStatus,
+    (readStatus) => {
+      if (!readStatus) return;
+      let live = true;
+      const version = pairingStateVersion;
+      void readStatus()
+        .then((status) => {
+          if (!live || version !== pairingStateVersion) return;
+          if (!status || typeof status !== "object") return;
+          if (status.online) {
+            setPairingFailed(null);
+            if (untrack(readyComputer) === null) {
+              void props.onRefresh().catch(() => {
+                // A failed read leaves the waiting state in place.
+              });
+            }
+            return;
+          }
+          const message = failureMessage(status.message);
+          setPairingFailed(message === null ? null : { message });
+        })
+        .catch(() => {
+          // An older shell or an unreadable status leaves the waiting state in place.
+        });
+      return () => {
+        live = false;
+      };
+    },
+  );
+
   async function retryPairing(): Promise<void> {
     if (retrying() || saving()) return;
+    pairingStateVersion += 1;
     const bridge = spacePageBridge();
     setPairingFailed(null);
     setError(null);
@@ -122,10 +163,7 @@ export default function LocalOnboarding(props: {
       if (answer?.cancelled) return;
       if (answer?.ok !== true) {
         setPairingFailed({
-          message:
-            typeof answer?.message === "string" && answer.message.trim() !== ""
-              ? answer.message.trim()
-              : null,
+          message: failureMessage(answer?.message),
         });
       }
     } catch (reason) {
@@ -180,6 +218,7 @@ export default function LocalOnboarding(props: {
 
   async function allow() {
     if (saving() || readyComputer() === null) return;
+    pairingStateVersion += 1;
     setActed(true);
     setSaving(true);
     setError(null);
@@ -215,6 +254,7 @@ export default function LocalOnboarding(props: {
 
   async function notNow() {
     if (saving()) return;
+    pairingStateVersion += 1;
     setActed(true);
     setSaving(true);
     setError(null);

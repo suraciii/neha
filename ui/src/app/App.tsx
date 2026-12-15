@@ -655,7 +655,7 @@ export default function App() {
           })
           .catch(() => {});
       });
-      onCleanup(stop);
+      return stop;
     },
   );
 
