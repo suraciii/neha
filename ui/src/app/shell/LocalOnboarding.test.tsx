@@ -556,6 +556,113 @@ describe("LocalOnboarding", () => {
     await waitFor(() => expect(bridge.retryLocalComputer).toHaveBeenCalledTimes(1));
   });
 
+  it("keeps a newer pairing failure when an older retry answer arrives later", async () => {
+    const order: string[] = [];
+    let finishRetry!: (answer: LocalComputerPairResult) => void;
+    const bridge = installBridge(order, {
+      retry: () =>
+        new Promise<LocalComputerPairResult>((resolve) => {
+          finishRetry = resolve;
+        }),
+      status: {
+        paired: true,
+        online: false,
+        phase: "failed",
+        message: "the first attempt failed",
+      },
+    });
+    renderOnboarding({
+      computers: () => [localComputer({ online: false })],
+      commands: commandsFor(order).commands,
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")).not.toBeNull(),
+    );
+    flush(() => fireEvent.click(dialogButton("Try again")));
+    await waitFor(() => expect(bridge.retryLocalComputer).toHaveBeenCalledTimes(1));
+
+    flush(() => bridge.emitLocalState({ phase: "failed", message: "the newer failure" }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")?.textContent).toContain(
+        "the newer failure",
+      ),
+    );
+
+    finishRetry({ ok: false, message: "the older retry failure" });
+    await waitFor(() => expect(dialogButton("Try again").disabled).toBe(false));
+    expect(document.querySelector("[data-local-onboarding-failed]")?.textContent).toContain(
+      "the newer failure",
+    );
+    expect(document.querySelector("[data-local-onboarding-failed]")?.textContent).not.toContain(
+      "the older retry failure",
+    );
+  });
+
+  it("does not show an older rejected retry after a newer shell state", async () => {
+    const order: string[] = [];
+    let rejectRetry!: (reason: unknown) => void;
+    const bridge = installBridge(order, {
+      retry: () =>
+        new Promise<LocalComputerPairResult>((_, reject) => {
+          rejectRetry = reject;
+        }),
+      status: {
+        paired: true,
+        online: false,
+        phase: "failed",
+        message: "the first attempt failed",
+      },
+    });
+    renderOnboarding({
+      computers: () => [localComputer({ online: false })],
+      commands: commandsFor(order).commands,
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")).not.toBeNull(),
+    );
+    flush(() => fireEvent.click(dialogButton("Try again")));
+    await waitFor(() => expect(bridge.retryLocalComputer).toHaveBeenCalledTimes(1));
+
+    flush(() => bridge.emitLocalState({ phase: "connected" }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).not.toBeNull(),
+    );
+    rejectRetry(new ProtocolError("invalid_argument", "the older retry failed"));
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(document.querySelector("[data-local-onboarding-failed]")).toBeNull();
+  });
+
+  it("hides a pairing failure once this computer is online", async () => {
+    const order: string[] = [];
+    installBridge(order, {
+      status: {
+        paired: true,
+        online: false,
+        phase: "offline",
+        message: "the Local Computer did not start",
+      },
+    });
+    const [computers, setComputers] = createSignal<Computer[]>([localComputer({ online: false })]);
+    renderOnboarding({
+      computers,
+      commands: commandsFor(order).commands,
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")).not.toBeNull(),
+    );
+    flush(() => setComputers([localComputer({ online: true })]));
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-failed]")).toBeNull(),
+    );
+    expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull();
+    expect(footerButton("Allow and start").disabled).toBe(false);
+  });
+
   it("refreshes the Computers when the initial status read says this computer is online", async () => {
     const order: string[] = [];
     installBridge(order, {

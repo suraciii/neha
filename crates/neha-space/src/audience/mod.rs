@@ -451,8 +451,10 @@ pub(crate) struct Visibility {
     pub(crate) run_threads: HashMap<Id, Option<Id>>,
     /// The Run each Approval belongs to.
     pub(crate) approval_runs: HashMap<Id, Id>,
-    /// The owner of each Local Computer an event names.
-    pub(crate) local_computer_owners: HashMap<Id, Id>,
+    /// The owner of each Local Computer an event names; a known non-Local
+    /// Computer is recorded as `None` so an unknown/deleted Computer can fail
+    /// closed without hiding a Hosted or SSH Computer's directory.
+    pub(crate) local_computer_owners: ComputerLocalOwners,
     /// The owner of the Local Computer each Run runs on; `None` when the Run's
     /// recorded Home Computer is not Local. Absent when neither the Run nor
     /// its recorded Computer names a known machine.
@@ -476,6 +478,34 @@ pub(crate) struct Visibility {
     /// Whether `readable_chats` and `readable_runs` are the projection's answer
     /// rather than a test hook's role-only filter.
     pub(crate) readable_chats_known: bool,
+}
+
+/// Local owners of the Computers a projection's events name.
+///
+/// The map type keeps the subscription oracle's `(Id, Id)` construction (all
+/// Local Computers it lists) while projections can record a known non-Local
+/// Computer with no Local owner.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ComputerLocalOwners(HashMap<Id, Option<Id>>);
+
+impl ComputerLocalOwners {
+    fn insert_known(&mut self, computer: Id, owner: Option<Id>) {
+        self.0.insert(computer, owner);
+    }
+
+    fn get(&self, computer: &Id) -> Option<Option<Id>> {
+        self.0.get(computer).copied()
+    }
+}
+
+impl FromIterator<(Id, Id)> for ComputerLocalOwners {
+    fn from_iter<I: IntoIterator<Item = (Id, Id)>>(iter: I) -> Self {
+        Self(
+            iter.into_iter()
+                .map(|(computer, owner)| (computer, Some(owner)))
+                .collect(),
+        )
+    }
 }
 
 /// The routing facts resolved for one Run.
@@ -724,9 +754,9 @@ impl Visibility {
             }
             if let Some(computer) = event_id(event, "computer")
                 && let Some(value) = state.computers.get(&computer)
-                && value.kind == "local"
             {
-                view.local_computer_owners.insert(computer, value.owner);
+                view.local_computer_owners
+                    .insert_known(computer, (value.kind == "local").then_some(value.owner));
             }
             if let Some(board) = event_id(event, "board") {
                 boards.insert(board);
@@ -754,9 +784,7 @@ impl Visibility {
             {
                 let owner = (value.kind == "local").then_some(value.owner);
                 view.run_local_owners.insert(run, owner);
-                if let Some(owner) = owner {
-                    view.local_computer_owners.insert(value.id, owner);
-                }
+                view.local_computer_owners.insert_known(value.id, owner);
             }
             view.run_conversations.insert(run, facts.chat);
             view.run_threads.insert(run, facts.thread);
@@ -2234,18 +2262,28 @@ pub(crate) fn project_for_viewer(
             return None;
         }
     }
-    if event.kind == EventKind::ApprovalRequested
-        && let Some(computer) = event_id(&event, "computer")
-        && view
-            .local_computer_owners
-            .get(&computer)
-            .is_some_and(|owner| *owner != account)
-        && let Some(data) = event.data.as_object_mut()
-    {
+    if event.kind == EventKind::ApprovalRequested {
         // Another User's Local Computer directory is never part of the card
         // an account receives, whether they act for the Run or only read the
-        // shared thread.
-        data.insert("cwd".to_owned(), Value::Null);
+        // shared thread. A recorded Computer the projection cannot resolve
+        // (for example a deleted Local Computer) fails closed for everyone
+        // but the Bot's owner, exactly like RunContext.
+        let hide = match event_id(&event, "computer")
+            .and_then(|computer| view.local_computer_owners.get(&computer))
+        {
+            Some(Some(owner)) => owner != account,
+            Some(None) => false,
+            None => match event_id(&event, "bot").or(match event.author {
+                Author::Bot(bot) => Some(bot),
+                _ => None,
+            }) {
+                Some(bot) => !view.owned_bots.contains(&bot),
+                None => true,
+            },
+        };
+        if hide && let Some(data) = event.data.as_object_mut() {
+            data.insert("cwd".to_owned(), Value::Null);
+        }
     }
     if event.kind == EventKind::BoardDeleted
         && let Some(data) = event.data.as_object_mut()
@@ -2283,8 +2321,9 @@ pub(crate) fn project_for_viewer(
                 .and_then(Value::as_str)
                 .and_then(|id| id.parse::<Id>().ok())
         };
-        let local_computer_owner =
-            id("computer").and_then(|computer| view.local_computer_owners.get(&computer).copied());
+        let local_computer_owner = id("computer")
+            .and_then(|computer| view.local_computer_owners.get(&computer))
+            .flatten();
         // The Group's own rule, built from the projection's snapshot exactly as
         // `State::approval_refusal` builds it from Hot state. A Bot removed from
         // the Group closes the answer here too.

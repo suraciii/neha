@@ -1617,6 +1617,90 @@ async fn a_transfer_refuses_a_destination_changed_while_the_source_is_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_to_a_local_computer_seals_the_ssh_source_settings() {
+    let (_dir, running, invite) = running().await;
+    let transfer = json!({
+        "from_path": "note.txt",
+        "to_path": "copied.txt",
+        "from_computer": "Remote Box",
+    });
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![tool("transfer_file", transfer), text("done")],
+    )
+    .await;
+    let remote = MockSshServer::start().await;
+    std::fs::write(remote.root().join("note.txt"), "copy me").unwrap();
+    let source = add_ssh_computer(
+        &mut local.socket,
+        &remote,
+        "Remote Box",
+        false,
+        Workspace::ServerRoot,
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: source,
+            bot: local.bot,
+        },
+    )
+    .await;
+
+    // The Local destination card records the SSH source it resolved and seals
+    // that source's settings, so moving the source while the card waits
+    // refuses the copy instead of reading from an unseen machine.
+    let run = run_of(&submit(&mut local.socket, local.chat, "copy", None).await);
+    let card = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    let sealed = requested_approvals(&running, run).await;
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert_eq!(
+        sealed[0].data["transfer_from"],
+        json!(source),
+        "the Local destination card records the SSH source: {}",
+        sealed[0].data
+    );
+    assert!(
+        sealed[0].data["transfer_from_settings"].is_string(),
+        "the Local destination card seals the source settings: {}",
+        sealed[0].data
+    );
+    let moved = remote.root().join("moved");
+    std::fs::create_dir_all(&moved).unwrap();
+    move_ssh_workspace(&mut local.socket, source, &moved).await;
+    let dials = remote.connections();
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    assert_eq!(
+        wait_run(&mut local.socket, run).await["status"],
+        "succeeded"
+    );
+    let finished = finished_actions(&running, run).await;
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(finished[0].data["status"], "failed");
+    assert!(
+        action_text(&finished[0]).contains(APPROVAL_SETTINGS_CHANGED),
+        "the copy is refused in the sealed-settings words: {}",
+        action_text(&finished[0])
+    );
+    assert_eq!(
+        remote.connections(),
+        dials,
+        "the refused copy reads no byte from the moved source"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stale_ssh_card_cannot_become_a_lasting_rule_and_fails_once() {
     let (_dir, running, invite) = running().await;
     let mut bot = SshBot::open(

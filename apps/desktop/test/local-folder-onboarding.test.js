@@ -96,7 +96,7 @@ test("the folder picker opens only for the Local Space or a Space paired to this
   // A remote Space paired to this machine picks too, with the shell's window.
   pair(path.join(main.home, "computer", "computer.json"), ACME);
   const paired = spaceSender(main, ACME, ACME);
-  const window = { isDestroyed: () => false };
+  const window = { isDestroyed: () => false, isVisible: () => true };
   main.context.mainWindow = window;
   activate(main, ACME);
   main.setOpenDialogResult({ canceled: false, filePaths: ["/projects/acme"] });
@@ -185,6 +185,38 @@ test("a background Space, a subframe, and a destroyed or navigated frame never o
   paired.mainFrame.url = "https://login.example.com/";
   assert.equal(await pick(eventOf(paired)), null);
   assert.equal(main.openDialogs.length, 1, "denied requests never open the dialog");
+});
+
+test("a hidden or destroyed window never opens the folder picker", async (t) => {
+  const main = loadMain(t);
+  const pick = register(main).get(CHANNELS.pickLocalFolder);
+  pair(path.join(main.home, "computer", "computer.json"), ACME);
+  const local = localSpace(main);
+  const paired = spaceSender(main, ACME, ACME);
+  main.setOpenDialogResult({ canceled: false, filePaths: ["/should/not/return"] });
+
+  // A window hidden to the tray or Dock blocks an active paired Space and the
+  // Local Space alike: no native dialog opens over a hidden window.
+  let visible = false;
+  let destroyed = false;
+  main.context.mainWindow = { isDestroyed: () => destroyed, isVisible: () => visible };
+  activate(main, ACME);
+  assert.equal(await pick(eventOf(paired)), null);
+  activate(main, "local");
+  assert.equal(await pick(eventOf(local)), null);
+  assert.equal(main.openDialogs.length, 0, "a hidden window opens no dialog");
+
+  // A destroyed window refuses even if it still reports itself visible.
+  visible = true;
+  destroyed = true;
+  activate(main, ACME);
+  assert.equal(await pick(eventOf(paired)), null);
+  assert.equal(main.openDialogs.length, 0, "a destroyed window opens no dialog");
+
+  // Showing the window again restores the picker.
+  destroyed = false;
+  assert.equal(await pick(eventOf(paired)), "/should/not/return");
+  assert.equal(main.openDialogs.length, 1);
 });
 
 test("a folder picker drops its answer if the Space loses authorization during the dialog", async (t) => {
@@ -277,6 +309,31 @@ test("a second folder picker request while one dialog is open answers null", asy
   main.setOpenDialogResult({ canceled: false, filePaths: ["/projects/two"] });
   assert.equal(await pick(eventOf(local)), "/projects/two");
   assert.equal(main.openDialogs.length, 2);
+});
+
+test("a failed folder dialog releases the single-flight lock for a later call", async (t) => {
+  const main = loadMain(t);
+  const pick = register(main).get(CHANNELS.pickLocalFolder);
+  const local = localSpace(main);
+  activate(main, "local");
+
+  // A dialog that throws while opening answers null and releases the lock.
+  main.setOpenDialogResult(() => {
+    throw new Error("dialog failed to open");
+  });
+  assert.equal(await pick(eventOf(local)), null);
+  assert.equal(main.openDialogs.length, 1);
+  main.setOpenDialogResult({ canceled: false, filePaths: ["/projects/after-throw"] });
+  assert.equal(await pick(eventOf(local)), "/projects/after-throw");
+  assert.equal(main.openDialogs.length, 2);
+
+  // A dialog that rejects likewise leaves the lock free for the next call.
+  main.setOpenDialogResult(() => Promise.reject(new Error("dialog rejected")));
+  assert.equal(await pick(eventOf(local)), null);
+  assert.equal(main.openDialogs.length, 3);
+  main.setOpenDialogResult({ canceled: false, filePaths: ["/projects/after-reject"] });
+  assert.equal(await pick(eventOf(local)), "/projects/after-reject");
+  assert.equal(main.openDialogs.length, 4);
 });
 
 test("Local Space onboarding is pending until completed for this desktop profile", async (t) => {

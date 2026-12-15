@@ -145,7 +145,7 @@ export default function LocalOnboarding(props: {
 
   async function retryPairing(): Promise<void> {
     if (retrying() || saving()) return;
-    pairingStateVersion += 1;
+    const version = ++pairingStateVersion;
     const bridge = spacePageBridge();
     setPairingFailed(null);
     setError(null);
@@ -160,6 +160,8 @@ export default function LocalOnboarding(props: {
     setRetrying(true);
     try {
       const answer = await bridge.retryLocalComputer();
+      // A newer shell event or User action owns the pairing state now.
+      if (version !== pairingStateVersion) return;
       if (answer?.cancelled) return;
       if (answer?.ok !== true) {
         setPairingFailed({
@@ -167,7 +169,9 @@ export default function LocalOnboarding(props: {
         });
       }
     } catch (reason) {
-      setPairingFailed({ message: invalidArgumentReason(reason) });
+      if (version === pairingStateVersion) {
+        setPairingFailed({ message: invalidArgumentReason(reason) });
+      }
     } finally {
       setRetrying(false);
     }
@@ -297,7 +301,7 @@ export default function LocalOnboarding(props: {
         }}
       >
         <p class="dialog__text">{t("localOnboarding.body")}</p>
-        <Show when={pairingFailed()}>
+        <Show when={readyComputer() === null ? pairingFailed() : null}>
           {(failed) => (
             <div class="field" data-local-onboarding-failed>
               <p class="field__error" role="alert">

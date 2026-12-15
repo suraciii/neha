@@ -130,6 +130,7 @@ export default function App() {
     readApprovalMode,
     writeApprovalMode,
     writeReviewModel,
+    refreshApprovalPreferences,
   } = createPreferences({
     commands,
     settings: () => settingsState,
@@ -518,7 +519,8 @@ export default function App() {
     setBoardContentEvents: route.setBoardContentEvents,
     setRuleEvents: route.setRuleEvents,
     refreshApprovalPreferences: () => {
-      void readApprovalMode().catch(() => {});
+      if (!settingsOpen() || settingsSection() !== "approvals") return;
+      void refreshApprovalPreferences().catch(() => {});
     },
     localOnboardingOpen: () => localOnboarding(),
     // Only a Board this page knows, or the Board it has open, owns the Board

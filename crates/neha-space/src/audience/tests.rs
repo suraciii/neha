@@ -2806,6 +2806,90 @@ fn a_local_approval_is_owner_only_and_hides_its_directory() {
     .expect("the machine owner reads the card");
     assert_eq!(owner.data["can_answer"], json!(true));
     assert_eq!(owner.data["cwd"], json!("/home/ada/private"));
+
+    // Once the Local Computer is gone, the recorded Computer is unknown: the
+    // historical directory fails closed for everyone but the Bot's owner.
+    fixture.state.computers.remove(&local);
+    let actor = full_projection(
+        &fixture.state,
+        fixture.member,
+        requested.clone(),
+        &capabilities,
+    )
+    .expect("the Acting User still reads the card");
+    assert_eq!(
+        actor.data["cwd"],
+        Value::Null,
+        "a deleted Local Computer hides its directory from a non-owner"
+    );
+    let other = full_projection(
+        &fixture.state,
+        fixture.admin,
+        requested.clone(),
+        &capabilities,
+    )
+    .expect("a Group writer still reads the bounded card");
+    assert_eq!(other.data["cwd"], Value::Null);
+    let owner = full_projection(&fixture.state, fixture.owner, requested, &capabilities)
+        .expect("the Bot owner still reads the card");
+    assert_eq!(
+        owner.data["cwd"],
+        json!("/home/ada/private"),
+        "the Bot owner keeps the historical directory"
+    );
+
+    // A known non-Local Computer keeps its directory visible: only Local
+    // ownership (and an unknown Computer) hides a path.
+    let hosted = Id::new();
+    fixture.state.computers.insert(
+        hosted,
+        crate::entities::recorded_computer(
+            hosted,
+            fixture.owner,
+            "hosted".to_owned(),
+            "workspaces/hosted".to_owned(),
+            "Hosted".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("a Hosted Computer view"),
+    );
+    let hosted_request = event(
+        EventKind::ApprovalRequested,
+        Author::Bot(fixture.bot),
+        json!({
+            "approval": fixture.approval,
+            "run": fixture.group_run,
+            "bot": fixture.bot,
+            "computer": hosted,
+            "chat": fixture.group,
+            "acting": fixture.member,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "shell",
+            "arguments": {"command": "cat work/notes.txt"},
+            "summary": "shell: cat work/notes.txt",
+            "reason": "rule",
+            "cautions": [],
+            "cwd": "work/notes.txt",
+        }),
+    );
+    let mut hosted_request = hosted_request;
+    hosted_request.acting = Some(fixture.member);
+    let shown = full_projection(
+        &fixture.state,
+        fixture.member,
+        hosted_request,
+        &capabilities,
+    )
+    .expect("the Acting User reads the Hosted card");
+    assert_eq!(shown.data["cwd"], json!("work/notes.txt"));
 }
 
 #[test]

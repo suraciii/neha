@@ -414,6 +414,237 @@ async fn a_transfer_to_an_offline_local_computer_refuses_before_its_paths() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_paused_local_transfer_source_is_refused_on_resume() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "transfer_file",
+                json!({
+                    "from_computer": "Source Laptop",
+                    "from_path": "notes.txt",
+                    "to_path": "copied.txt",
+                }),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let (source, source_machine) = paired_computer(&mut local.socket, &running).await;
+    let _source_device = connect_computer(&running, &source_machine, source).await;
+    wait_online(&mut local.socket, source).await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerRename {
+            computer: source,
+            name: "Source Laptop".to_owned(),
+        },
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerGrantAdd {
+            computer: source,
+            bot: local.bot,
+        },
+    )
+    .await;
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "copy", None).await);
+    let card = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    // The Local destination card carries the resolved Local source, so a
+    // pause while it waits is rechecked when the answer resumes it.
+    let sealed = requested_approvals(&running, run).await;
+    assert_eq!(sealed.len(), 1, "{sealed:?}");
+    assert_eq!(
+        sealed[0].data["transfer_from"],
+        json!(source),
+        "a Local to Local card records its source: {}",
+        sealed[0].data
+    );
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: source,
+            policy: neha::record::LocalExecutionPolicy::Disabled,
+        },
+    )
+    .await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    let action = &finished["actions"][0];
+    assert_eq!(action["status"], "failed", "{finished}");
+    assert!(
+        action["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("paused")),
+        "a paused Local source refuses the approved copy: {finished}"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_transfer_keeps_its_recorded_source_after_a_rename() {
+    use base64::Engine as _;
+
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "transfer_file",
+                json!({
+                    "from_computer": "Alpha",
+                    "from_path": "notes.txt",
+                    "to_path": "copied.txt",
+                }),
+            ),
+            text("done"),
+        ],
+    )
+    .await;
+    let alpha_token = machine_token_n(51);
+    let (alpha, alpha_machine) =
+        paired_computer_with_token(&mut local.socket, &running, &alpha_token).await;
+    let mut alpha_device = connect_computer(&running, &alpha_machine, alpha).await;
+    let beta_token = machine_token_n(52);
+    let (beta, beta_machine) =
+        paired_computer_with_token(&mut local.socket, &running, &beta_token).await;
+    let _beta_device = connect_computer(&running, &beta_machine, beta).await;
+    wait_online(&mut local.socket, alpha).await;
+    wait_online(&mut local.socket, beta).await;
+    for (computer, name) in [(alpha, "Alpha"), (beta, "Beta")] {
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::ComputerRename {
+                computer,
+                name: name.to_owned(),
+            },
+        )
+        .await;
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::ComputerGrantAdd {
+                computer,
+                bot: local.bot,
+            },
+        )
+        .await;
+    }
+
+    let run = run_of(&submit(&mut local.socket, local.chat, "copy", None).await);
+    let card = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(card["reason"], "cross_computer_pivot", "{card}");
+    let sealed = requested_approvals(&running, run).await;
+    assert_eq!(
+        sealed[0].data["transfer_from"],
+        json!(alpha),
+        "the card records the source it resolved: {}",
+        sealed[0].data
+    );
+    // Swap the two Local names while the card waits. Dispatch must keep the
+    // recorded source identifier, not resolve the name again.
+    for (computer, name) in [(alpha, "Beta"), (beta, "Alpha")] {
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::ComputerRename {
+                computer,
+                name: name.to_owned(),
+            },
+        )
+        .await;
+    }
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut local.socket, approval, true, false).await;
+
+    // The original Alpha receives the read and supplies the bytes.
+    let read_id = loop {
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_host_frame(&mut alpha_device),
+        )
+        .await
+        .expect("the recorded source receives the read");
+        if let HostFrame::Read { id, path, .. } = frame {
+            assert_eq!(path, "notes.txt");
+            break id;
+        }
+    };
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"from alpha");
+    alpha_device
+        .send(Message::Text(
+            serde_json::to_string(&DeviceFrame::Bytes {
+                id: read_id,
+                bytes: bytes.clone(),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    // The Local destination receives the bytes and finishes the write.
+    let write_id = loop {
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            next_host_frame(&mut local.device),
+        )
+        .await
+        .expect("the destination receives the write");
+        if let HostFrame::Write {
+            id,
+            path,
+            bytes: written,
+            ..
+        } = frame
+        {
+            assert_eq!(path, "copied.txt");
+            assert_eq!(written, bytes, "the destination got the source's bytes");
+            break id;
+        }
+    };
+    local
+        .device
+        .send(Message::Text(
+            serde_json::to_string(&DeviceFrame::Result {
+                id: write_id,
+                status: neha_computer::ActionStatus::Succeeded,
+                output: neha_computer::ToolOutput::full(""),
+                picture: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(finished["actions"][0]["status"], "succeeded", "{finished}");
+
+    local.device.close(None).await.unwrap();
+    alpha_device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_local_computer_that_is_offline_answers_without_a_card() {
     let (_dir, running, invite) = running().await;
     let mut local = local_bot(

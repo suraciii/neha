@@ -578,7 +578,6 @@ const app = {
   "bots.new.computer": "Computer",
   "bots.new.computer.offline": "An offline or unreachable Computer cannot take a new Bot yet.",
   "bots.new.instructions": "Instructions (optional)",
-  "bots.new.invalid": "The Bot was not created. Check the name and picture, then try again.",
   "bots.new.nameHint": "Name your Bot",
   "bots.new.nameRequired": "Give the Bot a name first.",
   "bots.new.noProvider":
@@ -1590,7 +1589,7 @@ const app = {
     "Only the Space Owner or an Admin can change the review model.",
   "settings.approvals.model.none": "No usable review model",
   "settings.approvals.model.note":
-    "The review model judges routine external writes. A Space model wins, then config.toml, then the Space or deployment default model; your own personal model reviews your Runs only when none of those exist.",
+    "The review model judges routine external writes, tainted Local changes, and actions on a machine set to Ask every time. A Space model wins, then config.toml, then the Space or deployment default model; your own personal model reviews your Runs only when none of those exist.",
   "settings.approvals.model.unavailable":
     "This review model cannot be called right now: its Provider key or runtime is unavailable.",
   "settings.approvals.model.unreported": "This Space does not report its review model.",
@@ -1598,7 +1597,7 @@ const app = {
   "settings.approvals.model.title": "Approval model",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Skip routine cards in a private Chat and single-owner private Groups or Boards; app control, SSH actions, file transfers, and a Local Computer's first use still ask.",
+    "Skip routine cards in a private Chat and single-owner private Groups or Boards; app control, SSH actions, file transfers, Local changes after reading external content, and a Local Computer's first use still ask.",
   "settings.approvals.neverAsk.summary":
     "Routine cards in a private Chat and single-owner private Groups or Boards are skipped; app control and a Local Computer's first use still ask.",
   "settings.approvals.standard": "Standard",

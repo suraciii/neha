@@ -4,6 +4,191 @@ use super::*;
 use neha::error::ErrorCode;
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_non_owner_run_trace_hides_the_local_working_directory() {
+    use neha::record::BotAccess;
+    use neha::surface::{BotSharing, BotUpdate, GroupCreate, MessageSend, RunTrace};
+
+    let (dir, running, invite) = running().await;
+    let private = "/home/ada/private";
+    let (mut local, _recorded, gates) = local_bot_recording_gated(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("eve done"),
+            hold("owner done"),
+        ],
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotUpdate(
+            serde_json::from_value::<BotUpdate>(json!({
+                "bot": local.bot,
+                "working_dir": private,
+            }))
+            .expect("a Bot update"),
+        ),
+    )
+    .await;
+
+    // The machine's owner shares the Bot with Eve; in a shared Group Eve's
+    // Run acts on the owner's Local Computer and sees the Bot's working folder.
+    let session = join(&running, "", "Eve", "correct horse battery").await;
+    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
+    let eve_token = session["token"].as_str().unwrap().to_owned();
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::BotSharing(BotSharing {
+            bot: local.bot,
+            access: BotAccess::Named { users: vec![eve] },
+        }),
+    )
+    .await;
+    let mut eve_socket = open_socket(&running, &eve_token).await;
+    let group: Id = serde_json::from_value(
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::GroupCreate(GroupCreate {
+                name: "Shared".to_owned(),
+                description: None,
+                users: vec![eve],
+                bots: vec![local.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
+    )
+    .unwrap();
+    let trace = |run: Id| RunTrace {
+        run,
+        step_cursor: None,
+        action_cursor: None,
+        direction: None,
+        limit: None,
+        include_internal: true,
+    };
+    let run_eve = run_of(
+        &command(
+            &mut eve_socket,
+            Id::new(),
+            CommandCall::MessageSend(MessageSend {
+                chat: group,
+                text: "run pwd".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![local.bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
+    wait_status(&mut eve_socket, run_eve, "waiting").await;
+    let shown = command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::RunTrace(trace(run_eve)),
+    )
+    .await;
+    assert!(
+        shown["cwd"].is_null(),
+        "a non-owner Hot trace never names the owner's Local directory: {shown}"
+    );
+
+    // Finish Eve's Run, then hold the owner's own Run while it reads the same
+    // directory: the owner keeps it in the Hot trace too.
+    let approval = {
+        let mut found = None;
+        for _ in 0..500 {
+            let cards = approvals_in(&mut local.socket, Some(group)).await;
+            if let Some(card) = cards
+                .into_iter()
+                .find(|card| card["waiting_on"] == json!(eve) && card["bot"] == json!(local.bot))
+            {
+                found = Some(card);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        found.expect("the Group card reaches the machine owner")
+    };
+    decide_approval(
+        &mut local.socket,
+        id_of(&approval["approval"]),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut eve_socket, run_eve).await["status"],
+        "succeeded"
+    );
+    let run_owner = run_of(&submit(&mut local.socket, local.chat, "owner", None).await);
+    wait_status(&mut local.socket, run_owner, "running").await;
+    let shown = command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::RunTrace(trace(run_owner)),
+    )
+    .await;
+    assert_eq!(
+        shown["cwd"],
+        json!(private),
+        "the machine owner keeps the Hot directory: {shown}"
+    );
+    gates[0].open();
+    assert_eq!(
+        wait_run(&mut local.socket, run_owner).await["status"],
+        "succeeded"
+    );
+
+    // A restart reads both Runs from the record: the non-owner still gets no
+    // directory and the owner still gets the one it worked in.
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    eve_socket.close(None).await.unwrap();
+    running.shutdown().await;
+    let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
+    let ada_token = sign_in(&restarted, "Ada").await;
+    let eve_token = sign_in(&restarted, "Eve").await;
+    let mut ada_socket = open_socket(&restarted, &ada_token).await;
+    let mut eve_socket = open_socket(&restarted, &eve_token).await;
+    let shown = command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::RunTrace(trace(run_eve)),
+    )
+    .await;
+    assert!(
+        shown["cwd"].is_null(),
+        "a non-owner cold trace never names the owner's Local directory: {shown}"
+    );
+    let shown = command(
+        &mut ada_socket,
+        Id::new(),
+        CommandCall::RunTrace(trace(run_owner)),
+    )
+    .await;
+    assert_eq!(
+        shown["cwd"],
+        json!(private),
+        "the owner keeps the cold directory: {shown}"
+    );
+    ada_socket.close(None).await.unwrap();
+    eve_socket.close(None).await.unwrap();
+    restarted.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_show_paused_after_sql_still_sees_the_hot_end() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;

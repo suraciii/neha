@@ -655,6 +655,24 @@ fn long_option_is_read_only(argument: &str) -> bool {
 /// must be an allowlisted read-only command.
 #[must_use]
 pub(crate) fn is_read_only_shell_command(command: &str) -> bool {
+    is_read_only_shell_command_for(command, PathStyle::Posix)
+}
+
+/// Returns whether one shell command is a conservative read-only pipeline for
+/// a target with the given path style.
+///
+/// Windows shells differ from POSIX shells in ways an ASCII reader cannot see:
+/// PowerShell treats an unquoted comma as an array separator and an unquoted
+/// `@` as splatting, while `cmd.exe` does not treat an ASCII single quote as
+/// quoting at all. The classifier fails closed on those forms: unquoted `,`
+/// and `@` are refused everywhere, and on Windows any single quote is refused
+/// because PowerShell read-only commands need no quoting that `cmd.exe` would
+/// misread, while a POSIX shell's single-quoted literal remains allowed.
+#[must_use]
+pub(crate) fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
+    if style == PathStyle::Windows && command.contains('\'') {
+        return false;
+    }
     // These characters change how a shell reads the same text, or escape out
     // of the whitelist's view of it. Check the untrimmed text so a non-ASCII
     // space at an edge is refused rather than trimmed away.
@@ -912,8 +930,11 @@ fn read_only_git(args: &[&str]) -> bool {
 ///
 /// The classifier sees the text before the shell expands it, and an unquoted
 /// `*` can turn into an option (`date *` with a file named `-s2020`), so any
-/// unquoted expansion counts as a mutation. A single-quoted form is literal
-/// text and stays allowed; inside double quotes a `$` still expands.
+/// unquoted expansion counts as a mutation. PowerShell also splits an unquoted
+/// comma into array elements (`rg "a","--pre=evil" x`) and expands an unquoted
+/// `@` as splatting (`rg @args x`), so both count as expansions too. A
+/// single-quoted form is literal text and stays allowed; inside double quotes
+/// a `$` still expands.
 fn unquoted_expansion(command: &str) -> bool {
     let mut single = false;
     let mut double = false;
@@ -935,7 +956,7 @@ fn unquoted_expansion(command: &str) -> bool {
         match character {
             '\'' => single = true,
             '"' => double = true,
-            '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' => return true,
+            '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' | ',' | '@' => return true,
             _ => {}
         }
     }
@@ -2626,6 +2647,7 @@ mod tests {
 
 #[cfg(test)]
 mod read_tests {
+    use neha::folder::PathStyle;
     use neha::record::ApprovalScope;
     use neha_loop::RecordedCall as LoopCall;
     use serde_json::json;
@@ -3099,6 +3121,64 @@ mod read_tests {
                 "{command:?} must not classify as read-only"
             );
         }
+    }
+
+    #[test]
+    fn a_read_only_shell_command_refuses_powershell_and_windows_bypasses() {
+        // PowerShell folds an unquoted comma into separate array elements and
+        // splats an unquoted `@`; the same text would look like one harmless
+        // quoted word to an ASCII splitter.
+        for command in [
+            r#"rg "a","--pre=evil.cmd" x"#,
+            r#"fd "a","-x","calc.exe""#,
+            r#"git diff "a","--output=C:/evil.txt""#,
+            r#"git branch --list "a","-D","main""#,
+            r#"env "a=1","calc.exe""#,
+            "rg @args x",
+            "fd @paths",
+            "env @args",
+            "date @args",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Posix),
+                "POSIX and PowerShell both must refuse {command:?}"
+            );
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "Windows must refuse {command:?}"
+            );
+        }
+
+        // `cmd.exe` does not treat `'` as quoting, so the ASCII single-quoted
+        // words PowerShell's own read-only commands do not need are refused.
+        for command in [
+            "rg 'a --pre=evil.cmd b' x",
+            "fd 'a -x calc.exe b'",
+            "find . 'a -delete b'",
+            "grep 'foo' src",
+            "find . -name '*.rs'",
+        ] {
+            assert!(
+                !super::is_read_only_shell_command_for(command, PathStyle::Windows),
+                "Windows must refuse the single-quoted form {command:?}"
+            );
+        }
+        // POSIX shells still read the same normal quoting as one literal word.
+        for command in [
+            "grep -R 'todo' src",
+            "find . -name '*.rs'",
+            "printf 'hello\\n'",
+        ] {
+            assert!(
+                super::is_read_only_shell_command_for(command, PathStyle::Posix),
+                "POSIX quoting stays read-only for {command:?}"
+            );
+        }
+        // A plain Windows read-only pipeline without single quotes still passes.
+        assert!(super::is_read_only_shell_command_for(
+            r#"rg "a,b" src"#,
+            PathStyle::Windows
+        ));
     }
 
     #[test]

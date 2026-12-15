@@ -267,6 +267,7 @@ where
         state.run_mut(&data.run),
         "a decided approval must belong to a started run",
     )?;
+    let quiet_watcher = run.quiet;
     waits::transition(
         run,
         WaitTransition::DecideApproval {
@@ -283,11 +284,18 @@ where
             // legacy one written before the field existed — covers this Run
             // only, so a wake cannot mint trust for the next one. A solo
             // owner's first-use card records the Bot-level first use.
+            //
+            // A quiet Watcher check is the one unattended exception: its
+            // first-use card is the standing-work admission gate and fires
+            // every interval, so the owner's one-time answer retires the
+            // Bot's first-use question for later checks. The card still
+            // offers no lasting whole-machine scope, and no answer can set
+            // the machine's Allow policy from an unattended check.
             let offered = state
                 .approvals()
                 .find(|view| view.approval == data.approval)
                 .and_then(|view| view.lasting_scope.clone());
-            if solo && offered.is_some() {
+            if solo && (offered.is_some() || (quiet_watcher && computer_owner == Some(acting))) {
                 state.insert_first_use_allowed((bot, acting, computer));
             } else {
                 state.insert_local_run(data.run);
@@ -713,6 +721,21 @@ impl State {
         if run.status != RunStatus::Waiting || run.approval != Some(view.approval) {
             return None;
         }
+        // Another User's Local Computer directory belongs to its owner:
+        // a card reader who is not that owner sees no host path. When the
+        // recorded Computer is unknown (for example a deleted Local Computer)
+        // fail closed for everyone but the Bot's owner, like RunContext.
+        let cwd = match self.computer(&view.computer) {
+            Some(computer) if computer.kind == "local" => (computer.owner == account)
+                .then(|| view.cwd.clone())
+                .flatten(),
+            Some(_) => view.cwd.clone(),
+            None => self
+                .bot(&view.bot)
+                .is_some_and(|bot| bot.owner == account)
+                .then(|| view.cwd.clone())
+                .flatten(),
+        };
         Some(ApprovalAudienceView {
             approval: view.approval,
             conversation: view.chat,
@@ -729,16 +752,7 @@ impl State {
             review_reason: view.review_reason.clone(),
             cautions: view.cautions.clone(),
             lasting_scope: view.lasting_scope.clone(),
-            // Another User's Local Computer directory belongs to its owner:
-            // a card reader who is not that owner sees no host path.
-            cwd: if self
-                .computer(&view.computer)
-                .is_some_and(|computer| computer.kind == "local" && computer.owner != account)
-            {
-                None
-            } else {
-                view.cwd.clone()
-            },
+            cwd,
             waiting_on: view.acting,
             decided: view.decided,
             expires_at: view.expires_at,

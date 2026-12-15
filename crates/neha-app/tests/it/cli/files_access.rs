@@ -1,6 +1,7 @@
 //! Files, downloads, grants, run directories and full-access rules through the built CLI.
 
 use super::*;
+use neha::id::Id;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_travels_between_a_user_and_a_bot() {
@@ -498,7 +499,16 @@ fn a_tty_confirms_full_access_before_it_turns_on() {
     let (ok, output) = tty.finish();
     assert!(ok, "the confirmed command must finish:\n{output}");
     assert!(output.contains("Type yes to confirm"), "{output}");
-    assert!(output.contains("full access: on"), "{output}");
+    assert!(
+        output.contains("file access: native to the Local Computer's machine user"),
+        "the confirmed command prints the native Local access, not the legacy fence:\n{output}"
+    );
+    assert!(
+        !output
+            .lines()
+            .any(|line| line.starts_with("  full access:") || line.starts_with("  grants:")),
+        "a native Local Computer prints no legacy home full-access or grants block:\n{output}"
+    );
     let access = run(&home, &credential, &["bot", "access", &bot]);
     assert!(access.contains("file access: native"), "{access}");
     assert!(
@@ -507,4 +517,421 @@ fn a_tty_confirms_full_access_before_it_turns_on() {
     );
 
     drop(computer);
+}
+
+/// Writes a credential for a fake Space whose account is `owner`.
+fn access_credential(directory: &std::path::Path, url: &str, owner: neha::id::Id) -> PathBuf {
+    let path = directory.join("credential.json");
+    let credential = serde_json::json!({
+        "version": 1,
+        "kind": "host",
+        "url": url,
+        "token": "token",
+        "account": {
+            "id": owner,
+            "display_name": "Ada",
+            "is_operator": false,
+        },
+        "space_id": "space-1",
+        "spaces": [{
+            "id": "space-1",
+            "address": "default",
+            "name": "Ada",
+            "url": url,
+            "role": "member",
+        }],
+    });
+    std::fs::write(&path, serde_json::to_vec(&credential).unwrap()).unwrap();
+    path
+}
+
+/// The identifiers one fake access answer names.
+#[derive(Clone, Copy)]
+struct AccessIds {
+    owner: Id,
+    bot: Id,
+    home: Id,
+    granted: Id,
+    chat: Id,
+}
+
+impl AccessIds {
+    fn new() -> Self {
+        Self {
+            owner: Id::new(),
+            bot: Id::new(),
+            home: Id::new(),
+            granted: Id::new(),
+            chat: Id::new(),
+        }
+    }
+}
+
+/// The Bot projection one fake access answer carries.
+///
+/// The top-level fields repeat the Home Computer's access, as `bot_show`
+/// projects them; the granted Computer has its own entry.
+fn access_bot(
+    ids: &AccessIds,
+    home_full_access: bool,
+    home_grants: &[&str],
+    granted_grants: &[&str],
+) -> serde_json::Value {
+    let AccessIds {
+        owner,
+        bot,
+        home,
+        granted,
+        chat,
+    } = *ids;
+    let mut computer_access = serde_json::Map::new();
+    computer_access.insert(
+        home.to_string(),
+        serde_json::json!({
+            "full_access": home_full_access,
+            "grants": home_grants,
+            "read_grants": [],
+        }),
+    );
+    computer_access.insert(
+        granted.to_string(),
+        serde_json::json!({
+            "full_access": false,
+            "grants": granted_grants,
+            "read_grants": [],
+        }),
+    );
+    serde_json::json!({
+        "id": bot,
+        "owner": owner,
+        "name": "Scout",
+        "computer": home,
+        "chat": chat,
+        "full_access": home_full_access,
+        "grants": home_grants,
+        "read_grants": [],
+        "computer_access": computer_access,
+        "granted_computers": [granted],
+    })
+}
+
+/// One Computer in a fake `bot_show` answer.
+fn access_computer(
+    id: neha::id::Id,
+    owner: neha::id::Id,
+    kind: &str,
+    sandboxed: Option<bool>,
+) -> serde_json::Value {
+    let mut computer = serde_json::json!({
+        "id": id,
+        "owner": owner,
+        "kind": kind,
+        "online": true,
+        "workspace": "/home/ada",
+        "name": "Machine",
+        "sharing": "exclusive",
+        "space": true,
+    });
+    if let Some(sandboxed) = sandboxed {
+        computer["sandboxed"] = serde_json::json!(sandboxed);
+    }
+    computer
+}
+
+/// A `bot_show` answer from one Bot projection and its Computer.
+fn access_show(bot: serde_json::Value, computer: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"bot": bot, "computer": computer, "chat": null})
+}
+
+/// A `bot_update` answer from one Bot projection.
+fn access_update_result(mut bot: serde_json::Value, owner: neha::id::Id) -> serde_json::Value {
+    bot["user"] = serde_json::json!(owner);
+    bot
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_local_grant_prints_native_access_like_bot_access() {
+    use neha::surface::CommandCall;
+
+    let ids = AccessIds::new();
+    let AccessIds {
+        owner,
+        bot,
+        home,
+        granted,
+        chat: _,
+    } = ids;
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::BotUpdate(_) => Ok(access_update_result(
+            access_bot(&ids, false, &[], &["/data/shared"]),
+            ids.owner,
+        )),
+        CommandCall::BotShow { .. } => Ok(access_show(
+            access_bot(&ids, false, &[], &["/data/shared"]),
+            access_computer(ids.home, ids.owner, "local", Some(false)),
+        )),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home_dir = directory.path().join("home");
+    let credential = access_credential(directory.path(), &url, owner);
+    let bot_text = bot.to_string();
+    let granted_text = granted.to_string();
+
+    let output = run(
+        &home_dir,
+        &credential,
+        &[
+            "bot",
+            "grant",
+            &bot_text,
+            "/data/shared",
+            "--computer",
+            &granted_text,
+        ],
+    );
+    let expected = format!(
+        "Bot {bot} (Scout)\n  home computer: {home} (native)\n  file access: native to the Local Computer's machine user\n  granted computer: {granted}\n    full access: off\n    grant /data/shared\n"
+    );
+    assert_eq!(output, expected);
+    {
+        let commands = commands.lock().unwrap();
+        assert!(
+            matches!(&commands[0], CommandCall::BotUpdate(update) if update.computer == Some(granted) && update.grant_add.as_deref() == Some("/data/shared")),
+            "{commands:?}"
+        );
+        assert!(
+            matches!(&commands[1], CommandCall::BotShow { bot: shown } if *shown == bot),
+            "the access print reads the Home Computer back: {commands:?}"
+        );
+    }
+    let access = run(&home_dir, &credential, &["bot", "access", &bot_text]);
+    assert_eq!(access, output, "grant and access agree");
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_local_revoke_prints_native_access_like_bot_access() {
+    use neha::surface::CommandCall;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let ids = AccessIds::new();
+    let AccessIds {
+        owner,
+        bot,
+        home,
+        granted,
+        chat: _,
+    } = ids;
+    let updated = std::sync::Arc::new(AtomicBool::new(false));
+    let state = std::sync::Arc::clone(&updated);
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::BotShow { .. } => {
+            let granted_grants: &[&str] = if state.load(Ordering::SeqCst) {
+                &[]
+            } else {
+                &["/data/shared"]
+            };
+            Ok(access_show(
+                access_bot(&ids, false, &[], granted_grants),
+                access_computer(ids.home, ids.owner, "local", Some(false)),
+            ))
+        }
+        CommandCall::BotUpdate(_) => {
+            state.store(true, Ordering::SeqCst);
+            Ok(access_update_result(
+                access_bot(&ids, false, &[], &[]),
+                ids.owner,
+            ))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home_dir = directory.path().join("home");
+    let credential = access_credential(directory.path(), &url, owner);
+    let bot_text = bot.to_string();
+    let granted_text = granted.to_string();
+
+    let output = run(
+        &home_dir,
+        &credential,
+        &[
+            "bot",
+            "revoke",
+            &bot_text,
+            "/data/shared",
+            "--computer",
+            &granted_text,
+        ],
+    );
+    let expected = format!(
+        "Bot {bot} (Scout)\n  home computer: {home} (native)\n  file access: native to the Local Computer's machine user\n  granted computer: {granted}\n    full access: off\n    grants: none\n"
+    );
+    assert_eq!(output, expected);
+    {
+        let commands = commands.lock().unwrap();
+        assert!(
+            matches!(&commands[0], CommandCall::BotShow { bot: shown } if *shown == bot),
+            "the revoke reads the recorded grant first: {commands:?}"
+        );
+        assert!(
+            matches!(&commands[1], CommandCall::BotUpdate(update) if update.computer == Some(granted) && update.grant_remove.as_deref() == Some("/data/shared")),
+            "{commands:?}"
+        );
+        assert!(
+            matches!(&commands[2], CommandCall::BotShow { bot: shown } if *shown == bot),
+            "the access print reads the Home Computer back: {commands:?}"
+        );
+    }
+    let access = run(&home_dir, &credential, &["bot", "access", &bot_text]);
+    assert_eq!(access, output, "revoke and access agree");
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_local_full_access_change_prints_native_access_like_bot_access() {
+    use neha::surface::CommandCall;
+    use std::sync::{Arc, Mutex};
+
+    let ids = AccessIds::new();
+    let AccessIds {
+        owner,
+        bot,
+        home,
+        granted,
+        chat: _,
+    } = ids;
+    let full_access = Arc::new(Mutex::new(false));
+    let state = Arc::clone(&full_access);
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::BotUpdate(update) => {
+            if let Some(value) = update.full_access {
+                *state.lock().unwrap() = value;
+            }
+            let value = *state.lock().unwrap();
+            Ok(access_update_result(
+                access_bot(&ids, value, &[], &[]),
+                ids.owner,
+            ))
+        }
+        CommandCall::BotShow { .. } => {
+            let value = *state.lock().unwrap();
+            Ok(access_show(
+                access_bot(&ids, value, &[], &[]),
+                access_computer(ids.home, ids.owner, "local", Some(false)),
+            ))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home_dir = directory.path().join("home");
+    let credential = access_credential(directory.path(), &url, owner);
+    let bot_text = bot.to_string();
+    let expected = format!(
+        "Bot {bot} (Scout)\n  home computer: {home} (native)\n  file access: native to the Local Computer's machine user\n  granted computer: {granted}\n    full access: off\n    grants: none\n"
+    );
+
+    let on = run(
+        &home_dir,
+        &credential,
+        &["bot", "full-access", &bot_text, "on", "--yes"],
+    );
+    assert!(on.ends_with(&expected), "{on}");
+    assert!(
+        !on.lines()
+            .any(|line| line.starts_with("  full access:") || line.starts_with("  grants:")),
+        "a native Local Computer prints no legacy home full-access or grants block:\n{on}"
+    );
+    let off = run(
+        &home_dir,
+        &credential,
+        &["bot", "full-access", &bot_text, "off"],
+    );
+    assert_eq!(off, expected);
+    let access = run(&home_dir, &credential, &["bot", "access", &bot_text]);
+    assert_eq!(access, expected, "full-access and access agree");
+    {
+        let commands = commands.lock().unwrap();
+        let changes: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                CommandCall::BotUpdate(update) => update.full_access,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes, [true, false], "{commands:?}");
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| matches!(command, CommandCall::BotShow { .. }))
+                .count(),
+            3,
+            "each change reads the Home Computer back, and access reads it too: {commands:?}"
+        );
+    }
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fenced_hosted_or_ssh_home_keeps_the_legacy_access_block() {
+    use neha::surface::CommandCall;
+
+    for (kind, sandboxed) in [("local", Some(true)), ("hosted", None), ("ssh", None)] {
+        let ids = AccessIds::new();
+        let AccessIds {
+            owner,
+            bot,
+            home,
+            granted,
+            chat: _,
+        } = ids;
+        let (url, _commands, space) = fake_space(move |command| match command {
+            CommandCall::BotUpdate(_) => Ok(access_update_result(
+                access_bot(&ids, false, &[], &["/data/shared"]),
+                ids.owner,
+            )),
+            CommandCall::BotShow { .. } => Ok(access_show(
+                access_bot(&ids, false, &[], &["/data/shared"]),
+                access_computer(ids.home, ids.owner, kind, sandboxed),
+            )),
+            other => Err((
+                neha::error::ErrorCode::InvalidArgument,
+                format!("the fake Space did not expect {other:?}"),
+            )),
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let home_dir = directory.path().join("home");
+        let credential = access_credential(directory.path(), &url, owner);
+        let bot_text = bot.to_string();
+        let granted_text = granted.to_string();
+
+        let output = run(
+            &home_dir,
+            &credential,
+            &[
+                "bot",
+                "grant",
+                &bot_text,
+                "/data/shared",
+                "--computer",
+                &granted_text,
+            ],
+        );
+        let expected = format!(
+            "Bot {bot} (Scout)\n  home computer: {home}\n    full access: off\n    grants: none\n  granted computer: {granted}\n    full access: off\n    grant /data/shared\n"
+        );
+        assert_eq!(output, expected, "a {kind} home keeps its legacy block");
+        assert!(!output.contains("(native)"), "{kind}: {output}");
+        assert!(!output.contains("file access: native"), "{kind}: {output}");
+        space.abort();
+    }
 }

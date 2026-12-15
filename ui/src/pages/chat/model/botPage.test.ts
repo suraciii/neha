@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Bot, BotAccess, Computer, MemoryList, Model, Rule } from "@/shared/api";
+import {
+  type Bot,
+  type BotAccess,
+  type Computer,
+  type MemoryList,
+  type Model,
+  ProtocolError,
+  type Rule,
+} from "@/shared/api";
 import { botUsageOf } from "@/test/fakeSpace";
 import { type BotPageCommands, type BotPageRead, createBotPage } from "./botPage";
 import { emptyChatState } from "./store";
@@ -329,6 +337,22 @@ describe("Bot page reads and writes", () => {
     expect(state.pageBot?.name).toBe("Ada");
     expect(settings).toEqual({ managing: false, manageError: refused });
     expect(refreshBots).not.toHaveBeenCalled();
+  });
+
+  it("keeps a field-owned refusal out of the pane banner", async () => {
+    const refused = new ProtocolError(
+      "invalid_argument",
+      "a working directory must be an absolute path",
+    );
+    const commands = { write: vi.fn(async () => Promise.reject(refused)) };
+    const { page, settings } = harness(commands);
+    await page.selectPageBot(bot);
+
+    await expect(
+      page.updateBotOutcome({ working_dir: "/missing" }, { surfaceError: false }),
+    ).resolves.toEqual({ ok: false, error: refused });
+
+    expect(settings).toEqual({ managing: false, manageError: null });
   });
 
   it("does not read memory back after its removal lands on a closed page", async () => {

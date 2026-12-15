@@ -44,7 +44,7 @@ import {
   isLocalDeployment,
   ProtocolError,
 } from "@/shared/api";
-import { providerWriteError, type WriteOutcome } from "@/shared/lib/errors";
+import { isInvalidArgument, providerWriteError, type WriteOutcome } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
 import { uuidv7 } from "@/shared/lib/uuid";
 import {
@@ -1245,10 +1245,12 @@ export function createSettings(deps: SettingsDeps) {
 
   // A Computer change owns one busy/error lifecycle: mark the pane busy, commit
   // one command, read the lists the change touched, and leave the pane. A list
-  // read that fails still fails the change, so the User can retry it.
+  // read that fails still fails the change, so the User can retry it. A refusal
+  // the field answers inline is not repeated in the pane's banner.
   async function writeComputerChangeOutcome(
     write: () => Promise<unknown>,
     refresh: () => Promise<void> = refreshComputerLists,
+    inline?: (reason: unknown) => boolean,
   ): Promise<WriteOutcome> {
     const fail = beginWrite();
     try {
@@ -1257,7 +1259,8 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return { ok: true };
     } catch (reason) {
-      fail(reason);
+      if (inline?.(reason)) patch({ managing: false });
+      else fail(reason);
       return { ok: false, error: reason };
     }
   }
@@ -1292,13 +1295,16 @@ export function createSettings(deps: SettingsDeps) {
     folder: string | null,
   ): Promise<WriteOutcome> {
     const trimmed = folder?.trim() ?? "";
-    return await writeComputerChangeOutcome(() =>
-      commands.command(
-        "computer_update",
-        trimmed === ""
-          ? { computer: computer.id, clear_default_working_dir: true }
-          : { computer: computer.id, default_working_dir: trimmed },
-      ),
+    return await writeComputerChangeOutcome(
+      () =>
+        commands.command(
+          "computer_update",
+          trimmed === ""
+            ? { computer: computer.id, clear_default_working_dir: true }
+            : { computer: computer.id, default_working_dir: trimmed },
+        ),
+      refreshComputerLists,
+      isInvalidArgument,
     );
   }
 

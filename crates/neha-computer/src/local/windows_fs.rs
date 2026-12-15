@@ -362,7 +362,7 @@ fn open_relative_directory(
             format!("NtCreateFile(FILE_OPEN directory) failed: {error}"),
         )
     })?;
-    verify_directory(&file)?;
+    verify_opened_directory(&file, follow_reparse)?;
     Ok(file)
 }
 
@@ -479,13 +479,62 @@ fn nt_error(status: i32, context: &str) -> std::io::Error {
     )
 }
 
-fn verify_directory(file: &File) -> std::io::Result<()> {
+/// Returns whether an opened directory handle satisfies the path rule.
+///
+/// An ancestor opened with `follow_reparse` omits `FILE_OPEN_REPARSE_POINT`,
+/// so the I/O manager follows any name-surrogate reparse point (symlink,
+/// junction, mount point) before returning the handle. A non-name-surrogate
+/// reparse point, such as a OneDrive Files On-Demand cloud directory, stays
+/// the opened object and keeps `FILE_ATTRIBUTE_REPARSE_POINT`; such an
+/// ancestor only has to be a directory. The final Workspace root and every
+/// target resolved for ordinary access must stay an ordinary directory.
+fn opened_directory_allowed(reparse: bool, is_dir: bool, follow_reparse: bool) -> bool {
+    is_dir && (follow_reparse || !reparse)
+}
+
+fn verify_opened_directory(file: &File, follow_reparse: bool) -> std::io::Result<()> {
     let metadata = file.metadata()?;
-    if is_reparse_point(&metadata) || !metadata.is_dir() {
+    if !opened_directory_allowed(
+        is_reparse_point(&metadata),
+        metadata.is_dir(),
+        follow_reparse,
+    ) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "the opened path is not an ordinary directory",
         ));
     }
     Ok(())
+}
+
+fn verify_directory(file: &File) -> std::io::Result<()> {
+    verify_opened_directory(file, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opened_directory_allowed;
+
+    #[test]
+    fn a_followed_ancestor_cloud_reparse_directory_is_allowed() {
+        // Opening an ancestor omits FILE_OPEN_REPARSE_POINT, so a name-surrogate
+        // link has already resolved; a cloud placeholder directory (OneDrive
+        // Files On-Demand) keeps its reparse attribute and only has to be a
+        // directory.
+        assert!(opened_directory_allowed(true, true, true));
+        assert!(!opened_directory_allowed(true, false, true));
+        assert!(opened_directory_allowed(false, true, true));
+        assert!(!opened_directory_allowed(false, false, true));
+    }
+
+    #[test]
+    fn a_final_directory_reparse_point_is_still_refused() {
+        assert!(opened_directory_allowed(false, true, false));
+        assert!(
+            !opened_directory_allowed(true, true, false),
+            "the final Workspace root must stay an ordinary directory"
+        );
+        assert!(!opened_directory_allowed(false, false, false));
+        assert!(!opened_directory_allowed(true, false, false));
+    }
 }
