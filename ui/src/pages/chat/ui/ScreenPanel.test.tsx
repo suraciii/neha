@@ -31,6 +31,9 @@ const opened = vi.hoisted(() => ({
   options: [] as ScreenOptions[],
   inputOptions: [] as InputOptions[],
   display: { width: 1280, height: 800 },
+  // noVNC sets `outline: none` inline on its canvas; a test can mimic that
+  // before the panel attaches.
+  inlineOutline: null as string | null,
 }));
 
 vi.mock("../model/screen", async (importOriginal) => {
@@ -48,6 +51,7 @@ vi.mock("../model/screen", async (importOriginal) => {
       const canvas = document.createElement("canvas");
       canvas.width = opened.display.width;
       canvas.height = opened.display.height;
+      if (opened.inlineOutline !== null) canvas.style.outline = opened.inlineOutline;
       target.appendChild(canvas);
       const screen = {
         claim: vi.fn(),
@@ -295,6 +299,7 @@ beforeEach(() => {
   opened.options.length = 0;
   opened.inputOptions.length = 0;
   opened.display = { width: 1280, height: 800 };
+  opened.inlineOutline = null;
 });
 
 afterEach(() => {
@@ -1513,7 +1518,7 @@ function stubMatchMedia(matchesFor: (query: string) => boolean) {
 }
 
 describe("the landscape phone's floating chrome", () => {
-  it("collapses the pills to an edge handle and follows the media query", () => {
+  it("starts collapsed in landscape, toggles to the pills, and follows the media query", () => {
     let landscape = true;
     const media = stubMatchMedia((query) =>
       query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
@@ -1521,10 +1526,7 @@ describe("the landscape phone's floating chrome", () => {
     try {
       const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
       live();
-      expect(view.container.querySelector(".screen__chrome-toggle")).not.toBeNull();
-
-      fireEvent.click(button(view, "screen__chrome-toggle"));
-      flush();
+      // A room opened directly in landscape starts with the picture alone.
       expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
       const handle = button(view, "screen__handle");
       expect(handle.getAttribute("aria-label")).toBe("Show controls");
@@ -1535,11 +1537,53 @@ describe("the landscape phone's floating chrome", () => {
       expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
       expect(view.container.querySelector(".screen__chrome-toggle")).not.toBeNull();
 
+      fireEvent.click(button(view, "screen__chrome-toggle"));
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+
       // Turning back to portrait drops the floating chrome and its toggle.
       landscape = false;
       media.fire();
       flush();
       expect(view.container.querySelector(".screen__chrome-toggle")).toBeNull();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      expect(view.container.querySelector(".screen__handle")).toBeNull();
+
+      // Rotating into landscape again collapses the pills once more.
+      landscape = true;
+      media.fire();
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+      view.unmount();
+    } finally {
+      media.restore();
+    }
+  });
+
+  it("opens with the chrome expanded when an error is already showing in landscape", () => {
+    let landscape = true;
+    const media = stubMatchMedia((query) =>
+      query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
+    );
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
+      live();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+
+      // An error reopens the pills; rotating out and back keeps them open while
+      // the error is still showing.
+      flush(() => current().callbacks.onError("the screen did not start"));
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      landscape = false;
+      media.fire();
+      flush();
+      landscape = true;
+      media.fire();
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
+        "the screen did not start",
+      );
       view.unmount();
     } finally {
       media.restore();
@@ -2265,9 +2309,13 @@ describe("the screen's focus and canvas lifecycle", () => {
       const replacement = document.createElement("canvas");
       replacement.width = 1280;
       replacement.height = 800;
+      replacement.style.outline = "none";
       host.appendChild(replacement);
       current().callbacks.onViewerReady?.();
       flush();
+
+      // The replacement's inline noVNC outline is cleared by the reattach too.
+      expect(replacement.style.outline).toBe("");
 
       expect(inputOptions()).not.toBe(oldOptions);
       // The hidden text bridge keeps its node and focus across the reconnect.
@@ -3114,5 +3162,98 @@ describe("the screen's remaining f1 regressions", () => {
     flush();
     expect(view.container.querySelector(".screen__keys-pop")).toBeNull();
     expect(document.activeElement).toBe(view.container.querySelector(".screen__ime-bridge"));
+  });
+});
+
+describe("the screen's completion-click swallow", () => {
+  it("swallows a delayed click after an outside press and leaves later presses alone", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(() => (
+        <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={[vaultEntry()]} />
+      ));
+      live();
+      flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+      flush(() => current().callbacks.onControl(true));
+      const vaultButton = button(view, "screen__vault-btn");
+      const under = document.createElement("button");
+      under.type = "button";
+      const acted = vi.fn();
+      under.addEventListener("click", acted);
+      document.body.append(under);
+
+      // A real press elsewhere dismisses the picker on pointerdown; the browser
+      // delivers its click only after pointerup, often a long task later.
+      fireEvent.click(vaultButton);
+      flush();
+      expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      expect(view.container.querySelector(".screen__vault")).toBeNull();
+      under.dispatchEvent(new Event("pointerup", { bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(150);
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).not.toHaveBeenCalled();
+
+      // The next genuine press and its click are never swallowed.
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).toHaveBeenCalledTimes(1);
+
+      // A fresh pointerdown disarms the swallow even when the completion click
+      // never arrives before the next press.
+      fireEvent.click(vaultButton);
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).toHaveBeenCalledTimes(2);
+
+      // A bounded fallback releases an arm that receives no click at all.
+      fireEvent.click(vaultButton);
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      await vi.advanceTimersByTimeAsync(1000);
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).toHaveBeenCalledTimes(3);
+
+      // Unmounting while armed removes the listener and its fallback timer.
+      fireEvent.click(vaultButton);
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      view.unmount();
+      flush();
+      expect(vi.getTimerCount()).toBe(0);
+      under.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the watched canvas's keyboard focus ring", () => {
+  it("clears noVNC's inline outline so keyboard focus is visible only while watched", () => {
+    opened.inlineOutline = "none";
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    const canvas = view.container.querySelector("canvas");
+    if (!canvas) throw new Error("no screen canvas");
+    // Attaching removed the inline style that outranked the stylesheet ring.
+    expect(canvas.style.outline).toBe("");
+    expect(canvas.tabIndex).toBe(0);
+
+    // A later inline write is cleared again when the tab stop changes; the
+    // controlled canvas is out of the Tab order and the watched one returns.
+    canvas.style.outline = "none";
+    flush(() => current().callbacks.onControl(true));
+    expect(canvas.tabIndex).toBe(-1);
+    expect(canvas.style.outline).toBe("");
+    flush(() => current().callbacks.onControl(false));
+    expect(canvas.tabIndex).toBe(0);
+    expect(canvas.style.outline).toBe("");
+    view.unmount();
   });
 });

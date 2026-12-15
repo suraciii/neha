@@ -397,6 +397,29 @@ describe("the picture's own gestures", () => {
     expect(events).toEqual([]);
   });
 
+  it("keeps a watched pinch running when an inert third finger is cancelled", () => {
+    const view: ScreenView = {
+      zoomAt: vi.fn(),
+      panBy: vi.fn(),
+      toggleZoom: vi.fn(),
+    };
+    const { canvas, events } = attach(() => false, view);
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 400, 300);
+    touch(canvas, "pointerdown", 3, 500, 300);
+    touch(canvas, "pointermove", 2, 450, 300);
+    expect(view.zoomAt).toHaveBeenLastCalledWith(1.5, 375, 300);
+    vi.mocked(view.zoomAt).mockClear();
+    vi.mocked(view.panBy).mockClear();
+
+    // The third finger's cancel must not end the active pinch.
+    touch(canvas, "pointercancel", 3, 500, 300);
+    touch(canvas, "pointermove", 2, 500, 300);
+    expect(view.zoomAt).toHaveBeenLastCalledWith(200 / 150, 400, 300);
+    expect(view.panBy).toHaveBeenLastCalledWith(25, 0);
+    expect(events).toEqual([]);
+  });
+
   it("sends a touch drag once the finger leaves the tap slop", () => {
     const { canvas, events } = attach();
     touch(canvas, "pointerdown", 1, 330, 220);
@@ -602,6 +625,56 @@ describe("the picture's own gestures", () => {
     touch(panned.canvas, "pointerdown", 9, 360, 300);
     touch(panned.canvas, "pointerup", 9, 360, 300);
     expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles once when a touch double tap is followed by the browser's synthesized dblclick", () => {
+    const view: ScreenView = {
+      zoomAt: vi.fn(),
+      panBy: vi.fn(),
+      toggleZoom: vi.fn(),
+    };
+    const { canvas } = attach(() => false, view);
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerup", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 302, 301);
+    touch(canvas, "pointerup", 2, 302, 301);
+    expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+    // Chromium synthesizes a mouse dblclick after two quick taps; it belongs
+    // to the double tap the adapter already toggled once.
+    const synthesized = new MouseEvent("dblclick", {
+      clientX: 302,
+      clientY: 301,
+      cancelable: true,
+    });
+    canvas.dispatchEvent(synthesized);
+    expect(synthesized.defaultPrevented).toBe(true);
+    expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+
+    // A real mouse double click still toggles the watched picture once.
+    const mouseView: ScreenView = {
+      zoomAt: vi.fn(),
+      panBy: vi.fn(),
+      toggleZoom: vi.fn(),
+    };
+    const mouse = attach(() => false, mouseView);
+    for (const pointerId of [5, 6]) {
+      pointer(mouse.canvas, "pointerdown", {
+        clientX: 100,
+        clientY: 100,
+        button: 0,
+        pointerId,
+      });
+      pointer(mouse.canvas, "pointerup", {
+        clientX: 100,
+        clientY: 100,
+        button: 0,
+        pointerId,
+      });
+    }
+    mouse.canvas.dispatchEvent(
+      new MouseEvent("dblclick", { clientX: 100, clientY: 100, cancelable: true }),
+    );
+    expect(mouseView.toggleZoom).toHaveBeenCalledTimes(1);
   });
 
   it("zooms a watched picture with the plus, minus, and zero keys", () => {
@@ -1234,6 +1307,28 @@ describe("trackpad mode", () => {
     // The two active fingers still scroll together.
     touch(canvas, "pointermove", 1, 300, 255);
     touch(canvas, "pointermove", 2, 400, 255);
+    expect(events).toEqual([{ kind: "wheel", delta: 1 }]);
+    detach();
+  });
+
+  it("keeps a two-finger scroll running when an inert third finger is cancelled", () => {
+    const screenView = view();
+    const { canvas, events, detach } = attach(() => true, screenView, {
+      touchMode: () => "trackpad",
+      wheelX: () => true,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 400, 300);
+    touch(canvas, "pointerdown", 3, 500, 300);
+    touch(canvas, "pointermove", 1, 300, 255);
+    touch(canvas, "pointermove", 2, 400, 255);
+    expect(events).toEqual([{ kind: "wheel", delta: 1 }]);
+    events.length = 0;
+
+    // The third finger's cancel must not end the active two-finger scroll.
+    touch(canvas, "pointercancel", 3, 500, 300);
+    touch(canvas, "pointermove", 1, 300, 205);
+    touch(canvas, "pointermove", 2, 400, 205);
     expect(events).toEqual([{ kind: "wheel", delta: 1 }]);
     detach();
   });

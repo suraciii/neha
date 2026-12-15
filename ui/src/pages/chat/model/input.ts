@@ -225,6 +225,10 @@ const MIN_CURSOR_FRAME_MS = 4;
 // Two watched taps this close together and near the same point toggle the
 // picture zoom, as a double click does with a mouse.
 const WATCH_DOUBLE_TAP_SLOP = 24;
+// A touch double tap also makes the browser synthesize a mouse dblclick right
+// after its pointerup. The synthesized copy arrives close to the double tap
+// that already toggled the zoom, and a real mouse press clears the guard.
+const TOUCH_SYNTHETIC_DBLCLICK_MS = 800;
 
 /** Returns the X button a browser pointer button names. */
 function buttonFor(button: number): number | null {
@@ -392,6 +396,9 @@ export function attachInput(
   // Watching: the previous short one-finger tap, so a second one can toggle
   // the picture zoom.
   let lastWatchTap: { x: number; y: number; at: number } | null = null;
+  // When the adapter's own touch/pen double tap toggled the zoom, so the
+  // browser's synthesized dblclick for the same taps is not counted twice.
+  let lastSyntheticDblclickAt: number | null = null;
   // A mouse drag or one-finger touch pan that pans a watched picture.
   let panning: { x: number; y: number; source: "mouse" | "touch" } | null = null;
   // The controlled mouse position waiting for the next animation frame, and
@@ -1046,6 +1053,7 @@ export function attachInput(
     twoFinger = null;
     lastTapAt = null;
     lastWatchTap = null;
+    lastSyntheticDblclickAt = null;
     panning = null;
     panMotion = null;
     wheelY = 0;
@@ -1095,6 +1103,7 @@ export function attachInput(
     twoFinger = null;
     lastTapAt = null;
     lastWatchTap = null;
+    lastSyntheticDblclickAt = null;
     if (panning?.source === "touch") panning = null;
     panMotion = null;
     wheelY = 0;
@@ -1514,6 +1523,7 @@ export function attachInput(
           Math.hypot(touch.x - previous.x, touch.y - previous.y) <= WATCH_DOUBLE_TAP_SLOP
         ) {
           lastWatchTap = null;
+          lastSyntheticDblclickAt = now();
           options.view?.toggleZoom(touch.x, touch.y);
         } else {
           lastWatchTap = { x: touch.x, y: touch.y, at };
@@ -1589,6 +1599,12 @@ export function attachInput(
 
   function onTouchCancel(event: PointerEvent) {
     const touch = touches.get(event.pointerId);
+    // An inert third finger's cancel belongs to no gesture; the first two
+    // fingers keep scrolling, pinching, or panning.
+    if (touch?.inert === true) {
+      touches.delete(event.pointerId);
+      return;
+    }
     const s = single;
     if (s?.id === event.pointerId) {
       if (s.sent) {
@@ -1624,6 +1640,8 @@ export function attachInput(
 
   function onPointerDown(event: PointerEvent) {
     reconcile();
+    // A real mouse press owns any dblclick that follows it.
+    if (!isTouchLike(event)) lastSyntheticDblclickAt = null;
     if (isTouchLike(event)) {
       onTouchDown(event);
       return;
@@ -1743,6 +1761,16 @@ export function attachInput(
   // controlled one keeps both clicks for the desktop.
   function onDoubleClick(event: MouseEvent) {
     if (options.controlled()) return;
+    if (
+      lastSyntheticDblclickAt !== null &&
+      now() - lastSyntheticDblclickAt <= TOUCH_SYNTHETIC_DBLCLICK_MS
+    ) {
+      // The touch/pen double tap already toggled the zoom in onTouchUp; the
+      // browser's synthesized dblclick for the same taps is not a second one.
+      lastSyntheticDblclickAt = null;
+      event.preventDefault();
+      return;
+    }
     event.preventDefault();
     options.view?.toggleZoom(event.clientX, event.clientY);
   }

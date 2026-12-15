@@ -176,9 +176,12 @@
    it reads in the display's own white ink instead of the accent, which
    vanishes on the black ground. */
 
-  .screen__viewport canvas:focus-visible,
-  .screen__view canvas:focus-visible {
-    outline: 2px solid var(--screen-ink);
+  .screen__viewport canvas[tabindex="0"]:focus-visible,
+  .screen__view canvas[tabindex="0"]:focus-visible {
+    /* noVNC sets `outline: none` inline; the tab-order attribute scopes the
+       ring to the watched canvas and !important keeps the ring visible even
+       if an inline style returns during a reconnect. */
+    outline: 2px solid var(--screen-ink) !important;
     outline-offset: -2px;
   }
 

@@ -80,6 +80,11 @@ import {
 } from "./screenSupport";
 import "./ScreenPanel.css";
 
+// A dismissed popover's completion click can arrive after pointerup, later
+// than a 0ms task on touch screens. The swallow waits this bounded fallback
+// without ever swallowing a later genuine press.
+const CLICK_SWALLOW_TIMEOUT_MS = 1000;
+
 export interface ScreenPanelProps {
   // The Bot whose screen this panel shows.
   bot: string;
@@ -309,6 +314,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let cursorActive = false;
   let landscapeQuery: MediaQueryList | null = null;
   let syncLandscape: (() => void) | null = null;
+  // The first sync adopts the opening orientation, so a room that opens
+  // directly in landscape starts collapsed to the picture like a rotation.
+  let landscapeInitialized = false;
   // The edge scroll strip's pointer drag and wheel accumulator.
   let edgeScrollPointer: number | null = null;
   let edgeScrollTarget: HTMLElement | null = null;
@@ -320,8 +328,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let edgeScrollAccum = 0;
   // A click that completes the press which dismissed a popover is swallowed
   // once. The panel owns it so it survives the popover's unmount and is
-  // released when the panel itself closes.
+  // released when the panel itself closes. A browser sends that completion
+  // click after pointerup (on a touch screen often hundreds of milliseconds
+  // later), so the listener stays armed until the click arrives, the next
+  // pointerdown starts a fresh press, or the bounded fallback expires.
   let swallowClick: ((event: Event) => void) | null = null;
+  let swallowNextPress: ((event: Event) => void) | null = null;
   let swallowTimer: ReturnType<typeof setTimeout> | null = null;
 
   // A memo, not an effect: the picture, the buttons, and the stage all read the
@@ -535,6 +547,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function syncCanvasTabIndex() {
     const canvas = attachedCanvas ?? host?.querySelector("canvas");
     if (!canvas) return;
+    // noVNC writes `outline: none` inline onto its canvas in the constructor,
+    // which outranks the stylesheet's focus-visible ring. Clear that inline
+    // style so the watched canvas's keyboard focus is actually visible; the
+    // controlled canvas stays out of the Tab order and draws no ring.
+    canvas.style.removeProperty("outline");
     canvas.tabIndex = controlled() && !readOnly() ? -1 : 0;
   }
 
@@ -1634,6 +1651,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       window.removeEventListener("click", swallowClick, true);
       swallowClick = null;
     }
+    if (swallowNextPress !== null) {
+      window.removeEventListener("pointerdown", swallowNextPress, true);
+      swallowNextPress = null;
+    }
     if (swallowTimer !== null) {
       clearTimeout(swallowTimer);
       swallowTimer = null;
@@ -1642,24 +1663,25 @@ export default function ScreenPanel(props: ScreenPanelProps) {
 
   function armClickSwallow() {
     stopClickSwallow();
+    // The listener added during this pointerdown does not receive that same
+    // event; it disarms on the next genuine press so its own click is free.
+    const nextPress = () => {
+      stopClickSwallow();
+    };
     const swallow = (click: Event) => {
       click.preventDefault();
       click.stopPropagation();
-      if (swallowClick === swallow) {
-        swallowClick = null;
-        window.removeEventListener("click", swallow, true);
-      }
+      stopClickSwallow();
     };
+    swallowNextPress = nextPress;
     swallowClick = swallow;
+    window.addEventListener("pointerdown", nextPress, true);
     window.addEventListener("click", swallow, true);
     if (typeof setTimeout === "function") {
       swallowTimer = setTimeout(() => {
         swallowTimer = null;
-        if (swallowClick === swallow) {
-          swallowClick = null;
-          window.removeEventListener("click", swallow, true);
-        }
-      }, 0);
+        if (swallowClick === swallow) stopClickSwallow();
+      }, CLICK_SWALLOW_TIMEOUT_MS);
     }
   }
 
@@ -1739,6 +1761,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setModifiers([]);
     setScrollMode(false);
     setChromeCollapsed(false);
+    // A retry or Bot change while already in landscape must keep the chrome
+    // collapsed; the first connection has no query yet and onSettled syncs it.
+    syncLandscape?.();
     setWorkbenchView("screen");
     screen = openScreen(
       element,
@@ -2149,12 +2174,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         setLandscape(query.matches);
         if (!query.matches) {
           setChromeCollapsed(false);
+          landscapeInitialized = true;
           return;
         }
-        if (!wasLandscape) {
+        if (!wasLandscape || !landscapeInitialized) {
           const expand = untrack(() => error() !== null || vaultOpen() || keysOpen());
           setChromeCollapsed(!expand);
         }
+        landscapeInitialized = true;
       };
       syncLandscape();
       query.addEventListener?.("change", syncLandscape);

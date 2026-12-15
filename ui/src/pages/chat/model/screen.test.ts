@@ -1,3 +1,4 @@
+import RFB from "@novnc/novnc";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -701,5 +702,132 @@ describe("one Bot's screen", () => {
       },
     );
     expect(urls).toEqual(["ws://localhost:3000/api/screens/bot-7"]);
+  });
+});
+
+// A raw WebSocket-shaped channel for noVNC's Websock.attach. It stays
+// connecting, so the real RFB never performs a handshake or opens a socket.
+function rawChannel() {
+  return {
+    readyState: 0,
+    protocol: "",
+    binaryType: "arraybuffer",
+    onopen: null as ((event: Event) => void) | null,
+    onclose: null as ((event: CloseEvent) => void) | null,
+    onerror: null as ((event: Event) => void) | null,
+    onmessage: null as ((event: MessageEvent) => void) | null,
+    send: () => {},
+    close: () => {},
+  };
+}
+
+class RealViewerTransport implements ScreenTransport {
+  readonly channel = rawChannel();
+  readonly sent: string[] = [];
+  closed = false;
+
+  send(frame: ScreenFrame) {
+    this.sent.push(JSON.stringify(frame));
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+// The real RFB needs a ResizeObserver and a 2D canvas context that jsdom does
+// not provide. Neither is exercised by the focus wiring under test.
+function withNoVncDom(run: () => void) {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const secure = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+  Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+  try {
+    run();
+  } finally {
+    getContext.mockRestore();
+    vi.unstubAllGlobals();
+    if (secure) Object.defineProperty(window, "isSecureContext", secure);
+    else Reflect.deleteProperty(window, "isSecureContext");
+  }
+}
+
+describe("the real noVNC viewer", () => {
+  it("turns off focusOnClick on the actual RFB instance openScreen creates", () => {
+    withNoVncDom(() => {
+      const target = document.createElement("div");
+      document.body.appendChild(target);
+      const opened: ScreenViewer[] = [];
+      openScreen(
+        target,
+        "bot-1",
+        { onState: () => {}, onControl: () => {}, onError: () => {} },
+        {
+          create: (viewerTarget, channel) => {
+            const viewer = new RFB(viewerTarget, channel as object, { shared: true });
+            const screenViewer = viewer as unknown as ScreenViewer;
+            opened.push(screenViewer);
+            return screenViewer;
+          },
+          connect: () => new RealViewerTransport(),
+        },
+      );
+      try {
+        const viewer = opened[0];
+        if (!viewer) throw new Error("openScreen did not create a viewer");
+        expect(viewer.focusOnClick).toBe(false);
+        expect(viewer.viewOnly).toBe(true);
+        // The panel's first flow step is still applied to the real viewer.
+        expect(viewer.qualityLevel).toBe(6);
+        expect(viewer.compressionLevel).toBe(2);
+        const canvas = target.querySelector("canvas");
+        expect(canvas).not.toBeNull();
+        if (!canvas) return;
+
+        // A real mousedown on the real noVNC canvas must not steal focus.
+        const textarea = document.createElement("textarea");
+        document.body.appendChild(textarea);
+        textarea.focus();
+        expect(document.activeElement).toBe(textarea);
+        canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        expect(document.activeElement).toBe(textarea);
+        textarea.remove();
+      } finally {
+        target.remove();
+      }
+    });
+  });
+
+  it("shows the default RFB focus steal that turning focusOnClick off prevents", () => {
+    withNoVncDom(() => {
+      const target = document.createElement("div");
+      const textarea = document.createElement("textarea");
+      document.body.append(target, textarea);
+      try {
+        const viewer = new RFB(target, rawChannel(), { shared: true });
+        const canvas = target.querySelector("canvas");
+        expect(canvas).not.toBeNull();
+        if (!canvas) return;
+        expect(viewer.focusOnClick).toBe(true);
+        textarea.focus();
+        canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        expect(document.activeElement).toBe(canvas);
+
+        viewer.focusOnClick = false;
+        textarea.focus();
+        canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        expect(document.activeElement).toBe(textarea);
+      } finally {
+        target.remove();
+        textarea.remove();
+      }
+    });
   });
 });

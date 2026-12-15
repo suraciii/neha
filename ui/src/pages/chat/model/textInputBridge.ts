@@ -401,7 +401,10 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     const text = stripAnchor(raw);
     resetAnchor();
     holdIgnoreInput();
-    if (text !== "") sendTypedText(text, true, true);
+    // A composition commit is always text: a single character under a sticky
+    // modifier must not turn into a key chord, and a Space without text input
+    // reports why instead of dropping it.
+    if (text !== "") sendText(text, true);
   }
 
   function onKeyDown(event: KeyboardEvent) {

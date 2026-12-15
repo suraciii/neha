@@ -842,18 +842,31 @@ describe("real browser input sequences", () => {
     ]);
     expect(modifiers.at(-1)).toEqual([]);
 
-    // A single-character composition commit under the modifier is a chord.
+    // A composition commit is always text, even one character under a sticky
+    // modifier: it lifts the modifier for the injection and never becomes a
+    // Ctrl+C style chord.
     text.toggleModifier(0xffe3);
     sent.length = 0;
     composition(textarea, "compositionstart");
     composition(textarea, "compositionend", "c");
     expect(sent).toEqual([
-      { kind: "key", keysym: 0x63, pressed: true },
-      { kind: "key", keysym: 0x63, pressed: false },
       { kind: "key", keysym: 0xffe3, pressed: false },
+      { kind: "text", text: "c" },
     ]);
     expect(modifiers.at(-1)).toEqual([]);
     inputEvent(textarea);
+  });
+
+  it("reports unsupported text for a single-character composition commit under a sticky modifier", () => {
+    const { text, textarea, sent, errors, modifiers, setCapabilities } = ready();
+    setCapabilities({ ...CAPABILITIES, text: false });
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "c");
+    expect(sent).toEqual([]);
+    expect(errors).toEqual(["text_unsupported"]);
+    expect(modifiers.at(-1)).toEqual([{ keysym: 0xffe3, locked: false }]);
   });
 
   it("turns a deleted sentinel into Backspace on the input fallback", () => {
