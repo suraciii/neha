@@ -123,6 +123,53 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         {"neha-space", "neha-host"},
         "keep Kubernetes Supervisor decoupled from Space and Control Plane runtimes",
     ),
+    "neha-record": (
+        {
+            "neha-space",
+            "neha-space-api",
+            "neha-loop",
+            "neha-sql",
+            "neha-record-sql",
+            "neha-host",
+            "neha-host-api",
+            "neha-mcp",
+            "neha-channel",
+            "neha-computer",
+            "neha-blob",
+            "neha-ssh",
+            "neha-model-client",
+            "neha-supervisor-client",
+            "neha-app",
+            "neha-gateway",
+            "neha-wire",
+            "neha-vault",
+            "neha-bot",
+            "neha-deployment",
+        },
+        "keep `neha-record` pure domain with no SQL, app, or sibling infrastructure dependencies",
+    ),
+    "neha-record-sql": (
+        {
+            "neha-app",
+            "neha-gateway",
+            "neha-host",
+            "neha-host-api",
+            "neha-space",
+            "neha-space-api",
+            "neha-loop",
+            "neha-supervisor-docker",
+            "neha-supervisor-k8s",
+            "neha-wire",
+            "neha-blob",
+            "neha-channel",
+            "neha-computer",
+            "neha-mcp",
+            "neha-model-client",
+            "neha-ssh",
+            "neha-supervisor-client",
+        },
+        "keep `neha-record-sql` an infra adapter below app shells; share only domain and base infra crates",
+    ),
 }
 
 CONTROL_PLANE_FORBIDDEN_SYMBOLS = (
@@ -147,7 +194,6 @@ VAULT_FORBIDDEN_T2_MODULES = {
 # `billing -> workers` cycle) in `crates/neha-space/src/`. Never add new entries
 # here; remove an entry in the same PR that removes the edge (stale entries fail).
 NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
-    ("crates/neha-space/src/billing.rs", "workers"),
     ("crates/neha-space/src/bot/automation.rs", "commands"),
     ("crates/neha-space/src/bot/automation.rs", "server"),
     ("crates/neha-space/src/bot/automation/commands.rs", "commands"),
@@ -182,7 +228,6 @@ NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("crates/neha-space/src/screens.rs", "server"),
     ("crates/neha-space/src/screens/control.rs", "server"),
     ("crates/neha-space/src/state/runtime.rs", "bot"),
-    ("crates/neha-space/src/store/channel.rs", "channel"),
     ("crates/neha-space/src/workers.rs", "server"),
 })
 

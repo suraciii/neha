@@ -95,7 +95,7 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
         ))
         .await
         .unwrap();
-    let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+    let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
         .await
         .unwrap();
     let provider = Id::new();

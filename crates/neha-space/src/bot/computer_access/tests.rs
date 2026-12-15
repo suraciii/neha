@@ -628,7 +628,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     watcher.origin = RunOrigin::StandingWork;
     watcher.standing_work = Some(work);
     watcher.standing_scheduled_at = Some(at);
-    watcher.command = crate::bot::automation::watcher_trigger_command(work, at);
+    watcher.command = crate::state::taint::watcher_trigger_command(work, at);
     state.runs.insert(watcher.id, watcher.clone());
     assert!(
         tainted_outside_computer(&state, &watcher, laptop),

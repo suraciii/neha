@@ -3223,6 +3223,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-record"
+version = "2026.12.1"
+dependencies = [
+ "futures-util",
+ "jiff 1.0.3",
+ "neha",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "ts-rs",
+ "url",
+]
+
+[[package]]
+name = "neha-record-sql"
+version = "2026.12.1"
+dependencies = [
+ "futures-util",
+ "jiff 1.0.3",
+ "neha",
+ "neha-record",
+ "neha-sql",
+ "neha-telemetry",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "neha-sandbox"
 version = "2026.12.1"
 dependencies = [
@@ -3254,6 +3293,8 @@ dependencies = [
  "neha-mcp",
  "neha-model-client",
  "neha-net",
+ "neha-record",
+ "neha-record-sql",
  "neha-space-api",
  "neha-sql",
  "neha-ssh",
@@ -3270,7 +3311,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "socket2",
  "sqlx",
  "subtle",
  "tar",
@@ -3292,6 +3332,7 @@ name = "neha-space-api"
 version = "2026.12.1"
 dependencies = [
  "neha",
+ "neha-record",
  "serde",
  "serde_json",
  "ts-rs",

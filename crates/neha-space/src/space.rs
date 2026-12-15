@@ -260,10 +260,12 @@ impl OpeningSpace {
             let worker_runtime = self.server.plane.worker_runtime.clone();
             self.tasks.spawn(async move {
                 crate::billing::reconcile_unsynced_deployment_usage(
-                    &store,
+                    store.as_ref(),
                     &delegated,
                     parsed_space_id,
-                    worker_runtime.as_deref(),
+                    worker_runtime
+                        .as_deref()
+                        .map(|worker| worker as &dyn crate::billing::BillingNotifier),
                 )
                 .await;
             });

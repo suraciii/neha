@@ -120,6 +120,11 @@ pub enum MigrationError {
     #[error("{0}")]
     Kek(#[from] kek::KekError),
 }
+impl From<crate::store::sql_error::SqlError> for MigrationError {
+    fn from(error: crate::store::sql_error::SqlError) -> Self {
+        Self::Store(error.into())
+    }
+}
 
 /// The completed migration and verification report.
 pub struct MigrationReport {
@@ -377,7 +382,10 @@ impl SourceSpace {
         // Rebuild only when the source marker is untrusted or when an early
         // schema 38 source predates either additive projection table.
         let rebuild_projections = schema_version < 38
-            || matches!(metadata.trust(), ProjectionTrust::Rebuild(_))
+            || matches!(
+                metadata.trust(crate::schema::build_schema_version()),
+                ProjectionTrust::Rebuild(_)
+            )
             || !file_scopes_present;
         Ok(Self {
             root: root.to_path_buf(),

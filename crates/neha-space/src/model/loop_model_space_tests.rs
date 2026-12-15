@@ -129,7 +129,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
 
     let meter = Arc::new(
         RunUsageMeter::new(
-            Arc::clone(&store),
+            store.clone(),
             Arc::clone(&clock),
             None,
             None,
@@ -206,7 +206,7 @@ async fn empty_retries_bill_each_attempt_individually_without_tier_overbilling_a
         .unwrap();
     let meter2 = Arc::new(
         RunUsageMeter::new(
-            Arc::clone(&store),
+            store.clone(),
             clock,
             None,
             None,
@@ -278,7 +278,7 @@ async fn responses_incomplete_unknown_reason_and_empty_preserve_usage_and_cost()
     let store = Arc::new(crate::store::Store::open(&home).await.unwrap());
     let user_id = Id::new();
     let meter = Arc::new(RunUsageMeter::new(
-        Arc::clone(&store),
+        store.clone(),
         Arc::new(crate::clock::SystemClock),
         None,
         None,

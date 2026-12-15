@@ -498,12 +498,12 @@ fn archive_referenced_keys(rows: &[WorkspaceArchiveRow]) -> HashSet<String> {
 
 /// Records a wake when the manager observes the Worker come online.
 pub(super) async fn note_awake(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) {
-    record_workspace_awake(&server.store, Some(runtime), computer).await;
+    record_workspace_awake(server.store.as_ref(), Some(runtime), computer).await;
 }
 
 /// Records a Worker stop without clearing a last-Bot `unassigned_since`.
 pub(super) async fn note_stop(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) {
-    record_workspace_stop(&server.store, Some(runtime), computer).await;
+    record_workspace_stop(server.store.as_ref(), Some(runtime), computer).await;
 }
 
 /// Decides whether one active Computer may start archiving now.

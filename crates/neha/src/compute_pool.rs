@@ -37,6 +37,26 @@ pub fn valid_compute_pool(value: &str) -> bool {
         .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
+/// Reads `NEHA_COMPUTE_POOL`; an unset or empty value names the default pool.
+pub fn compute_pool_from_env() -> Result<String, crate::config::ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_COMPUTE_POOL") else {
+        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
+    };
+    let value = value.to_str().ok_or_else(|| {
+        crate::config::ConfigError::Invalid("NEHA_COMPUTE_POOL is not UTF-8".to_owned())
+    })?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
+    }
+    if !valid_compute_pool(trimmed) {
+        return Err(crate::config::ConfigError::Invalid(
+            "NEHA_COMPUTE_POOL must match [a-z0-9][a-z0-9-]{0,31}".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

@@ -1156,7 +1156,7 @@ async fn download_files(
             }
         };
         let outcome = match crate::commands::record_prepared_file(
-            &server.store,
+            server.store.as_ref(),
             &server.state,
             account.id,
             Author::User(account.id),

@@ -55,7 +55,7 @@ pub struct OfflineSpace {
 }
 
 enum Inner {
-    Sqlite(Arc<Store>),
+    Sqlite(Arc<dyn crate::store::RecordBackend>),
     /// The home holds no database, so this Space has no channel state.
     ///
     /// Opening must never create one: a cold Space cleanup reads "no
@@ -717,7 +717,7 @@ mod tests {
         let kek: Arc<dyn KekProvider> = Arc::new(EnvKek::from_bytes([0x5a_u8; 32]));
         let secrets = Secrets::load_with_kek(
             &home,
-            Arc::clone(&store),
+            store.clone(),
             scope,
             DeploymentMode::Standalone,
             Some(Arc::clone(&kek)),

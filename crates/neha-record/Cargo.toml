@@ -1,0 +1,37 @@
+[package]
+name = "neha-record"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "domain"
+
+[features]
+default = []
+# Exposes test-only helpers to workspace tests.
+test-support = []
+
+[dependencies]
+neha = { path = "../neha" }
+futures-util.workspace = true
+# The record's schedule rules resolve saved IANA zones through neha::time.
+jiff = { workspace = true, features = ["tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+ts-rs.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

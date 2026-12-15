@@ -671,7 +671,7 @@ impl<'a> StandingOps<'a> {
                 .await;
         }
         if matches!(work.trigger, StandingTrigger::Watch(_)) {
-            let run = standing_check_run_id(work_id, scheduled_at);
+            let run = crate::state::standing::standing_check_run_id(work_id, scheduled_at);
             let queue_command = if manual {
                 command
             } else {
@@ -906,7 +906,8 @@ impl<'a> StandingOps<'a> {
                 let worker_runtime = self
                     .server
                     .and_then(|server| server.plane.worker_runtime.as_deref())
-                    .or(meter_worker.as_deref());
+                    .or(meter_worker.as_deref())
+                    .map(|worker| worker as &dyn crate::billing::BillingNotifier);
                 if let Err(refusal) =
                     crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
                         store: record.as_ref(),
@@ -1397,7 +1398,7 @@ impl<'a> StandingOps<'a> {
                     current.exit_code,
                     false,
                 ),
-                command_for_check(check),
+                crate::state::taint::watcher_trigger_command(work_id, scheduled_at),
             )?,
             fingerprint,
             self.fired_draft(
@@ -1658,10 +1659,6 @@ fn check_command(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-check", work, at)
 }
 
-fn command_for_check(check: Id) -> Id {
-    Id::from_deterministic(0, &[b"standing-check-work", check.as_uuid().as_bytes()])
-}
-
 fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
     standing_command_id(
         if message {
@@ -1672,20 +1669,6 @@ fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
         work,
         at,
     )
-}
-
-fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
-    standing_command_id(b"standing-check-run", work, at)
-}
-
-/// Returns the command identifier a Watcher trigger Run records for one fire.
-///
-/// The trigger Run is queued with the command derived from its quiet check
-/// Run, so the Run's own `command` is the durable proof that its trigger text
-/// carries command output. Nothing is read from another row or from the
-/// prompt.
-pub(crate) fn watcher_trigger_command(work: Id, at: Timestamp) -> Id {
-    command_for_check(standing_check_run_id(work, at))
 }
 
 fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {

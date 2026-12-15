@@ -21,6 +21,7 @@ use crate::kek;
 use crate::net::OutboundAllowEntry;
 
 pub use neha::config::ConfigError;
+pub use neha::config::DatabasePlan;
 pub use neha::config::{S3Storage, Storage};
 pub use neha::deployment::DeploymentMode;
 
@@ -348,28 +349,9 @@ fn utf8_env(
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
 pub use neha::compute_pool::{
-    COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, default_compute_pool, valid_compute_pool,
+    COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, compute_pool_from_env, default_compute_pool,
+    valid_compute_pool,
 };
-
-/// Reads `NEHA_COMPUTE_POOL`; an unset or empty value names the default pool.
-pub fn compute_pool_from_env() -> Result<String, ConfigError> {
-    let Some(value) = std::env::var_os("NEHA_COMPUTE_POOL") else {
-        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
-    };
-    let value = value
-        .to_str()
-        .ok_or_else(|| ConfigError::Invalid("NEHA_COMPUTE_POOL is not UTF-8".to_owned()))?;
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
-    }
-    if !valid_compute_pool(trimmed) {
-        return Err(ConfigError::Invalid(
-            "NEHA_COMPUTE_POOL must match [a-z0-9][a-z0-9-]{0,31}".to_owned(),
-        ));
-    }
-    Ok(trimmed.to_owned())
-}
 
 /// Reads the optional `NEHA_DEFAULT_SPACE_QUOTA` environment default for open registration.
 pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
@@ -396,46 +378,9 @@ pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
     Ok(Some(quota))
 }
 
-/// The default number of silent days before a Hosted Computer Workspace is
-/// archived. Zero disables archiving, which keeps Local, Docker, and existing
-/// deployments unchanged.
-pub const DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS: u32 = 0;
-
-/// The largest accepted `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` value (ten years).
-pub const MAX_WORKSPACE_ARCHIVE_IDLE_DAYS: u32 = 3_650;
-
-/// Whether Hosted Computer Workspaces should be archived, and after how many
-/// silent days.
-///
-/// `enabled` is false when the deployment keeps every Desktop awake with
-/// `NEHA_WORKER_ALWAYS_ON`; an always-on deployment must neither archive a
-/// Workspace nor schedule a wakeup to consider archiving it. `idle_days` is
-/// zero when the feature is off, so the default configuration produces no
-/// archive deadlines at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorkspaceArchivePolicy {
-    /// Silent days before an eligible Workspace is due for archiving.
-    pub idle_days: u32,
-    /// False when the deployment keeps every Worker awake.
-    pub enabled: bool,
-}
-
-impl Default for WorkspaceArchivePolicy {
-    fn default() -> Self {
-        Self {
-            idle_days: DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
-            enabled: true,
-        }
-    }
-}
-
-impl WorkspaceArchivePolicy {
-    /// Returns whether archiving is configured to produce archive deadlines.
-    #[must_use]
-    pub const fn is_active(self) -> bool {
-        self.enabled && self.idle_days > 0
-    }
-}
+pub use neha_record::config::{
+    DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS, MAX_WORKSPACE_ARCHIVE_IDLE_DAYS, WorkspaceArchivePolicy,
+};
 
 /// Reads the Workspace archive policy from the process environment.
 ///
@@ -779,153 +724,6 @@ fn max_spaces_from_lookup(
         ConfigError::Invalid("NEHA_MAX_SPACES must be a whole number of Spaces".to_owned())
     })?;
     Ok((parsed > 0).then_some(parsed))
-}
-
-/// The database backend and PostgreSQL pool parameters resolved once at startup.
-#[derive(Clone, PartialEq, Eq)]
-pub enum DatabasePlan {
-    /// Local per-Space SQLite databases.
-    Sqlite,
-    /// Shared PostgreSQL pools.
-    Postgres {
-        /// The runtime PostgreSQL connection URL (`NEHA_DATABASE_URL`).
-        url: String,
-        /// The optional owner-role PostgreSQL URL for schema setup (`NEHA_PG_INIT_DATABASE_URL`).
-        init_url: Option<String>,
-        /// Optional pool size override (`NEHA_PG_MAX_CONNECTIONS`, at least 2).
-        max_connections: Option<u32>,
-        /// Optional prepared-statement cache capacity (`NEHA_PG_STATEMENT_CACHE`).
-        statement_cache: Option<usize>,
-    },
-}
-
-impl fmt::Debug for DatabasePlan {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Database URLs carry role passwords; redact them from logs and panic output.
-        match self {
-            Self::Sqlite => formatter.write_str("DatabasePlan::Sqlite"),
-            Self::Postgres {
-                init_url,
-                max_connections,
-                statement_cache,
-                ..
-            } => formatter
-                .debug_struct("DatabasePlan::Postgres")
-                .field("url", &"<redacted>")
-                .field("init_url", &init_url.as_ref().map(|_| "<redacted>"))
-                .field("max_connections", max_connections)
-                .field("statement_cache", statement_cache)
-                .finish(),
-        }
-    }
-}
-
-impl DatabasePlan {
-    /// Parses and validates database environment variables once for `deployment`.
-    pub fn from_env(deployment: DeploymentMode) -> Result<Self, ConfigError> {
-        Self::from_env_lookup(deployment, |name| std::env::var_os(name))
-    }
-
-    /// Returns whether this plan selects PostgreSQL.
-    #[must_use]
-    pub fn is_postgres(&self) -> bool {
-        matches!(self, Self::Postgres { .. })
-    }
-
-    pub(crate) fn from_env_lookup(
-        deployment: DeploymentMode,
-        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
-    ) -> Result<Self, ConfigError> {
-        let database = utf8_env(&mut lookup, "NEHA_DATABASE_URL")?;
-        let url = match database.as_deref().map(str::trim) {
-            None => {
-                if deployment.requires_postgres() {
-                    return Err(ConfigError::Invalid(format!(
-                        "a {} deployment requires NEHA_DATABASE_URL to name PostgreSQL; SQLite is only for Local mode",
-                        deployment.label()
-                    )));
-                }
-                return Ok(Self::Sqlite);
-            }
-            Some(value) if value.is_empty() || value.starts_with("sqlite:") => {
-                if deployment.requires_postgres() {
-                    return Err(ConfigError::Invalid(format!(
-                        "a {} deployment requires PostgreSQL, not SQLite; SQLite is only for Local mode",
-                        deployment.label()
-                    )));
-                }
-                return Ok(Self::Sqlite);
-            }
-            Some(value) => {
-                if deployment == DeploymentMode::Local {
-                    return Err(ConfigError::Invalid(
-                        "a Local deployment uses SQLite; PostgreSQL is for Standalone or Cluster"
-                            .to_owned(),
-                    ));
-                }
-                if !(value.starts_with("postgres://") || value.starts_with("postgresql://")) {
-                    return Err(ConfigError::Invalid(
-                        "NEHA_DATABASE_URL must be a postgres:// or postgresql:// URL".to_owned(),
-                    ));
-                }
-                value.to_owned()
-            }
-        };
-
-        let max_connections = match utf8_env(&mut lookup, "NEHA_PG_MAX_CONNECTIONS")? {
-            Some(value) => {
-                let max = value.trim().parse::<u32>().map_err(|_| {
-                    ConfigError::Invalid(
-                        "NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned(),
-                    )
-                })?;
-                if max < 2 {
-                    return Err(ConfigError::Invalid(
-                        "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
-                    ));
-                }
-                Some(max)
-            }
-            None => None,
-        };
-
-        let init_url = match utf8_env(&mut lookup, "NEHA_PG_INIT_DATABASE_URL")? {
-            Some(value) => {
-                let value = value.trim();
-                if value.is_empty() {
-                    None
-                } else if !(value.starts_with("postgres://") || value.starts_with("postgresql://"))
-                {
-                    return Err(ConfigError::Invalid(
-                        "NEHA_PG_INIT_DATABASE_URL must be a postgres:// or postgresql:// URL"
-                            .to_owned(),
-                    ));
-                } else {
-                    Some(value.to_owned())
-                }
-            }
-            None => None,
-        };
-
-        let statement_cache = match utf8_env(&mut lookup, "NEHA_PG_STATEMENT_CACHE")? {
-            Some(value) => {
-                let capacity = value.trim().parse::<usize>().map_err(|_| {
-                    ConfigError::Invalid(
-                        "NEHA_PG_STATEMENT_CACHE must be a non-negative integer".to_owned(),
-                    )
-                })?;
-                Some(capacity)
-            }
-            None => None,
-        };
-
-        Ok(Self::Postgres {
-            url,
-            init_url,
-            max_connections,
-            statement_cache,
-        })
-    }
 }
 
 /// The Hosted Computer worker subsystem mode resolved once at startup.

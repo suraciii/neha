@@ -33,7 +33,6 @@ use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
 use crate::state::State;
 use crate::state::StateAccess as _;
-use crate::store::Store;
 use crate::vault::{VaultSelection, VaultValueRef, open_stored_vault_value, secret_environment};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -264,7 +263,7 @@ pub(crate) struct RedactingRuntime<'a> {
     pub(crate) computer: Id,
     pub(crate) state: crate::state::StateRef<'a>,
     /// The record and its current Vault values.
-    pub(crate) store: &'a Store,
+    pub(crate) store: &'a dyn crate::store::RecordBackend,
     /// The local Package-data root, absent when this deployment refuses
     /// `stdio` MCP servers.
     pub(crate) local_plugins: Option<&'a LocalPluginRoot>,
@@ -1670,7 +1669,7 @@ impl RedactingRuntime<'_> {
 /// Resolves the Vault selection shared by action and reasoning redaction.
 async fn selected_vault_values(
     state: crate::state::StateRef<'_>,
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: Option<&Secrets>,
     system_env: &[(String, String)],
     acting: Id,
@@ -1732,7 +1731,7 @@ pub(crate) fn process_scrubber(
 /// instead of answering it.
 pub(crate) async fn inspect_scrubber(
     state: crate::state::StateRef<'_>,
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: Option<&Secrets>,
     acting: Id,
     computer: Id,
@@ -1756,7 +1755,7 @@ pub(crate) async fn inspect_scrubber(
 /// caller must withhold the text rather than persist a partial scrub.
 async fn redaction_values(
     state: crate::state::StateRef<'_>,
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: Option<&Secrets>,
     acting: Id,
     computer: Id,
@@ -1810,7 +1809,7 @@ fn previously_exposed(
 /// Opens the historical values this Computer may still hold.
 async fn historical_values(
     state: crate::state::StateRef<'_>,
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: &Secrets,
     acting: Id,
     mut previous: Vec<VaultValueRef>,
@@ -1879,7 +1878,7 @@ pub(crate) struct VaultReasoningRedactor<'a> {
     secret: Option<String>,
     system_env: Vec<(String, String)>,
     state: crate::state::StateRef<'a>,
-    store: &'a Store,
+    store: &'a dyn crate::store::RecordBackend,
     secrets: Option<&'a Secrets>,
     computer: Id,
     bot: Id,
@@ -1893,7 +1892,7 @@ impl<'a> VaultReasoningRedactor<'a> {
         secret: Option<String>,
         system_env: Vec<(String, String)>,
         state: crate::state::StateRef<'a>,
-        store: &'a Store,
+        store: &'a dyn crate::store::RecordBackend,
         secrets: Option<&'a Secrets>,
         computer: Id,
         bot: Id,
@@ -4516,7 +4515,7 @@ mod tests {
             system_env: Vec::new(),
             computer: panel.home,
             state: &panel.space.plane.state,
-            store: &panel.space.plane.store,
+            store: panel.space.plane.store.as_ref(),
             local_plugins: panel.space.plane.local_plugins.as_ref(),
             blobs: &panel.space.plane.blobs,
             bot: panel.bot,
@@ -4891,7 +4890,7 @@ mod tests {
             system_env: Vec::new(),
             computer,
             state: &space.plane.state,
-            store: &space.plane.store,
+            store: space.plane.store.as_ref(),
             local_plugins: Some(space.local_plugins()),
             blobs: &space.plane.blobs,
             bot,

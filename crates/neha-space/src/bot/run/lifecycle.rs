@@ -242,7 +242,7 @@ pub(crate) async fn start_run(
 /// resolution and pre-flight quota enforcement.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resume_pending_with_billing(
-    store: Option<&crate::store::Store>,
+    store: Option<&dyn crate::store::RecordBackend>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
@@ -311,7 +311,8 @@ pub(crate) async fn resume_pending_with_billing(
                 delegated_models: delegated,
                 space_id,
                 reservations,
-                worker_runtime,
+                worker_runtime: worker_runtime
+                    .map(|worker| worker as &dyn crate::billing::BillingNotifier),
                 scope: provider.scope,
                 model_name: &model.name,
                 model_priced: model.pricing.is_some(),
@@ -397,7 +398,7 @@ fn personal_refusal(refusal: crate::model::personal::Refusal) -> ApiError {
 
 #[allow(clippy::too_many_arguments)]
 async fn resolve_run_model(
-    store: Option<&crate::store::Store>,
+    store: Option<&dyn crate::store::RecordBackend>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
@@ -1717,7 +1718,7 @@ mod tests {
 
         assert!(
             start_run(
-                &space.plane.store,
+                space.plane.store.as_ref(),
                 &space.plane.state,
                 &space.plane.events,
                 &space.plane.fanout,

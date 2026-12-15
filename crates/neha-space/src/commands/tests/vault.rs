@@ -238,7 +238,7 @@ async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
 
     super::super::vault_list_json(
         listing,
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.secrets,
         &space.plane.state,
     )
@@ -827,7 +827,7 @@ async fn a_selection_revoked_before_the_read_is_unavailable() {
         .bots = VaultBots::Chosen(vec![Id::new()]);
 
     let read = super::super::read_selected_vault_value(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -1100,7 +1100,7 @@ async fn an_unreadable_value_carries_the_generation_it_could_not_open() {
     };
 
     let read = super::super::read_selected_vault_value(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -1157,7 +1157,7 @@ async fn a_final_replacement_does_not_hide_the_unreadable_generation() {
     // old generation, so a historical scrub cannot treat the new value as
     // the one the Computer already holds.
     let read = super::super::read_selected_vault_value_bounded(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -1449,7 +1449,7 @@ async fn a_vault_listing_retries_a_generation_a_replacement_rotated() {
         .await
         .unwrap();
     let readable = super::super::vault_entry_readable(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.secrets,
         &space.plane.state,
         listed_entry.entry,
@@ -2433,7 +2433,7 @@ async fn an_unreadable_value_is_left_out_of_the_delivery() {
     corrupt_vault_value(&space, corrupt).await;
 
     let (environment, unreadable) = super::super::secret_environment(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -3853,7 +3853,7 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
         "I could not read the Vault entry \"site-api-key\"."
     );
     super::super::record_recovered_action(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.events,
         &space.plane.fanout,
@@ -4006,7 +4006,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         "the refusal is value-free: {refusal}"
     );
     super::super::record_recovered_action(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.events,
         &space.plane.fanout,
@@ -4024,7 +4024,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
     let reply = super::super::unrecoverable_action_reply(&detail);
     assert!(!reply.contains(value));
     super::super::finish_completion(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &request,
         super::super::RunOutcome::Reply {
@@ -4074,7 +4074,7 @@ async fn only_a_usable_vault_secret_reaches_the_actions_environment() {
     }
 
     let (environment, unreadable) = super::super::secret_environment(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner,
@@ -4111,7 +4111,7 @@ async fn a_corrupt_stored_value_is_unreadable_not_fatal() {
     corrupt_vault_value(&space, corrupt).await;
 
     let (environment, unreadable) = super::super::secret_environment(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner,
@@ -4584,7 +4584,7 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         None,
         Vec::new(),
         &space.plane.state,
-        &space.plane.store,
+        space.plane.store.as_ref(),
         Some(&space.plane.secrets),
         computer,
         bot,
@@ -4715,7 +4715,7 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
         None,
         Vec::new(),
         &space.plane.state,
-        &space.plane.store,
+        space.plane.store.as_ref(),
         Some(&space.plane.secrets),
         computer,
         bot,
@@ -4852,7 +4852,7 @@ async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
         None,
         Vec::new(),
         &space.plane.state,
-        &space.plane.store,
+        space.plane.store.as_ref(),
         Some(&space.plane.secrets),
         computer,
         bot,
@@ -4899,7 +4899,7 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
         None,
         Vec::new(),
         &space.plane.state,
-        &space.plane.store,
+        space.plane.store.as_ref(),
         Some(&space.plane.secrets),
         computer,
         bot,
@@ -5236,7 +5236,7 @@ async fn a_legacy_value_that_starts_with_a_brace_is_not_read_as_structured() {
     }
     assert_eq!(vault_value(&space, entry).await.as_deref(), Some(raw));
     let (environment, unreadable) = super::super::secret_environment(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -5411,7 +5411,7 @@ async fn a_one_off_entry_is_dropped_when_its_run_finishes() {
     );
     {
         let (environment, unreadable) = super::super::secret_environment(
-            &space.plane.store,
+            space.plane.store.as_ref(),
             &space.plane.state,
             &space.plane.secrets,
             owner.id,
@@ -5598,7 +5598,7 @@ async fn a_structured_card_saves_defaults_and_delivers_a_file() {
 
     // Delivery puts the multiline key in a file and the passphrase in the env.
     let (environment, unreadable) = super::super::secret_environment(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -5752,7 +5752,7 @@ async fn an_unrelated_append_keeps_a_one_off_value_and_the_run_end_removes_it() 
         "an ordinary append never deletes a one-off value"
     );
     let (environment, unreadable) = super::super::secret_environment(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -6773,7 +6773,7 @@ async fn a_legacy_entry_whose_delivery_names_collide_is_skipped() {
 
     // The undeliverable entry is left out; the healthy one still arrives.
     let (environment, unreadable) = super::super::secret_environment(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -6842,7 +6842,7 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
     assert_eq!(credential.template, Some(neha::vault::VaultTemplate::Ssh));
     assert_eq!(credential.schema, neha::vault::VaultSchema::ssh());
     let auth = crate::vault::ssh_auth_from_credential(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -6960,7 +6960,7 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
         .unwrap(),
     );
     let auth = crate::vault::ssh_auth_from_credential(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -7056,7 +7056,7 @@ async fn a_one_off_ssh_entry_shadows_the_persistent_entry_of_the_same_name() {
     assert_eq!(credential.port, Some(2200));
     assert_eq!(credential.username.as_deref(), Some("deploy"));
     let auth = crate::vault::ssh_auth_from_credential(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -7075,7 +7075,7 @@ async fn a_one_off_ssh_entry_shadows_the_persistent_entry_of_the_same_name() {
 
     // The persistent entry is still usable on its own.
     let auth = crate::vault::ssh_auth_from_credential(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,
@@ -7299,7 +7299,7 @@ async fn only_ssh_shaped_vault_entries_can_back_an_ssh_computer() {
         .unwrap(),
     );
     let error = crate::vault::ssh_auth_from_credential(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.secrets,
         owner.id,

@@ -24,7 +24,7 @@ use crate::identity::Identity;
 use crate::postgres::cluster::ClusterNode;
 use crate::projection::{ProjectionMetadata, StoredEntityRow};
 use crate::store::postgres::{purge, read_projection, read_raw_events_from};
-use crate::store::{ProjectedStore, Store};
+use crate::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
 use neha::record::{EventDraft, EventKind};
 
 use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError, offline_marker_seq};
@@ -525,7 +525,7 @@ impl PgSpaceBackend {
             .bind(node.pod_id())
             .execute(&self.pool)
             .await
-            .map_err(crate::store::StoreError::Database);
+            .map_err(|error| crate::store::StoreError::Database(error.to_string()));
         result
     }
 }
@@ -539,17 +539,17 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&pool, space_id)
                 .await
-                .map_err(crate::store::StoreError::Database)?;
+                .map_err(|error| crate::store::StoreError::Database(error.to_string()))?;
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM space_cursors WHERE space_id = $1)",
             )
             .bind(*space_id.as_uuid())
             .fetch_one(tx.conn_mut())
             .await
-            .map_err(crate::store::StoreError::Database)?;
+            .map_err(|error| crate::store::StoreError::Database(error.to_string()))?;
             tx.commit()
                 .await
-                .map_err(crate::store::StoreError::Database)?;
+                .map_err(|error| crate::store::StoreError::Database(error.to_string()))?;
             Ok(exists)
         })
     }
@@ -859,7 +859,7 @@ mod tests {
         let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let identity = Identity::open_postgres_fenced(
             (*pool).clone(),
             space,
@@ -2013,7 +2013,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected_b = ProjectedStore::open(Arc::clone(&record_b)).await.unwrap();
+        let projected_b = ProjectedStore::open(record_b.clone()).await.unwrap();
         let owner_b = Id::new();
         let member_b = Id::new();
         projected_b

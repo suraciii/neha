@@ -8,14 +8,17 @@ import { actionDetail, actionSummary, isBuiltInTool, toolDisplayName } from "./t
 
 beforeEach(() => flush(() => setLocale("en-US")));
 
-// The Space owns the management tool list; read it from the Rust source rather
-// than keeping a second hardcoded copy here, so a new tool cannot ship without
-// a frontend name.
+// The Space owns the management tool list; read it from the Rust sources
+// rather than keeping a second hardcoded copy here, so a new tool cannot ship
+// without a frontend name. The shared tool vocabulary lives in `neha::tool`,
+// while the management list and its remaining names live in the loop.
 function spaceManagementNames(): string[] {
-  const source = readFileSync(
+  const source = [
+    resolve(process.cwd(), "..", "crates", "neha", "src", "tool.rs"),
     resolve(process.cwd(), "..", "crates", "neha-loop", "src", "tools", "space_management.rs"),
-    "utf8",
-  );
+  ]
+    .map((path) => readFileSync(path, "utf8"))
+    .join("\n");
   const constants = new Map<string, string>();
   for (const match of source.matchAll(/pub const (SPACE_[A-Z_]+): &str = "([a-z0-9_]+)";/g)) {
     const [, constant, name] = match;
@@ -24,7 +27,7 @@ function spaceManagementNames(): string[] {
   const list = /pub const SPACE_MANAGEMENT_NAMES: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(source);
   const entries = list?.[1];
   if (entries === undefined) {
-    throw new Error("SPACE_MANAGEMENT_NAMES is missing from space_management.rs");
+    throw new Error("SPACE_MANAGEMENT_NAMES is missing from the tool name sources");
   }
   return entries
     .split(",")

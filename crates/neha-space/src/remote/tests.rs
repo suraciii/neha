@@ -1173,7 +1173,7 @@ async fn slow_hosted() -> (
         release: Arc::clone(&release),
     });
     let meter = crate::compute_meter::ComputeMeter::new(
-        store,
+        store.backend(),
         state.clone(),
         Some(Id::new()),
         None,

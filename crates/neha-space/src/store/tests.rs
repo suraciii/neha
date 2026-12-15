@@ -1198,7 +1198,7 @@ async fn concurrent_appends_get_unique_sequences() {
     let store = Arc::new(store);
     let mut tasks = Vec::new();
     for _ in 0..8 {
-        let store = Arc::clone(&store);
+        let store = store.clone();
         tasks.push(tokio::spawn(async move {
             store
                 .append(request(vec![draft(EventKind::MessageAdded)]))
@@ -1668,10 +1668,13 @@ async fn a_newer_min_reader_version_refuses_to_reopen_the_record() {
 
     assert!(matches!(
         error,
-        StoreError::Schema(crate::schema::SchemaError::ReaderTooNew {
-            found,
-            supported,
-        }) if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+        StoreError::Schema(message)
+            if message
+                == crate::schema::SchemaError::ReaderTooNew {
+                    found: SCHEMA_VERSION + 1,
+                    supported: SCHEMA_VERSION,
+                }
+                .to_string()
     ));
 }
 

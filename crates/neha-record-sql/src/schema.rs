@@ -1,0 +1,1806 @@
+//! The Space database schema.
+//!
+//! One SQLite database holds the record and the Space's secret-adjacent
+//! tables. A home keeps it at a fixed name; the schema version lives inside
+//! the database and is upgraded in place.
+
+use sqlx::{Connection, SqliteConnection};
+use thiserror::Error;
+
+use neha::search::normalize_search_character;
+
+/// The schema version this build writes.
+pub const SCHEMA_VERSION: i64 = 46;
+
+/// Schema version that introduced the `background_processes` wakeup projection.
+///
+/// Online background-process persistence is gated on this fixed baseline, not
+/// on [`SCHEMA_VERSION`]: a rolling upgrade between newer schema baselines can
+/// still share the wakeup projection an N-1 schema 44 reader understands.
+pub const BACKGROUND_PROCESSES_SCHEMA_VERSION: i64 = 44;
+
+/// Schema version that introduced `computer_workspace_archives` and archive wakeups.
+///
+/// Online archive persistence is gated on this fixed baseline, not on
+/// [`SCHEMA_VERSION`]: a schema 45 reader already preserves archive wakeups,
+/// so an expanded 45/45 target stays safe during the v45 to v46 rollout.
+pub const WORKSPACE_ARCHIVES_SCHEMA_VERSION: i64 = 45;
+
+/// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
+///
+/// Cluster pool routing is gated on this fixed baseline, not on
+/// [`SCHEMA_VERSION`], so a later schema rollout keeps serving both pools.
+pub const COMPUTE_POOLS_SPACE_SCHEMA_VERSION: i64 = 46;
+
+const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
+
+/// The dead Space-local identity tables retired by schema 39.
+///
+/// SQLite drops them in the schema 39 migration; PostgreSQL keeps them across
+/// `--expand` for rolling N-1 compatibility and drops them during `--contract`.
+#[doc(hidden)]
+pub const RETIRED_V39_TABLES: [&str; 7] = [
+    "tokens",
+    "sessions",
+    "device_logins",
+    "invitations",
+    "invitation_notices",
+    "authenticators",
+    "passkeys",
+];
+
+/// The business tables added by the additive schema 37 expansion.
+///
+/// SQLite adds the `proj_messages_fts` virtual table separately. Its shadow
+/// tables are implementation details and are not Space business tables.
+#[doc(hidden)]
+pub const V37_TABLES: [&str; 14] = [
+    "space_entities",
+    "proj_messages",
+    "proj_threads",
+    "proj_files",
+    "proj_runs",
+    "proj_run_actions",
+    "proj_approvals",
+    "proj_questions",
+    "proj_pages",
+    "proj_page_versions",
+    "proj_compactions",
+    "proj_tasks",
+    "proj_standing_firings",
+    "proj_group_bot_activity",
+];
+
+/// The auxiliary tables added by the additive schema 38 expansion.
+///
+/// These tables are not projections: replay rebuilds neither reasoning text,
+/// Run metadata, immutable usage billing records, nor quota configuration.
+#[doc(hidden)]
+pub const V38_TABLES: [&str; 5] = [
+    "run_reasoning",
+    "run_metadata",
+    "usage_records",
+    "space_quota_policy",
+    "space_member_quotas",
+];
+
+/// The auxiliary tables added by the additive schema 40 expansion.
+///
+/// `compute_usage_records` is not a projection: replay never rebuilds the
+/// immutable Hosted Compute billing ledger, and ending a Run or a Computer
+/// keeps its rows.
+#[doc(hidden)]
+pub const V40_TABLES: [&str; 1] = ["compute_usage_records"];
+
+/// The auxiliary tables added by the additive schema 42 expansion.
+///
+/// `channel_connections` holds one external chat connection per
+/// `(user_id, channel_kind)`; `channel_run_origins` maps a Run back to the
+/// connection that started it so a reply can reach the external account;
+/// `channel_inbound_messages` records the external message ids this Space
+/// already routed; `channel_approval_tags` keeps the final Approval tag
+/// assignment across a restart. They are not projections: replay rebuilds none, and
+/// deleting a connection deletes its origin and inbound rows explicitly.
+#[doc(hidden)]
+pub const V42_TABLES: [&str; 4] = [
+    "channel_approval_tags",
+    "channel_connections",
+    "channel_inbound_messages",
+    "channel_run_origins",
+];
+
+/// The auxiliary tables added by the additive schema 44 expansion.
+///
+/// `background_processes` is the durable metadata of a Bot's background
+/// process that outlives its Run. It carries no ciphertext: the launch secrets
+/// keep living in `space_secrets` under the same master key. The table is not a
+/// projection, so replay never rebuilds it and ending a process deletes its row
+/// explicitly.
+#[doc(hidden)]
+pub const V44_TABLES: [&str; 1] = ["background_processes"];
+
+/// The auxiliary table added by the additive schema 45 expansion.
+///
+/// `computer_workspace_archives` is the durable archive ledger of one Hosted
+/// Computer's Workspace: its archive state, when the Computer was last awake,
+/// when its last Bot was removed, the archive generation, and the verified S3
+/// object metadata. It is not a projection, so replay never rebuilds it, and
+/// it is not part of the Event Record. The table carries no ciphertext and no
+/// archive bytes; the object lives in the deployment's File store.
+#[doc(hidden)]
+pub const V45_TABLES: [&str; 1] = ["computer_workspace_archives"];
+
+/// The projection tables added by the additive schema 38 expansion.
+///
+/// `proj_file_scopes` keys a File by `(chat_id, file_id)`, so a preload can
+/// restore the exact FileView one Conversation holds. The legacy `proj_files`
+/// keeps its single row per File ID for the download path.
+/// `proj_message_cursors` keeps one row per recorded Message cursor, so a
+/// repeated `MessageAdded` for one ID at a later cursor stays addressable.
+#[doc(hidden)]
+pub const V38_PROJECTION_TABLES: [&str; 2] = ["proj_file_scopes", "proj_message_cursors"];
+
+/// Returns the PostgreSQL schema version this process presents during a
+/// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
+/// The test-only override lets the chaos suite exercise an N-1 reader without
+/// maintaining a second binary.
+#[must_use]
+pub fn build_schema_version() -> i64 {
+    #[cfg(feature = "test-support")]
+    if let Ok(value) = std::env::var("NEHA_TEST_SCHEMA_BUILD_VERSION")
+        && let Ok(version) = value.trim().parse::<i64>()
+        && (1..=SCHEMA_VERSION).contains(&version)
+    {
+        return version;
+    }
+    SCHEMA_VERSION
+}
+
+/// Returns the build label stored in `cluster_nodes.app_version`.
+#[must_use]
+pub fn schema_build_label() -> String {
+    format!(
+        "{}-schema{}",
+        env!("CARGO_PKG_VERSION"),
+        build_schema_version()
+    )
+}
+
+/// Extracts the schema version from a `cluster_nodes.app_version` build label
+/// formatted by [`schema_build_label`] (`"<pkg>-schema<N>"`).
+#[must_use]
+pub fn parse_schema_build_label(label: &str) -> Option<i64> {
+    let (prefix, suffix) = label.rsplit_once("-schema")?;
+    if prefix.is_empty() || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    suffix.parse::<i64>().ok().filter(|&v| v > 0)
+}
+
+/// The statements that create the tables of schema version 1.
+///
+/// A database at version 1 already has them; a new database runs them too.
+/// The retired `tokens` table is no longer created for fresh databases; real
+/// historical databases carrying it drop it in schema 39.
+pub const VERSION_ONE_STATEMENTS: [&str; 6] = [
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
+    "CREATE TABLE events (\
+        seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, \
+        version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, \
+        acting TEXT, command TEXT, data TEXT NOT NULL)",
+    "CREATE INDEX events_command ON events(command)",
+    "CREATE TABLE commands (\
+        command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, \
+        first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT)",
+    "CREATE TABLE accounts (\
+        id TEXT PRIMARY KEY, display_name TEXT NOT NULL UNIQUE, \
+        password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL, \
+        created_at INTEGER NOT NULL)",
+];
+
+/// The statements that create the tables schema version 2 adds.
+pub const VERSION_TWO_STATEMENTS: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS computer_codes (\
+        device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, \
+        poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, \
+        machine TEXT NOT NULL, workspace TEXT NOT NULL, \
+        owner TEXT, computer TEXT, \
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, \
+        tries INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS computer_tokens (\
+        token_hash BLOB PRIMARY KEY, computer_id TEXT NOT NULL, \
+        created_at INTEGER NOT NULL)",
+];
+
+/// The statements schema version 3 adds.
+///
+/// A Computer token is reserved with its claim, before the Computer is
+/// published: `finalized` starts at 0 and only `finalize_pairing` makes the
+/// token usable. Rows written before this version were all final, so the
+/// column's default upgrades them to 1; every new insert names the value.
+const VERSION_THREE_STATEMENTS: [&str; 1] =
+    ["ALTER TABLE computer_tokens ADD COLUMN finalized INTEGER NOT NULL DEFAULT 1"];
+
+/// The statements schema version 4 adds.
+///
+/// A local pairing ticket is stored only by its digest, for one start of the
+/// Space; the clear table starts empty on every start.
+const VERSION_FOUR_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS computer_tickets (\
+        ticket_hash BLOB PRIMARY KEY, owner BLOB NOT NULL, \
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)"];
+
+/// The statements schema version 5 adds.
+///
+/// Provider-native state is tied to one Model reply. It is not part of the
+/// record: losing it costs only the reasoning context of a resumed run, so it
+/// lives beside the events as a cache rather than as an Authority event.
+const VERSION_FIVE_STATEMENTS: [&str; 1] = [
+    "CREATE TABLE IF NOT EXISTS run_continuations (        run TEXT NOT NULL, step INTEGER NOT NULL, protocol TEXT NOT NULL,         provider TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL,         PRIMARY KEY (run, step))",
+];
+
+/// The statements schema version 6 adds.
+///
+/// Version 6 carries record vocabulary instead of a table: a Provider can
+/// refresh its Models, and a Bot stores its chosen Model and thinking level.
+/// The marker makes a build without that vocabulary refuse the database
+/// instead of stopping on an event it cannot decode.
+const VERSION_SIX_STATEMENTS: [&str; 0] = [];
+
+/// The statements schema version 7 adds.
+///
+/// Remote pairing counts waiting requests per source address and gives each
+/// active code one hash. The source of an old row is the empty string: it was
+/// never recorded, and it only matters while that row waits.
+const VERSION_SEVEN_STATEMENTS: [&str; 2] = [
+    "ALTER TABLE computer_codes ADD COLUMN source TEXT NOT NULL DEFAULT ''",
+    "CREATE UNIQUE INDEX computer_codes_unclaimed_code \
+     ON computer_codes(code_hash) WHERE owner IS NULL",
+];
+
+/// Version 8 originally added `device_logins`, retired in schema 39.
+const VERSION_EIGHT_STATEMENTS: [&str; 0] = [];
+
+/// Version 9 gives a User a role. A Space's first account becomes its Owner;
+/// every other account starts as a Member. Its legacy `invitations` and
+/// `invitation_notices` tables were retired in schema 39.
+const VERSION_NINE_STATEMENTS: [&str; 3] = [
+    "ALTER TABLE accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'member'",
+    "UPDATE accounts SET role = 'owner' WHERE id = \
+        (SELECT id FROM accounts ORDER BY created_at ASC, id ASC LIMIT 1)",
+    "UPDATE accounts SET is_admin = CASE WHEN role = 'member' THEN 0 ELSE 1 END",
+];
+
+/// Version 10 originally added `sessions`, retired in schema 39.
+const VERSION_TEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 11 carries record vocabulary instead of a table: a Model states the
+/// value each thinking level sends to its Provider. The marker makes a build
+/// without that vocabulary refuse the database instead of failing to decode an
+/// event it cannot read.
+const VERSION_ELEVEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 12 carries record vocabulary instead of a table: an approval states
+/// the cautions the User reads before allowing its action. The marker makes a
+/// build without that vocabulary refuse the database instead of failing to
+/// decode an event it cannot read.
+const VERSION_TWELVE_STATEMENTS: [&str; 0] = [];
+
+/// Version 13 carries record vocabulary instead of a table: a run a User
+/// stopped ends with the `cancelled` status. The marker makes a build without
+/// that vocabulary refuse the database instead of failing to decode the event
+/// that records the end.
+const VERSION_THIRTEEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 14 carries record vocabulary instead of a table: a Vault entry's
+/// owner can change its label, hint, and Bots, and replace the sealed generation
+/// that holds its value. The marker makes a build without that vocabulary refuse
+/// the database instead of failing to decode an event it cannot read.
+const VERSION_FOURTEEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 15 carries record vocabulary instead of a table: a Bot's owner can
+/// change who else may use it. The marker makes a build without that vocabulary
+/// refuse the database instead of failing to decode an event it cannot read.
+const VERSION_FIFTEEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 16 originally added `invitations.label`, retired in schema 39.
+const VERSION_SIXTEEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 17 originally added `authenticators`, retired in schema 39.
+const VERSION_SEVENTEEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 18 keeps one account per display name however its ASCII letters
+/// are cased. `lower` folds the whole value, where `COLLATE NOCASE` stops at
+/// an embedded NUL, so the index and every lookup agree with the ASCII
+/// comparison the rest of the Space uses.
+const VERSION_EIGHTEEN_STATEMENTS: [&str; 1] =
+    ["CREATE UNIQUE INDEX IF NOT EXISTS accounts_name_lower \
+      ON accounts(lower(display_name))"];
+
+/// Version 19 stores Vault values in SQLite so their writes commit with the
+/// record events that name them. Old value files are deliberately not imported.
+const VERSION_NINETEEN_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS vault_values (\
+         entry TEXT PRIMARY KEY, owner TEXT NOT NULL, sealed TEXT NOT NULL, \
+         ciphertext BLOB NOT NULL)"];
+
+/// Version 20 carries Group membership and Message routing in the record vocabulary.
+const VERSION_TWENTY_STATEMENTS: [&str; 0] = [];
+
+/// Version 21 carries Bot response mode and Group deletion in the record vocabulary.
+const VERSION_TWENTY_ONE_STATEMENTS: [&str; 0] = [];
+
+/// Version 22 carries the Bot Message handoff projection in the record vocabulary.
+const VERSION_TWENTY_TWO_STATEMENTS: [&str; 0] = [];
+
+/// Version 23 carries Bot deletion and Group tombstones in the record vocabulary.
+const VERSION_TWENTY_THREE_STATEMENTS: [&str; 0] = [];
+
+/// Version 24 originally added `passkeys`, retired in schema 39.
+const VERSION_TWENTY_FOUR_STATEMENTS: [&str; 0] = [];
+
+/// Version 25 carries Questions and unattended request expiry in the record vocabulary.
+const VERSION_TWENTY_FIVE_STATEMENTS: [&str; 0] = [];
+
+/// Version 26 originally added `sessions.passkey_id`, retired in schema 39.
+const VERSION_TWENTY_SIX_STATEMENTS: [&str; 0] = [];
+
+/// Version 27 carries per-User notification mutes in the record vocabulary.
+const VERSION_TWENTY_SEVEN_STATEMENTS: [&str; 0] = [];
+
+/// Version 28 carries Standing Work in the record vocabulary.
+const VERSION_TWENTY_EIGHT_STATEMENTS: [&str; 0] = [];
+
+/// Version 29 carries steered Messages and the in-flight-mode preference in
+/// the record vocabulary. No table changes.
+const VERSION_TWENTY_NINE_STATEMENTS: [&str; 0] = [];
+
+/// Version 30 binds a delegated Account subject to a Space's local Membership.
+///
+/// The record keeps writing only the local membership identifier; this table
+/// is the one place a Space learns which delegated identity owns that row.
+const VERSION_THIRTY_STATEMENTS: [&str; 1] = ["CREATE TABLE IF NOT EXISTS account_identities (\
+        account_id TEXT PRIMARY KEY, issuer TEXT NOT NULL, \
+        subject TEXT NOT NULL, created_at INTEGER NOT NULL, \
+        UNIQUE(issuer, subject))"];
+
+/// Version 31 carries an explicit assignee-clear flag in the Task vocabulary.
+/// No table changes; a record that clears an assignee must not be read by a
+/// build that would silently ignore the flag.
+const VERSION_THIRTY_ONE_STATEMENTS: [&str; 0] = [];
+
+/// Version 32 originally added `passkeys.name`, retired in schema 39.
+const VERSION_THIRTY_TWO_STATEMENTS: [&str; 0] = [];
+
+/// Version 33 moves Web Push subscriptions and sealed auxiliary secrets into
+/// the database. Existing files are imported after the schema migration.
+const VERSION_THIRTY_THREE_STATEMENTS: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS push_subscriptions (\
+         endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, session_id TEXT, \
+         p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS space_secrets (\
+         name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)",
+];
+
+/// Version 34 stores each Space master key only as KEK-sealed ciphertext.
+const VERSION_THIRTY_FOUR_STATEMENTS: [&str; 1] =
+    ["CREATE TABLE IF NOT EXISTS space_master_keys (\
+         space_id TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, \
+         created_at INTEGER NOT NULL, kek_version INTEGER NOT NULL DEFAULT 1 \
+         CHECK(kek_version = 1))"];
+
+/// Version 35 originally added `device_logins.denied_at`, retired in schema 39.
+const VERSION_THIRTY_FIVE_STATEMENTS: [&str; 0] = [];
+
+/// Version 36 adds the Cluster rollout compatibility markers. SQLite keeps the
+/// same physical schema; PostgreSQL applies the additive DDL explicitly through
+/// `neha migrate-schema --expand`.
+const VERSION_THIRTY_SIX_STATEMENTS: [&str; 0] = [];
+
+pub const V37_EVENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS events_kind_seq ON events(kind, seq)";
+
+/// Supports the first-carrier lookup used by File search without indexing
+/// Messages that cannot carry a File.
+pub const V37_SEARCH_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_messages_chat_file_seq ON proj_messages(chat_id, file_id, seq) WHERE file_id IS NOT NULL";
+
+const SEARCH_FOLD_NUL_BACKFILL_MARKER: &str = "search_fold_nul_backfill_v1";
+
+/// Version 37 adds the entity cache and the core projection tables.
+///
+/// Every table keeps SQLite's standard rowid so the offline migrator can page
+/// it by `_rowid_`. Business columns use only the portable types shared with
+/// PostgreSQL. The FTS5 virtual table and its shadow tables are excluded from
+/// the business catalog and from offline migration.
+pub const VERSION_THIRTY_SEVEN_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS space_entities (\
+         kind TEXT NOT NULL, entity_id TEXT NOT NULL, dto_version INTEGER NOT NULL, \
+         data_json TEXT NOT NULL, updated_seq BIGINT NOT NULL, \
+         PRIMARY KEY (kind, entity_id))",
+    "CREATE INDEX IF NOT EXISTS space_entities_kind_seq \
+      ON space_entities(kind, updated_seq)",
+    "CREATE TABLE IF NOT EXISTS proj_messages (\
+         message_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, run_id TEXT, \
+         author TEXT NOT NULL, acting_id TEXT, text TEXT NOT NULL, text_folded TEXT NOT NULL, \
+         file_id TEXT, card_json TEXT, at BIGINT NOT NULL, seq BIGINT NOT NULL, \
+         reply_to_id TEXT, handoff_json TEXT, runs_json TEXT NOT NULL, \
+         mentions_json TEXT NOT NULL, all_bots INTEGER NOT NULL, \
+         compacted INTEGER NOT NULL, compacted_summary TEXT, automation_json TEXT, \
+         PRIMARY KEY (message_id))",
+    "CREATE INDEX IF NOT EXISTS proj_messages_chat_seq \
+      ON proj_messages(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_messages_chat_thread_seq \
+      ON proj_messages(chat_id, thread_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_messages_run_seq ON proj_messages(run_id, seq)",
+    "CREATE TABLE IF NOT EXISTS proj_threads (\
+         thread_id TEXT NOT NULL, group_id TEXT NOT NULL, author TEXT NOT NULL, \
+         preview TEXT NOT NULL, card_kind TEXT, file_id TEXT, created BIGINT NOT NULL, \
+         created_seq BIGINT NOT NULL, reply_count INTEGER NOT NULL, latest_json TEXT, \
+         participants_json TEXT NOT NULL, last_activity BIGINT NOT NULL, \
+         last_activity_seq BIGINT NOT NULL, last_run_status TEXT NOT NULL, \
+         PRIMARY KEY (thread_id))",
+    "CREATE INDEX IF NOT EXISTS proj_threads_group_activity \
+      ON proj_threads(group_id, last_activity_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_threads_group_status_activity \
+      ON proj_threads(group_id, last_run_status, last_activity_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_files (\
+         file_id TEXT NOT NULL, chat_id TEXT NOT NULL, name TEXT NOT NULL, \
+         name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, \
+         size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (file_id))",
+    "CREATE INDEX IF NOT EXISTS proj_files_chat_seq ON proj_files(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_files_author_seq ON proj_files(author, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_files_sha256 ON proj_files(sha256)",
+    "CREATE TABLE IF NOT EXISTS proj_runs (\
+         run_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, bot_id TEXT NOT NULL, \
+         acting_id TEXT NOT NULL, command_id TEXT NOT NULL, message_id TEXT NOT NULL, \
+         origin TEXT NOT NULL, quiet INTEGER NOT NULL, standing_work_id TEXT, \
+         standing_scheduled_at BIGINT, status TEXT NOT NULL, started_at BIGINT, \
+         standing_command TEXT, standing_interval BIGINT, standing_generation BIGINT, \
+         standing_manual INTEGER NOT NULL DEFAULT 0, \
+         started_seq BIGINT, seq BIGINT NOT NULL, usage_seq BIGINT NOT NULL, \
+         reply_id TEXT, error TEXT, approval_id TEXT, vault_request_id TEXT, \
+         question_id TEXT, cwd TEXT, cwd_writable INTEGER NOT NULL, computer_id TEXT, \
+         access_json TEXT, usage_uncached_input BIGINT NOT NULL, \
+         usage_cache_read BIGINT NOT NULL, usage_cache_write BIGINT NOT NULL, \
+         usage_output BIGINT NOT NULL, usage_reasoning BIGINT NOT NULL, \
+         steps_json TEXT NOT NULL, actions_json TEXT NOT NULL, plan_json TEXT NOT NULL, \
+         waiting_json TEXT, subagent TEXT, subagent_title TEXT, subagent_parent TEXT, \
+         input TEXT, result TEXT, delivered INTEGER NOT NULL DEFAULT 0, \
+         tainted INTEGER, PRIMARY KEY (run_id))",
+    "CREATE INDEX IF NOT EXISTS proj_runs_bot_started ON proj_runs(bot_id, started_at)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_standing_seq \
+      ON proj_runs(standing_work_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_chat_seq ON proj_runs(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_runs_status_started ON proj_runs(status, started_at)",
+    "CREATE TABLE IF NOT EXISTS proj_run_actions (\
+         action_id TEXT NOT NULL, run_id TEXT NOT NULL, step INTEGER NOT NULL, \
+         seq BIGINT NOT NULL, tool TEXT NOT NULL, arguments_json TEXT NOT NULL, \
+         server_id TEXT, computer_id TEXT, skill_id TEXT, script TEXT, script_sha256 TEXT, \
+         finished INTEGER NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL, \
+         shell_json TEXT, truncated INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL, \
+         error TEXT, image_sha256 TEXT, PRIMARY KEY (action_id))",
+    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_step_seq \
+      ON proj_run_actions(run_id, step, seq)",
+    "CREATE INDEX IF NOT EXISTS proj_run_actions_run_action \
+      ON proj_run_actions(run_id, action_id)",
+    "CREATE TABLE IF NOT EXISTS proj_approvals (\
+         approval_id TEXT NOT NULL, run_id TEXT NOT NULL, chat_id TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, action_id TEXT NOT NULL, tool TEXT NOT NULL, \
+         summary TEXT NOT NULL, reason TEXT NOT NULL, decided INTEGER, \
+         expired INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
+         handoff INTEGER NOT NULL, card_json TEXT NOT NULL, PRIMARY KEY (approval_id))",
+    "CREATE INDEX IF NOT EXISTS proj_approvals_chat_seq \
+      ON proj_approvals(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_approvals_pending ON proj_approvals(chat_id, expires_at) \
+      WHERE decided IS NULL AND expired = 0",
+    "CREATE TABLE IF NOT EXISTS proj_questions (\
+         question_id TEXT NOT NULL, message_id TEXT, run_id TEXT NOT NULL, \
+         chat_id TEXT NOT NULL, bot_id TEXT NOT NULL, acting_id TEXT NOT NULL, \
+         step INTEGER NOT NULL, call TEXT NOT NULL, input_json TEXT NOT NULL, \
+         decision_json TEXT, answer_id TEXT, expired INTEGER NOT NULL, \
+         closed INTEGER NOT NULL, expires_at BIGINT, seq BIGINT NOT NULL, \
+         PRIMARY KEY (question_id))",
+    "CREATE INDEX IF NOT EXISTS proj_questions_chat_seq \
+      ON proj_questions(chat_id, seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_questions_pending ON proj_questions(chat_id, expires_at) \
+      WHERE decision_json IS NULL AND expired = 0 AND closed = 0",
+    "CREATE TABLE IF NOT EXISTS proj_pages (\
+         page_id TEXT NOT NULL, chat_id TEXT NOT NULL, owner_id TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, title TEXT NOT NULL, access TEXT NOT NULL, \
+         read_only INTEGER NOT NULL, current_version INTEGER NOT NULL, \
+         media_type TEXT NOT NULL, size BIGINT NOT NULL, sha256 TEXT NOT NULL, \
+         created BIGINT NOT NULL, updated BIGINT NOT NULL, seq BIGINT NOT NULL, \
+         PRIMARY KEY (page_id))",
+    "CREATE INDEX IF NOT EXISTS proj_pages_owner_updated ON proj_pages(owner_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_pages_bot_updated ON proj_pages(bot_id, updated DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_pages_chat_updated ON proj_pages(chat_id, updated DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_page_versions (\
+         page_id TEXT NOT NULL, version INTEGER NOT NULL, media_type TEXT NOT NULL, \
+         size BIGINT NOT NULL, sha256 TEXT NOT NULL, at BIGINT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (page_id, version))",
+    "CREATE INDEX IF NOT EXISTS proj_page_versions_page_seq \
+      ON proj_page_versions(page_id, seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_compactions (\
+         chat_id TEXT NOT NULL, thread_id TEXT, thread_key TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, up_to_seq BIGINT NOT NULL, summary TEXT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (chat_id, thread_key, bot_id))",
+    "CREATE INDEX IF NOT EXISTS proj_compactions_chat_bot \
+      ON proj_compactions(chat_id, bot_id)",
+    "CREATE TABLE IF NOT EXISTS proj_tasks (\
+         task_id TEXT NOT NULL, group_id TEXT NOT NULL, root_message_id TEXT NOT NULL, \
+         thread_id TEXT NOT NULL, owner_id TEXT NOT NULL, assignee_id TEXT, \
+         state TEXT NOT NULL, active_run_id TEXT, claimed_by_id TEXT, \
+         created BIGINT NOT NULL, changed_seq BIGINT NOT NULL, tags_json TEXT NOT NULL, \
+         needs_json TEXT NOT NULL, PRIMARY KEY (task_id))",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_group_state_changed \
+      ON proj_tasks(group_id, state, changed_seq DESC)",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_active_run ON proj_tasks(active_run_id)",
+    "CREATE INDEX IF NOT EXISTS proj_tasks_owner_changed \
+      ON proj_tasks(owner_id, changed_seq DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_standing_firings (\
+         work_id TEXT NOT NULL, scheduled_at BIGINT NOT NULL, fired_at BIGINT NOT NULL, \
+         seq BIGINT, \
+         outcome_json TEXT NOT NULL, run_id TEXT, run_status TEXT, run_error TEXT, \
+         PRIMARY KEY (work_id, scheduled_at))",
+    "CREATE INDEX IF NOT EXISTS proj_standing_firings_run ON proj_standing_firings(run_id)",
+    "CREATE INDEX IF NOT EXISTS proj_standing_firings_work_fired \
+      ON proj_standing_firings(work_id, fired_at DESC)",
+    "CREATE TABLE IF NOT EXISTS proj_group_bot_activity (\
+         group_id TEXT NOT NULL, bot_id TEXT NOT NULL, last_message_id TEXT NOT NULL, \
+         last_seq BIGINT NOT NULL, PRIMARY KEY (group_id, bot_id))",
+    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_group \
+      ON proj_group_bot_activity(bot_id, group_id)",
+    "CREATE INDEX IF NOT EXISTS proj_group_bot_activity_bot_seq \
+      ON proj_group_bot_activity(bot_id, last_seq DESC)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS proj_messages_fts USING fts5(\
+         message_id UNINDEXED, chat_id UNINDEXED, text_folded, \
+         tokenize = 'trigram case_sensitive 1')",
+];
+
+/// The projection table schema 38 adds for exact per-Conversation File reads.
+///
+/// A File is keyed by `(chat_id, file_id)`, so the same File ID in two
+/// Conversations keeps two rows and a missing row means the File is absent
+/// from that Conversation rather than hidden by a single-row projection.
+const VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS proj_file_scopes (\
+         chat_id TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, \
+         name_folded TEXT NOT NULL, media_type TEXT NOT NULL, sha256 TEXT NOT NULL, \
+         size BIGINT NOT NULL, author TEXT NOT NULL, acting_id TEXT, at BIGINT NOT NULL, \
+         seq BIGINT NOT NULL, PRIMARY KEY (chat_id, file_id))",
+    "CREATE INDEX IF NOT EXISTS proj_file_scopes_file ON proj_file_scopes(file_id)",
+];
+
+/// The append-only Message cursor schema 38 adds for history readers.
+///
+/// A row is keyed by `(chat_id, message_id, seq)`, so one Message ID written
+/// again at a later cursor keeps both rows. `bot_id` is set only when a Bot
+/// wrote the Message; the handoff budget filters human Messages through it.
+const VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS: [&str; 3] = [
+    "CREATE TABLE IF NOT EXISTS proj_message_cursors (\
+         chat_id TEXT NOT NULL, message_id TEXT NOT NULL, seq BIGINT NOT NULL, \
+         at BIGINT NOT NULL, thread_id TEXT, bot_id TEXT, author TEXT NOT NULL, \
+         reply_to_id TEXT, handoff_json TEXT, text TEXT NOT NULL, \
+         file_id TEXT, card_json TEXT, \
+         PRIMARY KEY (chat_id, message_id, seq))",
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_seq \
+      ON proj_message_cursors(chat_id, seq)",
+    // The handoff budget reads one Thread's Messages; a Chat with many Threads
+    // must not widen that scan.
+    "CREATE INDEX IF NOT EXISTS proj_message_cursors_chat_thread_seq \
+      ON proj_message_cursors(chat_id, thread_id, seq)",
+];
+
+/// Additive schema 38 billing ledger and Space Member monthly quota tables.
+const VERSION_THIRTY_EIGHT_BILLING_STATEMENTS: [&str; 9] = [
+    "CREATE TABLE IF NOT EXISTS usage_records (\
+         id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, \
+         month_key TEXT NOT NULL, day_key TEXT NOT NULL, acting_user_id TEXT NOT NULL, \
+         bot_id TEXT, bot_name TEXT, run_id TEXT, call_kind TEXT NOT NULL, \
+         provider_scope TEXT NOT NULL, provider_id TEXT NOT NULL, provider_name TEXT NOT NULL, \
+         model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, \
+         cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, \
+         cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, \
+         pricing_status TEXT NOT NULL, deployment_synced INTEGER NOT NULL DEFAULT 1, \
+         PRIMARY KEY (id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS usage_records_idempotency ON usage_records(idempotency_key)",
+    "CREATE INDEX IF NOT EXISTS usage_records_month_user_scope ON usage_records(month_key, acting_user_id, provider_scope)",
+    "CREATE INDEX IF NOT EXISTS usage_records_user_created ON usage_records(acting_user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS usage_records_scope_created ON usage_records(provider_scope, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS usage_records_run ON usage_records(run_id)",
+    "CREATE INDEX IF NOT EXISTS usage_records_unsynced_deployment ON usage_records(created_at ASC) WHERE provider_scope = 'deployment' AND deployment_synced = 0",
+    "CREATE TABLE IF NOT EXISTS space_quota_policy (\
+         policy_key TEXT NOT NULL, default_monthly_limit_micro_usd BIGINT, \
+         default_deployment_model TEXT, updated_at BIGINT NOT NULL, updated_by TEXT, \
+         PRIMARY KEY (policy_key))",
+    "CREATE TABLE IF NOT EXISTS space_member_quotas (\
+         user_id TEXT NOT NULL, mode TEXT NOT NULL, monthly_limit_micro_usd BIGINT, \
+         updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY (user_id))",
+];
+
+/// Version 38 stores reasoning text, Run Model metadata, the `proj_file_scopes`
+/// and `proj_message_cursors` projections, immutable usage billing records, and
+/// Space Member monthly quotas.
+///
+/// All tables keep SQLite's standard rowid for offline logical migration.
+/// Auxiliary and billing tables survive projection rebuilds and are not removed
+/// when Runs or Bots end.
+pub const VERSION_THIRTY_EIGHT_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS run_reasoning (\
+         run TEXT NOT NULL, step INTEGER NOT NULL, text TEXT, preview TEXT NOT NULL, \
+         text_bytes INTEGER NOT NULL, omitted_bytes BIGINT NOT NULL DEFAULT 0, \
+         redacted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (run, step))",
+    "CREATE TABLE IF NOT EXISTS run_metadata (\
+         run TEXT NOT NULL, model_name TEXT NOT NULL, thinking_level TEXT, \
+         PRIMARY KEY (run))",
+    VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[0],
+    VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[0],
+    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[0],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[1],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[2],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[3],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[4],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[5],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[6],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[7],
+    VERSION_THIRTY_EIGHT_BILLING_STATEMENTS[8],
+];
+
+/// Supports the global recent-Run read without sorting the projection.
+pub const V38_RUN_SEQ_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS proj_runs_seq_desc ON proj_runs(seq DESC)";
+
+/// Supports one Subagent's earlier turns without scanning a Chat's Runs.
+pub const V38_SUBAGENT_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_history ON proj_runs(subagent, chat_id, bot_id, acting_id, seq DESC)";
+
+/// Supports the acting User's terminal Run page without sorting all history.
+pub const V38_RUN_HISTORY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_history ON proj_runs(acting_id, subagent, COALESCE(started_seq, seq) DESC, chat_id, bot_id) WHERE subagent IS NULL AND status IN ('succeeded', 'failed', 'cancelled')";
+
+/// Supports one Conversation or Thread's Subagent catalog by its SQL anchor.
+pub const V38_SUBAGENT_THREAD_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_subagent_thread ON proj_runs(chat_id, thread_id, bot_id, acting_id, subagent, seq DESC) WHERE subagent IS NOT NULL";
+
+/// Supports the latest matching quiet check without sorting a Work's history.
+pub const V38_STANDING_BASELINE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_baseline ON proj_runs(standing_work_id, standing_scheduled_at DESC, seq DESC) WHERE quiet = 1 AND status IN ('succeeded', 'failed')";
+
+/// Supports the Board scheduler's ready Task scan without terminal history.
+pub const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_tasks_group_ready ON proj_tasks(group_id, task_id) WHERE state = 'ready' AND active_run_id IS NULL";
+
+/// Supports the queue's active-Run count without terminal history.
+pub const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_bot ON proj_runs(bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
+
+/// Supports one Bot's finished, unread Subagent deliveries.
+pub const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_pending_delivery ON proj_runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
+
+/// Supports one Bot's active Subagent lanes without scanning terminal Runs.
+pub const V38_ACTIVE_SUBAGENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_active_subagent ON proj_runs(bot_id, subagent, seq) WHERE subagent IS NOT NULL AND status IN ('queued', 'running', 'waiting')";
+
+/// Supports active Standing Work Runs without scanning terminal Runs.
+pub const V38_STANDING_ACTIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_active ON proj_runs(standing_work_id, seq) WHERE origin = 'standing_work' AND status IN ('queued', 'running', 'waiting')";
+
+/// Supports quiet Standing Work occurrence lookups without scanning normal Runs.
+pub const V38_STANDING_QUIET_INDEX: &str = "CREATE INDEX IF NOT EXISTS proj_runs_standing_quiet ON proj_runs(standing_work_id, standing_scheduled_at, seq) WHERE quiet = 1";
+
+/// Additive columns applied to an already expanded schema 37 database.
+const V37_RUN_COLUMN_STATEMENTS: [&str; 6] = [
+    "ALTER TABLE proj_runs ADD COLUMN subagent TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN subagent_title TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN subagent_parent TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN input TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN result TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0",
+];
+
+/// Additive Watcher identity columns; old rows keep NULL/0 and use Hot fallback.
+const V38_RUN_BASELINE_COLUMN_STATEMENTS: [&str; 4] = [
+    "ALTER TABLE proj_runs ADD COLUMN standing_command TEXT",
+    "ALTER TABLE proj_runs ADD COLUMN standing_interval BIGINT",
+    "ALTER TABLE proj_runs ADD COLUMN standing_generation BIGINT",
+    "ALTER TABLE proj_runs ADD COLUMN standing_manual INTEGER NOT NULL DEFAULT 0",
+];
+
+/// Additive Standing Work history order; legacy rows keep NULL and use Hot.
+const V38_STANDING_HISTORY_COLUMN_STATEMENT: &str =
+    "ALTER TABLE proj_standing_firings ADD COLUMN seq BIGINT";
+
+/// Additive Message attribution; a row written before it reads as coming from
+/// no Automation, which is what those Messages did.
+const MESSAGE_AUTOMATION_COLUMN_STATEMENT: &str =
+    "ALTER TABLE proj_messages ADD COLUMN automation_json TEXT";
+
+/// Version 39 drops the 7 dead Space-local identity tables retired by Protocol 25.
+const VERSION_THIRTY_NINE_STATEMENTS: [&str; 7] = [
+    "DROP TABLE IF EXISTS tokens",
+    "DROP TABLE IF EXISTS sessions",
+    "DROP TABLE IF EXISTS device_logins",
+    "DROP TABLE IF EXISTS invitations",
+    "DROP TABLE IF EXISTS invitation_notices",
+    "DROP TABLE IF EXISTS authenticators",
+    "DROP TABLE IF EXISTS passkeys",
+];
+
+/// The partial index the reconciliation read uses for unsynced Deployment rows.
+///
+/// Kept as its own constant so the migration's idempotent repair path installs
+/// an index added after the table first shipped, the same way the schema 38
+/// Thread index is repaired.
+const V40_UNSYNCED_DEPLOYMENT_INDEX: &str = "CREATE INDEX IF NOT EXISTS \
+    compute_usage_unsynced_deployment \
+    ON compute_usage_records(created_at ASC) \
+    WHERE billing_scope = 'deployment' AND deployment_synced = 0";
+
+/// Version 40 adds the immutable Hosted Compute usage ledger.
+///
+/// Every column is TEXT, BIGINT, or INTEGER so the offline logical migration
+/// can copy the table to PostgreSQL unchanged. The partial index serves the
+/// reconciliation read that only ever looks at unsynced Deployment rows.
+const VERSION_FORTY_STATEMENTS: [&str; 6] = [
+    "CREATE TABLE IF NOT EXISTS compute_usage_records (\
+         id TEXT NOT NULL, idempotency_key TEXT NOT NULL, created_at BIGINT NOT NULL, \
+         month_key TEXT NOT NULL, day_key TEXT NOT NULL, owner_user_id TEXT NOT NULL, \
+         computer_id TEXT NOT NULL, computer_name TEXT NOT NULL, \
+         is_default INTEGER NOT NULL DEFAULT 0, session_id TEXT NOT NULL, \
+         slice_index INTEGER NOT NULL, duration_seconds INTEGER NOT NULL, \
+         billing_scope TEXT NOT NULL, rate_micro_usd_per_hour INTEGER NOT NULL, \
+         cost_micro_usd INTEGER NOT NULL, \
+         deployment_synced INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS compute_usage_idempotency \
+      ON compute_usage_records(idempotency_key)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_month_owner \
+      ON compute_usage_records(month_key, owner_user_id)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_owner_created \
+      ON compute_usage_records(owner_user_id, created_at DESC)",
+    "CREATE INDEX IF NOT EXISTS compute_usage_created \
+      ON compute_usage_records(created_at DESC)",
+    V40_UNSYNCED_DEPLOYMENT_INDEX,
+];
+
+/// Version 41 records the target Computer of every projected action.
+///
+/// The column is added by [`ensure_v41_action_column`], which both a fresh
+/// database and an upgraded one pass through, so the migration list is empty.
+const VERSION_FORTY_ONE_STATEMENTS: [&str; 0] = [];
+
+/// Version 42 adds the external channel connections and Run origins.
+///
+/// Every business column uses a portable TEXT, BIGINT, or INTEGER type so the
+/// offline logical migration can copy both tables to PostgreSQL unchanged. The
+/// poll index serves the reconciliation scan that only looks at active
+/// connections and their Pod leases.
+const VERSION_FORTY_TWO_STATEMENTS: [&str; 9] = [
+    "CREATE TABLE IF NOT EXISTS channel_connections (\
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, channel_kind TEXT NOT NULL, \
+         target_bot_id TEXT, external_bot_id TEXT NOT NULL, \
+         external_user_id TEXT NOT NULL, base_url TEXT NOT NULL, \
+         sync_cursor TEXT NOT NULL DEFAULT '', \
+         last_context_token TEXT NOT NULL DEFAULT '', last_inbound_at INTEGER, \
+         sync_mode TEXT NOT NULL DEFAULT 'smart', \
+         status TEXT NOT NULL DEFAULT 'active', \
+         token_generation INTEGER NOT NULL DEFAULT 1, paused_until INTEGER, \
+         last_error TEXT, poller_pod_id TEXT, poller_lease_until INTEGER, \
+         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_connections_user_kind \
+      ON channel_connections(user_id, channel_kind)",
+    "CREATE INDEX IF NOT EXISTS idx_channel_connections_poll \
+      ON channel_connections(status, poller_lease_until)",
+    "CREATE TABLE IF NOT EXISTS channel_run_origins (\
+         run_id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, \
+         created_at INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_channel_run_origins_connection \
+      ON channel_run_origins(connection_id)",
+    // One external message is routed at most once, even when a cursor write
+    // fails and the next long poll returns the same page again.
+    "CREATE TABLE IF NOT EXISTS channel_inbound_messages (\
+         connection_id TEXT NOT NULL, message_id TEXT NOT NULL, \
+         action TEXT NOT NULL, created_at INTEGER NOT NULL, \
+         PRIMARY KEY(connection_id, message_id))",
+    "CREATE INDEX IF NOT EXISTS idx_channel_inbound_messages_created \
+      ON channel_inbound_messages(created_at)",
+    // The final tag assignment persists so a restart keeps an old card bound
+    // to its own Approval instead of handing its number to a newer one.
+    "CREATE TABLE IF NOT EXISTS channel_approval_tags (\
+         connection_id TEXT NOT NULL, approval_id TEXT NOT NULL, \
+         tag TEXT NOT NULL, created_at INTEGER NOT NULL, \
+         PRIMARY KEY(connection_id, approval_id))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS channel_approval_tags_tag \
+      ON channel_approval_tags(connection_id, tag)",
+];
+
+/// Version 43 records whether each finished Run read external untrusted text.
+///
+/// The column is added by [`ensure_v43_tainted_column`], which both a fresh
+/// database and an upgraded one pass through, so the migration list is empty.
+const VERSION_FORTY_THREE_STATEMENTS: [&str; 0] = [];
+
+/// Version 44 adds the durable background-process metadata.
+///
+/// Every business column uses a portable `TEXT`, `BIGINT`, or `INTEGER` type so
+/// the offline logical migration can copy the table to PostgreSQL unchanged.
+/// A process belongs to one Computer and one session on that Computer, so its
+/// primary key is that pair; a Computer that restarts picks a new boot scope
+/// and therefore never collides with a session recorded by an earlier run. The
+/// owner index serves the per-owner listing and the chat index serves the
+/// cascade cleanup of a Conversation, its Threads, and its Groups. The table
+/// stores only metadata and a command summary scrubbed before it is written;
+/// the launch secrets live in `space_secrets`.
+const VERSION_FORTY_FOUR_STATEMENTS: [&str; 3] = [
+    "CREATE TABLE IF NOT EXISTS background_processes (\
+         computer_id TEXT NOT NULL, session_id TEXT NOT NULL, \
+         bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, thread_id TEXT, \
+         origin_message_id TEXT NOT NULL, acting_user_id TEXT NOT NULL, \
+         owner_key TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', \
+         command_summary TEXT NOT NULL, cwd TEXT NOT NULL, \
+         pty INTEGER NOT NULL, notify_on_exit INTEGER NOT NULL, \
+         watch_id INTEGER, watch_idle_secs INTEGER, watch_max_secs INTEGER, \
+         consecutive_auto_wakes INTEGER NOT NULL DEFAULT 0, \
+         status TEXT NOT NULL, exit_code INTEGER, \
+         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, \
+         exited_at INTEGER, expires_at INTEGER, \
+         PRIMARY KEY(computer_id, session_id))",
+    "CREATE INDEX IF NOT EXISTS background_processes_owner \
+      ON background_processes(bot_id, owner_key)",
+    "CREATE INDEX IF NOT EXISTS background_processes_chat \
+      ON background_processes(chat_id, thread_id)",
+];
+
+/// Version 45 adds the Hosted Computer Workspace archive ledger.
+///
+/// Every column uses a portable `TEXT`, `BIGINT`, or `INTEGER` type so the
+/// offline logical migration can copy the table to PostgreSQL unchanged. The
+/// pair `(space_id, computer_id)` is the key in PostgreSQL and `computer_id`
+/// alone is the key in this single-Space database. Timestamps are Unix
+/// microseconds, matching `space_next_wakeups`, so an archive deadline
+/// compares directly with the persistent wakeup index.
+const VERSION_FORTY_FIVE_STATEMENTS: [&str; 1] =
+    ["CREATE TABLE IF NOT EXISTS computer_workspace_archives (\
+         computer_id TEXT NOT NULL, \
+         state TEXT NOT NULL, \
+         last_awake_at INTEGER NOT NULL, \
+         unassigned_since INTEGER, \
+         archive_generation INTEGER NOT NULL DEFAULT 0, \
+         object_key TEXT, \
+         sha256 TEXT, \
+         bytes INTEGER, \
+         updated_at INTEGER NOT NULL, \
+         PRIMARY KEY(computer_id))"];
+
+/// Version 46 records the Cluster Pod compute pool placement on PostgreSQL.
+///
+/// `cluster_nodes` is a PostgreSQL-only membership table: a single-Space
+/// SQLite Home has no Pod membership to place, so the SQLite schema advances
+/// only its version and reader gate. PostgreSQL adds
+/// `cluster_nodes.compute_pool` and its index in `postgres::schema`.
+const VERSION_FORTY_SIX_STATEMENTS: [&str; 0] = [];
+
+/// The statements for each schema version, in upgrade order.
+///
+/// The array's length is the supported schema version, so adding a version
+/// without recording its statements fails to compile rather than silently
+/// leaving an older database on the wrong schema. Version 18 is a placeholder:
+/// its data check and index are built together after this SQL suffix, so a
+/// case collision is reported before SQLite tries to build the unique index.
+const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
+    &VERSION_ONE_STATEMENTS,
+    &VERSION_TWO_STATEMENTS,
+    &VERSION_THREE_STATEMENTS,
+    &VERSION_FOUR_STATEMENTS,
+    &VERSION_FIVE_STATEMENTS,
+    &VERSION_SIX_STATEMENTS,
+    &VERSION_SEVEN_STATEMENTS,
+    &VERSION_EIGHT_STATEMENTS,
+    &VERSION_NINE_STATEMENTS,
+    &VERSION_TEN_STATEMENTS,
+    &VERSION_ELEVEN_STATEMENTS,
+    &VERSION_TWELVE_STATEMENTS,
+    &VERSION_THIRTEEN_STATEMENTS,
+    &VERSION_FOURTEEN_STATEMENTS,
+    &VERSION_FIFTEEN_STATEMENTS,
+    &VERSION_SIXTEEN_STATEMENTS,
+    &VERSION_SEVENTEEN_STATEMENTS,
+    &[],
+    &VERSION_NINETEEN_STATEMENTS,
+    &VERSION_TWENTY_STATEMENTS,
+    &VERSION_TWENTY_ONE_STATEMENTS,
+    &VERSION_TWENTY_TWO_STATEMENTS,
+    &VERSION_TWENTY_THREE_STATEMENTS,
+    &VERSION_TWENTY_FOUR_STATEMENTS,
+    &VERSION_TWENTY_FIVE_STATEMENTS,
+    &VERSION_TWENTY_SIX_STATEMENTS,
+    &VERSION_TWENTY_SEVEN_STATEMENTS,
+    &VERSION_TWENTY_EIGHT_STATEMENTS,
+    &VERSION_TWENTY_NINE_STATEMENTS,
+    &VERSION_THIRTY_STATEMENTS,
+    &VERSION_THIRTY_ONE_STATEMENTS,
+    &VERSION_THIRTY_TWO_STATEMENTS,
+    &VERSION_THIRTY_THREE_STATEMENTS,
+    &VERSION_THIRTY_FOUR_STATEMENTS,
+    &VERSION_THIRTY_FIVE_STATEMENTS,
+    &VERSION_THIRTY_SIX_STATEMENTS,
+    VERSION_THIRTY_SEVEN_STATEMENTS,
+    VERSION_THIRTY_EIGHT_STATEMENTS,
+    &VERSION_THIRTY_NINE_STATEMENTS,
+    &VERSION_FORTY_STATEMENTS,
+    &VERSION_FORTY_ONE_STATEMENTS,
+    &VERSION_FORTY_TWO_STATEMENTS,
+    &VERSION_FORTY_THREE_STATEMENTS,
+    &VERSION_FORTY_FOUR_STATEMENTS,
+    &VERSION_FORTY_FIVE_STATEMENTS,
+    &VERSION_FORTY_SIX_STATEMENTS,
+];
+/// Creates or upgrades the Space database.
+pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    if version > SCHEMA_VERSION {
+        return Err(SchemaError::TooNew {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    let stored_min_reader_version = read_min_reader_version(connection).await?;
+    let min_reader_version = stored_min_reader_version.unwrap_or(version);
+    if min_reader_version > SCHEMA_VERSION {
+        return Err(SchemaError::ReaderTooNew {
+            found: min_reader_version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if version == SCHEMA_VERSION {
+        let mut transaction = connection.begin().await?;
+        ensure_v37_columns(&mut transaction).await?;
+        if stored_min_reader_version.is_none() {
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
+                 ON CONFLICT(key) DO NOTHING",
+            )
+            .bind(SCHEMA_VERSION.to_string())
+            .execute(&mut *transaction)
+            .await?;
+        }
+        transaction.commit().await?;
+        return Ok(());
+    }
+
+    let mut transaction = connection.begin().await?;
+    let start = usize::try_from(version).map_err(|_| SchemaError::TooNew {
+        found: version,
+        supported: SCHEMA_VERSION,
+    })?;
+    let remaining = MIGRATIONS.get(start..).ok_or(SchemaError::TooNew {
+        found: version,
+        supported: SCHEMA_VERSION,
+    })?;
+    for statements in remaining {
+        for statement in *statements {
+            sqlx::query(sqlx::AssertSqlSafe(*statement))
+                .execute(&mut *transaction)
+                .await?;
+        }
+    }
+    if version < 18 {
+        // The unique index cannot be built over names that differ only in
+        // case. The colliding names are reported and the upgrade rolls back,
+        // because the record still names both accounts.
+        let twins: Vec<String> = sqlx::query_scalar(
+            "SELECT display_name FROM accounts \
+             WHERE lower(display_name) IN ( \
+                 SELECT lower(display_name) FROM accounts \
+                 GROUP BY lower(display_name) HAVING COUNT(*) > 1 \
+             ) \
+             ORDER BY lower(display_name), display_name",
+        )
+        .fetch_all(&mut *transaction)
+        .await?;
+        if !twins.is_empty() {
+            transaction.rollback().await?;
+            return Err(SchemaError::CaseTwins(twins.join(", ")));
+        }
+        for statement in VERSION_EIGHTEEN_STATEMENTS {
+            sqlx::query(statement).execute(&mut *transaction).await?;
+        }
+    }
+
+    ensure_v37_columns(&mut transaction).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {SCHEMA_VERSION}"
+    )))
+    .execute(&mut *transaction)
+    .await?;
+    // SQLite has no mixed-process rollout. The supported direct upgrade window
+    // is N-2: both N-2 and N-1 starts admit only this build. A database older
+    // than that still upgrades, but keeps its existing reader gate, so an old
+    // build cannot silently read a schema it does not write.
+    if stored_min_reader_version.is_none() || version >= SCHEMA_VERSION - 2 {
+        sqlx::query(
+            "INSERT INTO meta (key, value) VALUES ('min_reader_version', ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(SCHEMA_VERSION.to_string())
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
+
+    Ok(())
+}
+
+/// Schema 37 remains in its additive expand phase. Keep existing SQLite
+/// databases aligned with the current projection row without advancing the
+/// physical version that N-1 readers already understand.
+async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    // Legacy restore fixtures may declare the current version while carrying
+    // the pre-kind events shape. Do not reference a column that is not there;
+    // a later normal open creates the additive index once kind exists.
+    let event_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('events')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if event_columns.iter().any(|column| column == "kind") {
+        sqlx::query(V37_EVENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    ensure_v37_search_index(connection).await?;
+    ensure_v37_search_normalization(connection).await?;
+    ensure_v38_file_scopes(connection).await?;
+    ensure_v38_message_cursors(connection).await?;
+    ensure_v38_task_index(connection).await?;
+    ensure_v38_standing_history_column(connection).await?;
+    ensure_message_automation_column(connection).await?;
+    ensure_v38_billing_tables(connection).await?;
+    ensure_v40_billing_tables(connection).await?;
+    // A database created before version 41 keeps NULL for an action that ran
+    // before the column existed; a replay names the Run's Computer.
+    ensure_v41_action_column(connection).await?;
+    ensure_v42_tables(connection).await?;
+    // A database created before version 43 keeps NULL for a Run that ended
+    // before the column existed; a reader treats that end as tainted.
+    ensure_v43_tainted_column(connection).await?;
+    ensure_v44_tables(connection).await?;
+    ensure_v45_tables(connection).await?;
+    // A restored or partially-created database may predate the projection
+    // table; it has no Subagent columns to add yet.
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let mut columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+            .fetch_all(&mut *connection)
+            .await?;
+    columns.sort();
+    for (column, statement) in [
+        ("subagent", V37_RUN_COLUMN_STATEMENTS[0]),
+        ("subagent_title", V37_RUN_COLUMN_STATEMENTS[1]),
+        ("subagent_parent", V37_RUN_COLUMN_STATEMENTS[2]),
+        ("input", V37_RUN_COLUMN_STATEMENTS[3]),
+        ("result", V37_RUN_COLUMN_STATEMENTS[4]),
+        ("delivered", V37_RUN_COLUMN_STATEMENTS[5]),
+    ] {
+        if columns
+            .binary_search_by(|known| known.as_str().cmp(column))
+            .is_err()
+        {
+            sqlx::query(statement).execute(&mut *connection).await?;
+        }
+    }
+    for (column, statement) in [
+        ("standing_command", V38_RUN_BASELINE_COLUMN_STATEMENTS[0]),
+        ("standing_interval", V38_RUN_BASELINE_COLUMN_STATEMENTS[1]),
+        ("standing_generation", V38_RUN_BASELINE_COLUMN_STATEMENTS[2]),
+        ("standing_manual", V38_RUN_BASELINE_COLUMN_STATEMENTS[3]),
+    ] {
+        if columns
+            .binary_search_by(|known| known.as_str().cmp(column))
+            .is_err()
+        {
+            sqlx::query(statement).execute(&mut *connection).await?;
+        }
+    }
+    columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+        .fetch_all(&mut *connection)
+        .await?;
+    columns.sort();
+    if [
+        "standing_work_id",
+        "standing_scheduled_at",
+        "seq",
+        "quiet",
+        "status",
+    ]
+    .iter()
+    .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_STANDING_BASELINE_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if columns.iter().any(|column| column == "seq") {
+        sqlx::query(V38_RUN_SEQ_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if ["chat_id", "bot_id", "acting_id", "seq"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if ["acting_id", "subagent", "started_seq", "seq", "status"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_RUN_HISTORY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if [
+        "chat_id",
+        "thread_id",
+        "bot_id",
+        "acting_id",
+        "subagent",
+        "seq",
+    ]
+    .iter()
+    .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_SUBAGENT_THREAD_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if ["bot_id", "seq", "subagent", "delivered", "status"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_ACTIVE_BOT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(V38_PENDING_DELIVERY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    if [
+        "origin",
+        "status",
+        "standing_work_id",
+        "standing_scheduled_at",
+        "quiet",
+        "seq",
+    ]
+    .iter()
+    .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_STANDING_ACTIVE_INDEX)
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query(V38_STANDING_QUIET_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the target Computer to an action table created before version 41.
+async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_run_actions'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "computer_id") {
+        sqlx::query("ALTER TABLE proj_run_actions ADD COLUMN computer_id TEXT")
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the durable taint flag to a Run table created before version 43.
+async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "tainted") {
+        sqlx::query("ALTER TABLE proj_runs ADD COLUMN tainted INTEGER")
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Builds the repair that drops a marker promising a schema 38 additive table.
+///
+/// A manifest from `first` through the current one promised the table, so its
+/// marker cannot certify a database whose table was just created. The current
+/// version comes from the one manifest constant: a bump must never leave this
+/// repair behind.
+fn delete_promised_projection_marker_sql(first: u16) -> String {
+    let current: u16 = crate::projection::HOT_STATE_MANIFEST_VERSION
+        .parse()
+        .expect("the projection manifest version is a number");
+    let promised = (first..=current)
+        .map(|version| format!("'{version}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "DELETE FROM meta WHERE key IN \
+         ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version') \
+         AND EXISTS (SELECT 1 FROM meta WHERE key = 'hot_state_manifest_version' \
+                     AND value IN ({promised}))"
+    )
+}
+
+/// Creates the schema 38 File-scope projection on an already expanded database.
+///
+/// A database created before this table existed keeps a projection marker that
+/// cannot certify the missing rows. Creating the table also drops a marker that
+/// already signed the new manifest, so the next open replays from seq0 instead
+/// of trusting a marker over an incomplete projection. A version 2 marker is
+/// left alone: it is already untrusted and forcing a rebuild would only stop a
+/// still-running older writer for no benefit.
+async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'proj_file_scopes'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present != 0 {
+        return Ok(());
+    }
+    for statement in VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    // A brand-new or legacy-restored database has no marker to drop; an
+    // expanded schema 38 database whose marker already claims a manifest that
+    // promised this table must rebuild.
+    sqlx::query(sqlx::AssertSqlSafe(delete_promised_projection_marker_sql(
+        3,
+    )))
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+/// Creates the schema 38 Message-cursor projection on an already expanded
+/// database.
+///
+/// The table arrived after the first schema 38 build, so a database created
+/// before it keeps a projection marker that cannot certify the cursor rows.
+/// Creating the table drops a marker that already signed the new manifest, so
+/// the next open replays from seq0 instead of trusting an incomplete
+/// projection. A version 3 marker is left alone: it belongs to a still-running
+/// older writer, which must keep appending until the new build takes the Space
+/// over and rebuilds it.
+async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'proj_message_cursors'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        for statement in VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&mut *connection)
+                .await?;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(delete_promised_projection_marker_sql(
+            4,
+        )))
+        .execute(&mut *connection)
+        .await?;
+    } else {
+        // An expanded database from the first schema 38 build has the table
+        // without the Thread index; add it idempotently.
+        sqlx::query(sqlx::AssertSqlSafe(
+            VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
+        ))
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 38 billing and quota tables idempotently once v38 exists.
+async fn ensure_v38_billing_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v38: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'run_metadata'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v38 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_THIRTY_EIGHT_BILLING_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 40 Hosted Compute usage ledger idempotently.
+///
+/// The ledger extends the schema 38 Model billing tables, so a database that
+/// does not carry them is not one this build may extend: a restored pre-billing
+/// backup is left for the normal migration path. Re-running the statements
+/// repairs a database whose table or index was dropped after it reached 40.
+async fn ensure_v40_billing_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_billing: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'usage_records'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_billing == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 42 external channel tables idempotently.
+///
+/// The channel tables extend a database that already reached the schema 40
+/// Hosted Compute ledger; a restored pre-40 backup is left for the normal
+/// migration path. Re-running the statements repairs a database whose table or
+/// index was dropped after it reached 42.
+async fn ensure_v42_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v40: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'compute_usage_records'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v40 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_TWO_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 44 background-process table idempotently.
+///
+/// The table extends a database that already reached the schema 42 external
+/// channel tables; a restored pre-42 backup is left for the normal migration
+/// path. Re-running the statements repairs a database whose table or index was
+/// dropped after it reached 44.
+async fn ensure_v44_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v42: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'channel_connections'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v42 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_FOUR_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 45 Workspace archive ledger idempotently.
+///
+/// The table extends a database that already reached the schema 44
+/// background-process table; a restored pre-44 backup is left for the normal
+/// migration path. Re-running the statement repairs a database whose table was
+/// dropped after it reached 45.
+async fn ensure_v45_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v44: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'background_processes'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v44 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_FIVE_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the Standing Work firing sequence once an expanded table exists.
+async fn ensure_v38_standing_history_column(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_standing_firings'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_standing_firings')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "seq") {
+        sqlx::query(V38_STANDING_HISTORY_COLUMN_STATEMENT)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the Automation attribution to a projection created before it.
+async fn ensure_message_automation_column(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    let present: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if present == 0 {
+        return Ok(());
+    }
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !columns.iter().any(|column| column == "automation_json") {
+        sqlx::query(MESSAGE_AUTOMATION_COLUMN_STATEMENT)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the ready Task index once an expanded legacy projection has its columns.
+async fn ensure_v38_task_index(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_tasks')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if ["group_id", "task_id", "state", "active_run_id"]
+        .iter()
+        .all(|column| columns.iter().any(|known| known == column))
+    {
+        sqlx::query(V38_TASK_READY_INDEX)
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the partial File-carrier index once its columns exist. An index from
+/// the earlier full shape is replaced so existing databases converge too.
+async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let message_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await?;
+    if !["chat_id", "file_id", "seq"]
+        .iter()
+        .all(|column| message_columns.iter().any(|known| known == column))
+    {
+        return Ok(());
+    }
+    let definition: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master \
+         WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
+    )
+    .fetch_optional(&mut *connection)
+    .await?;
+    if definition.is_some_and(|sql| {
+        !sql.to_ascii_uppercase()
+            .contains("WHERE FILE_ID IS NOT NULL")
+    }) {
+        sqlx::query("DROP INDEX proj_messages_chat_file_seq")
+            .execute(&mut *connection)
+            .await?;
+    }
+    sqlx::query(V37_SEARCH_INDEX)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+/// Normalizes legacy SQLite NULs in folded search columns. The original text
+/// stays untouched; only affected FTS rowids are reindexed.
+async fn ensure_v37_search_normalization(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    let marker: Option<i64> = sqlx::query_scalar("SELECT 1 FROM meta WHERE key = ?")
+        .bind(SEARCH_FOLD_NUL_BACKFILL_MARKER)
+        .fetch_optional(&mut *connection)
+        .await?;
+    if marker.is_some() {
+        return Ok(());
+    }
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master \
+         WHERE type = 'table' AND name IN ('proj_messages', 'proj_files', 'proj_messages_fts')",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let message_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
+            .fetch_all(&mut *connection)
+            .await?;
+    let file_columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_files')")
+            .fetch_all(&mut *connection)
+            .await?;
+    let messages_ready = tables.iter().any(|table| table == "proj_messages")
+        && ["message_id", "chat_id", "text_folded"]
+            .iter()
+            .all(|column| message_columns.iter().any(|known| known == column));
+    let files_ready = tables.iter().any(|table| table == "proj_files")
+        && file_columns.iter().any(|column| column == "name_folded");
+    if !messages_ready || !files_ready {
+        return Ok(());
+    }
+
+    {
+        let affected: Vec<(i64, String, String, String)> = sqlx::query_as(
+            "SELECT rowid, message_id, chat_id, text_folded \
+             FROM proj_messages WHERE instr(text_folded, char(0)) > 0",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        if !affected.is_empty() {
+            if tables.iter().any(|table| table == "proj_messages_fts") {
+                for (rowid, message, chat, folded) in affected {
+                    let normalized = folded
+                        .chars()
+                        .map(normalize_search_character)
+                        .collect::<String>();
+                    sqlx::query("UPDATE proj_messages SET text_folded = ? WHERE rowid = ?")
+                        .bind(&normalized)
+                        .bind(rowid)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
+                        .bind(rowid)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query(
+                        "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
+                         VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(rowid)
+                    .bind(message)
+                    .bind(chat)
+                    .bind(normalized)
+                    .execute(&mut *connection)
+                    .await?;
+                }
+            } else {
+                for (rowid, _, _, folded) in affected {
+                    let normalized = folded
+                        .chars()
+                        .map(normalize_search_character)
+                        .collect::<String>();
+                    sqlx::query("UPDATE proj_messages SET text_folded = ? WHERE rowid = ?")
+                        .bind(normalized)
+                        .bind(rowid)
+                        .execute(&mut *connection)
+                        .await?;
+                }
+            }
+        }
+    }
+    {
+        let files: Vec<(String, String)> = sqlx::query_as(
+            "SELECT file_id, name_folded FROM proj_files \
+             WHERE instr(name_folded, char(0)) > 0",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        for (file, folded) in files {
+            let normalized = folded
+                .chars()
+                .map(normalize_search_character)
+                .collect::<String>();
+            sqlx::query("UPDATE proj_files SET name_folded = ? WHERE file_id = ?")
+                .bind(normalized)
+                .bind(file)
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    sqlx::query(
+        "INSERT INTO meta (key, value) VALUES (?, '1') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(SEARCH_FOLD_NUL_BACKFILL_MARKER)
+    .execute(&mut *connection)
+    .await?;
+    Ok(())
+}
+
+async fn read_min_reader_version(
+    connection: &mut SqliteConnection,
+) -> Result<Option<i64>, SchemaError> {
+    let has_meta: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
+            .fetch_optional(&mut *connection)
+            .await?;
+    if has_meta.is_none() {
+        return Ok(None);
+    }
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+            .fetch_optional(&mut *connection)
+            .await?;
+    stored
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .map_err(|_| SchemaError::InvalidMinReaderVersion)
+        })
+        .transpose()
+}
+
+/// The database schema cannot be created.
+#[derive(Debug, Error)]
+pub enum SchemaError {
+    /// Accounts whose names differ only in case block the upgrade that keeps
+    /// one account per name. The value names them.
+    #[error(
+        "these accounts share a name in different ASCII cases: {0}; the database is left as it was and this build will not open it"
+    )]
+    CaseTwins(String),
+    /// SQLite failed.
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    /// The database is newer than this build.
+    #[error("schema version {found} is newer than {supported}")]
+    TooNew {
+        /// The version found.
+        found: i64,
+        /// The version supported.
+        supported: i64,
+    },
+    /// The record declares a reader newer than this build.
+    #[error("minimum reader version {found} is newer than {supported}")]
+    ReaderTooNew {
+        /// The minimum reader version found.
+        found: i64,
+        /// The reader version supported by this build.
+        supported: i64,
+    },
+    /// The stored minimum reader version is not an integer.
+    #[error("min_reader_version is not an integer")]
+    InvalidMinReaderVersion,
+}
+
+#[cfg(test)]
+mod standing_history_schema_tests {
+    use super::{SCHEMA_VERSION, migrate};
+    use sqlx::Connection as _;
+    use sqlx::SqliteConnection;
+    use sqlx::sqlite::SqliteConnectOptions;
+
+    async fn connection() -> SqliteConnection {
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().in_memory(true))
+            .await
+            .unwrap()
+    }
+
+    async fn seq_shape(connection: &mut SqliteConnection) -> (String, i64, Option<String>) {
+        sqlx::query_as(
+            "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('proj_standing_firings') \
+             WHERE name = 'seq'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn standing_firing_seq_is_fresh_expanded_legacy_guarded_and_idempotent() {
+        let mut connection = connection().await;
+        migrate(&mut connection).await.unwrap();
+        assert_eq!(
+            seq_shape(&mut connection).await,
+            ("BIGINT".to_owned(), 0, None)
+        );
+        sqlx::query(
+            "INSERT INTO proj_standing_firings \
+             (work_id, scheduled_at, fired_at, outcome_json) \
+             VALUES ('work', 1, 0, '{\"kind\":\"skipped\",\"reason\":\"paused\"}')",
+        )
+        .execute(&mut connection)
+        .await
+        .unwrap();
+        sqlx::query("ALTER TABLE proj_standing_firings DROP COLUMN seq")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+
+        migrate(&mut connection).await.unwrap();
+        migrate(&mut connection).await.unwrap();
+
+        assert_eq!(
+            seq_shape(&mut connection).await,
+            ("BIGINT".to_owned(), 0, None)
+        );
+        let legacy_seq: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM proj_standing_firings WHERE work_id = 'work' AND scheduled_at = 1",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(legacy_seq, None);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let minimum: String =
+            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+        assert_eq!(minimum, SCHEMA_VERSION.to_string());
+
+        sqlx::query("DROP TABLE proj_standing_firings")
+            .execute(&mut connection)
+            .await
+            .unwrap();
+        migrate(&mut connection).await.unwrap();
+        migrate(&mut connection).await.unwrap();
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'proj_standing_firings'",
+        )
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(present, 0, "a legacy partial schema stays partial");
+    }
+}
+
+#[cfg(test)]
+mod tests;

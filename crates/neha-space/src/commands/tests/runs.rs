@@ -4412,7 +4412,7 @@ async fn prompt_and_recovery_read_the_same_history_snapshot() {
         }));
     }
     let (fresh, _state_guard) =
-        crate::bot::run::load_history_snapshot(&space.plane.store, &space.plane.state, run)
+        crate::bot::run::load_history_snapshot(space.plane.store.as_ref(), &space.plane.state, run)
             .await
             .unwrap();
     assert_eq!(fresh.compactions.len(), 1);
@@ -4488,7 +4488,7 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
     };
 
     crate::bot::run::fail_queued_run(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.events,
         &space.plane.fanout,
@@ -4935,7 +4935,7 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         .acting(owner),
     ];
     append(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         Id::new(),
         format!("wait:{first}"),
         waiting_events,
@@ -5099,7 +5099,7 @@ async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
         .acting(owner),
     ];
     append(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         Id::new(),
         format!("group-approval-thread:{group}"),
         drafts,
@@ -5781,7 +5781,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .await
         .unwrap();
     let blocked_batch = crate::board::derive_task_transitions(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         vec![
             EventDraft::new(
@@ -5798,7 +5798,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
         .into_iter()
         .find(|draft| draft.kind == EventKind::TaskStateChanged);
     let ready_batch = crate::board::derive_task_transitions(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         vec![
             EventDraft::new(
@@ -8325,7 +8325,7 @@ async fn fail_run_locked_transitions_bound_board_task_to_failed() {
 
         let _gate = space.plane.runs.gate(bot).await;
         let events = crate::bot::run::fail_run_locked(
-            &space.plane.store,
+            space.plane.store.as_ref(),
             &space.plane.state,
             &run_view,
             "I could not continue my run.",

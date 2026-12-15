@@ -36,7 +36,7 @@ use crate::ssh::{SshPool, SshRuntime, SshTarget};
 use crate::state::{
     ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime,
 };
-use crate::store::{AppendRequest, ProjectedStore, Store};
+use crate::store::{AppendRequest, ProjectedStore};
 use neha::diagnostics::scrub_error;
 
 use super::RunQueue;
@@ -981,7 +981,7 @@ pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
 
 /// Loads the provider-native state a resumed step needs.
 pub(crate) async fn load_resume_continuation(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     run: Id,
     resume: &mut Option<Resume>,
 ) -> Result<(), ApiError> {

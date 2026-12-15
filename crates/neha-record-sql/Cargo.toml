@@ -1,0 +1,44 @@
+[package]
+name = "neha-record-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "infra"
+
+[features]
+default = []
+# PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
+postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-sql/postgres", "neha/cluster"]
+test-support = ["neha/test-support", "neha-record/test-support", "neha-sql/test-support"]
+
+[dependencies]
+futures-util.workspace = true
+neha = { path = "../neha" }
+neha-record = { path = "../neha-record" }
+neha-sql = { path = "../neha-sql" }
+neha-telemetry = { path = "../neha-telemetry" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+uuid = { workspace = true, optional = true, features = ["v7"] }
+
+[dev-dependencies]
+jiff = { workspace = true, features = ["tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
+neha-record = { path = "../neha-record", features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "test-util"] }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "replay"
+harness = false
+test = false

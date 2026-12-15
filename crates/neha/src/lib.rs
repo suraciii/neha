@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod compute_pool;
 pub mod computer;
 pub mod config;
+pub mod continuation;
 pub mod deployment;
 pub mod diagnostics;
 pub mod error;
@@ -32,10 +33,13 @@ pub mod seq;
 pub mod ssh;
 pub mod surface;
 pub mod time;
+pub mod tool;
 pub mod usage;
 pub mod vault;
 
 #[cfg(feature = "cluster")]
 pub mod cluster;
+
+pub use continuation::Continuation;
 
 mod ts;

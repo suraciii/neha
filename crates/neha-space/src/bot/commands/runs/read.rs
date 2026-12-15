@@ -285,13 +285,13 @@ pub(crate) async fn run_item_detail(
 
 /// Adds the optional Run entry to Bot replies the caller may inspect.
 pub(crate) async fn fill_run_summaries(
-    store: &crate::store::Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     account: Id,
     messages: &mut [MessageView],
 ) -> Result<(), ApiError> {
     let ids = summary_run_ids(messages);
-    let batch = store.runs_by_ids(&ids).await.map_err(store_error)?;
+    let batch = store.runs_by_ids(ids.clone()).await.map_err(store_error)?;
     let resolved = read_state(state, |state| {
         let fallback = ids
             .iter()

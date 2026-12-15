@@ -19,7 +19,7 @@ use neha::computer::{
 };
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{MAX_GROUP_CANVAS_BYTES, MAX_PLAN_ENTRIES, PlanEntry, PlanState, QuestionInput};
+use neha::record::{MAX_GROUP_CANVAS_BYTES, PlanEntry, PlanState, QuestionInput};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::vault::{VaultKind, VaultSchema, VaultTemplate, VaultVariable};
@@ -45,6 +45,16 @@ pub use space_management::{
     space_management_always_asks, space_management_call, space_management_lasting_scope,
     space_management_risk, space_management_rule_may_cover, space_management_specs,
     space_management_tool_always_asks,
+};
+
+pub use neha::tool::{
+    APP_TYPE_SECRET, ASK_USER, CANVAS_READ, DELETE_CREDENTIAL, FORGET, GROUP_READ, GROUP_SEARCH,
+    LEGACY_LOAD_MCP_TOOLS, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN,
+    PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
+    READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT,
+    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
+    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WRITE_FILE, clears_observation,
+    is_screen, is_subagent, observes_screen,
 };
 
 /// The largest path a file tool accepts.
@@ -74,18 +84,6 @@ pub const MAX_SUBAGENT_PROMPT_BYTES: usize = 32 * 1024;
 /// The longest a `key` tool call's chord may be, in bytes.
 const MAX_KEY_CHARS: usize = 64;
 
-/// The shell tool.
-pub const SHELL: &str = "shell";
-/// The tool that starts a managed process or terminal session.
-pub const PROCESS_START: &str = "process_start";
-/// The tool that reads a managed session's output by cursor.
-pub const PROCESS_READ: &str = "process_read";
-/// The tool that writes input, or one signal, into a managed session.
-pub const PROCESS_WRITE: &str = "process_write";
-/// The tool that stops a managed session.
-pub const PROCESS_STOP: &str = "process_stop";
-/// The tool that lists a Run's managed sessions.
-pub const PROCESS_LIST: &str = "process_list";
 /// Every managed process tool, in the order they are offered.
 pub const PROCESS_NAMES: &[&str] = &[
     PROCESS_START,
@@ -114,76 +112,20 @@ pub const MIN_PROCESS_WATCH_MAX_SECS: u32 = 10;
 pub const MAX_PROCESS_WATCH_MAX_SECS: u32 = 1_800;
 /// The default upper bound of a one-shot watch, in seconds.
 pub const DEFAULT_PROCESS_WATCH_MAX_SECS: u32 = 600;
-/// The read file tool.
-pub const READ_FILE: &str = "read_file";
-/// The write file tool.
-pub const WRITE_FILE: &str = "write_file";
-/// The list files tool.
-pub const LIST_FILES: &str = "list_files";
-/// The tool that loads a skill's body.
-pub const SKILL: &str = "skill";
-/// The tool that loads the schemas of MCP and built-in `neha` tools on demand.
-pub const LOAD_TOOLS: &str = "load_tools";
-/// The former name of [`LOAD_TOOLS`], kept so a recorded call still resumes.
-pub const LEGACY_LOAD_MCP_TOOLS: &str = "load_mcp_tools";
 /// The tool that hands work to another Bot in the same Thread.
 pub const HANDOFF_TO_BOT: &str = "handoff_to_bot";
-/// The tool that spawns a background Subagent.
-pub const SUBAGENT_SPAWN: &str = "subagent_spawn";
-/// The tool that lists the Conversation's Subagents.
-pub const SUBAGENT_LIST: &str = "subagent_list";
-/// The tool that stops one Subagent.
-pub const SUBAGENT_STOP: &str = "subagent_stop";
-/// The tool that continues one Subagent with a follow-up request.
-pub const SUBAGENT_SEND: &str = "subagent_send";
-/// Every Subagent tool.
-pub const SUBAGENT_NAMES: &[&str] = &[SUBAGENT_SPAWN, SUBAGENT_LIST, SUBAGENT_STOP, SUBAGENT_SEND];
 /// The Board tool that creates a Task.
 pub const TASK_CREATE: &str = "task_create";
-/// The Board tool that lists Tasks.
-pub const TASK_LIST: &str = "task_list";
 /// The Board tool that returns its Task to ready.
 pub const TASK_RELEASE: &str = "task_release";
 /// The Board tool that marks its Task failed.
 pub const TASK_FAIL: &str = "task_fail";
-/// The action that runs a skill's script on the Computer.
-pub const RUN_SKILL_SCRIPT: &str = "run_skill_script";
-/// The memory tool that writes an entry.
-pub const REMEMBER: &str = "remember";
-/// The memory tool that removes entries.
-pub const FORGET: &str = "forget";
-/// The memory tool that reads the entries that apply.
-pub const LIST_MEMORIES: &str = "list_memories";
-/// The memory tool that searches earlier Messages.
-pub const SEARCH_HISTORY: &str = "search_history";
-/// The memory tool that reads earlier Messages and pruned tool results.
-pub const READ_HISTORY: &str = "read_history";
-/// The Record tool that lists a Group's recent Threads or reads one Thread.
-pub const GROUP_READ: &str = "group_read";
-/// The Record tool that searches a Group's history.
-pub const GROUP_SEARCH: &str = "group_search";
 /// Both Group Record tools, in the order they are offered.
 pub const GROUP_NAMES: [&str; 2] = [GROUP_READ, GROUP_SEARCH];
-/// The Record tool that reads a Group's shared Markdown Canvas.
-pub const CANVAS_READ: &str = "canvas_read";
 /// The Record tool that edits a Group's shared Markdown Canvas.
 pub const CANVAS_EDIT: &str = "canvas_edit";
 /// Both Canvas Record tools, in the order they are offered.
 pub const CANVAS_NAMES: [&str; 2] = [CANVAS_READ, CANVAS_EDIT];
-/// The plan tool that replaces the run's plan.
-pub const PLAN: &str = "plan";
-/// The Vault tool that asks the acting User for a credential.
-pub const REQUEST_CREDENTIAL: &str = "request_credential";
-/// The Vault tool that lists the entries the Bot may use.
-pub const LIST_CREDENTIALS: &str = "list_credentials";
-/// The Vault tool that removes one entry the Bot may use.
-pub const DELETE_CREDENTIAL: &str = "delete_credential";
-/// The tool that reads the Bot's screen as a picture.
-pub const SCREENSHOT: &str = "screenshot";
-/// The tool that runs an ordered batch of screen actions.
-pub const SCREEN_ACT: &str = "screen_act";
-/// The tool that asks the User to take control of the Bot's screen.
-pub const REQUEST_TAKEOVER: &str = "request_takeover";
 /// The tool that lists the Computers this Run may act on.
 pub const LIST_COMPUTERS: &str = "list_computers";
 /// The tool that copies one file between two Computers.
@@ -194,8 +136,6 @@ pub const TRANSFER_FILE: &str = "transfer_file";
 /// It sits inside the channel's frame limit, so one transfer is one bounded
 /// pair of frames rather than a stream the Space has to reassemble.
 pub const MAX_TRANSFER_FILE_BYTES: usize = 16 * 1024 * 1024;
-/// The tool that asks the acting User a Question.
-pub const ASK_USER: &str = "ask_user";
 /// Creates an Automation for the acting User.
 pub const AUTOMATION_CREATE: &str = "automation_create";
 /// Lists Automations for this Bot.
@@ -211,16 +151,12 @@ pub const AUTOMATION_RUN: &str = "automation_run";
 
 mod apps;
 pub use apps::NAMES as APP_NAMES;
-pub use apps::TYPE_SECRET as APP_TYPE_SECRET;
 
 /// The semantic tools for an owner acting on their Local Computer.
 #[must_use]
 pub fn app_specs() -> Vec<ToolSpec> {
     apps::specs()
 }
-
-/// The screen tools, in the order they are offered.
-pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 
 /// Every built-in tool, by its wire name.
 ///
@@ -386,12 +322,6 @@ pub fn is_load_tools(name: &str) -> bool {
     name == LOAD_TOOLS || name == LEGACY_LOAD_MCP_TOOLS
 }
 
-/// Returns whether a tool manages the Conversation's Subagents.
-#[must_use]
-pub fn is_subagent(name: &str) -> bool {
-    SUBAGENT_NAMES.contains(&name)
-}
-
 /// Returns whether a tool operates on an Automation.
 #[must_use]
 pub fn is_automation(name: &str) -> bool {
@@ -433,29 +363,6 @@ pub fn is_process_lifecycle(name: &str) -> bool {
 #[must_use]
 pub fn approval_tool(name: &str) -> &str {
     if name == PROCESS_START { SHELL } else { name }
-}
-
-/// Whether a successful call is the look a handoff resume owes.
-///
-/// Only the built-in `screenshot` and the Local app snapshot end the
-/// obligation. A `screen_act` trailing picture is a fresh look for the record
-/// and the next decision, not the deliberate observation the resumed run owes.
-#[must_use]
-pub fn clears_observation(name: &str) -> bool {
-    name == SCREENSHOT || name == "app_snapshot"
-}
-
-/// A screenshot the `screenshot` tool took, or a `screen_act` returned, needs
-/// recorded pixels. A Local app snapshot carries its observation as text.
-#[must_use]
-pub fn observes_screen(name: &str, has_picture: bool) -> bool {
-    (matches!(name, SCREENSHOT | SCREEN_ACT) && has_picture) || name == "app_snapshot"
-}
-
-/// Returns whether a tool works a Computer's screen.
-#[must_use]
-pub fn is_screen(name: &str) -> bool {
-    SCREEN_NAMES.contains(&name) || APP_NAMES.contains(&name)
 }
 
 /// Returns the tools every Bot has.
@@ -3669,32 +3576,9 @@ fn canvas_edit(arguments: &str) -> Result<MemoryCall, String> {
 
 /// Turns one raw `plan` call into the whole list it writes.
 fn plan(arguments: &str) -> Result<PlanCall, String> {
-    let arguments: PlanArguments =
-        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-    if arguments.entries.len() > MAX_PLAN_ENTRIES {
-        return Err(format!("a plan holds at most {MAX_PLAN_ENTRIES} entries"));
-    }
-    let mut entries = Vec::with_capacity(arguments.entries.len());
-    for entry in arguments.entries {
-        // The record and the tool judge the same text: the title as the Bot
-        // wrote it, before the tool trims it, and an over-limit write changes
-        // nothing.
-        let written = PlanEntry {
-            title: entry.title,
-            state: entry.state,
-        };
-        written.validate().map_err(|error| error.to_string())?;
-        let title = written.title.trim().to_owned();
-        if title.is_empty() {
-            return Err("a plan entry needs a title".to_owned());
-        }
-        entries.push(PlanEntry {
-            title,
-            state: written.state,
-        });
-    }
-
-    Ok(PlanCall { entries })
+    Ok(PlanCall {
+        entries: neha::tool::parse_plan_arguments(arguments)?,
+    })
 }
 
 fn check_path(path: &str) -> Result<(), String> {
@@ -3812,19 +3696,6 @@ struct CanvasEditArguments {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PlanArguments {
-    entries: Vec<PlanArgumentsEntry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlanArgumentsEntry {
-    title: String,
-    state: PlanState,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct EmptyArguments {}
 
 fn default_vault_kind() -> VaultKind {
@@ -3930,7 +3801,7 @@ mod tests {
     use neha::computer::{Pointer, ScreenCommand};
     use neha::id::Id;
     use neha::memory::{MemoryKind, MemoryScope};
-    use neha::record::MAX_PLAN_TITLE_BYTES;
+    use neha::record::{MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES};
     use neha::seq::Seq;
     use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
 
@@ -3941,19 +3812,18 @@ mod tests {
         DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
         HANDOFF_TO_BOT, HistoryAuthor, LEGACY_LOAD_MCP_TOOLS, LIST_COMPUTERS, LIST_CREDENTIALS,
         LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_GROUP_CANVAS_BYTES,
-        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES,
-        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
-        MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
-        PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
-        PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
-        REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
-        SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
-        TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
-        action, granted_output, is_automation, is_builtin, is_computer, is_credential,
-        is_load_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
-        is_takeover, list_output, load_tools_spec, multi_computer_specs, observes_screen, parse,
-        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
-        vault,
+        MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES,
+        MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS,
+        MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ,
+        PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE,
+        READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT,
+        ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
+        ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall, TASK_CREATE, TASK_FAIL,
+        TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, granted_output,
+        is_automation, is_builtin, is_computer, is_credential, is_load_tools, is_memory, is_plan,
+        is_question, is_screen, is_space_management, is_takeover, list_output, load_tools_spec,
+        multi_computer_specs, observes_screen, parse, plan_output, request_output, screen_specs,
+        space_management_specs, specs, takeover_spec, vault,
     };
 
     #[test]

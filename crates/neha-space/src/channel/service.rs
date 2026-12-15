@@ -4,6 +4,8 @@
 //! `space_secrets` under the row's name. This type keeps the readable copy in
 //! memory so inbound routing and outbound delivery never open the database on
 //! the Message path.
+#[cfg(test)]
+use crate::store::Store;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -19,7 +21,7 @@ use super::{
 };
 use crate::error::ApiError;
 use crate::secrets::{Secrets, SecretsError};
-use crate::store::{Store, StoredChannelConnection};
+use crate::store::StoredChannelConnection;
 
 /// How a connection delivers proactive work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +240,7 @@ pub(crate) struct PolledAuth {
 
 /// The Space's channel state.
 pub struct Channels {
-    store: Arc<Store>,
+    store: Arc<dyn crate::store::RecordBackend>,
     secrets: Arc<Secrets>,
     http: Option<reqwest::Client>,
     enabled: bool,
@@ -258,7 +260,7 @@ impl Channels {
     /// but cannot deliver from this process; the row keeps its generation so a
     /// re-scan repairs it.
     pub(crate) async fn open(
-        store: Arc<Store>,
+        store: Arc<dyn crate::store::RecordBackend>,
         secrets: Arc<Secrets>,
         security: &crate::config::SecurityPolicy,
     ) -> Arc<Self> {
@@ -267,7 +269,7 @@ impl Channels {
 
     /// Opens the channel state with an explicit operator switch.
     pub(crate) async fn open_with_enabled(
-        store: Arc<Store>,
+        store: Arc<dyn crate::store::RecordBackend>,
         secrets: Arc<Secrets>,
         security: &crate::config::SecurityPolicy,
         enabled: bool,
@@ -1279,14 +1281,18 @@ mod tests {
         assert!(state.pending.contains_key(&ids[2]));
     }
 
-    async fn test_store() -> (tempfile::TempDir, Arc<Store>, Arc<Secrets>) {
+    async fn test_store() -> (
+        tempfile::TempDir,
+        Arc<dyn crate::store::RecordBackend>,
+        Arc<Secrets>,
+    ) {
         let directory = tempfile::tempdir().unwrap();
         let home = crate::home::Home::open(directory.path()).unwrap();
         let store = Arc::new(Store::open(&home).await.unwrap());
         let secrets = Arc::new(
             Secrets::load_with_kek(
                 &home,
-                Arc::clone(&store),
+                store.clone(),
                 store.space_scope().to_owned(),
                 crate::config::DeploymentMode::Local,
                 None,
@@ -1395,7 +1401,7 @@ mod tests {
             .await
             .unwrap();
         let channels = Channels::open_with_enabled(
-            Arc::clone(&store),
+            store.clone(),
             Arc::clone(&secrets),
             &crate::config::SecurityPolicy::default(),
             true,

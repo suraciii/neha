@@ -437,10 +437,12 @@ impl<'a> RunLog<'a> {
                 .cloned()
         };
         match task {
-            Some(task) => crate::state::task_chain::resolve(&self.plane.store, self.state(), &task)
-                .await
-                .map(Some)
-                .map_err(|error| LoopError::Record(error.to_string())),
+            Some(task) => {
+                crate::state::task_chain::resolve(&self.plane.store.reader(), self.state(), &task)
+                    .await
+                    .map(Some)
+                    .map_err(|error| LoopError::Record(error.to_string()))
+            }
             None => Ok(None),
         }
     }
@@ -1820,9 +1822,13 @@ impl Recorder for RunRecorder<'_> {
         };
         let chain = match &task {
             Some(task) => Some(
-                crate::state::task_chain::resolve(self.log.store(), self.log.state(), task)
-                    .await
-                    .map_err(|error| LoopError::Record(error.to_string()))?,
+                crate::state::task_chain::resolve(
+                    &self.log.store().reader(),
+                    self.log.state(),
+                    task,
+                )
+                .await
+                .map_err(|error| LoopError::Record(error.to_string()))?,
             ),
             None => None,
         };

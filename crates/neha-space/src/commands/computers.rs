@@ -2799,7 +2799,7 @@ enum LocalResetFailure {
 
 /// Settles one `ComputerReset` command row, honoring test-only failure hooks.
 async fn settle_reset_command(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     command_id: Id,
     result: Value,
 ) -> Result<(), crate::store::StoreError> {
@@ -4443,7 +4443,7 @@ fn rate_limited(message: &str) -> ApiError {
 /// it; a result written before that check answered any caller, so it is
 /// refused rather than replayed.
 async fn replay_owned_computer(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     account: &Account,

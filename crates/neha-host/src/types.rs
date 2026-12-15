@@ -743,6 +743,12 @@ impl From<neha_space::error::ApiError> for HostingError {
     }
 }
 
+impl From<neha_space::store::SqlError> for HostingError {
+    fn from(error: neha_space::store::SqlError) -> Self {
+        Self::Store(error.into())
+    }
+}
+
 impl From<SpaceBackendError> for HostingError {
     fn from(error: SpaceBackendError) -> Self {
         match error {
@@ -751,7 +757,7 @@ impl From<SpaceBackendError> for HostingError {
             SpaceBackendError::Store(error) => Self::Store(error),
             SpaceBackendError::Identity(error) => Self::Identity(error),
             SpaceBackendError::Database(error) => {
-                Self::Store(neha_space::store::StoreError::Database(error))
+                Self::Store(neha_space::store::StoreError::Database(error.to_string()))
             }
             SpaceBackendError::Io(error) => Self::Io(error),
         }

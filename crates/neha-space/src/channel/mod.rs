@@ -22,8 +22,8 @@ pub use service::{ChannelConnection, ChannelStatus, Channels};
 
 use neha::id::Id;
 
-/// The `channel_kind` value of the WeChat (ClawBot) channel.
-pub const WEIXIN: &str = "weixin";
+pub use neha_record::channel::{WEIXIN, secret_name};
+
 /// The default synchronous mode: deliver what needs a phone and stay quiet
 /// while the desktop is present.
 pub const SYNC_SMART: &str = "smart";
@@ -90,11 +90,6 @@ pub const MAX_PENDING_AUTH_PER_USER: usize = 3;
 /// Returns the current time in the unit every channel timestamp uses.
 pub fn now_micros() -> i64 {
     neha::time::Timestamp::now().as_microseconds()
-}
-
-/// Returns the sealed-secret row name of one connection's bot token.
-pub fn secret_name(connection: Id) -> String {
-    format!("channel:{WEIXIN}:{connection}:bot_token")
 }
 
 /// Returns whether the operator allows the WeChat channel.

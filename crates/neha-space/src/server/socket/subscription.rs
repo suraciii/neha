@@ -19,7 +19,7 @@ use crate::audience::{
     self, AudienceContext, HotPresence, RoutingAuthority, Visibility, project_for_viewer,
 };
 use crate::state::SharedState;
-use crate::store::{Store, StoreReader};
+use crate::store::StoreReader;
 
 use super::super::fanout::{LiveItem, SubscriptionQueue};
 use super::{SpaceServer, send};
@@ -213,25 +213,26 @@ pub(super) fn spawn_forwarder(
             capabilities: &capabilities,
             visibility: VisibilitySource::Hot(&server.state),
         };
-        let mut cursor = match start_subscription(&server.store, &context, cursor, tail).await {
-            Ok(Some(cursor)) => cursor,
-            Ok(None) => return,
-            Err(StreamError::Oversized(event)) => {
-                let _ = out.send(oversized_event_frame(event)).await;
-                return;
-            }
-            Err(StreamError::Closed) => return,
-            Err(StreamError::Store) => {
-                let _ = out
-                    .send(ServerFrame::Error {
-                        id: None,
-                        code: ErrorCode::Internal,
-                        message: "the record could not be read".to_owned(),
-                    })
-                    .await;
-                return;
-            }
-        };
+        let mut cursor =
+            match start_subscription(server.store.as_ref(), &context, cursor, tail).await {
+                Ok(Some(cursor)) => cursor,
+                Ok(None) => return,
+                Err(StreamError::Oversized(event)) => {
+                    let _ = out.send(oversized_event_frame(event)).await;
+                    return;
+                }
+                Err(StreamError::Closed) => return,
+                Err(StreamError::Store) => {
+                    let _ = out
+                        .send(ServerFrame::Error {
+                            id: None,
+                            code: ErrorCode::Internal,
+                            message: "the record could not be read".to_owned(),
+                        })
+                        .await;
+                    return;
+                }
+            };
         #[cfg(any(test, feature = "test-support"))]
         live_pause(account).await;
         loop {
@@ -240,7 +241,7 @@ pub(super) fn spawn_forwarder(
             }
             if queue.take_overflow() {
                 crate::metrics::install().ws_events_lagged();
-                match recover_subscription(&server.store, &context, cursor).await {
+                match recover_subscription(server.store.as_ref(), &context, cursor).await {
                     Ok(Some(next)) => cursor = next,
                     Ok(None) => return,
                     Err(StreamError::Oversized(event)) => {
@@ -267,7 +268,7 @@ pub(super) fn spawn_forwarder(
                         continue;
                     }
                     if cursor.next() != Some(seq) {
-                        match recover_subscription(&server.store, &context, cursor).await {
+                        match recover_subscription(server.store.as_ref(), &context, cursor).await {
                             Ok(Some(next)) => cursor = next,
                             Ok(None) => return,
                             Err(StreamError::Oversized(event)) => {
@@ -297,7 +298,7 @@ pub(super) fn spawn_forwarder(
                     // client may still be shown: a skipped event must never
                     // hide a visible one that precedes it.
                     if cursor.next() != Some(event.seq) {
-                        match recover_subscription(&server.store, &context, cursor).await {
+                        match recover_subscription(server.store.as_ref(), &context, cursor).await {
                             Ok(Some(next)) => cursor = next,
                             Ok(None) => return,
                             Err(StreamError::Oversized(event)) => {
@@ -373,7 +374,9 @@ fn recovery(
     }
 }
 
-async fn record_last_seq(store: &Store) -> Result<neha::seq::Seq, StreamError> {
+async fn record_last_seq(
+    store: &dyn crate::store::RecordBackend,
+) -> Result<neha::seq::Seq, StreamError> {
     store.last_seq().await.map_err(|error| {
         crate::metrics::install().store_error("subscription_read");
         tracing::error!(
@@ -470,7 +473,7 @@ async fn recover_at(
 }
 
 async fn start_subscription(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     context: &CatchUp<'_>,
     cursor: Option<neha::seq::Seq>,
     tail: bool,
@@ -503,7 +506,7 @@ async fn start_subscription(
 }
 
 async fn recover_subscription(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     context: &CatchUp<'_>,
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {

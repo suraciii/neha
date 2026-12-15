@@ -34,7 +34,6 @@ use crate::bot::process_sessions::{EventPlane, LaunchSecrets, ProcessSessions};
 use crate::bot::run::process_wake::{EndStage, WakeOutcome, has_final_output};
 use crate::computer_link::ComputerLinks;
 use crate::secrets::Secrets;
-use crate::store::Store;
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
 /// The most writes one Computer's event worker may have queued.
@@ -1189,7 +1188,7 @@ pub(crate) async fn startup_reconcile(
 /// wanted from a cascade: the process is ending, so its Conversation learns
 /// about it from the recorded end only when the process asked for a notice.
 pub(crate) struct Cleanup<'a> {
-    store: &'a Store,
+    store: &'a dyn crate::store::RecordBackend,
     secrets: &'a Secrets,
     links: &'a ComputerLinks,
     sessions: Arc<ProcessSessions>,
@@ -1198,7 +1197,7 @@ pub(crate) struct Cleanup<'a> {
 impl<'a> Cleanup<'a> {
     /// Builds the cleanup handles from the parts a command context owns.
     pub(crate) fn from_parts(
-        store: &'a Store,
+        store: &'a dyn crate::store::RecordBackend,
         secrets: &'a Secrets,
         links: &'a ComputerLinks,
         sessions: Arc<ProcessSessions>,
@@ -1495,7 +1494,7 @@ async fn stop_and_forget(
         return;
     }
     let cleanup = Cleanup {
-        store: &plane.store,
+        store: plane.store.as_ref(),
         secrets: &plane.secrets,
         links: &plane.links,
         sessions: plane.process_sessions(),
@@ -1612,7 +1611,12 @@ pub(crate) async fn record_watch_request(
 /// cascade must not be overwritten by a stale full-row snapshot, and an UPDATE
 /// against a row that is already gone changes nothing instead of recreating a
 /// live process from a tombstone.
-pub(crate) async fn clear_auto_wakes(store: &Store, chat: Id, thread: Option<Id>, acting: Id) {
+pub(crate) async fn clear_auto_wakes(
+    store: &dyn crate::store::RecordBackend,
+    chat: Id,
+    thread: Option<Id>,
+    acting: Id,
+) {
     let owner = owner_key(chat, thread, acting);
     if let Err(error) = store.reset_background_process_auto_wakes(owner).await {
         log_failure("wake-budget", error);
@@ -1621,7 +1625,7 @@ pub(crate) async fn clear_auto_wakes(store: &Store, chat: Id, thread: Option<Id>
 
 /// Returns the durable metadata one owner's background sessions carry.
 pub(crate) async fn owner_rows(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     bot: Id,
     owner_key: &str,
 ) -> Vec<BackgroundProcessRow> {
@@ -1757,7 +1761,7 @@ mod tests {
     /// Builds the cleanup handles for one test Space.
     fn cleanup<'a>(plane: &'a Arc<crate::bot::process_sessions::EventPlane>) -> Cleanup<'a> {
         Cleanup {
-            store: &plane.store,
+            store: plane.store.as_ref(),
             secrets: &plane.secrets,
             links: &plane.links,
             sessions: plane.process_sessions(),
@@ -4333,7 +4337,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        clear_auto_wakes(&plane.store, chat, None, acting).await;
+        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
         for (session, wakes) in [("bg-1", 8), ("bg-2", 8)] {
             let process = plane
                 .store
@@ -4351,7 +4355,7 @@ mod tests {
             .mark_background_process_exited(computer, "bg-1".to_owned(), Some(3), now_millis())
             .await
             .unwrap();
-        clear_auto_wakes(&plane.store, chat, None, acting).await;
+        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
         let after = plane
             .store
             .background_process(computer, "bg-1".to_owned())
@@ -4370,7 +4374,7 @@ mod tests {
             .delete_background_process(computer, "bg-1".to_owned())
             .await
             .unwrap();
-        clear_auto_wakes(&plane.store, chat, None, acting).await;
+        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
         assert!(
             plane
                 .store
@@ -4657,7 +4661,7 @@ mod tests {
         plane.store.insert_background_process(mine).await.unwrap();
         plane.store.insert_background_process(theirs).await.unwrap();
 
-        clear_auto_wakes(&plane.store, chat, None, acting).await;
+        clear_auto_wakes(plane.store.as_ref(), chat, None, acting).await;
 
         let mine = plane
             .store

@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use super::ToolSpec;
 
+pub use neha::tool::{SPACE_ADD_GROUP_MEMBER, SPACE_READ_CONTEXT};
+
 /// Lists the Bots the acting User owns.
 pub const SPACE_LIST_BOTS: &str = "space_list_bots";
 /// Lists the Computers the acting User owns.
@@ -21,8 +23,6 @@ pub const SPACE_LIST_GROUPS: &str = "space_list_groups";
 pub const SPACE_LIST_BOARDS: &str = "space_list_boards";
 /// Reads one readable Board's Canvas, Tasks, and recent Library items.
 pub const SPACE_READ_BOARD: &str = "space_read_board";
-/// Reads one Task Thread tail or one Library Page body from a readable Board.
-pub const SPACE_READ_CONTEXT: &str = "space_read_context";
 /// Lists the Models, Skills, and MCP servers available to this Run.
 pub const SPACE_LIST_CAPABILITIES: &str = "space_list_capabilities";
 /// Creates a Bot on the owner's Space Computer.
@@ -35,8 +35,6 @@ pub const SPACE_DELETE_BOT: &str = "space_delete_bot";
 pub const SPACE_CREATE_GROUP: &str = "space_create_group";
 /// Changes a Group's name or discovery description.
 pub const SPACE_UPDATE_GROUP: &str = "space_update_group";
-/// Adds a User or Bot to a Group.
-pub const SPACE_ADD_GROUP_MEMBER: &str = "space_add_group_member";
 /// Removes a User or Bot from a Group.
 pub const SPACE_REMOVE_GROUP_MEMBER: &str = "space_remove_group_member";
 /// Sets a Group principal's role.

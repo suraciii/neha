@@ -432,6 +432,25 @@ struct Hold {
     until: Instant,
 }
 
+impl crate::billing::BillingNotifier for WorkerRuntime {
+    fn notify_billing_change(&self) {
+        WorkerRuntime::notify_billing_change(self);
+    }
+
+    fn notify_owner_billing_change(&self, owner: Id) {
+        WorkerRuntime::notify_owner_billing_change(self, owner);
+    }
+}
+
+/// Downgrades a Worker handle to its billing notifier port.
+pub(crate) fn billing_notifier_weak(
+    worker: &Arc<WorkerRuntime>,
+) -> std::sync::Weak<dyn crate::billing::BillingNotifier> {
+    let concrete: Arc<WorkerRuntime> = Arc::clone(worker);
+    let notifier: Arc<dyn crate::billing::BillingNotifier> = concrete;
+    Arc::downgrade(&notifier)
+}
+
 impl WorkerRuntime {
     /// Builds the runtime for a worker-backed Space.
     pub fn new(config: WorkerConfig) -> Result<Arc<Self>, String> {
@@ -1082,6 +1101,7 @@ impl WorkerRuntime {
     /// Supervisor cannot pin a Space forever; the durable ledger and a cold
     /// wake resume the work.
     #[must_use]
+    #[cfg(any(test, feature = "postgres"))]
     pub(crate) fn workspace_transfer_blocks_passivation(&self) -> bool {
         let timing = self.config.workspace_archive;
         let now = Timestamp::now().as_microseconds();
