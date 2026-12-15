@@ -18,6 +18,20 @@ use neha::seq::Seq;
 
 pub use neha_record::store::*;
 pub use neha_record_sql::store::SqlError;
+
+/// Borrows the Space's raw `Store` facade from a live projection.
+///
+/// The production Space and its test fixtures always open a `ProjectedStore`
+/// over a `Store`; tests that seed historical record rows append through this
+/// raw handle, not through the projection.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn raw_store(projected: &ProjectedStore) -> &Store {
+    projected
+        .backend()
+        .as_any()
+        .downcast_ref::<Store>()
+        .expect("a Space projection wraps a Store")
+}
 #[cfg(feature = "postgres")]
 pub use neha_record_sql::store::postgres;
 pub use neha_record_sql::store::{

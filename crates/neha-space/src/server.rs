@@ -703,7 +703,7 @@ pub mod test_support {
     use crate::identity::Identity;
     use crate::secrets::Secrets;
     use crate::state::State;
-    use crate::store::{StoreError, StoreReader};
+    use crate::store::{Store, StoreError, StoreReader};
 
     pub use super::{start_with_clock, start_with_presence_clock};
 
@@ -1230,8 +1230,8 @@ pub mod test_support {
     }
 
     /// Returns the runtime's Record.
-    pub fn store(server: &SpaceServer) -> &crate::store::ProjectedStore {
-        server.store.as_ref()
+    pub fn store(server: &SpaceServer) -> &Store {
+        crate::store::raw_store(server.store.as_ref())
     }
 
     /// Appends through the production projection, State, wakeup, and publish path.
@@ -1528,7 +1528,7 @@ pub mod test_support {
         /// The Space's home directory, reconstructed for tests that inspect it.
         pub home: Home,
         /// The record.
-        pub store: &'a crate::store::ProjectedStore,
+        pub store: &'a Store,
         /// The in-process projection.
         pub state: crate::state::StateRef<'a>,
         /// The Provider keys.
@@ -2107,7 +2107,7 @@ pub mod test_support {
 
             Fields {
                 home: Home::resolve(&self.home_root).expect("the running Space home"),
-                store: server.store.as_ref(),
+                store: crate::store::raw_store(server.store.as_ref()),
                 state: &server.state,
                 secrets: &server.secrets,
                 identity: &server.identity,

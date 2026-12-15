@@ -212,6 +212,15 @@ impl ProjectedStore {
         Arc::clone(&self.inner.record)
     }
 
+    /// Borrows the record backend behind this projection.
+    ///
+    /// Callers that own a concrete backend facade use this to downcast without
+    /// cloning the Arc or losing the facade's lifetime.
+    #[must_use]
+    pub fn backend(&self) -> &dyn RecordBackend {
+        self.inner.record.as_ref()
+    }
+
     /// Installs the Workspace archive idle-days policy on the record.
     pub fn set_workspace_archive_idle_days(&self, idle_days: u32) {
         let mut policy = self.inner.record.workspace_archive_policy();
