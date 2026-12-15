@@ -21,9 +21,10 @@ use crate::state::State;
 #[cfg(feature = "postgres")]
 use crate::state::WakeupState;
 
+use super::auxiliary;
 #[cfg(feature = "postgres")]
-use super::{RawEventPage, reads};
-use super::{StoreError, auxiliary};
+use super::reads;
+use super::sql_error::SqlError as StoreError;
 
 /// Number of raw record events replayed per projection rebuild batch.
 pub(crate) const REBUILD_PAGE_SIZE: usize = 256;
@@ -140,7 +141,7 @@ pub(crate) async fn read_projection_metadata(
         has_projection_rows: None,
     };
 
-    if metadata.needs_cache_validation() {
+    if metadata.needs_cache_validation(crate::schema::build_schema_version()) {
         let mut entity_q = exec.sql();
         entity_q
             .push(
@@ -166,7 +167,7 @@ pub(crate) async fn read_projection_metadata(
         );
     }
 
-    if metadata.needs_hot_projections() {
+    if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
         let mut task_q = exec.sql();
         task_q
             .push(
@@ -305,18 +306,6 @@ pub(crate) async fn read_projection_metadata(
     Ok(metadata)
 }
 
-/// Reads a bounded page of physical `events` rows after `cursor`, keeping
-/// unknown presentation events as `None` so callers can prove sequence
-/// continuity before skipping them.
-#[cfg(feature = "postgres")]
-pub(crate) async fn read_raw_events_from(
-    exec: &mut DbExec<'_>,
-    cursor: Seq,
-    limit: usize,
-) -> Result<RawEventPage, StoreError> {
-    reads::read_raw_events_from(exec, cursor, limit).await
-}
-
 /// Writes one replayed rebuild batch's entity and projection mutations inside
 /// the active write transaction.
 pub(crate) async fn write_rebuild_batch(
@@ -359,7 +348,7 @@ pub(crate) async fn rebuild_projections_in_tx(
     let mut cursor = Seq::ZERO;
     let mut applied_seq = Seq::ZERO;
     while cursor < last {
-        let page = read_raw_events_from(exec, cursor, REBUILD_PAGE_SIZE).await?;
+        let page = reads::read_raw_events_from(exec, cursor, REBUILD_PAGE_SIZE).await?;
         if page.next <= cursor {
             return Err(corrupt("projection replay made no progress"));
         }

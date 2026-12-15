@@ -71,7 +71,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     space.issue_bot_token_for_test(token.clone());
     let command = Id::new();
     let first = super::super::bot_page_save(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.runtime,
         &space.plane.blobs,
@@ -108,7 +108,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     assert!(!space.plane.blobs.get(&digest).await.unwrap().is_empty());
 
     let retried = super::super::bot_page_save(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.runtime,
         &space.plane.blobs,
@@ -136,7 +136,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     );
 
     let updated = super::super::bot_page_save(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.runtime,
         &space.plane.blobs,
@@ -190,7 +190,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .await
     .unwrap();
     super::super::record_prepared_file(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         token.acting,
         Author::Bot(token.bot),
@@ -389,7 +389,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     };
     space.issue_bot_token_for_test(token.clone());
     let error = match super::super::bot_page_save(
-        &space.plane.store,
+        space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.runtime,
         &space.plane.blobs,

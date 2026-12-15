@@ -6,7 +6,7 @@ use sqlx::SqliteConnection;
 
 use super::{EntityChange, EntityKindName, EntityMutation, RUN_TUPLE_KINDS};
 use crate::projection::RunScope;
-use crate::store_error::StoreError;
+use crate::store::sql_error::SqlError as StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const MAX_BINDS: usize = 999;

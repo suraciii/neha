@@ -216,7 +216,7 @@ pub mod test_support {
     /// record into a fresh [`super::state::State`] and asks this rule. The
     /// record is the second source a consumed child that left Hot needs.
     pub async fn run_tainted(
-        store: &super::Store,
+        store: &dyn super::store::RecordBackend,
         state: &super::state::State,
         run: neha::id::Id,
     ) -> bool {
@@ -339,6 +339,7 @@ pub mod test_support {
                 space_id,
             )
             .await
+            .map_err(Into::into)
         }
 
         /// Opens a PostgreSQL Space store, writes one secret, and closes it.
@@ -348,9 +349,14 @@ pub mod test_support {
             name: String,
             ciphertext: Vec<u8>,
         ) -> Result<(), crate::StoreError> {
-            let store = crate::store::postgres::PostgresStore::open(pool.clone(), space_id).await?;
-            store.put_secret(name, ciphertext).await?;
-            store.close().await
+            let store = crate::store::postgres::PostgresStore::open(pool.clone(), space_id)
+                .await
+                .map_err(crate::StoreError::from)?;
+            store
+                .put_secret(name, ciphertext)
+                .await
+                .map_err(crate::StoreError::from)?;
+            store.close().await.map_err(crate::StoreError::from)
         }
 
         /// Purges one cold Space's PostgreSQL rows and leaves its lease tombstone.
@@ -358,7 +364,9 @@ pub mod test_support {
             pool: &sqlx::PgPool,
             space_id: neha::id::Id,
         ) -> Result<(), crate::StoreError> {
-            crate::store::postgres::purge(pool, space_id).await
+            crate::store::postgres::purge(pool, space_id)
+                .await
+                .map_err(Into::into)
         }
 
         /// Returns every table cleared by a cold-Space PostgreSQL purge.

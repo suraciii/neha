@@ -441,9 +441,14 @@ pub(crate) async fn spawn_with_halt(
                     return Ok(true);
                 }
                 let first_use = approval_first_use(&server.state, request.wait);
-                if expire_request(&server.store, &server.state, &server.expiry, request.wait)
-                    .await?
-                    .is_some()
+                if expire_request(
+                    server.store.as_ref(),
+                    &server.state,
+                    &server.expiry,
+                    request.wait,
+                )
+                .await?
+                .is_some()
                 {
                     if let Some(key) = first_use {
                         server.runs.release_first_use(key);
@@ -520,7 +525,9 @@ pub(crate) async fn spawn_with_halt(
                         return;
                     }
                     let first_use = approval_first_use(&server.state, wait);
-                    match expire_request(&server.store, &server.state, &server.expiry, wait).await {
+                    match expire_request(server.store.as_ref(), &server.state, &server.expiry, wait)
+                        .await
+                    {
                         Ok(Some(_)) => {
                             if let Some(key) = first_use {
                                 server.runs.release_first_use(key);
@@ -676,7 +683,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
             "a Run has no live pump and stopped making progress"
         );
         let result = crate::bot::run::fail_run_locked(
-            &server.store,
+            server.store.as_ref(),
             &server.state,
             &current,
             "I could not continue my run: it stopped making progress.",

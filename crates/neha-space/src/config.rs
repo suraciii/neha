@@ -396,46 +396,9 @@ pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
     Ok(Some(quota))
 }
 
-/// The default number of silent days before a Hosted Computer Workspace is
-/// archived. Zero disables archiving, which keeps Local, Docker, and existing
-/// deployments unchanged.
-pub const DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS: u32 = 0;
-
-/// The largest accepted `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` value (ten years).
-pub const MAX_WORKSPACE_ARCHIVE_IDLE_DAYS: u32 = 3_650;
-
-/// Whether Hosted Computer Workspaces should be archived, and after how many
-/// silent days.
-///
-/// `enabled` is false when the deployment keeps every Desktop awake with
-/// `NEHA_WORKER_ALWAYS_ON`; an always-on deployment must neither archive a
-/// Workspace nor schedule a wakeup to consider archiving it. `idle_days` is
-/// zero when the feature is off, so the default configuration produces no
-/// archive deadlines at all.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorkspaceArchivePolicy {
-    /// Silent days before an eligible Workspace is due for archiving.
-    pub idle_days: u32,
-    /// False when the deployment keeps every Worker awake.
-    pub enabled: bool,
-}
-
-impl Default for WorkspaceArchivePolicy {
-    fn default() -> Self {
-        Self {
-            idle_days: DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS,
-            enabled: true,
-        }
-    }
-}
-
-impl WorkspaceArchivePolicy {
-    /// Returns whether archiving is configured to produce archive deadlines.
-    #[must_use]
-    pub const fn is_active(self) -> bool {
-        self.enabled && self.idle_days > 0
-    }
-}
+pub use neha_record::config::{
+    DEFAULT_WORKSPACE_ARCHIVE_IDLE_DAYS, MAX_WORKSPACE_ARCHIVE_IDLE_DAYS, WorkspaceArchivePolicy,
+};
 
 /// Reads the Workspace archive policy from the process environment.
 ///

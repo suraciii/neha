@@ -12,9 +12,10 @@ use neha::time::Timestamp;
 
 use crate::db::DbExec;
 
+use super::sql_error::SqlError as StoreError;
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, PlannedAppend, SecretWrite, StoreError,
-    VaultValueWrite, append_rules, auxiliary, billing, rows,
+    AppendPlanner, AppendRequest, AppendResult, PlannedAppend, SecretWrite, VaultValueWrite,
+    append_rules, auxiliary, billing, rows,
 };
 
 fn corrupt(reason: impl Into<String>) -> StoreError {

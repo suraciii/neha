@@ -39,6 +39,8 @@ use crate::model::ModelClient;
 use crate::proxy::ProxyConfig;
 use crate::secrets::Secrets;
 use crate::state::SharedRuntime;
+#[cfg(feature = "postgres")]
+use crate::store::ProjectedStorePostgresExt as _;
 use crate::store::{AppendRequest, ProjectedStore, Store, StoreError};
 use crate::ticket::{self, PairLimiter};
 
@@ -357,7 +359,7 @@ async fn open_services(
     let record = store.record();
     let secrets = Secrets::load_with_kek(
         home,
-        Arc::clone(&record),
+        record.clone(),
         store.space_scope().to_owned(),
         deployment,
         kek,
@@ -527,7 +529,7 @@ pub struct DelegatedSpaceOptions {
 /// Installs the Workspace archive policy on one Store before projection
 /// replay can compute any wakeup deadline.
 fn apply_workspace_archive_policy(
-    store: &Store,
+    store: &crate::store::Store,
     policy: crate::config::WorkspaceArchivePolicy,
     always_on: bool,
 ) {
@@ -970,7 +972,7 @@ impl SpaceServer {
                 hosted_compute_fixed_policy()
             };
             crate::compute_meter::ComputeMeter::new_with_settle_interval(
-                store.record().as_ref().clone(),
+                store.record(),
                 state.clone(),
                 space_id.parse::<Id>().ok(),
                 models.clone(),
@@ -1003,7 +1005,7 @@ impl SpaceServer {
                 config: space_config.clone(),
                 local_hosted,
                 local_plugins,
-                store: Arc::clone(&store),
+                store: store.clone(),
                 closed: Arc::clone(&closed),
                 identity,
                 blobs: Arc::new(blobs),
@@ -2515,7 +2517,7 @@ async fn record_recovered_management(
     plane: &CommandPlane,
     run: crate::state::RunView,
 ) -> Result<crate::state::RunView, StoreError> {
-    let store = &plane.store;
+    let store = plane.store.as_ref();
     let state = &plane.state;
     let actions: Vec<crate::state::ActionView> = run
         .actions
@@ -2607,7 +2609,7 @@ async fn record_recovered_management(
 /// receives that failure as its result. This runs after the Space owns its
 /// port and before it serves, so a start that cannot listen writes nothing.
 async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
-    let store = &plane.store;
+    let store = plane.store.as_ref();
     let state = &plane.state;
     // A run whose action waited keeps waiting when its approval is undecided;
     // an allowed one is left for the pump to resume. Anything else that was
@@ -3230,7 +3232,14 @@ mod space_options_tests {
         options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
 
         let server = SpaceServer::open_with(options).await.unwrap();
-        assert!(server.store.record().master_key().await.unwrap().is_some());
+        let record = server.store.record();
+        assert!(
+            record
+                .master_key(record.space_scope())
+                .await
+                .unwrap()
+                .is_some()
+        );
         assert!(server.local_hosted.is_none());
         assert!(server.local_plugins.is_none());
     }
@@ -3240,7 +3249,7 @@ mod space_options_tests {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let record = Arc::new(Store::open(&home).await.unwrap());
-        let store = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let store = ProjectedStore::open(record.clone()).await.unwrap();
         let task_id = Id::new();
         {
             let shared = store.shared_state();

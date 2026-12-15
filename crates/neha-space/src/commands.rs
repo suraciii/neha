@@ -61,7 +61,7 @@ use crate::server::PairingAttempts;
 use crate::state::{
     BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State, StateAccess,
 };
-use crate::store::{CommandRecord, ProjectedStore, Store};
+use crate::store::{CommandRecord, ProjectedStore};
 use crate::workers::WorkerRuntime;
 
 pub(crate) use crate::commit::append;
@@ -2272,7 +2272,7 @@ async fn computer_capabilities(
 }
 
 pub(crate) async fn existing(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
 ) -> Result<Option<CommandRecord>, ApiError> {
@@ -2292,7 +2292,7 @@ pub(crate) async fn existing(
 /// an empty Model list: the current one keeps `models: []`, while the shape
 /// before and after #441 omitted the field.
 pub(crate) async fn existing_compatible(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     alternate: Option<&str>,
@@ -2365,7 +2365,7 @@ pub(crate) fn alternate_provider_add_fingerprint(
 }
 
 pub(crate) async fn existing_outcome(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     command_id: Id,
     record: CommandRecord,
 ) -> Result<Outcome, ApiError> {
@@ -2388,7 +2388,7 @@ pub(crate) async fn existing_outcome(
 
 /// Returns a recorded command's outcome, but only to the User who ran it.
 pub(crate) async fn replay_owned(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     account: &Account,
@@ -2424,7 +2424,10 @@ pub(crate) async fn replay_owned(
     Ok(Some(existing_outcome(store, command_id, record).await?))
 }
 
-pub(crate) async fn recorded_outcome(store: &Store, command_id: Id) -> Result<Outcome, ApiError> {
+pub(crate) async fn recorded_outcome(
+    store: &dyn crate::store::RecordBackend,
+    command_id: Id,
+) -> Result<Outcome, ApiError> {
     let record = store
         .command(command_id)
         .await
@@ -2433,7 +2436,10 @@ pub(crate) async fn recorded_outcome(store: &Store, command_id: Id) -> Result<Ou
     existing_outcome(store, command_id, record).await
 }
 
-async fn await_completion(store: &Store, command_id: Id) -> Result<Value, ApiError> {
+async fn await_completion(
+    store: &dyn crate::store::RecordBackend,
+    command_id: Id,
+) -> Result<Value, ApiError> {
     for _ in 0..1500 {
         tokio::time::sleep(RUN_POLL).await;
         let Some(record) = store.command(command_id).await.map_err(store_error)? else {
@@ -3089,7 +3095,6 @@ pub mod test_support {
     use super::RunRuntime as InnerRunRuntime;
     use crate::error::ApiError;
     use crate::state::ActionView;
-    use crate::store::Store;
 
     /// Pauses one Page save between bearer auth and the Hot token re-check.
     pub fn pause_bot_page_save_for_test(
@@ -3128,7 +3133,7 @@ pub mod test_support {
 
     /// Applies test fixture events through the same projection as a command.
     pub async fn append(
-        store: &Store,
+        store: &dyn crate::store::RecordBackend,
         state: crate::state::StateRef<'_>,
         drafts: Vec<neha::record::EventDraft>,
     ) -> Result<(), ApiError> {
@@ -3338,7 +3343,7 @@ pub mod test_support {
 
     /// Loads the provider-native state a resumed step needs.
     pub async fn load_resume_continuation(
-        store: &Store,
+        store: &dyn crate::store::RecordBackend,
         run: Id,
         resume: &mut Option<neha_loop::Resume>,
     ) -> Result<(), ApiError> {

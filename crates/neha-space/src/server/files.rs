@@ -149,7 +149,7 @@ pub(super) async fn file_upload(
         let upload_lock = server.upload_lock(chat);
         let _upload = upload_lock.lock().await;
         commands::record_prepared_file(
-            &server.store,
+            server.store.as_ref(),
             &server.state,
             account.id,
             Author::User(account.id),
@@ -541,7 +541,7 @@ pub(super) async fn bot_message(
         });
         commands::bot_handoff_message(
             commands::HandoffDeps {
-                store: &server.store,
+                store: server.store.as_ref(),
                 state: &server.state,
                 runtime: &server.runtime,
                 groups: server.locks.groups(),
@@ -572,7 +572,7 @@ pub(super) async fn bot_message(
         };
         let _admit = server.runs.admit(token.bot).await;
         commands::bot_message(
-            &server.store,
+            server.store.as_ref(),
             &server.state,
             &server.runtime,
             &token,
@@ -647,7 +647,7 @@ pub(super) async fn bot_file_upload(
         let _upload = upload_lock.lock().await;
         commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
         commands::record_prepared_file(
-            &server.store,
+            server.store.as_ref(),
             &server.state,
             token.acting,
             Author::Bot(token.bot),
@@ -1356,7 +1356,7 @@ pub(super) async fn bot_page_create(
     let _library = server.locks.library().await;
     let _admit = server.runs.admit(token.bot).await;
     let outcome = commands::bot_page_save(
-        &server.store,
+        server.store.as_ref(),
         &server.state,
         &server.runtime,
         &server.blobs,
@@ -1403,7 +1403,7 @@ pub(super) async fn bot_page_save(
     };
     let _library = server.locks.library().await;
     let outcome = commands::bot_page_save(
-        &server.store,
+        server.store.as_ref(),
         &server.state,
         &server.runtime,
         &server.blobs,

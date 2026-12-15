@@ -75,6 +75,7 @@ tar = "0.4"
 tempfile = "3"
 tokio-tungstenite = "0.30"
 tower = "0.5"
+url = "2.5"
 uuid = "1"
 windows-sys = "0.61"
 x11rb = { version = "0.13", features = ["xtest"] }

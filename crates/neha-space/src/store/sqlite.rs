@@ -42,10 +42,12 @@ use super::rows::{
 use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
     PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
-    Routing, RoutingIds, StoreError, StoredChannelConnection, StoredPushSubscription,
+    Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection, StoredPushSubscription,
     StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, append, auxiliary, billing,
     channel, projection_metadata, reads,
 };
+
+use super::sql_error::{SqlError, sql_error};
 
 /// One record page.
 const PAGE_SIZE: usize = 256;
@@ -80,10 +82,10 @@ impl SqliteWriter {
         (Self { tx }, task)
     }
 
-    async fn run_conn<T, F>(&self, op: F) -> Result<T, StoreError>
+    async fn run_conn<T, F>(&self, op: F) -> Result<T, SqlError>
     where
         T: Send + 'static,
-        F: for<'c> FnOnce(&'c mut SqliteConnection) -> BoxFuture<'c, Result<T, StoreError>>
+        F: for<'c> FnOnce(&'c mut SqliteConnection) -> BoxFuture<'c, Result<T, SqlError>>
             + Send
             + 'static,
     {
@@ -96,23 +98,23 @@ impl SqliteWriter {
         self.tx
             .send(WriterMessage::Run(job))
             .await
-            .map_err(|_| StoreError::WriterGone)?;
-        answer.await.map_err(|_| StoreError::WriterGone)?
+            .map_err(|_| SqlError::WriterGone)?;
+        answer.await.map_err(|_| SqlError::WriterGone)?
     }
 
-    async fn run_exec<T, F>(&self, op: F) -> Result<T, StoreError>
+    async fn run_exec<T, F>(&self, op: F) -> Result<T, SqlError>
     where
         T: Send + 'static,
-        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, StoreError>> + Send + 'static,
+        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
     {
         self.run_conn(move |conn| Box::pin(async move { op(DbExec::Sqlite(conn)).await }))
             .await
     }
 
-    async fn run_tx<T, F>(&self, op: F) -> Result<T, StoreError>
+    async fn run_tx<T, F>(&self, op: F) -> Result<T, SqlError>
     where
         T: Send + 'static,
-        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, StoreError>> + Send + 'static,
+        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
     {
         self.run_conn(move |conn| {
             Box::pin(async move {
@@ -258,14 +260,19 @@ impl SqliteStore {
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(5));
 
-        let mut writer = SqliteConnection::connect_with(&options).await?;
-        schema::migrate(&mut writer).await?;
+        let mut writer = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(sql_error)?;
+        schema::migrate(&mut writer)
+            .await
+            .map_err(|error| StoreError::Schema(error.to_string()))?;
         let space_scope = initialize_space_scope(&mut writer, space_id).await?;
 
         let reader = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
-            .await?;
+            .await
+            .map_err(sql_error)?;
         let (writer, writer_task) = SqliteWriter::spawn(writer);
 
         Ok(Self {
@@ -293,7 +300,9 @@ impl SqliteStore {
     pub(crate) async fn read_projection_metadata(
         connection: &mut SqliteConnection,
     ) -> Result<ProjectionMetadata, StoreError> {
-        projection_metadata::read_projection_metadata(&mut DbExec::Sqlite(connection)).await
+        projection_metadata::read_projection_metadata(&mut DbExec::Sqlite(connection))
+            .await
+            .map_err(StoreError::from)
     }
 
     fn marker_enforced(&self) -> bool {
@@ -354,13 +363,13 @@ impl SqliteStore {
                         return Ok(planned);
                     }
                     if refuse_before_commit {
-                        return Err(StoreError::Corrupt(
+                        return Err(SqlError::Corrupt(
                             "a test refused this append before commit".to_owned(),
                         ));
                     }
                     if planned.plan.is_some() {
                         tx.commit().await.map_err(|error| {
-                            StoreError::CommitUnknown(format!("SQLite COMMIT failed: {error}"))
+                            SqlError::CommitUnknown(format!("SQLite COMMIT failed: {error}"))
                         })?;
                     } else {
                         tx.commit().await?;
@@ -370,18 +379,25 @@ impl SqliteStore {
                 })
             })
             .await
+            .map_err(StoreError::from)
     }
 }
 
 impl RecordBackend for SqliteStore {
-    fn reader(&self) -> Arc<dyn ReadBackend> {
-        Arc::new(SqliteReader {
+    fn reader(&self) -> StoreReader {
+        StoreReader::from_backend(Arc::new(SqliteReader {
             pool: self.reader.clone(),
-        })
+        }))
     }
 
     fn space_scope(&self) -> &str {
         &self.space_scope
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn build_schema_version(&self) -> i64 {
+        crate::schema::build_schema_version()
     }
 
     fn put_secret(
@@ -390,19 +406,23 @@ impl RecordBackend for SqliteStore {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::put_secret_at(
-                            &mut exec,
-                            &name,
-                            &ciphertext,
-                            Timestamp::now().as_microseconds(),
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::put_secret_at(
+                                &mut exec,
+                                &name,
+                                &ciphertext,
+                                Timestamp::now().as_microseconds(),
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -415,20 +435,29 @@ impl RecordBackend for SqliteStore {
         let name = name.to_owned();
         let expected = expected.to_vec();
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::replace_secret(&mut exec, &name, &expected, &ciphertext).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::replace_secret(&mut exec, &name, &expected, &ciphertext)
+                                .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::secret(&mut read.exec(), name).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::secret(&mut read.exec(), name).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -437,8 +466,12 @@ impl RecordBackend for SqliteStore {
         names: &'a [String],
     ) -> BoxFuture<'a, Result<HashMap<String, Vec<u8>>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::secrets_for(&mut read.exec(), names).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::secrets_for(&mut read.exec(), names).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -447,13 +480,17 @@ impl RecordBackend for SqliteStore {
         space_scope: &'a str,
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
         Box::pin(async move {
-            if space_scope != self.space_scope {
-                return Err(corrupt(
-                    "the master-key scope does not belong to this Space",
-                ));
-            }
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::master_key(&mut read.exec(), space_scope).await
+            (async move {
+                if space_scope != self.space_scope {
+                    return Err(corrupt(
+                        "the master-key scope does not belong to this Space",
+                    ));
+                }
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::master_key(&mut read.exec(), space_scope).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -463,37 +500,53 @@ impl RecordBackend for SqliteStore {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
         Box::pin(async move {
-            if space_scope != self.space_scope {
-                return Err(corrupt(
-                    "the master-key scope does not belong to this Space",
-                ));
-            }
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::get_or_create_master_key(&mut exec, &space_scope, &ciphertext)
+            (async move {
+                if space_scope != self.space_scope {
+                    return Err(corrupt(
+                        "the master-key scope does not belong to this Space",
+                    ));
+                }
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::get_or_create_master_key(
+                                &mut exec,
+                                &space_scope,
+                                &ciphertext,
+                            )
                             .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::has_encrypted_rows(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::has_encrypted_rows(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            #[cfg(feature = "test-support")]
-            if legacy_marker_fails_for_test(&self.database_path) {
-                return Err(corrupt("legacy import marker read failed for a test"));
-            }
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::legacy_import_done(&mut read.exec()).await
+            (async move {
+                #[cfg(feature = "test-support")]
+                if legacy_marker_fails_for_test(&self.database_path) {
+                    return Err(corrupt("legacy import marker read failed for a test"));
+                }
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::legacy_import_done(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -503,34 +556,46 @@ impl RecordBackend for SqliteStore {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::get_or_create_secret(&mut exec, &name, &ciphertext).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::get_or_create_secret(&mut exec, &name, &ciphertext).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn delete_secret(&self, name: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { auxiliary::delete_secret(&mut exec, &name).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move { auxiliary::delete_secret(&mut exec, &name).await })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     #[cfg(any(test, feature = "test-support"))]
     fn delete_secrets(&self, prefix: String) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { auxiliary::delete_secrets(&mut exec, &prefix).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move { auxiliary::delete_secrets(&mut exec, &prefix).await })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -538,8 +603,12 @@ impl RecordBackend for SqliteStore {
         &self,
     ) -> BoxFuture<'_, Result<Vec<StoredChannelConnection>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            channel::channel_connections(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                channel::channel_connections(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -548,8 +617,12 @@ impl RecordBackend for SqliteStore {
         id: Id,
     ) -> BoxFuture<'_, Result<Option<StoredChannelConnection>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            channel::channel_connection(&mut read.exec(), id).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                channel::channel_connection(&mut read.exec(), id).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -558,23 +631,33 @@ impl RecordBackend for SqliteStore {
         connection: StoredChannelConnection,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::save_channel_connection(&mut exec, &connection).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::save_channel_connection(&mut exec, &connection).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn delete_channel_connection(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { channel::delete_channel_connection(&mut exec, id).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(
+                            async move { channel::delete_channel_connection(&mut exec, id).await },
+                        )
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -587,16 +670,20 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         let pod_id = pod_id.to_owned();
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::claim_channel_connection(
-                            &mut exec, id, generation, &pod_id, lease_us,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::claim_channel_connection(
+                                &mut exec, id, generation, &pod_id, lease_us,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -608,13 +695,17 @@ impl RecordBackend for SqliteStore {
     ) -> BoxFuture<'a, Result<bool, StoreError>> {
         let pod_id = pod_id.to_owned();
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::release_channel_poll(&mut exec, id, &pod_id, generation).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::release_channel_poll(&mut exec, id, &pod_id, generation).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -626,14 +717,20 @@ impl RecordBackend for SqliteStore {
         cursor: String,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::update_channel_cursor(&mut exec, id, generation, &pod_id, &cursor)
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::update_channel_cursor(
+                                &mut exec, id, generation, &pod_id, &cursor,
+                            )
                             .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -644,13 +741,17 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::resume_channel_inbound(&mut exec, id, generation, now).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::resume_channel_inbound(&mut exec, id, generation, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -663,21 +764,25 @@ impl RecordBackend for SqliteStore {
         paused_until: Option<i64>,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::update_channel_status(
-                            &mut exec,
-                            id,
-                            generation,
-                            &status,
-                            last_error.as_deref(),
-                            paused_until,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::update_channel_status(
+                                &mut exec,
+                                id,
+                                generation,
+                                &status,
+                                last_error.as_deref(),
+                                paused_until,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -688,19 +793,23 @@ impl RecordBackend for SqliteStore {
         sync_mode: Option<String>,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::update_channel_settings(
-                            &mut exec,
-                            id,
-                            target,
-                            sync_mode.as_deref(),
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::update_channel_settings(
+                                &mut exec,
+                                id,
+                                target,
+                                sync_mode.as_deref(),
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -712,20 +821,24 @@ impl RecordBackend for SqliteStore {
         updated_at: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::record_channel_inbound(
-                            &mut exec,
-                            id,
-                            &context_token,
-                            last_inbound_at,
-                            updated_at,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::record_channel_inbound(
+                                &mut exec,
+                                id,
+                                &context_token,
+                                last_inbound_at,
+                                updated_at,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -735,13 +848,17 @@ impl RecordBackend for SqliteStore {
         message_id: String,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_exec(move |mut exec| {
-                    Box::pin(async move {
-                        channel::channel_inbound_seen(&mut exec, connection, &message_id).await
+            (async move {
+                self.writer
+                    .run_exec(move |mut exec| {
+                        Box::pin(async move {
+                            channel::channel_inbound_seen(&mut exec, connection, &message_id).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -752,19 +869,23 @@ impl RecordBackend for SqliteStore {
         sealed: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::save_channel_connection_with_secret(
-                            &mut exec,
-                            &row,
-                            &secret_name,
-                            &sealed,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::save_channel_connection_with_secret(
+                                &mut exec,
+                                &row,
+                                &secret_name,
+                                &sealed,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -774,14 +895,22 @@ impl RecordBackend for SqliteStore {
         secret_name: String,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::delete_channel_connection_with_secret(&mut exec, id, &secret_name)
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::delete_channel_connection_with_secret(
+                                &mut exec,
+                                id,
+                                &secret_name,
+                            )
                             .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -791,13 +920,17 @@ impl RecordBackend for SqliteStore {
         approval: Id,
     ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_exec(move |mut exec| {
-                    Box::pin(async move {
-                        channel::channel_approval_tag(&mut exec, connection, approval).await
+            (async move {
+                self.writer
+                    .run_exec(move |mut exec| {
+                        Box::pin(async move {
+                            channel::channel_approval_tag(&mut exec, connection, approval).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -809,16 +942,20 @@ impl RecordBackend for SqliteStore {
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::record_channel_approval_tag(
-                            &mut exec, connection, approval, &tag, created_at,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::record_channel_approval_tag(
+                                &mut exec, connection, approval, &tag, created_at,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -828,13 +965,17 @@ impl RecordBackend for SqliteStore {
         tag: String,
     ) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_exec(move |mut exec| {
-                    Box::pin(async move {
-                        channel::channel_approval_for_tag(&mut exec, connection, &tag).await
+            (async move {
+                self.writer
+                    .run_exec(move |mut exec| {
+                        Box::pin(async move {
+                            channel::channel_approval_for_tag(&mut exec, connection, &tag).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -845,19 +986,23 @@ impl RecordBackend for SqliteStore {
         created_at: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::begin_channel_inbound(
-                            &mut exec,
-                            connection,
-                            &message_id,
-                            created_at,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::begin_channel_inbound(
+                                &mut exec,
+                                connection,
+                                &message_id,
+                                created_at,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -869,20 +1014,24 @@ impl RecordBackend for SqliteStore {
         created_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::mark_channel_inbound(
-                            &mut exec,
-                            connection,
-                            &message_id,
-                            &action,
-                            created_at,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::mark_channel_inbound(
+                                &mut exec,
+                                connection,
+                                &message_id,
+                                &action,
+                                created_at,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -892,32 +1041,45 @@ impl RecordBackend for SqliteStore {
         message_id: String,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::unmark_channel_inbound(&mut exec, connection, &message_id).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::unmark_channel_inbound(&mut exec, connection, &message_id)
+                                .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { channel::delete_channel_inbound(&mut exec, connection).await },
-                    )
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::delete_channel_inbound(&mut exec, connection).await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<Option<Id>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            channel::channel_run_origin(&mut read.exec(), run).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                channel::channel_run_origin(&mut read.exec(), run).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -927,37 +1089,49 @@ impl RecordBackend for SqliteStore {
         connection: Id,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::record_channel_run_origin(&mut exec, run, connection).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::record_channel_run_origin(&mut exec, run, connection).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn delete_channel_run_origins(&self, connection: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::delete_channel_run_origins(&mut exec, connection).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::delete_channel_run_origins(&mut exec, connection).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn delete_channel_run_origin(&self, run: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { channel::delete_channel_run_origin(&mut exec, run).await },
-                    )
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(
+                            async move { channel::delete_channel_run_origin(&mut exec, run).await },
+                        )
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -966,13 +1140,17 @@ impl RecordBackend for SqliteStore {
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        channel::delete_channel_connections_for_user(&mut exec, user).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            channel::delete_channel_connections_for_user(&mut exec, user).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -988,13 +1166,17 @@ impl RecordBackend for SqliteStore {
         row: BackgroundProcessRow,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { background::insert_background_process(&mut exec, &row).await },
-                    )
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            background::insert_background_process(&mut exec, &row).await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1004,8 +1186,12 @@ impl RecordBackend for SqliteStore {
         session: String,
     ) -> BoxFuture<'_, Result<Option<BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            background::background_process(&mut read.exec(), computer, &session).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                background::background_process(&mut read.exec(), computer, &session).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1015,8 +1201,12 @@ impl RecordBackend for SqliteStore {
         owner_key: String,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            background::background_processes_for_owner(&mut read.exec(), bot, &owner_key).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                background::background_processes_for_owner(&mut read.exec(), bot, &owner_key).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1025,8 +1215,12 @@ impl RecordBackend for SqliteStore {
         bot: Id,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            background::background_processes_for_bot(&mut read.exec(), bot).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                background::background_processes_for_bot(&mut read.exec(), bot).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1035,8 +1229,12 @@ impl RecordBackend for SqliteStore {
         computer: Id,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            background::background_processes_for_computer(&mut read.exec(), computer).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                background::background_processes_for_computer(&mut read.exec(), computer).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1044,8 +1242,12 @@ impl RecordBackend for SqliteStore {
         &self,
     ) -> BoxFuture<'_, Result<Vec<BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            background::background_processes_all(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                background::background_processes_all(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1057,16 +1259,20 @@ impl RecordBackend for SqliteStore {
         exited_at: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::mark_background_process_exited(
-                            &mut exec, computer, &session, exit_code, exited_at,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            background::mark_background_process_exited(
+                                &mut exec, computer, &session, exit_code, exited_at,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1079,21 +1285,25 @@ impl RecordBackend for SqliteStore {
         watch_max_secs: Option<u32>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::update_background_process_watch(
-                            &mut exec,
-                            computer,
-                            &session,
-                            watch_id,
-                            watch_idle_secs,
-                            watch_max_secs,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            background::update_background_process_watch(
+                                &mut exec,
+                                computer,
+                                &session,
+                                watch_id,
+                                watch_idle_secs,
+                                watch_max_secs,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1103,16 +1313,20 @@ impl RecordBackend for SqliteStore {
         session: String,
     ) -> BoxFuture<'_, Result<u32, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::bump_background_process_auto_wakes(
-                            &mut exec, computer, &session,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            background::bump_background_process_auto_wakes(
+                                &mut exec, computer, &session,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1123,16 +1337,20 @@ impl RecordBackend for SqliteStore {
         watch_id: u64,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::clear_background_process_watch(
-                            &mut exec, computer, &session, watch_id,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            background::clear_background_process_watch(
+                                &mut exec, computer, &session, watch_id,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1141,13 +1359,18 @@ impl RecordBackend for SqliteStore {
         owner_key: String,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::reset_background_process_auto_wakes(&mut exec, &owner_key).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            background::reset_background_process_auto_wakes(&mut exec, &owner_key)
+                                .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1157,13 +1380,18 @@ impl RecordBackend for SqliteStore {
         session: String,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        background::delete_background_process(&mut exec, computer, &session).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            background::delete_background_process(&mut exec, computer, &session)
+                                .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1194,13 +1422,17 @@ impl RecordBackend for SqliteStore {
         row: WorkspaceArchiveRow,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { archive::upsert_workspace_archive(&mut exec, &row).await },
-                    )
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(
+                            async move { archive::upsert_workspace_archive(&mut exec, &row).await },
+                        )
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1209,8 +1441,12 @@ impl RecordBackend for SqliteStore {
         computer: Id,
     ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            archive::computer_workspace_archive(&mut read.exec(), computer).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                archive::computer_workspace_archive(&mut read.exec(), computer).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1218,8 +1454,12 @@ impl RecordBackend for SqliteStore {
         &self,
     ) -> BoxFuture<'_, Result<Vec<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            archive::computer_workspace_archives(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                archive::computer_workspace_archives(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1229,13 +1469,17 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::record_workspace_awake(&mut exec, computer, now).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::record_workspace_awake(&mut exec, computer, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1245,13 +1489,17 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::record_computer_unassigned(&mut exec, computer, now).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::record_computer_unassigned(&mut exec, computer, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1261,13 +1509,17 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::clear_computer_unassigned(&mut exec, computer, now).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::clear_computer_unassigned(&mut exec, computer, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1277,17 +1529,21 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
-            if !policy.is_active() {
-                return Ok(false);
-            }
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::record_workspace_activity(&mut exec, computer, now).await
+            (async move {
+                let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+                if !policy.is_active() {
+                    return Ok(false);
+                }
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::record_workspace_activity(&mut exec, computer, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1298,14 +1554,18 @@ impl RecordBackend for SqliteStore {
         object_key: String,
     ) -> BoxFuture<'_, Result<Option<i64>, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::begin_workspace_archive(&mut exec, computer, now, &object_key)
-                            .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::begin_workspace_archive(&mut exec, computer, now, &object_key)
+                                .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1315,17 +1575,21 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
-            if !policy.is_active() {
-                return Ok(false);
-            }
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::defer_workspace_archive(&mut exec, computer, now).await
+            (async move {
+                let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+                if !policy.is_active() {
+                    return Ok(false);
+                }
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::defer_workspace_archive(&mut exec, computer, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1339,22 +1603,26 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::complete_workspace_archive(
-                            &mut exec,
-                            computer,
-                            generation,
-                            &object_key,
-                            &sha256,
-                            bytes,
-                            now,
-                        )
-                        .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::complete_workspace_archive(
+                                &mut exec,
+                                computer,
+                                generation,
+                                &object_key,
+                                &sha256,
+                                bytes,
+                                now,
+                            )
+                            .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1365,13 +1633,18 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::fail_workspace_archive(&mut exec, computer, generation, now).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::fail_workspace_archive(&mut exec, computer, generation, now)
+                                .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1381,13 +1654,17 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::begin_workspace_restore(&mut exec, computer, now).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::begin_workspace_restore(&mut exec, computer, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1397,13 +1674,17 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::complete_workspace_restore(&mut exec, computer, now).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::complete_workspace_restore(&mut exec, computer, now).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1414,14 +1695,23 @@ impl RecordBackend for SqliteStore {
         now: i64,
     ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::fail_workspace_restore(&mut exec, computer, bump_generation, now)
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::fail_workspace_restore(
+                                &mut exec,
+                                computer,
+                                bump_generation,
+                                now,
+                            )
                             .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1430,13 +1720,17 @@ impl RecordBackend for SqliteStore {
         computer: Id,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        archive::delete_computer_workspace_archive(&mut exec, computer).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            archive::delete_computer_workspace_archive(&mut exec, computer).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1447,31 +1741,44 @@ impl RecordBackend for SqliteStore {
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        let deleted =
-                            archive::delete_computer_workspace_archive(&mut exec, computer).await?;
-                        auxiliary::settle_command(&mut exec, command, &result).await?;
-                        Ok(deleted)
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            let deleted =
+                                archive::delete_computer_workspace_archive(&mut exec, computer)
+                                    .await?;
+                            auxiliary::settle_command(&mut exec, command, &result).await?;
+                            Ok(deleted)
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn earliest_archive_due_at(&self) -> BoxFuture<'_, Result<Option<Timestamp>, StoreError>> {
         Box::pin(async move {
-            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            archive::earliest_archive_due(&mut read.exec(), policy, Timestamp::now()).await
+            (async move {
+                let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                archive::earliest_archive_due(&mut read.exec(), policy, Timestamp::now()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn push_subscriptions(&self) -> BoxFuture<'_, Result<Vec<StoredPushSubscription>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::push_subscriptions(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::push_subscriptions(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1480,24 +1787,28 @@ impl RecordBackend for SqliteStore {
         subscriptions: Vec<StoredPushSubscription>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            #[cfg(feature = "test-support")]
-            let refuse_before_commit = self.refused_push_saves.swap(false, Ordering::SeqCst);
-            #[cfg(not(feature = "test-support"))]
-            let refuse_before_commit = false;
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::save_push_subscriptions(&mut exec, &subscriptions).await?;
-                        if refuse_before_commit {
-                            return Err(StoreError::Corrupt(
-                                "a test refused this Push subscription save before commit"
-                                    .to_owned(),
-                            ));
-                        }
-                        Ok(())
+            (async move {
+                #[cfg(feature = "test-support")]
+                let refuse_before_commit = self.refused_push_saves.swap(false, Ordering::SeqCst);
+                #[cfg(not(feature = "test-support"))]
+                let refuse_before_commit = false;
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::save_push_subscriptions(&mut exec, &subscriptions).await?;
+                            if refuse_before_commit {
+                                return Err(SqlError::Corrupt(
+                                    "a test refused this Push subscription save before commit"
+                                        .to_owned(),
+                                ));
+                            }
+                            Ok(())
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1512,13 +1823,18 @@ impl RecordBackend for SqliteStore {
         subscriptions: Vec<StoredPushSubscription>,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::import_legacy_state(&mut exec, &secrets, &subscriptions).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::import_legacy_state(&mut exec, &secrets, &subscriptions)
+                                .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1544,25 +1860,37 @@ impl RecordBackend for SqliteStore {
 
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::read_last_seq(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::read_last_seq(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         Box::pin(async move {
-            let mut transaction = self.reader.begin().await?;
-            let metadata = Self::read_projection_metadata(&mut transaction).await?;
-            transaction.commit().await?;
-            Ok(metadata)
+            (async move {
+                let mut transaction = self.reader.begin().await?;
+                let metadata = Self::read_projection_metadata(&mut transaction).await?;
+                transaction.commit().await?;
+                Ok(metadata)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
         })
     }
 
     fn rebuild_projections(&self) -> BoxFuture<'_, Result<(State, Seq), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_conn(|conn| Box::pin(rebuild_projections(conn)))
-                .await
+            (async move {
+                self.writer
+                    .run_conn(|conn| Box::pin(rebuild_projections(conn)))
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1571,33 +1899,41 @@ impl RecordBackend for SqliteStore {
         projection: &'a mut dyn Projection,
     ) -> BoxFuture<'a, Result<Seq, StoreError>> {
         Box::pin(async move {
-            let mut connection = self.reader.acquire().await?;
-            let mut transaction = connection.begin().await?;
-            let mut cursor = Seq::ZERO;
-            loop {
-                let page = reads::read_events_from(
-                    &mut DbExec::Sqlite(&mut transaction),
-                    cursor,
-                    PAGE_SIZE,
-                )
-                .await?;
-                for event in &page.events {
-                    projection.apply(event).map_err(StoreError::Corrupt)?;
+            (async move {
+                let mut connection = self.reader.acquire().await?;
+                let mut transaction = connection.begin().await?;
+                let mut cursor = Seq::ZERO;
+                loop {
+                    let page = reads::read_events_from(
+                        &mut DbExec::Sqlite(&mut transaction),
+                        cursor,
+                        PAGE_SIZE,
+                    )
+                    .await?;
+                    for event in &page.events {
+                        projection.apply(event).map_err(SqlError::Corrupt)?;
+                    }
+                    if page.next <= cursor {
+                        break;
+                    }
+                    cursor = page.next;
                 }
-                if page.next <= cursor {
-                    break;
-                }
-                cursor = page.next;
-            }
-            transaction.commit().await?;
-            Ok(cursor)
+                transaction.commit().await?;
+                Ok(cursor)
+            })
+            .await
+            .map_err(|error: SqlError| StoreError::from(error))
         })
     }
 
     fn command(&self, command: Id) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::command(&mut read.exec(), command).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::command(&mut read.exec(), command).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1606,8 +1942,12 @@ impl RecordBackend for SqliteStore {
         entries: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredVaultValue>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::vault_values_for(&mut read.exec(), entries).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::vault_values_for(&mut read.exec(), entries).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1618,14 +1958,23 @@ impl RecordBackend for SqliteStore {
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::record_command_result(&mut exec, command, &fingerprint, &result)
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::record_command_result(
+                                &mut exec,
+                                command,
+                                &fingerprint,
+                                &result,
+                            )
                             .await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1635,8 +1984,12 @@ impl RecordBackend for SqliteStore {
         step: u32,
     ) -> BoxFuture<'_, Result<Option<neha_loop::Continuation>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::continuation(&mut read.exec(), run, step).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::continuation(&mut read.exec(), run, step).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1646,8 +1999,12 @@ impl RecordBackend for SqliteStore {
         step: u32,
     ) -> BoxFuture<'_, Result<Option<StoredReasoning>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::reasoning(&mut read.exec(), run, step).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::reasoning(&mut read.exec(), run, step).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1657,8 +2014,12 @@ impl RecordBackend for SqliteStore {
         steps: &'a [u32],
     ) -> BoxFuture<'a, Result<HashMap<u32, ReasoningSummary>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::reasoning_summaries(&mut read.exec(), run, steps).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::reasoning_summaries(&mut read.exec(), run, steps).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1668,8 +2029,12 @@ impl RecordBackend for SqliteStore {
         steps: &'a [u32],
     ) -> BoxFuture<'a, Result<HashMap<u32, String>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::reasoning_texts(&mut read.exec(), run, steps).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::reasoning_texts(&mut read.exec(), run, steps).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1678,18 +2043,26 @@ impl RecordBackend for SqliteStore {
         runs: &'a [Id],
     ) -> BoxFuture<'a, Result<HashMap<Id, StoredRunMetadata>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            auxiliary::run_metadata(&mut read.exec(), runs).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                auxiliary::run_metadata(&mut read.exec(), runs).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn record_usage(&self, row: UsageRecordRow) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { billing::record_usage(&mut exec, &row).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move { billing::record_usage(&mut exec, &row).await })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1700,14 +2073,18 @@ impl RecordBackend for SqliteStore {
         exclude_personal: bool,
     ) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::usage_records(
-                &mut read.exec(),
-                acting_user,
-                since_micros,
-                exclude_personal,
-            )
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::usage_records(
+                    &mut read.exec(),
+                    acting_user,
+                    since_micros,
+                    exclude_personal,
+                )
+                .await
+            })
             .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1717,8 +2094,12 @@ impl RecordBackend for SqliteStore {
         month_key: String,
     ) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::member_month_space_spend(&mut read.exec(), user, &month_key).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::member_month_space_spend(&mut read.exec(), user, &month_key).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1727,8 +2108,12 @@ impl RecordBackend for SqliteStore {
         month_key: String,
     ) -> BoxFuture<'_, Result<HashMap<Id, u64>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::all_members_month_space_spend(&mut read.exec(), &month_key).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::all_members_month_space_spend(&mut read.exec(), &month_key).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1737,26 +2122,38 @@ impl RecordBackend for SqliteStore {
         runs: Vec<Id>,
     ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::run_costs(&mut read.exec(), &runs).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::run_costs(&mut read.exec(), &runs).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::quota_policy(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::quota_policy(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     #[cfg(any(test, feature = "test-support"))]
     fn set_quota_policy(&self, policy: StoredQuotaPolicy) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { billing::set_quota_policy(&mut exec, &policy).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move { billing::set_quota_policy(&mut exec, &policy).await })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1768,59 +2165,75 @@ impl RecordBackend for SqliteStore {
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
-            let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        if let Some(record) = billing::set_quota_policy_with_command(
-                            &mut exec,
-                            &write,
-                            command,
-                            &fingerprint,
-                            &result,
-                        )
-                        .await?
-                        {
-                            return Ok(Some(record));
-                        }
-                        if refuse_before_commit {
-                            return Err(StoreError::Corrupt(
-                                "a test refused this append before commit".to_owned(),
-                            ));
-                        }
-                        Ok(None)
+            (async move {
+                let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            if let Some(record) = billing::set_quota_policy_with_command(
+                                &mut exec,
+                                &write,
+                                command,
+                                &fingerprint,
+                                &result,
+                            )
+                            .await?
+                            {
+                                return Ok(Some(record));
+                            }
+                            if refuse_before_commit {
+                                return Err(SqlError::Corrupt(
+                                    "a test refused this append before commit".to_owned(),
+                                ));
+                            }
+                            Ok(None)
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn member_quotas(&self) -> BoxFuture<'_, Result<Vec<StoredMemberQuota>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::member_quotas(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::member_quotas(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { billing::set_member_quota(&mut exec, &quota).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move { billing::set_member_quota(&mut exec, &quota).await })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     #[cfg(any(test, feature = "test-support"))]
     fn delete_member_quota(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { billing::delete_member_quota(&mut exec, user).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move { billing::delete_member_quota(&mut exec, user).await })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1832,63 +2245,83 @@ impl RecordBackend for SqliteStore {
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
-            let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        if let Some(record) = billing::set_member_quota_with_command(
-                            &mut exec,
-                            &write,
-                            command,
-                            &fingerprint,
-                            &result,
-                        )
-                        .await?
-                        {
-                            return Ok(Some(record));
-                        }
-                        if refuse_before_commit {
-                            return Err(StoreError::Corrupt(
-                                "a test refused this append before commit".to_owned(),
-                            ));
-                        }
-                        Ok(None)
+            (async move {
+                let refuse_before_commit = self.take_refuse_before_commit(&fingerprint);
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            if let Some(record) = billing::set_member_quota_with_command(
+                                &mut exec,
+                                &write,
+                                command,
+                                &fingerprint,
+                                &result,
+                            )
+                            .await?
+                            {
+                                return Ok(Some(record));
+                            }
+                            if refuse_before_commit {
+                                return Err(SqlError::Corrupt(
+                                    "a test refused this append before commit".to_owned(),
+                                ));
+                            }
+                            Ok(None)
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn unsynced_deployment_usage(&self) -> BoxFuture<'_, Result<Vec<UsageRecordRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::unsynced_deployment_usage(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::unsynced_deployment_usage(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn unsynced_deployment_pending(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::unsynced_deployment_pending(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::unsynced_deployment_pending(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn unsynced_deployment_spend_micro_usd(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::unsynced_deployment_spend_micro_usd(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::unsynced_deployment_spend_micro_usd(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn mark_deployment_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { billing::mark_deployment_usage_synced(&mut exec, id).await },
-                    )
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            billing::mark_deployment_usage_synced(&mut exec, id).await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1897,11 +2330,17 @@ impl RecordBackend for SqliteStore {
         row: ComputeUsageRecordRow,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { billing::record_compute_usage(&mut exec, &row).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(
+                            async move { billing::record_compute_usage(&mut exec, &row).await },
+                        )
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1911,8 +2350,12 @@ impl RecordBackend for SqliteStore {
         owner: Option<Id>,
     ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::compute_usage_records(&mut read.exec(), since, owner).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::compute_usage_records(&mut read.exec(), since, owner).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1920,18 +2363,28 @@ impl RecordBackend for SqliteStore {
         &self,
     ) -> BoxFuture<'_, Result<Vec<ComputeUsageRecordRow>, StoreError>> {
         Box::pin(async move {
-            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            billing::unsynced_compute_usage(&mut read.exec()).await
+            (async move {
+                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+                billing::unsynced_compute_usage(&mut read.exec()).await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn mark_compute_usage_synced(&self, id: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move { billing::mark_compute_usage_synced(&mut exec, id).await })
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(
+                            async move { billing::mark_compute_usage_synced(&mut exec, id).await },
+                        )
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1941,13 +2394,17 @@ impl RecordBackend for SqliteStore {
         fingerprint: String,
     ) -> BoxFuture<'_, Result<Option<CommandRecord>, StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(async move {
-                        auxiliary::claim_command(&mut exec, command, &fingerprint).await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::claim_command(&mut exec, command, &fingerprint).await
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -1957,34 +2414,44 @@ impl RecordBackend for SqliteStore {
         result: serde_json::Value,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { auxiliary::settle_command(&mut exec, command, &result).await },
-                    )
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::settle_command(&mut exec, command, &result).await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
     fn invalidate_restored_credentials(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_conn(|conn| {
-                    Box::pin(async move {
-                        let mut tx = conn
-                            .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+            (async move {
+                self.writer
+                    .run_conn(|conn| {
+                        Box::pin(async move {
+                            let mut tx = conn
+                                .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
+                                .await?;
+                            auxiliary::invalidate_restored_credentials_in(&mut DbExec::Sqlite(
+                                &mut tx,
+                            ))
                             .await?;
-                        auxiliary::invalidate_restored_credentials_in(&mut DbExec::Sqlite(&mut tx))
-                            .await?;
-                        tx.commit().await?;
-                        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-                            .execute(&mut *conn)
-                            .await?;
-                        Ok(())
+                            tx.commit().await?;
+                            sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                                .execute(&mut *conn)
+                                .await?;
+                            Ok(())
+                        })
                     })
-                })
-                .await
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -2004,13 +2471,17 @@ impl RecordBackend for SqliteStore {
     #[cfg(test)]
     fn set_min_reader_version(&self, version: i64) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
-            self.writer
-                .run_tx(move |mut exec| {
-                    Box::pin(
-                        async move { auxiliary::set_min_reader_version(&mut exec, version).await },
-                    )
-                })
-                .await
+            (async move {
+                self.writer
+                    .run_tx(move |mut exec| {
+                        Box::pin(async move {
+                            auxiliary::set_min_reader_version(&mut exec, version).await
+                        })
+                    })
+                    .await
+            })
+            .await
+            .map_err(StoreError::from)
         })
     }
 
@@ -2030,7 +2501,7 @@ impl RecordBackend for SqliteStore {
 async fn initialize_space_scope(
     connection: &mut SqliteConnection,
     space_id: Option<&str>,
-) -> Result<String, StoreError> {
+) -> Result<String, SqlError> {
     if let Some(space_id) = space_id
         && (space_id.is_empty() || space_id.contains('\0'))
     {
@@ -2068,9 +2539,7 @@ async fn initialize_space_scope(
     Ok(scope)
 }
 
-async fn rebuild_projections(
-    connection: &mut SqliteConnection,
-) -> Result<(State, Seq), StoreError> {
+async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State, Seq), SqlError> {
     // This commit is the recovery boundary: every later failure leaves the
     // marker absent, so the next open starts again from seq0.
     let mut transaction = connection
@@ -2078,12 +2547,12 @@ async fn rebuild_projections(
         .await?;
     crate::projection::writer::reset_projections(&mut DbExec::Sqlite(&mut transaction)).await?;
     transaction.commit().await.map_err(|error| {
-        StoreError::CommitUnknown(format!("SQLite rebuild reset failed: {error}"))
+        SqlError::CommitUnknown(format!("SQLite rebuild reset failed: {error}"))
     })?;
 
     let last = auxiliary::read_last_seq(&mut DbExec::Sqlite(connection)).await?;
     let mut state = State::default();
-    let mut wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
+    let mut wakeup = WakeupState::from_state(&state).map_err(SqlError::Corrupt)?;
     let mut cursor = Seq::ZERO;
     let mut applied_seq = Seq::ZERO;
     while cursor < last {
@@ -2104,17 +2573,17 @@ async fn rebuild_projections(
         }
         let next = events.last().expect("nonempty event page").seq;
         let plan = CommitPlan::build_replay(&state, applied_seq, events, &wakeup, Timestamp::now())
-            .map_err(|error| StoreError::Corrupt(format!("projection replay failed: {error}")))?;
+            .map_err(|error| SqlError::Corrupt(format!("projection replay failed: {error}")))?;
         let mut transaction = connection
             .begin_with(sqlx::AssertSqlSafe("BEGIN IMMEDIATE"))
             .await?;
         projection_metadata::write_rebuild_batch(&mut DbExec::Sqlite(&mut transaction), &plan)
             .await?;
         transaction.commit().await.map_err(|error| {
-            StoreError::CommitUnknown(format!("SQLite rebuild batch failed: {error}"))
+            SqlError::CommitUnknown(format!("SQLite rebuild batch failed: {error}"))
         })?;
         plan.apply(applied_seq, &mut state, &mut wakeup)
-            .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
+            .map_err(|error| SqlError::FatalProjection(error.to_string()))?;
         applied_seq = next;
     }
     if cursor != last {
@@ -2134,7 +2603,7 @@ async fn rebuild_projections(
     )
     .await?;
     transaction.commit().await.map_err(|error| {
-        StoreError::CommitUnknown(format!("SQLite rebuild marker failed: {error}"))
+        SqlError::CommitUnknown(format!("SQLite rebuild marker failed: {error}"))
     })?;
     Ok((state, last))
 }
@@ -2143,8 +2612,10 @@ async fn read_standing_prompt_source(
     pool: &SqlitePool,
     work: Id,
 ) -> Result<Option<(String, Id)>, StoreError> {
-    let mut read = DbRead::acquire_sqlite(pool).await?;
-    reads::read_standing_prompt_source(&mut read.exec(), work).await
+    let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
+    reads::read_standing_prompt_source(&mut read.exec(), work)
+        .await
+        .map_err(StoreError::from)
 }
 
 async fn read_events(
@@ -2152,14 +2623,18 @@ async fn read_events(
     cursor: Seq,
     limit: usize,
 ) -> Result<EventPage, StoreError> {
-    let mut read = DbRead::acquire_sqlite(pool).await?;
-    reads::read_events_from(&mut read.exec(), cursor, limit).await
+    let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
+    reads::read_events_from(&mut read.exec(), cursor, limit)
+        .await
+        .map_err(StoreError::from)
 }
 
 async fn read_routing(pool: &SqlitePool, ids: &RoutingIds) -> Result<Routing, StoreError> {
-    let mut transaction = pool.begin().await?;
-    let routing = reads::read_routing(&mut DbExec::Sqlite(&mut transaction), ids).await?;
-    transaction.commit().await?;
+    let mut transaction = pool.begin().await.map_err(sql_error)?;
+    let routing = reads::read_routing(&mut DbExec::Sqlite(&mut transaction), ids)
+        .await
+        .map_err(StoreError::from)?;
+    transaction.commit().await.map_err(sql_error)?;
     Ok(routing)
 }
 
@@ -2167,10 +2642,11 @@ async fn read_projection(
     pool: &SqlitePool,
     request: ReadRequest,
 ) -> Result<ReadResponse, StoreError> {
-    let mut transaction = pool.begin().await?;
-    let response =
-        reads::read_projection_snapshot(&mut DbExec::Sqlite(&mut transaction), request).await?;
-    transaction.commit().await?;
+    let mut transaction = pool.begin().await.map_err(sql_error)?;
+    let response = reads::read_projection_snapshot(&mut DbExec::Sqlite(&mut transaction), request)
+        .await
+        .map_err(StoreError::from)?;
+    transaction.commit().await.map_err(sql_error)?;
     Ok(response)
 }
 
@@ -2178,9 +2654,15 @@ async fn read_preload(
     pool: &SqlitePool,
     request: PreloadRequest,
 ) -> Result<PreloadBatch, PreloadError> {
-    let mut transaction = pool.begin().await?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|error| PreloadError::Store(StoreError::Database(error.to_string())))?;
     let batch = reads::read_preload(&mut DbExec::Sqlite(&mut transaction), request).await?;
-    transaction.commit().await?;
+    transaction
+        .commit()
+        .await
+        .map_err(|error| PreloadError::Store(StoreError::Database(error.to_string())))?;
     Ok(batch)
 }
 
@@ -2190,7 +2672,9 @@ async fn read_history_snapshot(
     request: HistoryRequest,
     after_messages: &mut (dyn FnMut() -> BoxFuture<'static, ()> + Send),
 ) -> Result<HistorySnapshot, StoreError> {
-    reads::read_history_snapshot(&mut DbExec::Sqlite(connection), request, after_messages).await
+    reads::read_history_snapshot(&mut DbExec::Sqlite(connection), request, after_messages)
+        .await
+        .map_err(StoreError::from)
 }
 
 /// Reads every physical record row, retaining unknown presentation kinds as
@@ -2202,11 +2686,13 @@ pub(crate) async fn read_raw_events_from(
     cursor: Seq,
     limit: usize,
 ) -> Result<RawEventPage, StoreError> {
-    reads::read_raw_events_from(&mut DbExec::Sqlite(connection), cursor, limit).await
+    reads::read_raw_events_from(&mut DbExec::Sqlite(connection), cursor, limit)
+        .await
+        .map_err(StoreError::from)
 }
 
-fn corrupt(reason: impl Into<String>) -> StoreError {
-    StoreError::Corrupt(reason.into())
+fn corrupt(reason: impl Into<String>) -> SqlError {
+    SqlError::Corrupt(reason.into())
 }
 
 #[cfg(test)]

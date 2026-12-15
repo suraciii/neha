@@ -1,0 +1,1930 @@
+//! Single authoritative owner of Run wait, resume, and expiry rules.
+//!
+//! A Run waits on at most one request at a time: an Approval, a Question, a
+//! Credential request, or a screen control/takeover wait. Every wait transition
+//! executes [`transition`] against [`RunView`] through [`WaitSlots`].
+//!
+//! A saved Credential request whose tool result (`neha.vault.answered`) has not
+//! landed yet is tracked separately as [`PendingVaultAnswer`] rather than as an
+//! [`ActiveWait`]: `VaultSaved` returns the Run to `Running`, and a screen wait
+//! (`RunWaiting`) may overlap before `VaultAnswered` clears that request.
+
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::record::{
+    Author, Event, EventDraft, EventKind, RunOrigin, RunResumeReason, RunStatus, RunWaitReason,
+    TakeoverAnswer,
+};
+use neha::time::Timestamp;
+
+use super::{
+    AFTER_CONTROL_NOTE, RunView, RunWaitView, State, StateCollections, TAKEOVER_DECLINED_NOTE,
+    TaskChain,
+};
+
+/// The one active wait a Run is parked on, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActiveWait {
+    /// Waiting for an Approval decision or expiry.
+    Approval(Id),
+    /// Waiting for a Question answer, skip, or expiry.
+    Question(Id),
+    /// Waiting for a Credential request save, decline, or expiry.
+    VaultRequest(Id),
+    /// Waiting for screen control or a Control request answer (or carrying a
+    /// declined takeover until `RunResumed` closes it).
+    Screen(RunWaitView),
+}
+
+/// A saved Credential request whose Run has resumed (`Running`) and whose
+/// `neha.vault.answered` tool result has not yet been recorded.
+///
+/// Kept separate from [`ActiveWait`] so a later wait (such as `RunWaiting`)
+/// can overlap between `VaultSaved` and `VaultAnswered` without losing the
+/// request identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingVaultAnswer {
+    pub request: Id,
+    pub step: u32,
+    pub call: String,
+}
+
+/// Wait-slot surface implemented by [`RunView`].
+///
+/// Keeping [`RunView`]'s existing wire-serialized fields untouched preserves
+/// exact `RunView` JSON, TypeScript wire types, snapshots, and `proj_runs`
+/// layout while executing one authoritative transition function.
+pub trait WaitSlots {
+    fn status(&self) -> RunStatus;
+    fn set_status(&mut self, status: RunStatus);
+
+    fn active_wait(&self) -> Option<ActiveWait>;
+    fn set_active_wait(&mut self, wait: Option<ActiveWait>);
+
+    fn set_pending_vault_answer(&mut self, pending: Option<PendingVaultAnswer>);
+    fn clear_pending_vault_answer_by_request(&mut self, request: Id);
+    fn clear_pending_vault_answer_by_call(&mut self, request: Option<Id>, step: u32, call: &str);
+    fn clear_all_waits(&mut self);
+}
+
+impl WaitSlots for RunView {
+    fn status(&self) -> RunStatus {
+        self.status
+    }
+
+    fn set_status(&mut self, status: RunStatus) {
+        self.status = status;
+    }
+
+    fn active_wait(&self) -> Option<ActiveWait> {
+        if let Some(id) = self.approval {
+            Some(ActiveWait::Approval(id))
+        } else if let Some(id) = self.question {
+            Some(ActiveWait::Question(id))
+        } else if let Some(wait) = &self.waiting {
+            Some(ActiveWait::Screen(wait.clone()))
+        } else if self.status == RunStatus::Waiting
+            && let Some(id) = self.vault_request
+        {
+            Some(ActiveWait::VaultRequest(id))
+        } else {
+            None
+        }
+    }
+
+    fn set_active_wait(&mut self, wait: Option<ActiveWait>) {
+        match wait {
+            Some(ActiveWait::Approval(id)) => {
+                self.approval = Some(id);
+                self.question = None;
+                self.waiting = None;
+            }
+            Some(ActiveWait::Question(id)) => {
+                self.approval = None;
+                self.question = Some(id);
+                self.waiting = None;
+            }
+            Some(ActiveWait::VaultRequest(id)) => {
+                self.approval = None;
+                self.question = None;
+                self.waiting = None;
+                self.vault_request = Some(id);
+            }
+            Some(ActiveWait::Screen(wait)) => {
+                self.approval = None;
+                self.question = None;
+                self.waiting = Some(wait);
+            }
+            None => {
+                // `self.vault_request` is intentionally preserved here:
+                // `VaultSaved` clears the active wait while retaining the
+                // pending-answer request id until `VaultAnswered` clears it.
+                self.approval = None;
+                self.question = None;
+                self.waiting = None;
+            }
+        }
+    }
+
+    fn set_pending_vault_answer(&mut self, pending: Option<PendingVaultAnswer>) {
+        self.vault_request = pending.map(|pending| pending.request);
+    }
+
+    fn clear_pending_vault_answer_by_request(&mut self, request: Id) {
+        if self.vault_request == Some(request) {
+            self.vault_request = None;
+        }
+    }
+
+    fn clear_pending_vault_answer_by_call(&mut self, request: Option<Id>, _step: u32, _call: &str) {
+        if let Some(id) = request
+            && self.vault_request == Some(id)
+        {
+            self.vault_request = None;
+        }
+    }
+
+    fn clear_all_waits(&mut self) {
+        self.approval = None;
+        self.vault_request = None;
+        self.question = None;
+        self.waiting = None;
+    }
+}
+
+/// Every wait-lifecycle transition applied to a Run's wait slots.
+pub enum WaitTransition<'a> {
+    /// `neha.approval.requested`: park a `Queued | Running` Run on an Approval.
+    EnterApproval(Id),
+    /// `neha.approval.decided`: clear a matching Approval slot; resume (or
+    /// revive a terminal Run) when `allow == true`, or hold the denied
+    /// half-state (`status` unchanged) when `allow == false`.
+    DecideApproval { approval: Id, allow: bool },
+    /// `neha.approval.expired`: expire an actively waited Approval and resume.
+    ExpireApproval(Id),
+    /// `neha.question.requested`: park a `Queued | Running` Run on a Question.
+    EnterQuestion(Id),
+    /// `neha.question.decided`: settle an actively waited Question and resume.
+    DecideQuestion(Id),
+    /// `neha.question.expired`: expire an actively waited Question and resume.
+    ExpireQuestion(Id),
+    /// `neha.vault.requested`: park a `Queued | Running` Run on a Credential request.
+    EnterVaultRequest {
+        request: Id,
+        step: u32,
+        call: String,
+    },
+    /// `neha.vault.saved` (answering a request): exit the active Credential wait
+    /// and resume (or revive a terminal Run), keeping the pending Vault answer
+    /// populated until `VaultAnswered`.
+    SaveVault(Id),
+    /// `neha.vault.declined`: clear the Credential wait and pending answer and
+    /// resume the Run; the Bot's answer event follows on the next loop turn.
+    /// A record written before the graceful decline writes its
+    /// `RunFinished(Failed)` on top of the resumed Run.
+    DeclineVault(Id),
+    /// `neha.vault.answered`: clear a matching pending Vault answer without
+    /// altering `status` or any overlapping active wait.
+    AnswerVault {
+        request: Option<Id>,
+        step: u32,
+        call: &'a str,
+    },
+    /// `neha.vault.expired`: expire an actively waited Credential request and resume.
+    ExpireCredential(Id),
+    /// `neha.run.waiting`: enter a screen wait (`answer: None`) on a `Running`
+    /// Run, or record the User's answer to an active takeover wait.
+    ScreenWait {
+        reason: RunWaitReason,
+        text: Option<String>,
+        answer: Option<TakeoverAnswer>,
+        request: Option<Id>,
+        computer: Option<Id>,
+    },
+    /// `neha.run.resumed`: close a matching screen wait and return to `Running`.
+    ScreenResume(RunResumeReason),
+    /// `neha.run.finished`: move to a terminal status and clear every wait slot.
+    Finish(RunStatus),
+}
+
+/// Returns whether a Run's status permits entering a request wait
+/// (`ApprovalRequested`, `QuestionRequested`, or `VaultRequested`).
+#[must_use]
+pub const fn can_enter_request_status(status: RunStatus) -> bool {
+    matches!(status, RunStatus::Queued | RunStatus::Running)
+}
+
+/// Executes one authoritative Run wait-state transition.
+///
+/// Validation runs completely before any slot mutates so a rejected event
+/// leaves `slots` unchanged.
+pub fn transition<W: WaitSlots>(slots: &mut W, event: WaitTransition<'_>) -> Result<(), String> {
+    match event {
+        WaitTransition::EnterApproval(approval) => {
+            if !can_enter_request_status(slots.status()) || slots.active_wait().is_some() {
+                return Err("an approval must belong to a working run".to_owned());
+            }
+            slots.set_status(RunStatus::Waiting);
+            slots.set_active_wait(Some(ActiveWait::Approval(approval)));
+        }
+        WaitTransition::DecideApproval { approval, allow } => {
+            // Late revival: an undecided Approval may still be decided after a
+            // terminal status, reviving to Running when allowed. A denial
+            // resumes a live Run without the action, but never revives one
+            // that already ended.
+            let terminal = slots.status().is_terminal();
+            if slots.active_wait() == Some(ActiveWait::Approval(approval)) {
+                slots.set_active_wait(None);
+            }
+            if allow || !terminal {
+                slots.set_status(RunStatus::Running);
+            }
+        }
+        WaitTransition::ExpireApproval(approval) => {
+            if slots.status() != RunStatus::Waiting
+                || slots.active_wait() != Some(ActiveWait::Approval(approval))
+            {
+                return Err("an approval expires only while its run waits for it".to_owned());
+            }
+            slots.set_active_wait(None);
+            slots.set_status(RunStatus::Running);
+        }
+        WaitTransition::EnterQuestion(question) => {
+            if !can_enter_request_status(slots.status()) || slots.active_wait().is_some() {
+                return Err("a Question belongs to a working run".to_owned());
+            }
+            slots.set_status(RunStatus::Waiting);
+            slots.set_active_wait(Some(ActiveWait::Question(question)));
+        }
+        WaitTransition::DecideQuestion(question) => {
+            if slots.status() != RunStatus::Waiting
+                || slots.active_wait() != Some(ActiveWait::Question(question))
+            {
+                return Err("a Question is decided only while its run waits for it".to_owned());
+            }
+            slots.set_active_wait(None);
+            slots.set_status(RunStatus::Running);
+        }
+        WaitTransition::ExpireQuestion(question) => {
+            if slots.status() != RunStatus::Waiting
+                || slots.active_wait() != Some(ActiveWait::Question(question))
+            {
+                return Err("a Question expires only while its run waits for it".to_owned());
+            }
+            slots.set_active_wait(None);
+            slots.set_status(RunStatus::Running);
+        }
+        WaitTransition::EnterVaultRequest {
+            request,
+            step,
+            call,
+        } => {
+            if !can_enter_request_status(slots.status()) || slots.active_wait().is_some() {
+                return Err("a Vault request belongs to a working run".to_owned());
+            }
+            slots.set_status(RunStatus::Waiting);
+            slots.set_active_wait(Some(ActiveWait::VaultRequest(request)));
+            slots.set_pending_vault_answer(Some(PendingVaultAnswer {
+                request,
+                step,
+                call,
+            }));
+        }
+        WaitTransition::SaveVault(request) => {
+            // Late revival: a pending Vault request may be saved after the Run
+            // reached a terminal state, reviving to Running. When active, the
+            // active wait clears while `pending_vault_answer` stays populated
+            // until `VaultAnswered`.
+            if slots.active_wait() == Some(ActiveWait::VaultRequest(request)) {
+                slots.set_active_wait(None);
+            }
+            slots.set_status(RunStatus::Running);
+        }
+        WaitTransition::DeclineVault(request) => {
+            if slots.active_wait() == Some(ActiveWait::VaultRequest(request)) {
+                slots.set_active_wait(None);
+            }
+            slots.clear_pending_vault_answer_by_request(request);
+            slots.set_status(RunStatus::Running);
+        }
+        WaitTransition::AnswerVault {
+            request,
+            step,
+            call,
+        } => {
+            slots.clear_pending_vault_answer_by_call(request, step, call);
+        }
+        WaitTransition::ExpireCredential(request) => {
+            if slots.status() != RunStatus::Waiting
+                || slots.active_wait() != Some(ActiveWait::VaultRequest(request))
+            {
+                return Err(
+                    "a credential request expires only while its run waits for it".to_owned(),
+                );
+            }
+            slots.set_active_wait(None);
+            slots.clear_pending_vault_answer_by_request(request);
+            slots.set_status(RunStatus::Running);
+        }
+        WaitTransition::ScreenWait {
+            reason,
+            text,
+            answer,
+            request,
+            computer,
+        } => match answer {
+            None => {
+                if slots.status() != RunStatus::Running || slots.active_wait().is_some() {
+                    return Err("a working run stands aside once".to_owned());
+                }
+                slots.set_active_wait(Some(ActiveWait::Screen(RunWaitView {
+                    reason,
+                    text,
+                    answer: None,
+                    request,
+                    computer,
+                })));
+                slots.set_status(RunStatus::Waiting);
+            }
+            Some(TakeoverAnswer::NotNow) => {
+                let Some(ActiveWait::Screen(mut waiting)) = slots.active_wait() else {
+                    return Err("a declined takeover answers a request".to_owned());
+                };
+                if waiting.reason != RunWaitReason::Takeover
+                    || waiting.answer == Some(TakeoverAnswer::NotNow)
+                {
+                    return Err("only an answered takeover request is declined".to_owned());
+                }
+                if waiting.request != request {
+                    return Err("a decline answers the request it names".to_owned());
+                }
+                waiting.answer = Some(TakeoverAnswer::NotNow);
+                slots.set_active_wait(Some(ActiveWait::Screen(waiting)));
+                slots.set_status(RunStatus::Running);
+            }
+            Some(TakeoverAnswer::TakeControl) => {
+                if reason == RunWaitReason::Control {
+                    let Some(ActiveWait::Screen(mut waiting)) = slots.active_wait() else {
+                        return Err("an accepted takeover answers a request".to_owned());
+                    };
+                    if waiting.reason != RunWaitReason::Takeover
+                        || waiting.answer == Some(TakeoverAnswer::NotNow)
+                    {
+                        return Err(
+                            "only an accepted takeover becomes a wait for control".to_owned()
+                        );
+                    }
+                    if waiting.request != request {
+                        return Err("a claim names the request it answers".to_owned());
+                    }
+                    waiting.reason = RunWaitReason::Control;
+                    waiting.text = None;
+                    waiting.answer = Some(TakeoverAnswer::TakeControl);
+                    slots.set_active_wait(Some(ActiveWait::Screen(waiting)));
+                    slots.set_status(RunStatus::Waiting);
+                } else {
+                    let Some(ActiveWait::Screen(mut waiting)) = slots.active_wait() else {
+                        return Err("an accepted takeover answers a request".to_owned());
+                    };
+                    if waiting.reason != RunWaitReason::Takeover || waiting.answer.is_some() {
+                        return Err("only an unanswered takeover request is accepted".to_owned());
+                    }
+                    if waiting.request != request {
+                        return Err("an answer names the request it answers".to_owned());
+                    }
+                    waiting.answer = Some(TakeoverAnswer::TakeControl);
+                    slots.set_active_wait(Some(ActiveWait::Screen(waiting)));
+                    slots.set_status(RunStatus::Waiting);
+                }
+            }
+        },
+        WaitTransition::ScreenResume(reason) => {
+            let Some(ActiveWait::Screen(waiting)) = slots.active_wait() else {
+                return Err("a resumed run stood aside".to_owned());
+            };
+            let fits = match reason {
+                RunResumeReason::Control => {
+                    waiting.reason == RunWaitReason::Control && waiting.answer.is_none()
+                }
+                RunResumeReason::TakeoverAccepted => {
+                    waiting.reason == RunWaitReason::Control
+                        && waiting.answer == Some(TakeoverAnswer::TakeControl)
+                }
+                RunResumeReason::TakeoverDeclined => {
+                    waiting.reason == RunWaitReason::Takeover
+                        && waiting.answer == Some(TakeoverAnswer::NotNow)
+                }
+            };
+            if !fits {
+                return Err("a resume names the wait it ends".to_owned());
+            }
+            slots.set_active_wait(None);
+            slots.set_status(RunStatus::Running);
+        }
+        WaitTransition::Finish(status) => {
+            slots.set_status(status);
+            slots.clear_all_waits();
+        }
+    }
+    Ok(())
+}
+
+/// The settled wait a resumable Run continues from via `prepare_resume`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumableWait {
+    /// A saved or expired Credential request whose tool result is not yet recorded.
+    VaultRequest(Id),
+    /// An answered, skipped, or expired Question in an unfinished step.
+    Question(Id),
+    /// An allowed or expired Approval whose action has not started and step has
+    /// not completed.
+    Approval(Id),
+}
+
+/// How a Run is ready to continue (or fail) on its Bot's pump.
+///
+/// `Resumable` and `Recovering` are intentionally distinct: `Resumable` runs
+/// continue an in-flight waited tool call through `prepare_resume`, while
+/// `Recovering` runs replay an interruption or screen-control resume through
+/// `prepare_recovery`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeKind {
+    /// Ready to continue a settled Approval, Question, or Credential request.
+    Resumable(ResumableWait),
+    /// Ready to recover from an interruption or ended screen wait.
+    Recovering,
+    /// Sitting in the denied-Approval half-state (`status == Waiting`, latest
+    /// Approval denied) and ready for `fail_denied_run`.
+    Denied,
+}
+
+/// Returns the latest settled request wait a `Running` Run can resume from, if any.
+#[must_use]
+fn resumable_wait(state: &State, run: &RunView) -> Option<ResumableWait> {
+    if run.status != RunStatus::Running {
+        return None;
+    }
+    let vault = state
+        .resumable_vault_request(run.id)
+        .map(|request| (request.seq, ResumableWait::VaultRequest(request.request)));
+    let question = state
+        .resumable_question(run.id)
+        .map(|question| (question.seq, ResumableWait::Question(question.question)));
+    let approval = state.latest_approval(run.id).and_then(|approval| {
+        // A denial resumes the Run like an expired card: its call reads the
+        // denied result from the wait skips and the Model continues.
+        let answered =
+            approval.decided == Some(true) || approval.decided == Some(false) || approval.expired;
+        let ready = answered
+            && !run
+                .actions
+                .iter()
+                .any(|action| action.id == approval.action)
+            && !run.steps.iter().any(|step| step.index == approval.step)
+            && (approval.expired
+                || approval.decided == Some(false)
+                || !state.wait_skips.get(&run.id).is_some_and(|skipped| {
+                    skipped
+                        .iter()
+                        .any(|skip| skip.answers(approval.index, &approval.call))
+                }));
+        ready.then_some((approval.seq, ResumableWait::Approval(approval.approval)))
+    });
+    [vault, question, approval]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, wait)| wait)
+}
+
+/// Returns whether this Space start (or a screen resume) marked `run` as
+/// recovering.
+#[must_use]
+pub fn is_recovering(state: &State, run: &RunView) -> bool {
+    run.status == RunStatus::Running && state.recovered_runs.contains(&run.id)
+}
+
+/// Returns whether `run` sits in the denied-Approval half-state awaiting failure.
+#[must_use]
+fn is_denied(state: &State, run: &RunView) -> bool {
+    // Only the card the Run still waits on may end it. A denial resumed its
+    // Run, so a later Question keeps its wait and is not this half-state.
+    let Some(waiting) = run.approval else {
+        return false;
+    };
+    run.status == RunStatus::Waiting
+        && state
+            .latest_approval(run.id)
+            .is_some_and(|approval| approval.approval == waiting && approval.decided == Some(false))
+}
+
+/// Single authoritative classifier for how a Run continues on its Bot's pump.
+///
+/// `Resumable` takes precedence over `Recovering`, matching
+/// `bot/commands/runs/recovery.rs` dispatch order.
+#[must_use]
+pub fn classify_resume(state: &State, run: &RunView) -> Option<ResumeKind> {
+    if let Some(wait) = resumable_wait(state, run) {
+        return Some(ResumeKind::Resumable(wait));
+    }
+    if is_recovering(state, run) {
+        return Some(ResumeKind::Recovering);
+    }
+    if is_denied(state, run) {
+        return Some(ResumeKind::Denied);
+    }
+    None
+}
+
+/// Returns whether `run` is ready to resume from a settled Approval, Question,
+/// or Credential request (`ResumeKind::Resumable`).
+#[must_use]
+pub fn is_resumable(state: &State, run: &RunView) -> bool {
+    matches!(classify_resume(state, run), Some(ResumeKind::Resumable(_)))
+}
+
+/// Returns whether `run` is ready to continue on its pump via either
+/// `prepare_resume` (`Resumable`) or `prepare_recovery` (`Recovering`).
+#[must_use]
+pub fn ready_to_resume(state: &State, run: &RunView) -> bool {
+    matches!(
+        classify_resume(state, run),
+        Some(ResumeKind::Resumable(_) | ResumeKind::Recovering)
+    )
+}
+
+/// Why a screen wait ends at Space startup, and the sentence its first request
+/// reads.
+///
+/// Control is live process state, so a wait for control ends when the previous
+/// Space process exits; a declined takeover resumes with its declined note. An
+/// unanswered or accepted-but-unclaimed takeover request stays waiting.
+#[must_use]
+pub fn startup_screen_resume(run: &RunView) -> Option<(RunResumeReason, &'static str)> {
+    let waiting = run.waiting.as_ref()?;
+    match waiting.reason {
+        RunWaitReason::Control => Some((
+            if waiting.answer == Some(TakeoverAnswer::TakeControl) {
+                RunResumeReason::TakeoverAccepted
+            } else {
+                RunResumeReason::Control
+            },
+            AFTER_CONTROL_NOTE,
+        )),
+        RunWaitReason::Takeover => (waiting.answer == Some(TakeoverAnswer::NotNow))
+            .then_some((RunResumeReason::TakeoverDeclined, TAKEOVER_DECLINED_NOTE)),
+    }
+}
+
+/// Returns whether a Run left unfinished by a prior Space process needs startup
+/// recovery.
+///
+/// Runs classified as [`ResumeKind::Resumable`] continue directly through the
+/// normal pump's `prepare_resume` path and are skipped by startup recovery.
+#[must_use]
+pub fn needs_startup_recovery(state: &State, run: &RunView) -> bool {
+    !is_resumable(state, run)
+        && (run.status == RunStatus::Running || startup_screen_resume(run).is_some())
+}
+
+/// Every waiting request kind that can carry an unattended expiry deadline.
+///
+/// Unifies the expiry scheduler and [`super::WakeupState`] behind one
+/// exhaustive enum so no caller duplicates the 3-way dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ExpirableWait {
+    /// A pending Approval card.
+    Approval(Id),
+    /// A pending Credential request card.
+    Credential(Id),
+    /// A pending Question card.
+    Question(Id),
+}
+
+/// Projection metadata for one expirable waiting request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpirableWaitMeta {
+    pub wait: ExpirableWait,
+    pub run: Id,
+    pub bot: Id,
+    pub acting: Id,
+    pub expires_at: Option<Timestamp>,
+}
+
+impl ExpirableWaitMeta {
+    /// Returns the request identifier.
+    #[must_use]
+    pub const fn id(&self) -> Id {
+        self.wait.request_id()
+    }
+
+    /// Returns the Run this request belongs to.
+    #[must_use]
+    pub const fn run(&self) -> Id {
+        self.run
+    }
+
+    /// Returns the Bot whose gate protects this request.
+    #[must_use]
+    pub const fn bot(&self) -> Id {
+        self.bot
+    }
+
+    /// Builds the expiry EventDraft that settles this due request.
+    #[must_use]
+    pub fn expiry_draft(self) -> EventDraft {
+        self.wait.expiry_draft(self.run, self.bot, self.acting)
+    }
+
+    /// Returns the deterministic idempotency command ID for expiring this request.
+    #[must_use]
+    pub fn expiry_command(self) -> Id {
+        self.wait.expiry_command()
+    }
+}
+
+impl ExpirableWait {
+    /// Returns the request identifier carried by this wait.
+    #[must_use]
+    pub const fn request_id(self) -> Id {
+        match self {
+            Self::Approval(id) | Self::Credential(id) | Self::Question(id) => id,
+        }
+    }
+
+    /// Returns the EventKind recorded when this wait expires.
+    #[must_use]
+    pub const fn expiry_event_kind(self) -> EventKind {
+        match self {
+            Self::Approval(_) => EventKind::ApprovalExpired,
+            Self::Credential(_) => EventKind::CredentialExpired,
+            Self::Question(_) => EventKind::QuestionExpired,
+        }
+    }
+
+    /// Returns the JSON payload field name for this wait's request ID.
+    #[must_use]
+    pub const fn payload_key(self) -> &'static str {
+        match self {
+            Self::Approval(_) => "approval",
+            Self::Credential(_) => "request",
+            Self::Question(_) => "question",
+        }
+    }
+
+    /// Extracts an expirable wait from a request-opening Event, when applicable.
+    #[must_use]
+    pub fn from_request_event(event: &Event) -> Option<Self> {
+        let (key, build): (&str, fn(Id) -> Self) = match event.kind {
+            EventKind::ApprovalRequested => ("approval", Self::Approval),
+            EventKind::VaultRequested => ("request", Self::Credential),
+            EventKind::QuestionRequested => ("question", Self::Question),
+            _ => return None,
+        };
+        event.data.get(key)?.as_str()?.parse().ok().map(build)
+    }
+
+    /// Returns whether this expirable wait matches a Run's current active wait.
+    #[must_use]
+    pub fn matches_active_wait(self, active: Option<&ActiveWait>) -> bool {
+        match (self, active) {
+            (Self::Approval(id), Some(ActiveWait::Approval(active))) => id == *active,
+            (Self::Credential(id), Some(ActiveWait::VaultRequest(active))) => id == *active,
+            (Self::Question(id), Some(ActiveWait::Question(active))) => id == *active,
+            _ => false,
+        }
+    }
+
+    /// Looks up the recorded request metadata in `state`, regardless of status.
+    #[must_use]
+    pub fn lookup(self, state: &State) -> Option<ExpirableWaitMeta> {
+        match self {
+            Self::Approval(id) => {
+                state
+                    .approvals
+                    .iter()
+                    .find(|view| view.approval == id)
+                    .map(|view| ExpirableWaitMeta {
+                        wait: self,
+                        run: view.run,
+                        bot: view.bot,
+                        acting: view.acting,
+                        expires_at: view.expires_at,
+                    })
+            }
+            Self::Credential(id) => state.vault_requests.get(&id).map(|view| ExpirableWaitMeta {
+                wait: self,
+                run: view.run,
+                bot: view.bot,
+                acting: view.acting,
+                expires_at: view.expires_at,
+            }),
+            Self::Question(id) => state.questions.get(&id).map(|view| ExpirableWaitMeta {
+                wait: self,
+                run: view.run,
+                bot: view.bot,
+                acting: view.acting,
+                expires_at: view.expires_at,
+            }),
+        }
+    }
+
+    /// Returns `(expires_at, meta)` when this request is still pending, its Run
+    /// still actively waits on it, and it carries an expiry deadline.
+    #[must_use]
+    pub fn pending_deadline(self, state: &State) -> Option<(Timestamp, ExpirableWaitMeta)> {
+        match self {
+            Self::Approval(id) => {
+                let view = state.approvals.iter().find(|view| view.approval == id)?;
+                pending_meta(
+                    state,
+                    self,
+                    view.decided.is_none() && !view.expired,
+                    view.run,
+                    view.bot,
+                    view.acting,
+                    view.expires_at,
+                )
+            }
+            Self::Credential(id) => {
+                let view = state.vault_requests.get(&id)?;
+                pending_meta(
+                    state,
+                    self,
+                    view.pending(),
+                    view.run,
+                    view.bot,
+                    view.acting,
+                    view.expires_at,
+                )
+            }
+            Self::Question(id) => {
+                let view = state.questions.get(&id)?;
+                pending_meta(
+                    state,
+                    self,
+                    view.pending(),
+                    view.run,
+                    view.bot,
+                    view.acting,
+                    view.expires_at,
+                )
+            }
+        }
+    }
+
+    /// Returns every still-waiting request with an expiry deadline across all
+    /// expirable wait kinds in one linear scan.
+    #[must_use]
+    pub fn all_pending<S: StateCollections>(state: &S) -> Vec<(Timestamp, ExpirableWaitMeta)> {
+        let mut due = Vec::new();
+        for approval in state.approvals() {
+            if let Some(entry) = pending_meta(
+                state,
+                Self::Approval(approval.approval),
+                approval.decided.is_none() && !approval.expired,
+                approval.run,
+                approval.bot,
+                approval.acting,
+                approval.expires_at,
+            ) {
+                due.push(entry);
+            }
+        }
+        for request in state.vault_requests() {
+            if let Some(entry) = pending_meta(
+                state,
+                Self::Credential(request.request),
+                request.pending(),
+                request.run,
+                request.bot,
+                request.acting,
+                request.expires_at,
+            ) {
+                due.push(entry);
+            }
+        }
+        for question in state.questions() {
+            if let Some(entry) = pending_meta(
+                state,
+                Self::Question(question.question),
+                question.pending(),
+                question.run,
+                question.bot,
+                question.acting,
+                question.expires_at,
+            ) {
+                due.push(entry);
+            }
+        }
+        due
+    }
+
+    /// Builds the one EventDraft that expires this wait.
+    #[must_use]
+    pub fn expiry_draft(self, run: Id, bot: Id, acting: Id) -> EventDraft {
+        let data = serde_json::json!({
+            self.payload_key(): self.request_id(),
+            "run": run,
+        });
+        EventDraft::new(self.expiry_event_kind(), Author::Bot(bot), data).acting(acting)
+    }
+
+    /// Returns the deterministic idempotency command ID for expiring this wait.
+    #[must_use]
+    pub fn expiry_command(self) -> Id {
+        Id::from_deterministic(
+            0,
+            &[
+                b"expiry",
+                self.expiry_event_kind().as_str().as_bytes(),
+                self.request_id().as_uuid().as_bytes(),
+            ],
+        )
+    }
+}
+
+fn pending_meta<S: StateCollections>(
+    state: &S,
+    wait: ExpirableWait,
+    pending: bool,
+    run: Id,
+    bot: Id,
+    acting: Id,
+    expires_at: Option<Timestamp>,
+) -> Option<(Timestamp, ExpirableWaitMeta)> {
+    if !pending {
+        return None;
+    }
+    let at = expires_at?;
+    let run_view = state.resident_run(&run)?;
+    if run_view.status != RunStatus::Waiting
+        || !wait.matches_active_wait(run_view.active_wait().as_ref())
+    {
+        return None;
+    }
+    Some((
+        at,
+        ExpirableWaitMeta {
+            wait,
+            run,
+            bot,
+            acting,
+            expires_at: Some(at),
+        },
+    ))
+}
+
+/// Returns whether a Run's source Message was written by a User (excluding
+/// non-User Run origins).
+///
+/// Checks `state.attended_runs` first so entities-hydrated Hot `State` without
+/// cold Message history classifies active attended Runs identically to full
+/// replay.
+#[must_use]
+pub fn run_is_attended(state: &State, run: &RunView) -> bool {
+    match run.origin {
+        RunOrigin::StandingWork
+        | RunOrigin::Subagent
+        | RunOrigin::SubagentDelivery
+        | RunOrigin::ProcessEvent => false,
+        RunOrigin::User | RunOrigin::BoardTask => {
+            state.attended_runs.contains(&run.id)
+                || state
+                    .message(run.message, run.chat)
+                    .is_some_and(|message| matches!(message.author, Author::User(_)))
+        }
+    }
+}
+
+/// Single authoritative expiry policy deciding whether a Run's requests expire.
+///
+/// - `RunOrigin::BoardTask` never expires (a blocked Task waits indefinitely).
+/// - `Subagent` and `SubagentDelivery` Runs that belong to a live Board
+///   Task's claim never expire: the Task's request waits for a person like
+///   the Task itself. The claim is the one the caller resolved from the
+///   record, so a parent that already ended and left Hot state still counts.
+/// - `RunOrigin::StandingWork`, and Subagent Runs outside a Board Task claim,
+///   are unattended and carry the Space's unattended expiry deadline.
+/// - `RunOrigin::User` expires only when its initiating Message was not written
+///   by a User (for example, a Bot handoff).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitExpiryPolicy {
+    /// Requests wait without an unattended expiry deadline.
+    NoExpiry,
+    /// Requests expire after the Space's configured unattended period.
+    Unattended,
+}
+
+impl WaitExpiryPolicy {
+    /// Classifies `run`'s request-expiry policy from the projection.
+    ///
+    /// `chain` is the claim of the Task in `run`'s Thread, resolved from the
+    /// record by a caller that can read it; a caller with Hot state alone
+    /// leaves it absent.
+    #[must_use]
+    pub fn for_run(state: &State, run: &RunView, chain: Option<&TaskChain>) -> Self {
+        match run.origin {
+            RunOrigin::BoardTask => Self::NoExpiry,
+            RunOrigin::StandingWork => Self::Unattended,
+            RunOrigin::ProcessEvent => Self::Unattended,
+            RunOrigin::Subagent | RunOrigin::SubagentDelivery => {
+                if board_task_thread(state, run, chain) {
+                    Self::NoExpiry
+                } else {
+                    Self::Unattended
+                }
+            }
+            RunOrigin::User => {
+                if run_is_attended(state, run) {
+                    Self::NoExpiry
+                } else {
+                    Self::Unattended
+                }
+            }
+        }
+    }
+
+    /// Computes the deadline for a request made at `now`.
+    #[must_use]
+    pub fn deadline(self, now: Timestamp, unattended_expiry: Duration) -> Option<Timestamp> {
+        match self {
+            Self::NoExpiry => None,
+            Self::Unattended => {
+                let micros = i64::try_from(unattended_expiry.as_micros()).ok()?;
+                Timestamp::from_microseconds(now.as_microseconds().checked_add(micros)?)
+            }
+        }
+    }
+}
+
+/// Whether a Run participates in a Board Task's live claim.
+///
+/// Only the Task's own claim is protected: its binding Run, the delivery Runs
+/// that continue it, and the Subagents it spawned wait for a person like the
+/// Task does. A finished or canceled Task protects nothing, and an ordinary
+/// Run of the same Thread keeps the ordinary unattended expiry even while a
+/// Task lives beside it. A Run the claim cannot place counts as protected:
+/// Hot state alone no longer holds a parent that ended, and expiring a Board
+/// Task's request is the one answer that cannot be taken back.
+fn board_task_thread(state: &State, run: &RunView, chain: Option<&TaskChain>) -> bool {
+    let Some(task) = state.task_for_thread(run.chat, state.run_thread(run)) else {
+        return false;
+    };
+    if !super::task_chain::is_bound(task.state) {
+        return false;
+    }
+    let hot;
+    let chain = match chain {
+        Some(chain) => chain,
+        None => {
+            hot = state.task_chain(task);
+            &hot
+        }
+    };
+    chain.relation(run) != super::Relation::Foreign
+}
+
+/// Why one account may not answer a takeover request, when it may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeoverRefusal {
+    /// Refused: the Run acts for another User; only its acting User answers.
+    Acting,
+    /// Refused: the account cannot reach the Conversation or its Bot.
+    Unreachable,
+}
+
+impl State {
+    /// Returns why one account may not answer a Run's takeover request.
+    ///
+    /// `takeover_decide` maps a refusal to the error it has always reported,
+    /// and the attention projection offers only the requests this rule admits.
+    /// A takeover belongs to the User the Run acts for, in a Chat it may use
+    /// and in a Group it may post to.
+    pub fn takeover_refusal(&self, run: &RunView, account: Id) -> Option<TakeoverRefusal> {
+        if run.acting != account {
+            return Some(TakeoverRefusal::Acting);
+        }
+        // Board takeover requests require the same live Grants as the Run.
+        if crate::state::StateAccess::is_threaded_container(self, run.chat) {
+            if !self.can_act_in_conversation(run.chat, run.bot, account) {
+                return Some(TakeoverRefusal::Unreachable);
+            }
+        } else if self.can_use_bot(run.bot, account).is_none() {
+            return Some(TakeoverRefusal::Unreachable);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::record::{
+        ApprovalReason, EventData, QuestionDecision, QuestionInput, RunOrigin, RunStatus,
+        RunWaitReason, TakeoverAnswer,
+    };
+    use neha::seq::Seq;
+    use neha::vault::VaultKind;
+
+    use super::*;
+    use crate::state::{
+        ApprovalView, MessageView, QuestionView, RunView, State, VaultRequestView, WakeupState,
+    };
+    use crate::store::Projection as _;
+
+    fn blank_run(status: RunStatus) -> RunView {
+        RunView {
+            cwd_configured: false,
+            id: Id::new(),
+            chat: Id::new(),
+            bot: Id::new(),
+            acting: Id::new(),
+            command: Id::new(),
+            settles_command: false,
+            allow_silent: false,
+            origin: RunOrigin::User,
+            standing_work: None,
+            quiet: false,
+            standing_command: None,
+            standing_interval: None,
+            standing_generation: None,
+            standing_scheduled_at: None,
+            standing_manual: false,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            message: Id::new(),
+            thread_id: None,
+            subagent: None,
+            subagent_title: None,
+            subagent_parent: None,
+            input: None,
+            result: None,
+            delivered: false,
+            tainted: None,
+            seq: Seq::from_i64(1).unwrap(),
+            started: Some(Seq::from_i64(1).unwrap()),
+            started_at: Some(Timestamp::UNIX_EPOCH),
+            finished_at: None,
+            status,
+            reply: None,
+            usage: None,
+            usage_seq: Seq::ZERO,
+            error: None,
+            approval: None,
+            vault_request: None,
+            question: None,
+            cwd: None,
+            cwd_writable: false,
+            once_grant: None,
+            once_read_grant: None,
+            computer: None,
+            access: None,
+            steps: Vec::new(),
+            actions: Vec::new(),
+            plan: Vec::new(),
+            waiting: None,
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Kind {
+        Approval,
+        Question,
+        Vault,
+        Screen,
+    }
+
+    fn enter_event(kind: Kind, id: Id) -> WaitTransition<'static> {
+        match kind {
+            Kind::Approval => WaitTransition::EnterApproval(id),
+            Kind::Question => WaitTransition::EnterQuestion(id),
+            Kind::Vault => WaitTransition::EnterVaultRequest {
+                request: id,
+                step: 1,
+                call: "call-1".to_owned(),
+            },
+            Kind::Screen => WaitTransition::ScreenWait {
+                reason: RunWaitReason::Takeover,
+                text: Some("Take control".to_owned()),
+                answer: None,
+                request: Some(id),
+                computer: None,
+            },
+        }
+    }
+
+    #[test]
+    fn opening_any_second_wait_on_an_already_waiting_run_is_rejected_for_every_pair() {
+        let all = [Kind::Approval, Kind::Question, Kind::Vault, Kind::Screen];
+        for first in all {
+            for second in all {
+                let first_id = Id::new();
+                let second_id = Id::new();
+
+                let mut view = blank_run(RunStatus::Running);
+                transition(&mut view, enter_event(first, first_id)).unwrap();
+                assert_eq!(view.status, RunStatus::Waiting);
+                assert!(view.active_wait().is_some());
+
+                let view_before = view.clone();
+                transition(&mut view, enter_event(second, second_id))
+                    .expect_err("second wait must be rejected on RunView");
+                assert_eq!(view, view_before, "rejected transition mutates nothing");
+            }
+        }
+    }
+
+    #[test]
+    fn half_states_and_unclosed_declined_takeover_reject_new_waits() {
+        let all = [Kind::Approval, Kind::Question, Kind::Vault, Kind::Screen];
+
+        // A denied approval resumes the Run, so it accepts the next wait.
+        let mut view = blank_run(RunStatus::Running);
+        let approval = Id::new();
+        transition(&mut view, WaitTransition::EnterApproval(approval)).unwrap();
+        transition(
+            &mut view,
+            WaitTransition::DecideApproval {
+                approval,
+                allow: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(view.status, RunStatus::Running);
+        assert!(view.active_wait().is_none());
+        transition(&mut view, enter_event(Kind::Question, Id::new())).unwrap();
+
+        // Declined takeover before RunResumed (status is Running, active screen wait still held).
+        for second in all {
+            let mut view = blank_run(RunStatus::Running);
+            let req = Id::new();
+            transition(&mut view, enter_event(Kind::Screen, req)).unwrap();
+            transition(
+                &mut view,
+                WaitTransition::ScreenWait {
+                    reason: RunWaitReason::Takeover,
+                    text: None,
+                    answer: Some(TakeoverAnswer::NotNow),
+                    request: Some(req),
+                    computer: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(view.status, RunStatus::Running);
+            assert!(
+                transition(&mut view, enter_event(second, Id::new())).is_err(),
+                "unclosed declined takeover must reject {second:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vault_saved_and_overlapping_screen_wait_preserve_state_and_wakeup_parity() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let request = Id::new();
+        let takeover = Id::new();
+        let mut state = State::default();
+        let mut seq = 1_i64;
+        let mut next = |kind: EventKind, author: Author, acting: Option<Id>, data| {
+            let event = Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: 1,
+                at: Timestamp::from_microseconds(seq * 1_000_000).unwrap(),
+                author,
+                acting,
+                command: None,
+                data,
+            };
+            seq += 1;
+            event
+        };
+
+        let setup = [
+            next(
+                EventKind::UserJoined,
+                Author::User(owner),
+                None,
+                serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            next(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp"}),
+            ),
+            next(
+                EventKind::BotCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"bot": bot, "owner": owner, "name": "B", "computer": computer, "chat": chat}),
+            ),
+            next(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                None,
+                serde_json::json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            next(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            ),
+            next(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({"run": run, "chat": chat, "bot": bot, "command": Id::new(), "message": Id::new()}),
+            ),
+        ];
+        for event in setup {
+            state.apply(&event).unwrap();
+        }
+        let mut wakeup = WakeupState::from_state(&state).unwrap();
+
+        let sequence = [
+            next(
+                EventKind::VaultRequested,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "request": request,
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "acting": owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-vault",
+                    "kind": "secret",
+                    "name": "api-key",
+                    "label": "API key",
+                    "purpose": "call API",
+                }),
+            ),
+            next(
+                EventKind::VaultSaved,
+                Author::User(owner),
+                Some(owner),
+                serde_json::json!({
+                    "entry": request,
+                    "owner": owner,
+                    "kind": "secret",
+                    "name": "api-key",
+                    "label": "API key",
+                    "hint": "call API",
+                    "bots": neha::vault::VaultBots::All,
+                    "request": request,
+                    "replaced": null,
+                    "sealed": Id::new(),
+                }),
+            ),
+            next(
+                EventKind::RunWaiting,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "run": run,
+                    "reason": "takeover",
+                    "text": "Please sign in.",
+                    "request": takeover,
+                }),
+            ),
+            next(
+                EventKind::VaultAnswered,
+                Author::Bot(bot),
+                Some(owner),
+                serde_json::json!({
+                    "run": run,
+                    "step": 1,
+                    "call": "call-vault",
+                    "answer": "saved",
+                }),
+            ),
+        ];
+
+        for (step, event) in sequence.into_iter().enumerate() {
+            state.apply(&event).unwrap();
+            wakeup.apply_event(&event, &state).unwrap();
+            let rebuilt = WakeupState::from_state(&state).unwrap();
+            assert_eq!(
+                wakeup, rebuilt,
+                "incremental WakeupState must match rebuilt State at step {step}"
+            );
+            if step == 2 {
+                // Overlapping screen wait while VaultSaved is still unanswered.
+                assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+                assert_eq!(state.runs[&run].vault_request, Some(request));
+                assert!(state.runs[&run].waiting.is_some());
+            }
+        }
+        assert_eq!(state.runs[&run].status, RunStatus::Waiting);
+        assert_eq!(state.runs[&run].vault_request, None);
+        assert!(state.runs[&run].waiting.is_some());
+    }
+
+    #[test]
+    fn expirable_wait_covers_every_expiring_kind_exhaustively() {
+        let mut state = State::default();
+        let deadline = Timestamp::from_microseconds(500_000_000).unwrap();
+        let approval_id = Id::new();
+        let vault_id = Id::new();
+        let question_id = Id::new();
+
+        let mut approval_run = blank_run(RunStatus::Waiting);
+        approval_run.approval = Some(approval_id);
+        let mut vault_run = blank_run(RunStatus::Waiting);
+        vault_run.vault_request = Some(vault_id);
+        let mut question_run = blank_run(RunStatus::Waiting);
+        question_run.question = Some(question_id);
+
+        state.approvals.push(ApprovalView {
+            approval: approval_id,
+            run: approval_run.id,
+            bot: approval_run.bot,
+            computer: Id::new(),
+            transfer_from: None,
+            chat: approval_run.chat,
+            thread: None,
+            subagent_title: None,
+            acting: approval_run.acting,
+            action: Id::new(),
+            index: 0,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({}),
+            summary: "run".to_owned(),
+            reason: ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: Vec::new(),
+            decided: None,
+            expires_at: Some(deadline),
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: Seq::from_i64(2).unwrap(),
+        });
+        state.vault_requests.insert(
+            vault_id,
+            VaultRequestView {
+                request: vault_id,
+                run: vault_run.id,
+                chat: vault_run.chat,
+                bot: vault_run.bot,
+                acting: vault_run.acting,
+                step: 1,
+                index: 0,
+                call: "c2".to_owned(),
+                kind: VaultKind::Secret,
+                name: "k".to_owned(),
+                label: "K".to_owned(),
+                purpose: "p".to_owned(),
+                replace: None,
+                template: None,
+                schema: None,
+                defaults: None,
+                ephemeral_only: false,
+                granted_entry: None,
+                granted_persistent: false,
+                saved: false,
+                declined: false,
+                expired: false,
+                answered: false,
+                expires_at: Some(deadline),
+                seq: Seq::from_i64(3).unwrap(),
+            },
+        );
+        state.questions.insert(
+            question_id,
+            QuestionView {
+                question: question_id,
+                message: Id::new(),
+                run: question_run.id,
+                chat: question_run.chat,
+                bot: question_run.bot,
+                acting: question_run.acting,
+                step: 1,
+                index: 0,
+                call: "c3".to_owned(),
+                input: QuestionInput {
+                    text: "Continue?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: None,
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: Some(deadline),
+                seq: Seq::from_i64(4).unwrap(),
+            },
+        );
+        for run in [&approval_run, &vault_run, &question_run] {
+            state.runs.insert(run.id, run.clone());
+        }
+
+        let cases = [
+            (
+                ExpirableWait::Approval(approval_id),
+                EventKind::ApprovalRequested,
+                EventKind::ApprovalExpired,
+                approval_run.id,
+                approval_run.bot,
+                approval_run.acting,
+            ),
+            (
+                ExpirableWait::Credential(vault_id),
+                EventKind::VaultRequested,
+                EventKind::CredentialExpired,
+                vault_run.id,
+                vault_run.bot,
+                vault_run.acting,
+            ),
+            (
+                ExpirableWait::Question(question_id),
+                EventKind::QuestionRequested,
+                EventKind::QuestionExpired,
+                question_run.id,
+                question_run.bot,
+                question_run.acting,
+            ),
+        ];
+
+        let all = ExpirableWait::all_pending(&state);
+        assert_eq!(all.len(), 3);
+
+        for (wait, req_kind, exp_kind, run_id, bot_id, acting_id) in cases {
+            assert_eq!(wait.expiry_event_kind(), exp_kind);
+            let event = Event {
+                seq: Seq::ZERO,
+                kind: req_kind,
+                version: 1,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::Bot(bot_id),
+                acting: Some(acting_id),
+                command: None,
+                data: serde_json::json!({ wait.payload_key(): wait.request_id() }),
+            };
+            assert_eq!(ExpirableWait::from_request_event(&event), Some(wait));
+            let (at, meta) = wait
+                .pending_deadline(&state)
+                .expect("pending wait must resolve");
+            assert_eq!(at, deadline);
+            assert_eq!(meta.run, run_id);
+            assert_eq!(meta.bot, bot_id);
+            assert_eq!(meta.acting, acting_id);
+            let draft = meta.expiry_draft();
+            assert_eq!(draft.kind, exp_kind);
+            // Verify expiry draft decodes cleanly as the exact record event type.
+            let decoded = draft.kind.decode(&draft.data).expect("valid expiry draft");
+            match (wait, decoded) {
+                (ExpirableWait::Approval(id), EventData::ApprovalExpired(d)) => {
+                    assert_eq!((d.approval, d.run), (id, run_id));
+                }
+                (ExpirableWait::Credential(id), EventData::CredentialExpired(d)) => {
+                    assert_eq!((d.request, d.run), (id, run_id));
+                }
+                (ExpirableWait::Question(id), EventData::QuestionExpired(d)) => {
+                    assert_eq!((d.question, d.run), (id, run_id));
+                }
+                other => panic!("unexpected decoded expiry event: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn wait_expiry_policy_covers_every_run_origin() {
+        let mut state = State::default();
+        let user = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let user_msg = Id::new();
+        let bot_msg = Id::new();
+        for (id, author, seq) in [
+            (user_msg, Author::User(user), 1),
+            (bot_msg, Author::Bot(bot), 2),
+        ] {
+            state.messages.push(MessageView {
+                id,
+                chat,
+                author,
+                acting: Some(user),
+                text: "hi".to_owned(),
+                file: None,
+                card: None,
+                app_context: Vec::new(),
+                at: Timestamp::UNIX_EPOCH,
+                seq: Seq::from_i64(seq).unwrap(),
+                run: None,
+                runs: Vec::new(),
+                mentions: Vec::new(),
+                all_bots: false,
+                thread_id: None,
+                reply_to: None,
+                handoff: None,
+                compacted: None,
+                compacted_summary: None,
+                run_summary: None,
+                automation: None,
+            });
+        }
+
+        let make = |origin, message| {
+            let mut run = blank_run(RunStatus::Running);
+            run.chat = chat;
+            run.origin = origin;
+            run.message = message;
+            run
+        };
+
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, user_msg), None),
+            WaitExpiryPolicy::NoExpiry
+        );
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, bot_msg), None),
+            WaitExpiryPolicy::Unattended
+        );
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::User, Id::new()), None,),
+            WaitExpiryPolicy::Unattended
+        );
+        // Hydrated Hot state records attended runs without cold Message history.
+        let hydrated_attended = make(RunOrigin::User, Id::new());
+        state.attended_runs.insert(hydrated_attended.id);
+        assert!(run_is_attended(&state, &hydrated_attended));
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &hydrated_attended, None),
+            WaitExpiryPolicy::NoExpiry
+        );
+        // BoardTask never carries an unattended expiry regardless of root author.
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::BoardTask, user_msg), None),
+            WaitExpiryPolicy::NoExpiry
+        );
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &make(RunOrigin::BoardTask, bot_msg), None),
+            WaitExpiryPolicy::NoExpiry
+        );
+        for origin in [
+            RunOrigin::StandingWork,
+            RunOrigin::Subagent,
+            RunOrigin::SubagentDelivery,
+        ] {
+            assert_eq!(
+                WaitExpiryPolicy::for_run(&state, &make(origin, user_msg), None),
+                WaitExpiryPolicy::Unattended
+            );
+        }
+
+        // A Subagent of a live Board Task claim waits like the Task: the
+        // request a person answers has no unattended expiry.
+        let task = Id::new();
+        let mut binding = make(RunOrigin::BoardTask, user_msg);
+        binding.bot = bot;
+        binding.acting = user;
+        let binding_id = binding.id;
+        state.runs.insert(binding_id, binding);
+        state.tasks.insert(
+            task,
+            crate::state::TaskView {
+                task,
+                group: chat,
+                root_message: user_msg,
+                thread: user_msg,
+                owner: user,
+                assignee: Some(bot),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                state: neha::record::TaskState::Claimed,
+                active_run: Some(binding_id),
+                claimed_by: Some(bot),
+                created: Timestamp::UNIX_EPOCH,
+                changed_seq: Seq::ZERO,
+            },
+        );
+        let mut claim_run = |origin: RunOrigin, subagent: bool| {
+            let mut run = make(origin, user_msg);
+            run.bot = bot;
+            run.acting = user;
+            run.seq = Seq::from_i64(2).unwrap();
+            run.subagent_parent = Some(binding_id);
+            run.subagent = subagent.then(Id::new);
+            state.runs.insert(run.id, run.clone());
+            run
+        };
+        let subagent_run = claim_run(RunOrigin::Subagent, true);
+        let delivery_run = claim_run(RunOrigin::SubagentDelivery, false);
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &subagent_run, None),
+            WaitExpiryPolicy::NoExpiry
+        );
+        // A delivery Run carries the claim only while the Task binds it: the
+        // reactor binds it in the same commit that queues it.
+        state.tasks.get_mut(&task).unwrap().active_run = Some(delivery_run.id);
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &delivery_run, None),
+            WaitExpiryPolicy::NoExpiry
+        );
+        state.tasks.get_mut(&task).unwrap().active_run = Some(binding_id);
+        // An ordinary Run of the same Thread expires like any unattended one.
+        let ordinary = make(RunOrigin::User, bot_msg);
+        assert_eq!(
+            WaitExpiryPolicy::for_run(&state, &ordinary, None),
+            WaitExpiryPolicy::Unattended
+        );
+        // Once the Task is done, the same Thread is an ordinary unattended one.
+        state.tasks.get_mut(&task).unwrap().state = neha::record::TaskState::Completed;
+        for origin in [RunOrigin::Subagent, RunOrigin::SubagentDelivery] {
+            let mut run = make(origin, user_msg);
+            run.subagent_parent = Some(binding_id);
+            run.subagent = (origin == RunOrigin::Subagent).then(Id::new);
+            assert_eq!(
+                WaitExpiryPolicy::for_run(&state, &run, None),
+                WaitExpiryPolicy::Unattended
+            );
+        }
+    }
+
+    #[test]
+    fn classify_resume_separates_resumable_recovering_and_denied() {
+        let mut state = State::default();
+        let run = blank_run(RunStatus::Running);
+        let run_id = run.id;
+        state.runs.insert(run_id, run.clone());
+
+        assert_eq!(classify_resume(&state, &state.runs[&run_id]), None);
+        assert!(needs_startup_recovery(&state, &state.runs[&run_id]));
+
+        // Recovered run classifies as Recovering, never Resumable.
+        state.mark_recovered(run_id);
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Recovering)
+        );
+        assert!(!is_resumable(&state, &state.runs[&run_id]));
+        assert!(ready_to_resume(&state, &state.runs[&run_id]));
+
+        // Allowed approval takes precedence as Resumable over Recovering and
+        // is excluded from startup recovery.
+        let approval_id = Id::new();
+        state.approvals.push(ApprovalView {
+            approval: approval_id,
+            run: run_id,
+            bot: run.bot,
+            computer: Id::new(),
+            transfer_from: None,
+            chat: run.chat,
+            thread: None,
+            subagent_title: None,
+            acting: run.acting,
+            action: Id::new(),
+            index: 0,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({}),
+            summary: "run".to_owned(),
+            reason: ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: Vec::new(),
+            decided: Some(true),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: Seq::from_i64(2).unwrap(),
+        });
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
+        );
+        assert!(!needs_startup_recovery(&state, &state.runs[&run_id]));
+
+        // A denial is a settled wait: the Run resumes and reads its skip.
+        state.approvals[0].decided = Some(false);
+        state.runs.get_mut(&run_id).unwrap().status = RunStatus::Running;
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
+        );
+        assert!(ready_to_resume(&state, &state.runs[&run_id]));
+        assert!(!needs_startup_recovery(&state, &state.runs[&run_id]));
+    }
+
+    #[test]
+    fn classify_resume_picks_the_latest_settled_wait_in_an_unfinished_step() {
+        let make_question =
+            |run: &RunView, question: Id, index: u32, call: &str, seq: i64| QuestionView {
+                question,
+                message: Id::new(),
+                run: run.id,
+                chat: run.chat,
+                bot: run.bot,
+                acting: run.acting,
+                step: 1,
+                index,
+                call: call.to_owned(),
+                input: QuestionInput {
+                    text: "Continue?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: Some(QuestionDecision::Answered {
+                    text: "Yes".to_owned(),
+                    option: None,
+                }),
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: Seq::from_i64(seq).unwrap(),
+            };
+        let make_approval =
+            |run: &RunView, approval: Id, index: u32, call: &str, decided, expired, seq: i64| {
+                ApprovalView {
+                    approval,
+                    run: run.id,
+                    bot: run.bot,
+                    computer: Id::new(),
+                    transfer_from: None,
+                    chat: run.chat,
+                    thread: None,
+                    subagent_title: None,
+                    acting: run.acting,
+                    action: Id::new(),
+                    index,
+                    step: 1,
+                    call: call.to_owned(),
+                    tool: "shell".to_owned(),
+                    arguments: serde_json::json!({}),
+                    summary: "run".to_owned(),
+                    reason: ApprovalReason::Rule,
+                    ambiguous: false,
+                    rule: None,
+                    lasting_scope: None,
+                    lasting_scope_display: None,
+                    server: None,
+                    skill: None,
+                    script: None,
+                    script_sha256: None,
+                    grant_folder: None,
+                    read_grant_folder: None,
+                    cwd: None,
+                    path_style: None,
+                    ssh_settings: None,
+                    transfer_from_settings: None,
+                    ssh_host_key_fingerprint: None,
+                    cautions: Vec::new(),
+                    decided,
+                    expires_at: None,
+                    review_reason: None,
+                    expired,
+                    handoff: false,
+                    seq: Seq::from_i64(seq).unwrap(),
+                }
+            };
+        let make_vault =
+            |run: &RunView, request: Id, index: u32, call: &str, seq: i64| VaultRequestView {
+                request,
+                run: run.id,
+                chat: run.chat,
+                bot: run.bot,
+                acting: run.acting,
+                step: 1,
+                index,
+                call: call.to_owned(),
+                kind: VaultKind::Secret,
+                name: "k".to_owned(),
+                label: "K".to_owned(),
+                purpose: "p".to_owned(),
+                replace: None,
+                template: None,
+                schema: None,
+                defaults: None,
+                ephemeral_only: false,
+                granted_entry: None,
+                granted_persistent: false,
+                saved: true,
+                declined: false,
+                expired: false,
+                answered: false,
+                expires_at: None,
+                seq: Seq::from_i64(seq).unwrap(),
+            };
+
+        // Answered Question (seq 2) followed by allowed Approval (seq 3).
+        let mut state = State::default();
+        let run = blank_run(RunStatus::Running);
+        let run_id = run.id;
+        state.runs.insert(run_id, run.clone());
+        let question_id = Id::new();
+        let approval_id = Id::new();
+        state
+            .questions
+            .insert(question_id, make_question(&run, question_id, 0, "c0", 2));
+        state.approvals.push(make_approval(
+            &run,
+            approval_id,
+            1,
+            "c1",
+            Some(true),
+            false,
+            3,
+        ));
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::Approval(approval_id)))
+        );
+
+        // Saved VaultRequest (seq 4) after the Approval beats both.
+        let vault_id = Id::new();
+        state
+            .vault_requests
+            .insert(vault_id, make_vault(&run, vault_id, 2, "c2", 4));
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::VaultRequest(vault_id)))
+        );
+
+        // Later allowed Approval (seq 5) after a saved VaultRequest wins.
+        let later_approval_id = Id::new();
+        state.approvals.push(make_approval(
+            &run,
+            later_approval_id,
+            3,
+            "c3",
+            Some(true),
+            false,
+            5,
+        ));
+        assert_eq!(
+            classify_resume(&state, &state.runs[&run_id]),
+            Some(ResumeKind::Resumable(ResumableWait::Approval(
+                later_approval_id
+            )))
+        );
+
+        // Expired or denied Approval (seq 2) followed by answered Question (seq 3).
+        for (decided, expired) in [(None, true), (Some(false), false)] {
+            let mut state = State::default();
+            let run = blank_run(RunStatus::Running);
+            let run_id = run.id;
+            state.runs.insert(run_id, run.clone());
+            let approval_id = Id::new();
+            let question_id = Id::new();
+            state.approvals.push(make_approval(
+                &run,
+                approval_id,
+                0,
+                "c0",
+                decided,
+                expired,
+                2,
+            ));
+            state
+                .questions
+                .insert(question_id, make_question(&run, question_id, 1, "c1", 3));
+            assert_eq!(
+                classify_resume(&state, &state.runs[&run_id]),
+                Some(ResumeKind::Resumable(ResumableWait::Question(question_id)))
+            );
+        }
+    }
+}

@@ -62,7 +62,7 @@ pub(crate) async fn resume_run(
     recovered_at_takeover: bool,
 ) -> Result<Finished, ApiError> {
     let plane = &deps.plane;
-    let store: &ProjectedStore = &plane.store;
+    let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();

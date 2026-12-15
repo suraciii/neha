@@ -13,7 +13,7 @@ use super::{
     ProjectionRowData, ProjectionTable, ProjectionValue, RunScope,
 };
 use crate::db::{DbExec, DbVal, Dialect, Sql, batch_chunks};
-use crate::store_error::StoreError;
+use crate::store::sql_error::SqlError as StoreError;
 
 const MAX_BATCH_ROWS: usize = 500;
 const SQLITE_MAX_BINDS: usize = 999;

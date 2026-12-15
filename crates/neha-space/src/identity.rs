@@ -528,7 +528,7 @@ impl Identity {
 fn identity_lease_error(error: StoreError) -> IdentityError {
     match error {
         StoreError::AlreadyOwned => IdentityError::Fenced,
-        StoreError::Database(error) => IdentityError::Database(error),
+        StoreError::Database(message) => IdentityError::Database(sqlx::Error::Protocol(message)),
         _ => IdentityError::Corrupt,
     }
 }

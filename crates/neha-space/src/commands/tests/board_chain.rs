@@ -579,7 +579,7 @@ async fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles
     // Runs it continues are all read, so the last one still owns the Task.
     let task = scope.space.plane.state.read().unwrap().tasks[&scope.task].clone();
     let chain = crate::state::task_chain::resolve(
-        &scope.space.plane.store,
+        &scope.space.plane.store.reader(),
         &scope.space.plane.state,
         &task,
     )
@@ -684,10 +684,13 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
     {
         let space = &scope.space;
         let task = space.plane.state.read().unwrap().tasks[&scope.task].clone();
-        let chain =
-            crate::state::task_chain::resolve(&space.plane.store, &space.plane.state, &task)
-                .await
-                .unwrap();
+        let chain = crate::state::task_chain::resolve(
+            &space.plane.store.reader(),
+            &space.plane.state,
+            &task,
+        )
+        .await
+        .unwrap();
         assert!(!chain.is_complete());
 
         let account = crate::identity::Account {
@@ -719,7 +722,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
         refused(
             crate::commands::settle_from_bot(
                 BoardWrite {
-                    store: &space.plane.store,
+                    store: space.plane.store.as_ref(),
                     state: &space.plane.state,
                     groups: space.plane.locks.groups(),
                     runs: &space.plane.runs,

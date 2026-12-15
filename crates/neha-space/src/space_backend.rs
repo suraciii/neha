@@ -176,7 +176,9 @@ pub(crate) fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
         last_seq: projection_seq,
         ..metadata.clone()
     };
-    at_marker.needs_cache_validation().then_some(projection_seq)
+    at_marker
+        .needs_cache_validation(crate::schema::build_schema_version())
+        .then_some(projection_seq)
 }
 
 /// Offline Space access failed.
@@ -201,6 +203,11 @@ pub enum SpaceBackendError {
     /// Legacy Worker state cannot be removed.
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+impl From<crate::store::sql_error::SqlError> for SpaceBackendError {
+    fn from(error: crate::store::sql_error::SqlError) -> Self {
+        Self::Store(error.into())
+    }
 }
 
 /// The operations hosting needs without opening a Space runtime.
@@ -929,7 +936,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        let projected = crate::store::ProjectedStore::open(std::sync::Arc::clone(&store))
+        let projected = crate::store::ProjectedStore::open(store.clone())
             .await
             .unwrap();
         let identity = Identity::open(&home).await.unwrap();

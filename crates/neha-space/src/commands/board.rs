@@ -58,7 +58,7 @@ pub(crate) async fn resolve_claim(
     state: crate::state::StateRef<'_>,
     task: &TaskView,
 ) -> Result<crate::state::TaskChain, ApiError> {
-    let chain = crate::state::task_chain::resolve(store, state, task)
+    let chain = crate::state::task_chain::resolve(&store.reader(), state, task)
         .await
         .map_err(store_error)?;
     if !chain.is_complete() {
@@ -2594,7 +2594,7 @@ pub(crate) async fn delivery_decision_locked(
             parent.as_ref().map(crate::state::task_chain::is_claim_run),
         ));
     }
-    let chain = crate::state::task_chain::resolve(&plane.store, &plane.state, &task)
+    let chain = crate::state::task_chain::resolve(&plane.store.reader(), &plane.state, &task)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
     // A delivery continues a claim the record can walk to its start: on a
@@ -2654,7 +2654,7 @@ pub(crate) async fn delivery_decision_locked(
         return Ok(DeliveryDecision::Wait);
     }
     let mut snapshot = crate::board::snapshot(
-        &plane.store,
+        plane.store.as_ref(),
         &plane.state,
         &task,
         &crate::board::Batch::default(),

@@ -3975,7 +3975,7 @@ async fn an_older_undelivered_result_does_not_starve_the_new_claim_delivery() {
     let completed = wait_task_state(&mut socket, task, "completed").await;
     assert_eq!(completed["active_run"], json!(null));
     let children: Vec<Id> = wait_for_subagents(&running, group, 2).await;
-    let store = running.test_fields().store.clone();
+    let store = running.test_fields().store;
     let first_run = store
         .reader()
         .run_by_id(children[0])

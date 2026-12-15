@@ -269,7 +269,7 @@ pub(crate) async fn tool(
 ) -> Result<Value, ApiError> {
     let plane = log.plane;
     let operations = StandingOps {
-        store: &plane.store,
+        store: plane.store.as_ref(),
         state: log.state(),
         events: log.events(),
         runs: log.runs(),
@@ -278,7 +278,7 @@ pub(crate) async fn tool(
         control: log.standing(),
         server: None,
         quota: Some(StandingQuota {
-            store: &plane.store,
+            store: plane.store.as_ref(),
             delegated_models: plane.delegated_models(),
             reservations: &plane.quota_reservations,
             compute_meter: plane.compute_meter.as_ref(),

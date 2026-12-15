@@ -493,4 +493,37 @@ mod tests {
         assert!(runtime.take_reset_failed(command));
         assert!(!runtime.take_reset_failed(command));
     }
+    #[test]
+    fn resumed_event_replaces_resume_note() {
+        let run = Id::new();
+        let bot = Id::new();
+        let mut state = crate::state::State::default();
+        crate::state::push_resume_note_for_test(&mut state, run, "old".to_owned());
+        let event = Event {
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+            kind: EventKind::RunResumed,
+            version: neha::record::KIND_VERSION,
+            at: neha::time::Timestamp::from_microseconds(0).unwrap(),
+            author: neha::record::Author::Bot(bot),
+            acting: None,
+            command: None,
+            data: serde_json::json!({
+                "run": run,
+                "reason": "takeover_declined",
+                "instruction": "new sentence",
+            }),
+        };
+        let mut runtime = RuntimeEphemeralState::default();
+        assert_eq!(
+            runtime.take_resume_note(&state, run),
+            Some("old".to_owned())
+        );
+        runtime.observe_events(&[event]);
+        crate::state::push_resume_note_for_test(&mut state, run, "new sentence".to_owned());
+        assert_eq!(
+            runtime.take_resume_note(&state, run),
+            Some("new sentence".to_owned())
+        );
+        assert_eq!(runtime.take_resume_note(&state, run), None);
+    }
 }

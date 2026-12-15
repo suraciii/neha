@@ -391,7 +391,7 @@ pub(super) async fn mcp_sign_in_callback(
     }
     let code = query.code.as_deref().unwrap_or_default();
     let writes = commands::SignInWrites {
-        store: &server.store,
+        store: server.store.as_ref(),
         state: &server.state,
         secrets: &server.secrets,
         locks: &server.locks,

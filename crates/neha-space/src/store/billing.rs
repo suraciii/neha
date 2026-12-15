@@ -15,7 +15,8 @@ use super::rows::{
     ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
     compute_usage_record_from_row, usage_record_from_row,
 };
-use super::{CommandRecord, MemberQuotaWrite, QuotaPolicyWrite, StoreError};
+use super::sql_error::SqlError as StoreError;
+use super::{CommandRecord, MemberQuotaWrite, QuotaPolicyWrite};
 
 /// The portable column list of `usage_records`.
 const USAGE_RECORD_COLUMNS: &str = "id, idempotency_key, created_at, month_key, day_key, \

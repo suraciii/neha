@@ -3226,11 +3226,20 @@ dependencies = [
 name = "neha-record"
 version = "2026.12.1"
 dependencies = [
+ "futures-util",
+ "jiff 1.0.3",
  "neha",
  "neha-loop",
+ "proptest",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
  "ts-rs",
+ "url",
 ]
 
 [[package]]

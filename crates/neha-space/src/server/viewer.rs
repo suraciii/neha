@@ -1149,7 +1149,7 @@ impl ViewerSession {
             return;
         }
         let resolved = match crate::vault::resolve_owner_vault_field(
-            &self.server.store,
+            self.server.store.as_ref(),
             &self.server.state,
             &self.server.secrets,
             account,

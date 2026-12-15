@@ -23,8 +23,8 @@ use neha::record::{
 
 use crate::state::task_chain::{self, Relation, TaskChain};
 use crate::state::{RunView, SharedState, State, TaskView};
+use crate::store::StoreError;
 use crate::store::read::PendingDeliveryQuery;
-use crate::store::{Store, StoreError};
 
 /// What one Task does now that its bound Run is no longer active.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,13 +264,13 @@ pub(crate) fn hold_draft(task: &TaskView, chain: &TaskChain) -> Result<EventDraf
 /// that ended before a restart, the finished children a delivery still owes,
 /// and the delivery link of an evicted claim Run.
 pub(crate) async fn snapshot(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: &SharedState,
     task: &TaskView,
     batch: &Batch,
     projected: &HashMap<Id, RunStatus>,
 ) -> Result<Snapshot, crate::store::StoreError> {
-    let chain = task_chain::resolve(store, state, task).await?;
+    let chain = task_chain::resolve(&store.reader(), state, task).await?;
     let binding = chain.bound().or(task.active_run);
     let hot = {
         let state = state.read().map_err(|_| {
@@ -425,7 +425,7 @@ fn delivery_candidate(task: &TaskView, chain: &TaskChain, batch: &Batch) -> Opti
 
 /// `U`: the claim's finished child results nobody delivered yet.
 async fn undelivered_results(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: &SharedState,
     chain: &TaskChain,
     batch: &Batch,

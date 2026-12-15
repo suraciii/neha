@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use crate::db::{ScopedPgTx, set_space_config};
-use crate::store_error::StoreError;
+use crate::store::sql_error::SqlError as StoreError;
 
 /// How often the single Pod membership row is renewed.
 pub const HEARTBEAT: Duration = Duration::from_secs(3);

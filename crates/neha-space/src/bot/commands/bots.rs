@@ -22,7 +22,6 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use crate::seam::DeploymentModelCatalog;
 use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_command};
-use crate::store::Store;
 
 use crate::commands::{
     CommandContext, Outcome, append, append_confirming, check_thinking_capability, checked_grant,
@@ -231,7 +230,7 @@ fn lookup_model_view<'a>(
 /// can only replay the same create to that owner. Another account is refused
 /// either way.
 async fn replay_owned_bot_create(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     command_id: Id,
     fingerprint: &str,
     account: &Account,

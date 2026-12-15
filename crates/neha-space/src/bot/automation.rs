@@ -33,6 +33,9 @@ use crate::store::Store;
 use crate::store::read::StandingBaselineRequest;
 use crate::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
 
+#[cfg(test)]
+pub(crate) use crate::state::taint::watcher_trigger_command;
+
 /// The record seam Standing Operations use in production and focused tests.
 pub(crate) trait StandingAppend: Send + Sync {
     /// Appends and reports whether the store already applied and published it.
@@ -906,7 +909,8 @@ impl<'a> StandingOps<'a> {
                 let worker_runtime = self
                     .server
                     .and_then(|server| server.plane.worker_runtime.as_deref())
-                    .or(meter_worker.as_deref());
+                    .or(meter_worker.as_deref())
+                    .map(|worker| worker as &dyn crate::billing::BillingNotifier);
                 if let Err(refusal) =
                     crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
                         store: record.as_ref(),
@@ -1676,16 +1680,6 @@ fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
 
 fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-check-run", work, at)
-}
-
-/// Returns the command identifier a Watcher trigger Run records for one fire.
-///
-/// The trigger Run is queued with the command derived from its quiet check
-/// Run, so the Run's own `command` is the durable proof that its trigger text
-/// carries command output. Nothing is read from another row or from the
-/// prompt.
-pub(crate) fn watcher_trigger_command(work: Id, at: Timestamp) -> Id {
-    command_for_check(standing_check_run_id(work, at))
 }
 
 fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {

@@ -2527,7 +2527,7 @@ pub(crate) async fn subagents_pending(
     let Some(task) = task else {
         return Ok(false);
     };
-    let chain = crate::state::task_chain::resolve(store, state, &task)
+    let chain = crate::state::task_chain::resolve(&store.reader(), state, &task)
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
     {

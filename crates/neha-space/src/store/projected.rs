@@ -1,891 +1,6 @@
-//! The single production event writer and the owner of its live projection.
-//!
-//! `ProjectedStore` serializes the whole append boundary: plan validation and
-//! the record transaction happen first, then the precomputed touched delta is
-//! applied once to the shared State and published in sequence order. The commit task is
-//! owned here so cancelling a caller cannot leave a committed batch unapplied.
+//! SQLite and PostgreSQL integration tests for the projected store.
 
-use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-
-use futures_util::future::BoxFuture;
-use neha::id::Id;
-use neha::record::{Event, EventDraft};
-use neha::seq::Seq;
-use neha::time::Timestamp;
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
-
-use crate::commit::CommitPlan;
-use crate::projection::HydratedProjectionTrust;
-use crate::state::{FatalHandlers, SharedState, State, WakeupState};
-
-use super::{
-    AppendRequest, AppendResult, PlannedAppend, Store, StoreError, WakeupBaseProvider,
-    WakeupContext,
-};
-
-/// The one seam a committed event crosses to reach live connections.
-///
-/// The store owns ordering and de-duplication; the server owns the internal
-/// bus and the per-connection fanout. Injecting this trait keeps `store/` from
-/// naming a `server` type in the reverse direction.
-pub(crate) trait EventPublisher: Send + Sync {
-    /// Publishes one newly committed batch in sequence order.
-    fn publish(&self, events: &[Event], routing: Option<&Arc<crate::commit::CommitRoutingMeta>>);
-}
-
-type CommitObserver = Arc<dyn Fn(&[Event]) + Send + Sync>;
-
-/// Pre-commit policy hook that enriches a batch of drafts before planning.
-///
-/// The Board context installs its Task lifecycle reactor here so Run writers
-/// commit only Run events while derived `TaskStateChanged` events still land
-/// in the same atomic transaction, projection update, and live fanout.
-pub(crate) type CommitReactor = Arc<
-    dyn for<'a> Fn(
-            &'a Store,
-            &'a SharedState,
-            Vec<EventDraft>,
-        ) -> BoxFuture<'a, Result<Vec<EventDraft>, StoreError>>
-        + Send
-        + Sync,
->;
-
-struct ProjectionCache {
-    seq: Seq,
-    wakeup: WakeupState,
-    wakeup_dirty: bool,
-    valid: bool,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-struct BeforeStateWrite {
-    reached: tokio::sync::mpsc::UnboundedSender<()>,
-    release: Arc<tokio::sync::Barrier>,
-}
-
-struct ProjectedStoreInner {
-    record: Arc<Store>,
-    write_lock: Arc<tokio::sync::Mutex<()>>,
-    state: SharedState,
-    cache: Arc<Mutex<ProjectionCache>>,
-    publisher: RwLock<Option<Arc<dyn EventPublisher>>>,
-    commit_reactor: RwLock<Option<CommitReactor>>,
-    commit_observers: Mutex<Vec<CommitObserver>>,
-    fatal: Arc<FatalHandlers>,
-    in_flight: Mutex<Vec<JoinHandle<()>>>,
-    published_seq: Mutex<Seq>,
-    closed: AtomicBool,
-    #[cfg(any(test, feature = "test-support"))]
-    fail_after_apply: AtomicBool,
-    #[cfg(any(test, feature = "test-support"))]
-    before_state_write: Mutex<Option<Arc<BeforeStateWrite>>>,
-    /// Makes the next checkpoint fail before writing, for drain tests.
-    #[cfg(any(test, feature = "test-support"))]
-    fail_next_checkpoint: AtomicBool,
-}
-
-/// The only production append path and the sole owner of the live State.
-pub struct ProjectedStore {
-    inner: Arc<ProjectedStoreInner>,
-}
-
-impl ProjectedStore {
-    /// Opens a record, certifies its rebuildable read models, and hydrates Hot
-    /// `State` from `space_entities` in a single pass. Untrusted caches are
-    /// rebuilt from seq0 before this store admits any append.
-    pub async fn open(record: Arc<Store>) -> Result<Arc<Self>, StoreError> {
-        let metadata = record.projection_metadata().await?;
-        let projected = match metadata.trust_and_hydrate() {
-            HydratedProjectionTrust::Fresh => {
-                Self::from_state(record, State::default(), Seq::ZERO)?
-            }
-            HydratedProjectionTrust::Trusted(state) => {
-                let state = *state;
-                let wakeup_request =
-                    crate::store::read::WakeupHydrationRequest::from_hot_state(&state);
-                let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
-                let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
-                    .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)?
-            }
-            HydratedProjectionTrust::Rebuild(reason) => {
-                tracing::warn!(
-                    target: "neha::startup",
-                    event = "projection.rebuild",
-                    reason,
-                    "the projection trust markers failed; rebuilding from seq0"
-                );
-                let (mut state, seq) = record.rebuild_projections().await?;
-                let wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
-                state.evict_cold_history();
-                Self::from_state_and_wakeup(record, state, seq, wakeup)?
-            }
-        };
-        // One authoritative refresh at open while archiving is enabled and the
-        // contract gate is open. This recovers an archive deadline written
-        // offline while the target was pre-contract or archiving was disabled,
-        // and replaces a stale projection-only deadline. With the policy off
-        // the store keeps the projection-only wakeup untouched, so the default
-        // deployment performs no extra write and appends keep their first
-        // write behavior; an in-flight row already has its resume deadline
-        // from passivation or rebuild.
-        projected.record().refresh_wakeup().await?;
-        Ok(projected)
-    }
-
-    /// Adopts an already replayed State and its cursor.
-    pub(crate) fn from_state(
-        record: Arc<Store>,
-        state: State,
-        seq: Seq,
-    ) -> Result<Arc<Self>, StoreError> {
-        let wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
-        Self::from_state_and_wakeup(record, state, seq, wakeup)
-    }
-
-    fn from_state_and_wakeup(
-        record: Arc<Store>,
-        state: State,
-        seq: Seq,
-        wakeup: WakeupState,
-    ) -> Result<Arc<Self>, StoreError> {
-        #[cfg(any(test, feature = "test-support"))]
-        let attached = Arc::clone(&record);
-        let wakeup_record = Arc::clone(&record);
-        let write_lock = Arc::new(tokio::sync::Mutex::new(()));
-        let fatal = Arc::new(FatalHandlers::default());
-        let projected = Arc::new(Self {
-            inner: Arc::new(ProjectedStoreInner {
-                record,
-                write_lock: Arc::clone(&write_lock),
-                cache: Arc::new(Mutex::new(ProjectionCache {
-                    seq,
-                    wakeup,
-                    wakeup_dirty: false,
-                    valid: true,
-                })),
-                state: SharedState::new(state, Arc::clone(&fatal)),
-                publisher: RwLock::new(None),
-                commit_reactor: RwLock::new(None),
-                commit_observers: Mutex::new(Vec::new()),
-                fatal,
-                in_flight: Mutex::new(Vec::new()),
-                published_seq: Mutex::new(seq),
-                closed: AtomicBool::new(false),
-                #[cfg(any(test, feature = "test-support"))]
-                fail_after_apply: AtomicBool::new(false),
-                #[cfg(any(test, feature = "test-support"))]
-                before_state_write: Mutex::new(None),
-                #[cfg(any(test, feature = "test-support"))]
-                fail_next_checkpoint: AtomicBool::new(false),
-            }),
-        });
-        // Archive ledger mutations refresh `space_next_wakeups` through the
-        // same authoritative calculation as event appends. The provider reads
-        // the live projection base under the projection write lock, so a
-        // mutation can never publish a stale base or lose an in-flight archive
-        // resume deadline when the Space has no event to append.
-        let base_inner = Arc::downgrade(&projected.inner);
-        let base: WakeupBaseProvider = Arc::new(move |now| {
-            base_inner
-                .upgrade()
-                .and_then(|inner| inner.wakeup_base(now))
-        });
-        wakeup_record.set_wakeup_context(Some(WakeupContext { write_lock, base }));
-        #[cfg(any(test, feature = "test-support"))]
-        attached.attach_projected_for_test(&projected);
-        Ok(projected)
-    }
-
-    /// Returns the record handle used for reads and non-event writes.
-    pub fn record(&self) -> Arc<Store> {
-        Arc::clone(&self.inner.record)
-    }
-
-    /// Returns the one State handle shared with commands, runs, and screens.
-    pub fn shared_state(&self) -> SharedState {
-        self.inner.state.clone()
-    }
-
-    /// Pauses one test append immediately before it takes the Hot State write lock.
-    #[cfg(test)]
-    pub(crate) fn pause_before_state_write_for_test(
-        &self,
-        reached: tokio::sync::mpsc::UnboundedSender<()>,
-        release: Arc<tokio::sync::Barrier>,
-    ) {
-        *self
-            .inner
-            .before_state_write
-            .lock()
-            .expect("before-state-write test hook") =
-            Some(Arc::new(BeforeStateWrite { reached, release }));
-    }
-
-    /// Advances only the cursor after a synthetic raw Record append.
-    ///
-    /// Record contract and server fixtures keep the old raw-append contract:
-    /// they apply the returned events to the shared State themselves. The next
-    /// production plan rebuilds the small wakeup cache from that State.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn advance_raw_append_for_test(&self, events: &[Event]) {
-        let Some(seq) = events.last().map(|event| event.seq) else {
-            return;
-        };
-        let mut cache = self.inner.cache.lock().expect("projection cache");
-        cache.seq = seq;
-        cache.wakeup_dirty = true;
-    }
-
-    /// Installs the internal bus and live fanout used after a successful commit.
-    pub(crate) fn set_publisher(&self, publisher: Arc<dyn EventPublisher>) {
-        let mut slot = self.inner.publisher.write().expect("projection publisher");
-        *slot = Some(publisher);
-    }
-
-    /// Installs the pre-commit policy reactor that derives follow-up drafts
-    /// inside the serialized write lock before commit planning.
-    pub(crate) fn set_commit_reactor(&self, reactor: CommitReactor) {
-        let mut slot = self.inner.commit_reactor.write().expect("commit reactor");
-        *slot = Some(reactor);
-    }
-
-    /// Adds a best-effort process-local observer for newly committed events.
-    pub(crate) fn add_commit_observer(&self, observer: CommitObserver) {
-        self.inner
-            .commit_observers
-            .lock()
-            .expect("commit observers")
-            .push(observer);
-    }
-
-    /// Installs the synchronous fatal-close hook for this Space.
-    pub(crate) fn set_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
-        self.inner.fatal.set(handler);
-    }
-
-    /// Injects a post-COMMIT projection failure after the State was applied.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fail_after_apply_for_test(&self) {
-        self.inner.fail_after_apply.store(true, Ordering::SeqCst);
-    }
-
-    /// Adds a synchronous fatal-close hook without replacing the server signal.
-    pub(crate) fn add_fatal_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
-        self.inner.fatal.add(handler);
-    }
-
-    /// Starts one owned commit task and returns its result to the caller.
-    ///
-    /// The task is spawned before the returned future is polled. Dropping or
-    /// cancelling that future therefore cannot cancel a commit already admitted
-    /// by this store.
-    pub fn append(
-        &self,
-        request: AppendRequest,
-    ) -> BoxFuture<'static, Result<AppendResult, StoreError>> {
-        let mut in_flight = self.inner.in_flight.lock().expect("in-flight commits");
-        if self.inner.closed.load(Ordering::SeqCst) {
-            return Box::pin(async { Err(StoreError::Closed) });
-        }
-        let inner = Arc::clone(&self.inner);
-        let (reply, answer) = oneshot::channel();
-        let task = tokio::spawn(async move {
-            let result = inner.commit(request).await;
-            let _ = reply.send(result);
-        });
-        in_flight.retain(|task| !task.is_finished());
-        in_flight.push(task);
-        drop(in_flight);
-
-        let failed = Arc::clone(&self.inner);
-        Box::pin(async move {
-            answer.await.map_err(move |_| {
-                failed.fail_fatal("the owned commit task ended without a result");
-                StoreError::FatalProjection(
-                    "the owned commit task ended without a result".to_owned(),
-                )
-            })?
-        })
-    }
-
-    /// Publishes each newly committed sequence at most once.
-    ///
-    /// Production appends publish inside [`ProjectedStore::append`]; this seam
-    /// exists for raw fixture appends and tests that observe the fanout.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn publish_recorded(&self, events: &[Event]) {
-        self.inner.publish_recorded(events, None);
-    }
-
-    /// Returns the applied cursor for tests and diagnostics.
-    #[cfg(test)]
-    pub(crate) fn seq(&self) -> Seq {
-        self.inner.cache.lock().expect("projection cache").seq
-    }
-
-    /// Returns a snapshot of the small wakeup cache for equivalence tests.
-    #[cfg(test)]
-    pub(crate) fn wakeup(&self) -> WakeupState {
-        self.inner
-            .cache
-            .lock()
-            .expect("projection cache")
-            .wakeup
-            .clone()
-    }
-
-    /// Reports whether write admission on this projected store has closed.
-    #[must_use]
-    pub(crate) fn is_closed(&self) -> bool {
-        self.inner.closed.load(Ordering::SeqCst)
-    }
-
-    /// Stops admission and waits for every owned commit task to finish.
-    pub(crate) async fn drain(&self) {
-        let tasks = {
-            let mut in_flight = self.inner.in_flight.lock().expect("in-flight commits");
-            self.inner.closed.store(true, Ordering::SeqCst);
-            std::mem::take(&mut *in_flight)
-        };
-        for task in tasks {
-            let _ = task.await;
-        }
-    }
-
-    /// Waits for owned commits without closing admission.
-    #[cfg(test)]
-    async fn wait_for_in_flight(&self) {
-        let tasks = {
-            let mut in_flight = self.inner.in_flight.lock().expect("in-flight commits");
-            std::mem::take(&mut *in_flight)
-        };
-        for task in tasks {
-            let _ = task.await;
-        }
-    }
-
-    /// Closes admission without waiting, for drain/admission race tests.
-    #[cfg(test)]
-    fn close_gate_for_test(&self) {
-        self.inner.closed.store(true, Ordering::SeqCst);
-    }
-
-    /// Updates the wakeup index and verifies projection continuity in O(1),
-    /// then releases the record without cloning or serializing State.
-    pub async fn checkpoint(&self) -> Result<(), StoreError> {
-        self.checkpoint_with(false).await.map(|_| ())
-    }
-
-    /// Checkpoints a Space that is being handed to another owner.
-    ///
-    /// Returns whether unfinished Run work existed. When it did, the
-    /// checkpoint records a due-now wakeup so the wake scanner recovers the
-    /// Space even when the old owner's fire-and-forget wake never arrives. An
-    /// ordinary [`Self::checkpoint`] reads the record's own schedule and never
-    /// forces one. The drain checkpoint writes the wakeup and releases the
-    /// writer lease in one transaction, so a crash leaves both or neither.
-    pub(crate) async fn checkpoint_for_drain(&self) -> Result<bool, StoreError> {
-        self.checkpoint_with(true).await
-    }
-
-    /// Makes the next checkpoint fail before it writes, for drain tests.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fail_next_checkpoint_for_test(&self) {
-        self.inner
-            .fail_next_checkpoint
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// Settles a handoff whose checkpoint could not verify the projection.
-    ///
-    /// The old owner is going away either way, so this writes a due-now wakeup
-    /// and releases the writer lease in one transaction without the continuity
-    /// check that failed. A failed checkpoint therefore cannot leave the next
-    /// owner without a due-now wake and a released lease; a new owner rebuilds
-    /// the projection. Returns an error only when this transaction could not
-    /// commit, which the caller must treat as a lease-expiry fallback.
-    pub(crate) async fn settle_handoff(&self) -> Result<(), StoreError> {
-        self.drain().await;
-        self.inner.record.settle_handoff(Timestamp::now()).await
-    }
-
-    async fn checkpoint_with(&self, drain: bool) -> Result<bool, StoreError> {
-        self.drain().await;
-        #[cfg(any(test, feature = "test-support"))]
-        if self
-            .inner
-            .fail_next_checkpoint
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
-            return Err(StoreError::Corrupt(
-                "the checkpoint was refused for a test".to_owned(),
-            ));
-        }
-        let now = Timestamp::now();
-        let checkpoint = (|| {
-            let state =
-                self.inner.state.read().map_err(|_| {
-                    StoreError::FatalProjection("the Space state is locked".to_owned())
-                })?;
-            let mut cache = self.inner.cache.lock().map_err(|_| {
-                StoreError::FatalProjection("the projection cache is locked".to_owned())
-            })?;
-            if !cache.valid {
-                return Err(StoreError::FatalProjection(
-                    "the live projection is invalid".to_owned(),
-                ));
-            }
-            if cache.wakeup_dirty {
-                cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
-                    StoreError::FatalProjection(format!(
-                        "the wakeup cache could not follow synthetic record events: {error}"
-                    ))
-                })?;
-                cache.wakeup_dirty = false;
-            }
-            let next = if drain {
-                cache.wakeup.next_wakeup_at_for_drain(&state, now)
-            } else {
-                cache.wakeup.next_wakeup_at(&*state, now)
-            };
-            let unfinished = drain && crate::state::wakeup::has_unfinished_work(&state);
-            let bots_to_check = if drain && !unfinished {
-                state.bots.keys().copied().collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            Ok::<_, StoreError>((cache.seq, next, unfinished, bots_to_check))
-        })();
-        let (seq, mut next_wakeup_at, mut unfinished, bots_to_check) = match checkpoint {
-            Ok(checkpoint) => checkpoint,
-            Err(error) => {
-                // A drain checkpoint's release belongs to `settle_handoff`,
-                // which writes the due-now wakeup and releases in one
-                // transaction. Closing here would release the lease first and
-                // make the settle unable to publish the wakeup at all. An
-                // ordinary checkpoint still closes as before.
-                if !drain {
-                    let _ = self.inner.record.close_without_checkpoint().await;
-                }
-                return Err(error);
-            }
-        };
-        // Terminal Subagent Runs are evicted from Hot `state.runs` on commit;
-        // check `proj_runs` through its partial pending-delivery index so an
-        // undelivered finished Subagent still publishes a due-now wakeup and
-        // wakes the next Owner.
-        if drain && !unfinished && !bots_to_check.is_empty() {
-            for bot in bots_to_check {
-                let pending = self
-                    .inner
-                    .record
-                    .reader()
-                    .pending_deliveries(crate::store::read::PendingDeliveryQuery {
-                        bot,
-                        chat: None,
-                        acting: None,
-                        cancelled: false,
-                    })
-                    .await?;
-                let has_pending = {
-                    let state = self.inner.state.read().map_err(|_| {
-                        StoreError::FatalProjection("the Space state is locked".to_owned())
-                    })?;
-                    pending.iter().any(|child| {
-                        // A Board child can still need delivery after a cold start.
-                        state.bots.contains_key(&child.bot)
-                            && crate::state::StateAccess::container_kind(&*state, child.chat)
-                                .is_some()
-                    })
-                };
-                if has_pending {
-                    unfinished = true;
-                    next_wakeup_at = Some(next_wakeup_at.map_or(now, |at| at.min(now)));
-                    break;
-                }
-            }
-        }
-        if drain {
-            self.inner
-                .record
-                .close_projected_releasing_lease(seq, next_wakeup_at)
-                .await?;
-        } else {
-            self.inner
-                .record
-                .close_projected(seq, next_wakeup_at)
-                .await?;
-        }
-        Ok(unfinished)
-    }
-
-    /// Passivation uses the same single final checkpoint as ordinary shutdown.
-    pub(crate) async fn prepare_passivation(&self) -> Result<(), StoreError> {
-        self.checkpoint().await
-    }
-
-    /// Returns the earliest Standing Work deadline from the incremental
-    /// `WakeupState` cache without scanning `State::runs` or
-    /// `State::standing_firings`.
-    pub(crate) fn next_standing_wake(
-        &self,
-        now: Timestamp,
-    ) -> Result<Option<Timestamp>, StoreError> {
-        let state = self
-            .inner
-            .state
-            .read()
-            .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
-        let mut cache = self.inner.cache.lock().map_err(|_| {
-            StoreError::FatalProjection("the projection cache is locked".to_owned())
-        })?;
-        if !cache.valid {
-            return Err(StoreError::FatalProjection(
-                "the live projection is invalid".to_owned(),
-            ));
-        }
-        if cache.wakeup_dirty {
-            cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
-                StoreError::FatalProjection(format!(
-                    "the wakeup cache could not follow synthetic record events: {error}"
-                ))
-            })?;
-            cache.wakeup_dirty = false;
-        }
-        Ok(cache.wakeup.next_standing_wake(&*state, now))
-    }
-
-    /// Reads immutable usage ledger rows filtered by Acting User, time bound, and scope.
-    pub(crate) async fn usage_records(
-        &self,
-        acting_user: Option<neha::id::Id>,
-        since_micros: Option<i64>,
-        exclude_personal: bool,
-    ) -> Result<Vec<crate::store::rows::UsageRecordRow>, StoreError> {
-        self.inner
-            .record
-            .usage_records(acting_user, since_micros, exclude_personal)
-            .await
-    }
-
-    /// Sums one Member's Space-provided (Space + Deployment) spend in `month_key`.
-    pub(crate) async fn member_month_space_spend(
-        &self,
-        user: neha::id::Id,
-        month_key: &str,
-    ) -> Result<u64, StoreError> {
-        self.inner
-            .record
-            .member_month_space_spend(user, month_key)
-            .await
-    }
-
-    /// Sums every Member's Space-provided spend in `month_key`.
-    pub(crate) async fn all_members_month_space_spend(
-        &self,
-        month_key: &str,
-    ) -> Result<std::collections::HashMap<neha::id::Id, u64>, StoreError> {
-        self.inner
-            .record
-            .all_members_month_space_spend(month_key)
-            .await
-    }
-
-    /// Sums recorded ledger cost and scope for each requested Run id.
-    pub(crate) async fn run_costs(
-        &self,
-        runs: &[neha::id::Id],
-    ) -> Result<
-        std::collections::HashMap<neha::id::Id, crate::store::rows::RunCostTotals>,
-        StoreError,
-    > {
-        self.inner.record.run_costs(runs).await
-    }
-
-    /// Reads the Space's monthly Member quota policy and optional Deployment default.
-    pub(crate) async fn quota_policy(
-        &self,
-    ) -> Result<crate::store::rows::StoredQuotaPolicy, StoreError> {
-        self.inner.record.quota_policy().await
-    }
-
-    /// Applies one targeted `space_quota_policy` update and records its command
-    /// result in one atomic transaction.
-    pub(crate) async fn set_quota_policy_with_command(
-        &self,
-        write: crate::store::QuotaPolicyWrite,
-        command: neha::id::Id,
-        fingerprint: impl Into<String>,
-        result: serde_json::Value,
-    ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
-        self.inner
-            .record
-            .set_quota_policy_with_command(write, command, fingerprint, result)
-            .await
-    }
-
-    /// Lists all per-Member monthly quota overrides.
-    pub(crate) async fn member_quotas(
-        &self,
-    ) -> Result<Vec<crate::store::rows::StoredMemberQuota>, StoreError> {
-        self.inner.record.member_quotas().await
-    }
-
-    /// Applies one per-Member quota mutation and records its command result in
-    /// one atomic transaction.
-    pub(crate) async fn set_member_quota_with_command(
-        &self,
-        write: crate::store::MemberQuotaWrite,
-        command: neha::id::Id,
-        fingerprint: impl Into<String>,
-        result: serde_json::Value,
-    ) -> Result<Option<crate::store::CommandRecord>, StoreError> {
-        self.inner
-            .record
-            .set_member_quota_with_command(write, command, fingerprint, result)
-            .await
-    }
-}
-
-impl ProjectedStoreInner {
-    /// Returns the projection's own next wakeup deadline at `now`, or `None`
-    /// when this projection can no longer certify its cache.
-    fn wakeup_base(&self, now: Timestamp) -> Option<Option<Timestamp>> {
-        let state = self.state.read().ok()?;
-        let mut cache = self.cache.lock().ok()?;
-        if !cache.valid {
-            return None;
-        }
-        if cache.wakeup_dirty {
-            cache.wakeup = WakeupState::from_state(&state).ok()?;
-            cache.wakeup_dirty = false;
-        }
-        Some(cache.wakeup.next_wakeup_at(&*state, now))
-    }
-
-    fn publish_recorded(
-        &self,
-        events: &[Event],
-        routing: Option<&Arc<crate::commit::CommitRoutingMeta>>,
-    ) {
-        let publisher = self.publisher.read().expect("projection publisher").clone();
-        let mut published = self.published_seq.lock().expect("published cursor");
-        for event in events {
-            if event.seq <= *published {
-                continue;
-            }
-            if let Some(publisher) = &publisher {
-                publisher.publish(std::slice::from_ref(event), routing);
-            }
-            *published = event.seq;
-        }
-    }
-
-    async fn commit(
-        self: Arc<Self>,
-        mut request: AppendRequest,
-    ) -> Result<AppendResult, StoreError> {
-        let _write = self.write_lock.lock().await;
-        if self.closed.load(Ordering::SeqCst) {
-            return Err(StoreError::Closed);
-        }
-        let reactor = self.commit_reactor.read().expect("commit reactor").clone();
-        if let Some(reactor) = reactor {
-            request.events = reactor(&self.record, &self.state, request.events).await?;
-        }
-        // Every path that ends a Run removes its one-off Vault values in the
-        // same transaction, whatever wrote the end: a stop, a deletion cascade,
-        // an expiry, or the run's own finish. The rows are derived from the
-        // events, after the reactor, so no caller can forget one.
-        let mut finished_runs: Vec<Id> = Vec::new();
-        for draft in &request.events {
-            if draft.kind != neha::record::EventKind::RunFinished {
-                continue;
-            }
-            let Some(run) = draft
-                .data
-                .get("run")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|text| text.parse::<Id>().ok())
-            else {
-                continue;
-            };
-            if !finished_runs.contains(&run) {
-                finished_runs.push(run);
-            }
-        }
-        for run in finished_runs {
-            crate::commit::add_ephemeral_vault_deletes(&self.state, run, &mut request.vault_writes);
-        }
-        let preload_request = {
-            let state = self
-                .state
-                .read()
-                .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
-            let cache = self.cache.lock().map_err(|_| {
-                StoreError::FatalProjection("the projection cache is locked".to_owned())
-            })?;
-            if !cache.valid {
-                return Err(StoreError::FatalProjection(
-                    "the live projection is invalid".to_owned(),
-                ));
-            }
-            crate::store::preload::PreloadRequest::for_batch(&state, cache.seq, &request.events)
-        };
-        let preload_batch = if preload_request.expected_seq > Seq::ZERO
-            && preload_request.needs_projection_read()
-        {
-            match self.record.reader().preload(preload_request).await {
-                Ok(batch) => Some(batch),
-                Err(crate::store::preload::PreloadError::Unsupported) => None,
-                Err(error) => return Err(StoreError::ProjectionRejected(error.to_string())),
-            }
-        } else {
-            let watermark = preload_request.expected_seq;
-            Some(crate::store::preload::PreloadBatch::empty_for_request(
-                watermark,
-                preload_request,
-            ))
-        };
-        let state = self.state.clone();
-        let cache = Arc::clone(&self.cache);
-        let appended = self
-            .record
-            .append_planned(
-                request,
-                Box::new(move |expected_seq, events, now| {
-                    let state = state.read().map_err(|_| {
-                        StoreError::FatalProjection("the Space state is locked".to_owned())
-                    })?;
-                    let mut cache = cache.lock().map_err(|_| {
-                        StoreError::FatalProjection("the projection cache is locked".to_owned())
-                    })?;
-                    if !cache.valid {
-                        return Err(StoreError::FatalProjection(
-                            "the live projection is invalid".to_owned(),
-                        ));
-                    }
-                    if cache.seq != expected_seq {
-                        return Err(StoreError::ProjectionRejected(format!(
-                            "the record cursor is {expected_seq} but the projection is at {}",
-                            cache.seq
-                        )));
-                    }
-                    if cache.wakeup_dirty {
-                        cache.wakeup = WakeupState::from_state(&state).map_err(|error| {
-                            StoreError::ProjectionRejected(format!(
-                                "the wakeup cache could not follow synthetic record events: {error}"
-                            ))
-                        })?;
-                        cache.wakeup_dirty = false;
-                    }
-                    CommitPlan::build_with_preload(
-                        &state,
-                        expected_seq,
-                        events.to_vec(),
-                        &cache.wakeup,
-                        now,
-                        preload_batch.clone(),
-                    )
-                    .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
-                }),
-            )
-            .await;
-
-        let appended = match appended {
-            Ok(appended) => appended,
-            Err(error @ (StoreError::FatalProjection(_) | StoreError::CommitUnknown(_))) => {
-                self.fail_fatal(&error.to_string());
-                return Err(error);
-            }
-            Err(error) => return Err(error),
-        };
-        let PlannedAppend { result, plan } = appended;
-        let Some(plan) = plan else {
-            return Ok(result);
-        };
-
-        let seq = result.events.last().map_or(Seq::ZERO, |event| event.seq);
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            let before_state_write = self
-                .before_state_write
-                .lock()
-                .expect("before-state-write test hook")
-                .clone();
-            if let Some(before_state_write) = before_state_write {
-                assert!(
-                    self.state.write_is_held(),
-                    "Hot State readers must block the append writer"
-                );
-                let _ = before_state_write.reached.send(());
-                before_state_write.release.wait().await;
-            }
-        }
-        let routing_meta = plan.routing_meta();
-        let applied = (|| {
-            let mut state = self
-                .state
-                .write()
-                .map_err(|_| StoreError::FatalProjection("the Space state is locked".to_owned()))?;
-            let mut cache = self.cache.lock().map_err(|_| {
-                StoreError::FatalProjection("the projection cache is locked".to_owned())
-            })?;
-            plan.apply(cache.seq, &mut state, &mut cache.wakeup)
-                .map_err(|error| StoreError::FatalProjection(error.to_string()))?;
-            state.evict_cold_history();
-            cache.seq = seq;
-            Ok::<_, StoreError>(())
-        })();
-        if let Err(error) = applied {
-            self.fail_fatal(&error.to_string());
-            return Err(error);
-        }
-        let observers = self
-            .commit_observers
-            .lock()
-            .expect("commit observers")
-            .clone();
-        for observer in observers {
-            observer(&result.events);
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if self.fail_after_apply.swap(false, Ordering::SeqCst) {
-            self.fail_fatal("injected post-COMMIT projection failure");
-            return Err(StoreError::FatalProjection(
-                "injected post-COMMIT projection failure".to_owned(),
-            ));
-        }
-        self.publish_recorded(&result.events, routing_meta.as_ref());
-        Ok(result)
-    }
-
-    fn fail_fatal(&self, reason: &str) {
-        self.closed.store(true, Ordering::SeqCst);
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.valid = false;
-        }
-        tracing::error!(
-            target: "neha::store",
-            event = "projection.fatal",
-            reason,
-            "the committed projection is unavailable; this Space must restart"
-        );
-        self.fatal.trigger();
-    }
-}
-
-impl Deref for ProjectedStore {
-    type Target = Store;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner.record
-    }
-}
+pub use neha_record::store::projected::*;
 
 #[cfg(test)]
 mod tests {
@@ -894,25 +9,26 @@ mod tests {
     use sqlx::Row;
 
     use neha::id::Id;
-    use neha::record::{Author, EventDraft, EventKind, StandingTrigger, StandingWorkAdded};
+    use neha::record::{Author, Event, EventDraft, EventKind, StandingTrigger, StandingWorkAdded};
     use neha::seq::Seq;
     use neha::time::Timestamp;
     use serde_json::json;
     use tempfile::tempdir;
 
-    use super::*;
     use crate::home::Home;
     use crate::projection::ProjectionTrust;
     use crate::server::FanoutRouter;
+    use crate::state::State;
     use crate::state::{BotView, ChatView, UserView};
     use crate::store::Projection;
-    use crate::store::{ContinuationWrite, Store, VaultValueWrite};
+    use crate::store::*;
+    use crate::store::{ContinuationWrite, Store, StoreError, VaultValueWrite};
 
     async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
         let directory = tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let record = Arc::new(Store::open(&home).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         (directory, record, projected)
     }
 
@@ -1276,9 +392,9 @@ mod tests {
         let record = Arc::new(Store::open(&home).await.unwrap());
         let metadata = record.projection_metadata().await.unwrap();
         assert!(
-            matches!(metadata.trust(), ProjectionTrust::Rebuild(ref reason) if reason.contains("proj_pages")),
+            matches!(metadata.trust(crate::schema::build_schema_version()), ProjectionTrust::Rebuild(ref reason) if reason.contains("proj_pages")),
             "a corrupt Page ACL projection row must refuse trusted open: {:?}",
-            metadata.trust()
+            metadata.trust(crate::schema::build_schema_version())
         );
         let reopened = ProjectedStore::open(record).await.unwrap();
         let shared = reopened.shared_state();
@@ -1630,7 +746,7 @@ mod tests {
         let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let mut events = publisher(&projected);
         let user = Id::new();
         let request = AppendRequest::new(Id::new(), "join".to_owned(), vec![joined(user, "Ada")]);
@@ -1777,7 +893,7 @@ mod tests {
             .unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let user = Id::new();
         let request = AppendRequest::new(
             Id::new(),
@@ -1898,7 +1014,7 @@ mod tests {
             .unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let owner = Id::new();
         let bot = Id::new();
         let computer = Id::new();
@@ -2219,7 +1335,7 @@ mod tests {
         let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let space = Id::new();
         let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
-        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let projected = ProjectedStore::open(record.clone()).await.unwrap();
         let user = Id::new();
         let computer = Id::new();
         let bot = Id::new();
@@ -2377,7 +1493,7 @@ mod tests {
     #[tokio::test]
     async fn drain_rejects_an_admitted_append_still_waiting_for_the_write_lock() {
         let (_directory, record, projected) = sqlite_store().await;
-        let write_lock = projected.inner.write_lock.lock().await;
+        let write_lock = projected.write_lock_for_test().lock_owned().await;
         let pending = projected.append(AppendRequest::new(
             Id::new(),
             "join:queued".to_owned(),
@@ -2976,7 +2092,7 @@ mod tests {
         // 3. Cold reopen hydrates Hot control state from space_entities only,
         //    leaves cold history empty, and matches full event replay parity.
         drop(projected);
-        let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let reopened = ProjectedStore::open(record.clone()).await.unwrap();
         let hydrated = reopened.shared_state().read().unwrap().clone();
         assert!(hydrated.messages.is_empty());
         assert!(hydrated.files.is_empty());
@@ -3162,7 +2278,7 @@ mod tests {
         }
 
         drop(projected);
-        let reopened = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let reopened = ProjectedStore::open(record.clone()).await.unwrap();
         let hydrated = reopened.shared_state().read().unwrap().clone();
         let mut replayed = State::default();
         record.replay(&mut replayed).await.unwrap();

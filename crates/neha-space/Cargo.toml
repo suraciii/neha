@@ -73,6 +73,7 @@ sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
 [dev-dependencies]
+neha-record = { path = "../neha-record", features = ["test-support"] }
 aes-gcm.workspace = true
 hkdf = "0.13"
 opentelemetry.workspace = true

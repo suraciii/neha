@@ -1,0 +1,2479 @@
+//! Backend-neutral projection reads and their row-to-domain decoding.
+//!
+//! SQL backends return the authoritative projection rows. Commands apply the
+//! current Hot ACL after this snapshot read and recheck resource presence before
+//! answering, so a deletion that won the race fails closed.
+
+use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Arc, LazyLock, Mutex};
+
+#[cfg(any(test, feature = "test-support"))]
+use futures_util::future::BoxFuture;
+use neha::id::Id;
+use neha::record::{Author, Event, EventKind, RunOrigin, RunStatus, StandingOutcome};
+use neha::seq::Seq;
+use neha::surface::{PageSummary, PageView};
+use neha::time::Timestamp;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::entities::{ActionDto, StepDto};
+use crate::projection::{
+    ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
+};
+use crate::state::{
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
+    StandingWorkFireView, State, StepView, TaskView, ThreadView,
+};
+use neha::usage::Usage;
+
+use super::StoreReader;
+use crate::store::{StoreError, StoredRunMetadata, thinking_level_from_text};
+
+/// A Bot's projected Library rows before the caller's Hot ACL is applied.
+#[derive(Clone, Debug)]
+pub struct PageLibraryRows {
+    /// The Bot whose Library was read.
+    pub bot: Id,
+    /// The Pages, ordered by update time then identifier.
+    pub pages: Vec<PageView>,
+    /// The Files the Bot delivered, in record order.
+    pub files: Vec<FileView>,
+}
+
+/// One Thread row and the Run status projected beside it.
+#[derive(Clone, Debug)]
+pub struct ThreadSnapshot {
+    /// The Thread's client-facing fields.
+    pub thread: ThreadView,
+    /// The status derived from the Thread's projected Runs.
+    pub status: ChatStatus,
+}
+
+/// The Conversation scope and cursors one prompt or recovery history read uses.
+#[derive(Clone, Debug)]
+pub struct HistoryRequest {
+    pub run: Id,
+    pub chat: Id,
+    pub thread: Option<Id>,
+    pub group: bool,
+    pub bot: Id,
+    pub acting: Id,
+    pub after: Seq,
+    pub cutoff: Seq,
+    pub run_seq: Seq,
+    pub subagent: Option<Id>,
+    /// Consumed steer Messages may be newer than the Run's start cursor.
+    pub message_ids: Vec<Id>,
+    /// Consumed deliveries name child Runs outside the current Run's row.
+    pub run_ids: Vec<Id>,
+    /// Recovery may replay a Subagent list or stop over the whole Thread.
+    pub include_subagent_catalog: bool,
+}
+
+/// The Thread and cursor window a Bot-reply check reads.
+///
+/// It answers whether any Bot wrote a Message in this Thread after `after` and
+/// at or before `upto`. The check reads the append-only cursor log, so a
+/// repeated Message ID still counts every time a Bot wrote it, even when a
+/// later human write is the row `proj_messages` keeps.
+#[derive(Clone, Debug)]
+pub struct BotReplyQuery {
+    pub chat: Id,
+    pub thread: Option<Id>,
+    /// Only Bot writes after this cursor count.
+    pub after: Seq,
+    /// Only Bot writes at or before this cursor count.
+    pub upto: Seq,
+}
+
+/// The Thread whose automatic-handoff budget one Bot send checks.
+#[derive(Clone, Debug)]
+pub struct HandoffBudgetRequest {
+    pub chat: Id,
+    pub thread: Option<Id>,
+}
+
+/// The Hot Run identity one projected Watcher baseline lookup compares against.
+#[derive(Clone, Debug)]
+pub struct StandingBaselineRequest {
+    pub work: Id,
+    pub current_run: Id,
+    pub command: Option<String>,
+    pub interval: Option<u64>,
+    pub generation: Option<u64>,
+    pub manual: bool,
+    pub scheduled_at: Timestamp,
+    pub seq: Seq,
+}
+
+impl StandingBaselineRequest {
+    pub fn for_run(work: Id, run: &RunView) -> Option<Self> {
+        Some(Self {
+            work,
+            current_run: run.id,
+            command: run.standing_command.clone(),
+            interval: run.standing_interval,
+            generation: run.standing_generation,
+            manual: run.standing_manual,
+            scheduled_at: run.standing_scheduled_at?,
+            seq: run.seq,
+        })
+    }
+
+    pub fn comparable_identity(&self) -> Option<(&str, i64, i64)> {
+        Some((
+            self.command.as_deref()?,
+            i64::try_from(self.interval?).ok()?,
+            i64::try_from(self.generation?).ok()?,
+        ))
+    }
+}
+
+impl HistoryRequest {
+    /// Captures the read scope from the active Run and its recorded replies.
+    pub fn for_run(run: &RunView, state: &State) -> Self {
+        // Scope SQL history to the Run's Thread on Boards and Groups alike.
+        let group = crate::state::StateAccess::is_threaded_container(state, run.chat);
+        let thread = state.run_thread_id(run);
+        let replies = state.run_replies(run.id);
+        let mut message_ids: Vec<Id> = replies
+            .iter()
+            .flat_map(|reply| reply.consumed_steers.iter().copied())
+            .collect();
+        for question in state.questions.values() {
+            if question.run == run.id
+                && let Some(answer) = question.answer
+                && !message_ids.contains(&answer)
+            {
+                message_ids.push(answer);
+            }
+        }
+        Self {
+            run: run.id,
+            chat: run.chat,
+            thread,
+            group,
+            bot: run.bot,
+            acting: run.acting,
+            after: Seq::ZERO,
+            cutoff: run.started.unwrap_or(run.seq),
+            run_seq: run.seq,
+            subagent: run.subagent,
+            message_ids,
+            run_ids: replies
+                .iter()
+                .flat_map(|reply| reply.consumed_deliveries.iter().copied())
+                .collect(),
+            include_subagent_catalog: run.subagent.is_none()
+                && replies.iter().any(|reply| {
+                    reply
+                        .calls
+                        .iter()
+                        .any(|call| call.server.is_none() && neha::tool::is_subagent(&call.tool))
+                }),
+        }
+    }
+}
+
+/// Every projected row one prompt or recovery plan reads, from one transaction.
+#[derive(Clone, Debug)]
+pub struct HistorySnapshot {
+    pub run: Id,
+    pub chat: Id,
+    pub group: bool,
+    pub bot: Id,
+    pub acting: Id,
+    pub cutoff: Seq,
+    /// The snapshot's Messages still come from the last-wins `proj_messages`
+    /// rows. Only the bounded compaction and handoff readers read the
+    /// append-only `proj_message_cursors` rows for a repeated ID's earlier
+    /// cursors: a full prompt snapshot would have to carry every Message
+    /// column once per cursor, so it keeps its single-row projection.
+    pub messages: Vec<MessageView>,
+    pub files: HashMap<HistoryKey, FileView>,
+    pub compactions: Vec<CompactionView>,
+    pub runs: HashMap<Id, RunView>,
+    /// The steer Messages this Run consumed, which carry their own app state
+    /// into the request that consumed them.
+    pub consumed_messages: Vec<Id>,
+}
+
+impl HistorySnapshot {
+    pub fn run(&self, run: Id) -> Option<&RunView> {
+        self.runs.get(&run)
+    }
+
+    pub fn message(&self, message: Id) -> Option<&MessageView> {
+        self.messages.iter().find(|view| view.id == message)
+    }
+
+    /// Renders one Message with the File row from this same snapshot.
+    pub fn model_text(&self, message: &MessageView) -> String {
+        let file = message
+            .file
+            .and_then(|file| self.files.get(&(file, message.chat)));
+        message_model_text(message, file)
+    }
+}
+
+/// Renders one Message as the Model reads it, with its File line when present.
+pub fn message_model_text(message: &MessageView, file: Option<&FileView>) -> String {
+    let Some(file) = file else {
+        return message.text.clone();
+    };
+    let line = format!(
+        "[File id={} name={:?} type={} size={}]",
+        file.id, file.name, file.media_type, file.size
+    );
+    if message.text.trim().is_empty() {
+        line
+    } else {
+        format!("{}\n\n{line}", message.text)
+    }
+}
+
+impl HistorySnapshot {
+    /// Builds the same bundle from Hot state for synchronous unit-test fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_state(request: HistoryRequest, state: &State) -> Self {
+        let message_matches = |message: &MessageView| {
+            message.chat == request.chat
+                && (!request.group || message.thread_id == request.thread)
+                && (message.seq > request.after && message.seq <= request.cutoff
+                    || request.message_ids.contains(&message.id))
+        };
+        let mut messages: Vec<_> = state
+            .messages
+            .iter()
+            .filter(|message| message_matches(message))
+            .cloned()
+            .collect();
+        messages.sort_by_key(|message| message.seq);
+        let files = messages
+            .iter()
+            .filter_map(|message| message.file)
+            .filter_map(|file| state.files.get_keyed(&(file, request.chat)))
+            .map(|file| ((file.id, file.chat), file.clone()))
+            .collect();
+        let compactions = state
+            .compactions
+            .values()
+            .filter(|view| {
+                view.chat == request.chat
+                    && view.bot == request.bot
+                    && view.thread == request.thread
+                    && view.up_to_seq < request.cutoff
+            })
+            .cloned()
+            .collect();
+        let mut runs = HashMap::new();
+        if let Some(run) = state.runs.get(&request.run) {
+            runs.insert(run.id, run.clone());
+        }
+        for id in &request.run_ids {
+            if let Some(run) = state.runs.get(id) {
+                runs.insert(run.id, run.clone());
+            }
+        }
+        for run in state.runs.values() {
+            let prior = request.subagent.is_some()
+                && run.subagent == request.subagent
+                && run.chat == request.chat
+                && run.bot == request.bot
+                && run.acting == request.acting
+                && run.seq < request.run_seq;
+            let catalog = request.include_subagent_catalog
+                && run.subagent.is_some()
+                && run.chat == request.chat
+                && run.bot == request.bot
+                && run.acting == request.acting
+                && state.run_thread_id(run) == request.thread;
+            if prior || catalog {
+                runs.insert(run.id, run.clone());
+            }
+        }
+        Self {
+            run: request.run,
+            chat: request.chat,
+            group: request.group,
+            bot: request.bot,
+            acting: request.acting,
+            cutoff: request.cutoff,
+            messages,
+            files,
+            compactions,
+            runs,
+            consumed_messages: request.message_ids,
+        }
+    }
+}
+
+/// Bounded projection inputs needed to rebuild [`crate::state::WakeupState`]
+/// alongside an entities-hydrated Hot [`crate::state::State`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WakeupHydrationRequest {
+    /// Active non-done Standing Work IDs whose firing history may affect
+    /// `WakeupState`.
+    pub work_ids: Vec<Id>,
+}
+
+impl WakeupHydrationRequest {
+    /// Computes the exact bounded projection reads needed to hydrate
+    /// `WakeupState` from a Hot-only `State`.
+    pub fn from_hot_state(state: &crate::state::State) -> Self {
+        let work_ids = state
+            .standing_work
+            .iter()
+            .filter_map(|(id, work)| (!work.done).then_some(*id))
+            .collect();
+        Self {
+            work_ids: sorted_unique_ids(work_ids),
+        }
+    }
+}
+
+pub use crate::state::wakeup::{WakeupHydration, WakeupQuietRun};
+/// Point-read steer Messages and their Conversation-scoped File rows.
+#[derive(Clone, Debug, Default)]
+pub struct SteerMessages {
+    pub messages: HashMap<Id, MessageView>,
+    pub files: HashMap<Id, FileView>,
+}
+
+impl SteerMessages {
+    /// Renders one steer Message with its File row from this snapshot.
+    pub fn model_text(&self, message: &MessageView) -> String {
+        let file = message.file.and_then(|file| self.files.get(&file));
+        message_model_text(message, file)
+    }
+}
+
+/// The projected firing and/or quiet check for one Standing Work occurrence.
+#[derive(Clone, Debug, Default)]
+pub struct StandingOccurrence {
+    /// The recorded firing row from `proj_standing_firings`, if any.
+    pub firing: Option<crate::state::StandingWorkFireView>,
+    /// The earliest quiet check Run for `(work, scheduled_at)`, if any.
+    pub check_run: Option<Id>,
+}
+
+impl StoreReader {
+    /// Reports whether a Bot wrote in this Thread after the prior summary.
+    pub async fn bot_replied_since(&self, query: BotReplyQuery) -> Result<bool, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BotReplied(query))
+            .await?
+            .bot_replied_since()
+    }
+
+    /// Counts the automatic handoffs since the Thread's latest human Message.
+    pub async fn handoff_count(&self, request: HandoffBudgetRequest) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::HandoffCount(request))
+            .await?
+            .handoff_count()
+    }
+
+    /// Reads one Standing Work's projected firings, newest first.
+    ///
+    /// `None` means at least one legacy row has no record sequence, so the
+    /// caller must use Hot history rather than mix unknown and known ordering.
+    pub async fn standing_history(
+        &self,
+        work: Id,
+        limit: usize,
+    ) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingHistory { work, limit })
+            .await?
+            .standing_history()
+    }
+
+    /// Reads every projected row one prompt or recovery history needs in a
+    /// single repeatable-read transaction.
+    pub async fn history_snapshot(
+        &self,
+        request: HistoryRequest,
+    ) -> Result<HistorySnapshot, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::HistorySnapshot(request))
+            .await?
+            .history_snapshot()
+    }
+
+    /// Searches one Conversation's history for Messages that hold every word.
+    pub async fn search_conversation_history(
+        &self,
+        request: HistorySearchRequest,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::SearchConversationHistory(request))
+            .await?
+            .messages()
+    }
+
+    /// Reads one contiguous window of one Conversation's history.
+    pub async fn read_conversation_window(
+        &self,
+        request: HistoryWindowRequest,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ReadConversationWindow(request))
+            .await?
+            .messages()
+    }
+
+    /// Reads every Group Thread's activity at or before one cursor.
+    pub async fn group_thread_activity(
+        &self,
+        request: ThreadActivityRequest,
+    ) -> Result<Vec<ThreadActivity>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::GroupThreadActivity(request))
+            .await?
+            .thread_activity()
+    }
+
+    /// Reads the finished, unread Subagent Runs one runtime scope still owns.
+    pub async fn pending_deliveries(
+        &self,
+        query: PendingDeliveryQuery,
+    ) -> Result<Vec<RunView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PendingDeliveries(query))
+            .await?
+            .pending_deliveries()
+    }
+
+    /// Reads one execution lane's earliest queued Run and working state.
+    pub async fn lane_runs(&self, query: LaneRunQuery) -> Result<LaneRuns, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::LaneRuns(query))
+            .await?
+            .lane_runs()
+    }
+
+    /// Reads the active Subagent Runs of one Bot from the partial Subagent index.
+    pub async fn active_subagent_runs(
+        &self,
+        bot: Id,
+    ) -> Result<Vec<ActiveSubagentRun>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveSubagentRuns { bot })
+            .await?
+            .active_subagent_runs()
+    }
+
+    /// Reads the Runs and cursors one finished Subagent's delivery decides with.
+    pub async fn delivery_context(
+        &self,
+        query: DeliveryContextQuery,
+    ) -> Result<DeliveryContext, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::DeliveryContext(query))
+            .await?
+            .delivery_context()
+    }
+
+    /// Reads the place a queued Run holds in its Bot's queue.
+    pub async fn queue_place(&self, query: QueuePlaceQuery) -> Result<u32, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::QueuePlace(query))
+            .await?
+            .queue_place()
+    }
+
+    /// Reads the Board Task currently bound to `run`, if any.
+    ///
+    /// The commit reactor reads Hot state for the same answer, so only recovery
+    /// tests still ask the projection; the read stays part of the projection
+    /// contract both backends implement.
+    #[allow(dead_code)]
+    pub async fn active_task_for_run(&self, run: Id) -> Result<Option<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveTaskForRun { run })
+            .await?
+            .active_task_for_run()
+    }
+
+    /// Point-reads steer Messages and their Conversation-scoped File rows.
+    pub async fn steer_messages(
+        &self,
+        chat: Id,
+        message_ids: Vec<Id>,
+    ) -> Result<SteerMessages, StoreError> {
+        if message_ids.is_empty() {
+            return Ok(SteerMessages::default());
+        }
+        self.backend
+            .projection_read(ReadRequest::SteerMessages { chat, message_ids })
+            .await?
+            .steer_messages()
+    }
+
+    /// Reads active (`queued`, `running`, `waiting`) Standing Work Run IDs,
+    /// optionally scoped to one Standing Work, in `seq ASC` order.
+    pub async fn standing_active_runs(&self, work: Option<Id>) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingActiveRuns { work })
+            .await?
+            .standing_active_runs()
+    }
+
+    /// Point-reads the firing and/or quiet check Run for one Standing Work
+    /// occurrence `(work, scheduled_at)`.
+    pub async fn standing_occurrence(
+        &self,
+        work: Id,
+        scheduled_at: Timestamp,
+    ) -> Result<StandingOccurrence, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingOccurrence { work, scheduled_at })
+            .await?
+            .standing_occurrence()
+    }
+
+    /// Reads the handled (fired or quiet-checked) occurrence instants of one
+    /// Standing Work in `[from, until]` (inclusive).
+    pub async fn standing_handled_occurrences(
+        &self,
+        work: Id,
+        from: Timestamp,
+        until: Option<Timestamp>,
+    ) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingHandledOccurrences { work, from, until })
+            .await?
+            .standing_handled_occurrences()
+    }
+
+    /// Reads terminal quiet check Runs whose `(work, scheduled_at)` has no
+    /// firing row in `proj_standing_firings`, in `seq ASC` order.
+    pub async fn standing_unfired_checks(&self) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::StandingUnfiredChecks)
+            .await?
+            .standing_unfired_checks()
+    }
+
+    /// Reads the bounded projection rows needed to rebuild `WakeupState` from
+    /// an entities-hydrated Hot `State`.
+    pub async fn wakeup_hydration(
+        &self,
+        request: WakeupHydrationRequest,
+    ) -> Result<WakeupHydration, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::WakeupHydration(request))
+            .await?
+            .wakeup_hydration()
+    }
+
+    /// Reads one Group Thread by identifier, optionally constrained to `group`.
+    pub async fn thread(
+        &self,
+        group: Option<Id>,
+        thread: Id,
+    ) -> Result<Option<ThreadView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Thread { group, thread })
+            .await?
+            .thread()
+    }
+
+    /// Point-reads File views belonging to `chat` from `proj_file_scopes`.
+    pub async fn files_in_scope(
+        &self,
+        chat: Id,
+        file_ids: Vec<Id>,
+    ) -> Result<HashMap<Id, FileView>, StoreError> {
+        if file_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::FilesInScope { chat, file_ids })
+            .await?
+            .files_in_scope()
+    }
+
+    /// Reads the latest compaction boundary for `(chat, thread, bot)`.
+    pub async fn compaction(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+        bot: Id,
+    ) -> Result<Option<CompactionView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Compaction { chat, thread, bot })
+            .await?
+            .compaction()
+    }
+
+    /// Reads all Questions in a Conversation from `proj_questions`, oldest first.
+    pub async fn questions_in(
+        &self,
+        chat: Id,
+    ) -> Result<Vec<crate::state::QuestionView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Questions { chat })
+            .await?
+            .questions()
+    }
+
+    /// Reads one Question by identifier from `proj_questions`.
+    pub async fn question_by_id(
+        &self,
+        question: Id,
+    ) -> Result<Option<crate::state::QuestionView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Question { question })
+            .await?
+            .question()
+    }
+
+    /// Reads one Approval by identifier from `proj_approvals`.
+    pub async fn approval_by_id(
+        &self,
+        approval: Id,
+    ) -> Result<Option<crate::state::ApprovalView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::Approval { approval })
+            .await?
+            .approval()
+    }
+
+    /// Reads the Conversations where `bot` authored a Message/File or appeared
+    /// on a handoff path, so Bot deletion tombstones do not scan Hot history.
+    pub async fn bot_affected_groups(&self, bot: Id) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BotAffectedGroups { bot })
+            .await?
+            .bot_affected_groups()
+    }
+
+    /// Reads the Task identifiers a finishing Run owns and readies.
+    #[allow(dead_code)]
+    pub async fn completion_task_ids(&self, run: Id) -> Result<CompletionTaskIds, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::CompletionTasks { run })
+            .await?
+            .completion_tasks()
+    }
+
+    /// Reads the pending Question identifiers of one Conversation.
+    pub async fn pending_question_ids(&self, chat: Id) -> Result<Vec<Id>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::PendingQuestionIds { chat })
+            .await?
+            .pending_question_ids()
+    }
+
+    /// Reads how many Runs of one Bot hold its queue or work.
+    pub async fn active_run_count(&self, bot: Id) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveRunCount { bot })
+            .await?
+            .active_run_count()
+    }
+}
+
+/// A test-only pause after the Message query of one history snapshot.
+#[cfg(any(test, feature = "test-support"))]
+pub trait HistorySnapshotHook: Send + Sync {
+    fn after_messages(&self) -> BoxFuture<'static, ()>;
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static HISTORY_SNAPSHOT_HOOKS: LazyLock<Mutex<HashMap<Id, Arc<dyn HistorySnapshotHook>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_history_snapshot_hook_for_test(run: Id, hook: Arc<dyn HistorySnapshotHook>) {
+    HISTORY_SNAPSHOT_HOOKS
+        .lock()
+        .expect("history snapshot hooks")
+        .insert(run, hook);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn clear_history_snapshot_hook_for_test(run: Id) {
+    HISTORY_SNAPSHOT_HOOKS
+        .lock()
+        .expect("history snapshot hooks")
+        .remove(&run);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn run_history_snapshot_hook(run: Id) {
+    let hook = HISTORY_SNAPSHOT_HOOKS
+        .lock()
+        .expect("history snapshot hooks")
+        .get(&run)
+        .cloned();
+    if let Some(hook) = hook {
+        hook.after_messages().await;
+    }
+}
+
+/// One File search candidate and the first Message that carried it.
+#[derive(Clone, Debug)]
+pub struct FileSearchMatch {
+    /// The matching File.
+    pub file: FileView,
+    /// The oldest carrier Message, when the File was attached to one.
+    pub carrier: Option<MessageView>,
+}
+
+/// A bounded Message search over an already authorized set of Conversations.
+#[derive(Clone, Debug)]
+pub struct MessageSearch {
+    pub query: String,
+    pub chats: Vec<Id>,
+    pub files_only: bool,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
+    /// The candidate cap, including the extra row used to report `more`.
+    pub limit: usize,
+}
+
+/// A bounded File search over an already authorized set of Conversations.
+#[derive(Clone, Debug)]
+pub struct FileSearch {
+    pub query: String,
+    pub chats: Vec<Id>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
+    /// The candidate cap, including the extra row used to report `more`.
+    pub limit: usize,
+}
+
+/// The writer kind one history search may name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryAuthor {
+    /// A User.
+    User,
+    /// A Bot.
+    Bot,
+}
+
+impl HistoryAuthor {
+    /// The serialized `Author` tag this kind matches in the projection.
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::User => "\"kind\":\"user\"",
+            Self::Bot => "\"kind\":\"bot\"",
+        }
+    }
+}
+
+/// One literal word search in one Conversation's history.
+#[derive(Clone, Debug)]
+pub struct HistorySearchRequest {
+    pub chat: Id,
+    /// The words every match must hold, folded the one search way.
+    pub terms: Vec<String>,
+    pub thread: Option<Id>,
+    pub author: Option<HistoryAuthor>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
+    pub before_seq: Option<Seq>,
+    /// The Run's start cursor: no Message after it is read.
+    pub max_seq: Seq,
+    /// The candidate cap, including the extra row used to report `more`.
+    pub limit: usize,
+}
+
+/// One contiguous window of one Conversation's history.
+#[derive(Clone, Debug)]
+pub struct HistoryWindowRequest {
+    pub chat: Id,
+    pub thread: Option<Id>,
+    pub around_seq: Option<Seq>,
+    pub after_seq: Option<Seq>,
+    pub before_seq: Option<Seq>,
+    /// The Run's start cursor: no Message after it is read.
+    pub max_seq: Seq,
+    pub limit: usize,
+}
+
+/// One Group Thread's activity at or before a cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadActivity {
+    pub thread: Id,
+    /// The cursor of the Thread's last Message at or before the bound.
+    pub last_seq: Seq,
+    /// When that Message was recorded.
+    pub last_at: Timestamp,
+    /// How many Replies the Thread held at or before the bound.
+    pub reply_count: u32,
+}
+
+impl ThreadActivity {
+    /// Decodes one activity row both backends return.
+    pub fn from_row(
+        thread: String,
+        last_seq: i64,
+        at: i64,
+        reply_count: i64,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            thread: id(thread)?,
+            last_seq: seq(last_seq)?,
+            last_at: timestamp(at)?,
+            reply_count: count(reply_count)?,
+        })
+    }
+}
+
+/// The Group whose Thread activity one Run's start cursor bounds.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadActivityRequest {
+    pub group: Id,
+    pub max_seq: Seq,
+}
+
+/// The Subagent deliveries one runtime caller still has to read.
+///
+/// A Run reads the finished Subagents of its own Conversation, Bot, and acting
+/// User; the queue reconciles every finished Subagent of one Bot. The read is
+/// scoped to a Bot, Conversation, and acting User, never to a Thread: the
+/// projection captures a Run's Thread when it is queued, while the delivery
+/// rule follows the anchor Message's current Thread. The caller rechecks that
+/// on Hot after this read.
+#[derive(Clone, Debug)]
+pub struct PendingDeliveryQuery {
+    pub bot: Id,
+    pub chat: Option<Id>,
+    pub acting: Option<Id>,
+    /// Whether a stopped Subagent is a delivery.
+    ///
+    /// A main Run reads the stopped child like any other finished answer; the
+    /// queue never records a delivery Run for one, because a stopped Subagent
+    /// carries no result. Excluding it keeps a stopped child from claiming its
+    /// scope ahead of a later succeeded or failed child.
+    pub cancelled: bool,
+}
+
+/// The Board Tasks one finishing Run owns and readies.
+///
+/// The caller point-reads each identifier from Hot, which stays the authority
+/// for the row's fields and rechecks its state before writing a transition.
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+pub struct CompletionTaskIds {
+    /// The Task whose `active_run_id` names the finishing Run.
+    pub active: Option<Id>,
+    /// The waiting Tasks the finishing Task readies.
+    pub dependents: Vec<Id>,
+}
+
+/// The lane one pump pass reads.
+///
+/// A Main lane holds the Bot's own Runs; a Subagent lane holds the Runs of one
+/// Subagent. The pump reads the lane's earliest queued Run and whether the
+/// lane still works one, so a long-lived Space never scans every Hot Run.
+#[derive(Clone, Copy, Debug)]
+pub struct LaneRunQuery {
+    pub bot: Id,
+    /// The Subagent whose lane this is; `None` is the Bot's Main lane.
+    pub subagent: Option<Id>,
+}
+
+/// The projected Runs of one execution lane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaneRuns {
+    /// The lane's earliest queued Run ID, in the record's order.
+    pub queued: Option<Id>,
+    /// One Run currently running or waiting in this Subagent lane.
+    ///
+    /// A Subagent never works two turns at once, so its follow-up waits for
+    /// this Run to end. The caller point-reads it from Hot to confirm its
+    /// live state. A Main lane keeps working while its pump has no work.
+    pub active_run: Option<Id>,
+}
+
+/// One active (`queued`, `running`, or `waiting`) Subagent Run of a Bot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveSubagentRun {
+    pub run: Id,
+    pub subagent: Id,
+}
+
+/// The Thread scope one delivery decision reads.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliveryContextQuery {
+    pub bot: Id,
+    pub chat: Id,
+    pub acting: Id,
+    /// The anchor Message's current Thread, absent for a private Chat line.
+    pub thread: Option<Id>,
+    /// The cursor one claim started at.
+    ///
+    /// A Board Task counts the automatic wake-ups of its current claim only,
+    /// so a reopened or re-claimed Task never inherits the budget of a claim
+    /// that settled before it. The count still starts over at the Thread's
+    /// latest human cursor, whichever of the two is later. A Chat or Group
+    /// delivery counts since that human cursor alone, and leaves this absent.
+    pub since: Option<neha::seq::Seq>,
+    /// Whether to count automatic deliveries since the Thread's budget cursor.
+    /// A caller that only needs the active Runs skips the count.
+    pub include_budget: bool,
+    /// Whether only deliveries that continue a claim count.
+    ///
+    /// A Board Task spends its own budget: an ordinary delivery beside it
+    /// records no predecessor and is not the Task's wake-up. A Chat or Group
+    /// Thread counts only those ordinary deliveries, so neither side's wake-ups
+    /// can starve the other at a limit.
+    pub claim_deliveries_only: bool,
+}
+
+/// The Runs and cursors a finished Subagent's delivery decides with.
+///
+/// The projection narrows the active main Runs in `(bot, chat, acting)` via
+/// `proj_runs_active_bot`; the caller point-reads each ID on Hot to check its
+/// live status, origin, and anchor Message Thread. When requested, the cursor
+/// log bounds automatic wake-ups since the Thread's latest human cursor.
+#[derive(Clone, Debug, Default)]
+pub struct DeliveryContext {
+    /// Active (`queued` or `running`) main Runs of `(bot, chat, acting)`.
+    pub active_runs: Vec<Id>,
+    /// The automatic deliveries recorded after the Thread's latest human
+    /// cursor, read from the append-only cursor log when `include_budget` was
+    /// requested (zero otherwise).
+    pub deliveries_since_user: u64,
+}
+
+/// The Bot's place in its queue for one Run the caller already holds.
+#[derive(Clone, Copy, Debug)]
+pub struct QueuePlaceQuery {
+    pub bot: Id,
+    /// The Run's enqueue cursor: only earlier active Runs hold a place.
+    pub before: Seq,
+}
+
+/// The projection rows one batch of push notifications needs.
+#[derive(Clone, Debug, Default)]
+pub struct PushNotificationRequest {
+    /// Runs named by the batch or needed for a deep link.
+    pub runs: Vec<Id>,
+    /// Messages named directly by the batch.
+    pub messages: Vec<Id>,
+    /// Bots whose current names the notices preserve.
+    pub bots: Vec<Id>,
+}
+
+/// The small Run row used to classify a finished or waiting notification.
+#[derive(Clone, Debug)]
+pub struct PushRun {
+    pub id: Id,
+    pub chat: Id,
+    pub thread: Option<Id>,
+    pub bot: Id,
+    pub acting: Id,
+    pub message: Id,
+    /// The Message the source replies to, when the source is a Reply.
+    pub source_reply_to: Option<Id>,
+    pub origin: RunOrigin,
+    pub quiet: bool,
+    pub subagent: Option<Id>,
+    /// The Run a delivery continues, when this Run is a Subagent delivery.
+    ///
+    /// Only a Board Task delivery names its binding claim Run; an ordinary
+    /// Group or Chat delivery carries none.
+    pub subagent_parent: Option<Id>,
+    pub reply: Option<Id>,
+}
+
+/// The Message fields needed for audience and deep-link decisions.
+#[derive(Clone, Debug)]
+pub struct PushMessage {
+    pub id: Id,
+    pub chat: Id,
+    pub thread: Option<Id>,
+    pub author: Author,
+    pub mentions: Vec<Id>,
+    pub reply_to: Option<Id>,
+}
+
+/// One batch's authoritative notification inputs.
+#[derive(Clone, Debug, Default)]
+pub struct PushNotifications {
+    pub runs: HashMap<Id, PushRun>,
+    pub messages: HashMap<Id, PushMessage>,
+    pub bot_names: HashMap<Id, String>,
+}
+
+/// The status counts and recent Run rows exported by diagnostics.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectionMetrics {
+    pub queued: u64,
+    pub running: u64,
+    pub waiting: u64,
+    /// `proj_approvals.decided IS NULL`, matching Hot's count, which includes
+    /// expired but still undecided approvals.
+    pub approvals_pending: u64,
+    pub recent_runs: Vec<ProjectionRecentRun>,
+}
+
+/// The active Run status counts exported by `/metrics`.
+#[derive(Clone, Debug, Default)]
+pub struct RunStatusCounts {
+    pub queued: u64,
+    pub running: u64,
+    pub waiting: u64,
+}
+
+/// One recent Run without its message text or execution details.
+#[derive(Clone, Debug)]
+pub struct ProjectionRecentRun {
+    pub id: Id,
+    pub bot: Id,
+    pub status: RunStatus,
+    pub queued_seq: Seq,
+    pub started_seq: Option<Seq>,
+    pub usage: Option<Usage>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ReadRequest {
+    Messages {
+        chat: Id,
+        thread: Option<Id>,
+        after: Seq,
+        limit: Option<usize>,
+    },
+    Threads {
+        group: Id,
+    },
+    Files {
+        chat: Id,
+        after: Seq,
+    },
+    Tasks {
+        groups: Vec<Id>,
+        ready_only: bool,
+    },
+    Task {
+        task: Id,
+    },
+    Message {
+        message: Id,
+    },
+    Run {
+        run: Id,
+    },
+    RunIdentity {
+        run: Id,
+    },
+    Runs(RunReadRequest),
+    Subagents(SubagentQuery),
+    BotUsages {
+        bot: Option<Id>,
+        now: Timestamp,
+    },
+    File {
+        file: Id,
+    },
+    ActionImage {
+        run: Id,
+        action: Id,
+    },
+    Page {
+        page: Id,
+    },
+    PageLibrary {
+        bot: Id,
+    },
+    PluginEvents {
+        kinds: Vec<EventKind>,
+        after: Seq,
+        limit: Option<usize>,
+    },
+    SearchMessages(MessageSearch),
+    SearchFiles(FileSearch),
+    SearchConversationHistory(HistorySearchRequest),
+    ReadConversationWindow(HistoryWindowRequest),
+    GroupThreadActivity(ThreadActivityRequest),
+    HistorySnapshot(HistoryRequest),
+    BotReplied(BotReplyQuery),
+    HandoffCount(HandoffBudgetRequest),
+    StandingHistory {
+        work: Id,
+        limit: usize,
+    },
+    StandingBaseline(StandingBaselineRequest),
+    PushNotifications(PushNotificationRequest),
+    PendingDeliveries(PendingDeliveryQuery),
+    LaneRuns(LaneRunQuery),
+    ActiveSubagentRuns {
+        bot: Id,
+    },
+    DeliveryContext(DeliveryContextQuery),
+    QueuePlace(QueuePlaceQuery),
+    ActiveTaskForRun {
+        run: Id,
+    },
+    SteerMessages {
+        chat: Id,
+        message_ids: Vec<Id>,
+    },
+    StandingActiveRuns {
+        work: Option<Id>,
+    },
+    StandingOccurrence {
+        work: Id,
+        scheduled_at: Timestamp,
+    },
+    StandingHandledOccurrences {
+        work: Id,
+        from: Timestamp,
+        until: Option<Timestamp>,
+    },
+    StandingUnfiredChecks,
+    WakeupHydration(WakeupHydrationRequest),
+    Thread {
+        group: Option<Id>,
+        thread: Id,
+    },
+    FilesInScope {
+        chat: Id,
+        file_ids: Vec<Id>,
+    },
+    Compaction {
+        chat: Id,
+        thread: Option<Id>,
+        bot: Id,
+    },
+    Questions {
+        chat: Id,
+    },
+    Question {
+        question: Id,
+    },
+    Approval {
+        approval: Id,
+    },
+    BotAffectedGroups {
+        bot: Id,
+    },
+    CompletionTasks {
+        run: Id,
+    },
+    PendingQuestionIds {
+        chat: Id,
+    },
+    ActiveRunCount {
+        bot: Id,
+    },
+    RunStatusCounts,
+    Metrics,
+}
+
+/// The body of one backend-neutral Run history read.
+#[derive(Clone, Debug)]
+pub enum RunReadRequest {
+    /// One Run of any status, with its full action rows.
+    One(Id),
+    /// The terminal page and active markers for one authorized list scope.
+    List(RunListQuery),
+    /// The Subagent Runs one parent trace lists.
+    Children(RunChildrenQuery),
+    /// The named Runs needed to fill Message summaries.
+    Ids(Vec<Id>),
+}
+
+#[derive(Debug)]
+pub enum ReadResponse {
+    Messages(Vec<MessageView>),
+    Threads(Vec<ThreadSnapshot>),
+    Files(Vec<FileView>),
+    Tasks(Vec<TaskView>),
+    Task(Box<Option<TaskView>>),
+    Message(Box<Option<MessageView>>),
+    Run(Box<Option<RunView>>),
+    RunIdentity(Box<Option<RunIdentity>>),
+    Runs(RunSnapshotBatch),
+    Subagents(SubagentBatch),
+    BotUsages(HashMap<Id, BotUsage>),
+    File(Option<FileView>),
+    ActionImage(Option<ActionImageSnapshot>),
+    Page(Option<PageView>),
+    PageLibrary(PageLibraryRows),
+    PluginEvents(Vec<Event>),
+    SearchMessages(Vec<MessageView>),
+    SearchFiles(Vec<FileSearchMatch>),
+    ThreadActivity(Vec<ThreadActivity>),
+    HistorySnapshot(HistorySnapshot),
+    BotReplied(bool),
+    HandoffCount(u64),
+    StandingHistory(Option<Vec<StandingWorkFireView>>),
+    StandingBaseline(Option<neha::computer::ShellOutput>),
+    PushNotifications(PushNotifications),
+    PendingDeliveries(Vec<RunView>),
+    LaneRuns(LaneRuns),
+    ActiveSubagentRuns(Vec<ActiveSubagentRun>),
+    DeliveryContext(DeliveryContext),
+    QueuePlace(u32),
+    ActiveTaskForRun(Option<Id>),
+    SteerMessages(SteerMessages),
+    StandingActiveRuns(Vec<Id>),
+    StandingOccurrence(Box<StandingOccurrence>),
+    StandingHandledOccurrences(std::collections::BTreeSet<Timestamp>),
+    StandingUnfiredChecks(Vec<Id>),
+    WakeupHydration(Box<WakeupHydration>),
+    Thread(Box<Option<ThreadView>>),
+    FilesInScope(HashMap<Id, FileView>),
+    Compaction(Box<Option<CompactionView>>),
+    Questions(Vec<crate::state::QuestionView>),
+    Question(Box<Option<crate::state::QuestionView>>),
+    Approval(Box<Option<crate::state::ApprovalView>>),
+    BotAffectedGroups(Vec<Id>),
+    CompletionTasks(CompletionTaskIds),
+    PendingQuestionIds(Vec<Id>),
+    ActiveRunCount(u64),
+    RunStatusCounts(RunStatusCounts),
+    Metrics(ProjectionMetrics),
+}
+
+impl ReadResponse {
+    fn wrong_response(expected: &str) -> StoreError {
+        StoreError::Corrupt(format!(
+            "the projection reader returned the wrong row kind for {expected}"
+        ))
+    }
+
+    pub fn messages(self) -> Result<Vec<MessageView>, StoreError> {
+        match self {
+            Self::Messages(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("messages")),
+        }
+    }
+
+    pub fn threads(self) -> Result<Vec<ThreadSnapshot>, StoreError> {
+        match self {
+            Self::Threads(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("threads")),
+        }
+    }
+
+    pub fn files(self) -> Result<Vec<FileView>, StoreError> {
+        match self {
+            Self::Files(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("files")),
+        }
+    }
+
+    pub fn tasks(self) -> Result<Vec<TaskView>, StoreError> {
+        match self {
+            Self::Tasks(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("tasks")),
+        }
+    }
+
+    pub fn task(self) -> Result<Option<TaskView>, StoreError> {
+        match self {
+            Self::Task(task) => Ok(*task),
+            _ => Err(Self::wrong_response("task")),
+        }
+    }
+
+    pub fn message(self) -> Result<Option<MessageView>, StoreError> {
+        match self {
+            Self::Message(message) => Ok(*message),
+            _ => Err(Self::wrong_response("message")),
+        }
+    }
+
+    pub fn run(self) -> Result<Option<RunView>, StoreError> {
+        match self {
+            Self::Run(run) => Ok(*run),
+            _ => Err(Self::wrong_response("run")),
+        }
+    }
+
+    pub fn run_identity(self) -> Result<Option<RunIdentity>, StoreError> {
+        match self {
+            Self::RunIdentity(run) => Ok(*run),
+            _ => Err(Self::wrong_response("Run identity")),
+        }
+    }
+
+    pub fn runs(self) -> Result<RunSnapshotBatch, StoreError> {
+        match self {
+            Self::Runs(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("Run history")),
+        }
+    }
+
+    pub fn subagents(self) -> Result<SubagentBatch, StoreError> {
+        match self {
+            Self::Subagents(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("Subagent history")),
+        }
+    }
+
+    pub fn bot_usages(self) -> Result<HashMap<Id, BotUsage>, StoreError> {
+        match self {
+            Self::BotUsages(usages) => Ok(usages),
+            _ => Err(Self::wrong_response("bot usages")),
+        }
+    }
+
+    pub fn file(self) -> Result<Option<FileView>, StoreError> {
+        match self {
+            Self::File(file) => Ok(file),
+            _ => Err(Self::wrong_response("file")),
+        }
+    }
+
+    pub fn action_image(self) -> Result<Option<ActionImageSnapshot>, StoreError> {
+        match self {
+            Self::ActionImage(image) => Ok(image),
+            _ => Err(Self::wrong_response("action image")),
+        }
+    }
+
+    pub fn page(self) -> Result<Option<PageView>, StoreError> {
+        match self {
+            Self::Page(page) => Ok(page),
+            _ => Err(Self::wrong_response("page")),
+        }
+    }
+
+    pub fn page_library(self) -> Result<PageLibraryRows, StoreError> {
+        match self {
+            Self::PageLibrary(library) => Ok(library),
+            _ => Err(Self::wrong_response("page library")),
+        }
+    }
+
+    pub fn plugin_events(self) -> Result<Vec<Event>, StoreError> {
+        match self {
+            Self::PluginEvents(events) => Ok(events),
+            _ => Err(Self::wrong_response("plugin events")),
+        }
+    }
+
+    pub fn search_messages(self) -> Result<Vec<MessageView>, StoreError> {
+        match self {
+            Self::SearchMessages(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("Message search")),
+        }
+    }
+
+    pub fn search_files(self) -> Result<Vec<FileSearchMatch>, StoreError> {
+        match self {
+            Self::SearchFiles(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("File search")),
+        }
+    }
+
+    pub fn thread_activity(self) -> Result<Vec<ThreadActivity>, StoreError> {
+        match self {
+            Self::ThreadActivity(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("Group Thread activity")),
+        }
+    }
+
+    pub fn history_snapshot(self) -> Result<HistorySnapshot, StoreError> {
+        match self {
+            Self::HistorySnapshot(snapshot) => Ok(snapshot),
+            _ => Err(Self::wrong_response("history snapshot")),
+        }
+    }
+
+    pub fn bot_replied_since(self) -> Result<bool, StoreError> {
+        match self {
+            Self::BotReplied(replied) => Ok(replied),
+            _ => Err(Self::wrong_response("Bot reply")),
+        }
+    }
+
+    pub fn handoff_count(self) -> Result<u64, StoreError> {
+        match self {
+            Self::HandoffCount(count) => Ok(count),
+            _ => Err(Self::wrong_response("handoff count")),
+        }
+    }
+
+    pub fn standing_history(self) -> Result<Option<Vec<StandingWorkFireView>>, StoreError> {
+        match self {
+            Self::StandingHistory(history) => Ok(history),
+            _ => Err(Self::wrong_response("Standing Work history")),
+        }
+    }
+
+    pub fn standing_baseline(self) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
+        match self {
+            Self::StandingBaseline(shell) => Ok(shell),
+            _ => Err(Self::wrong_response("Standing Work baseline")),
+        }
+    }
+
+    pub fn push_notifications(self) -> Result<PushNotifications, StoreError> {
+        match self {
+            Self::PushNotifications(rows) => Ok(rows),
+            _ => Err(Self::wrong_response("push notifications")),
+        }
+    }
+
+    pub fn pending_deliveries(self) -> Result<Vec<RunView>, StoreError> {
+        match self {
+            Self::PendingDeliveries(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("pending deliveries")),
+        }
+    }
+
+    pub fn lane_runs(self) -> Result<LaneRuns, StoreError> {
+        match self {
+            Self::LaneRuns(lane) => Ok(lane),
+            _ => Err(Self::wrong_response("lane Runs")),
+        }
+    }
+
+    pub fn active_subagent_runs(self) -> Result<Vec<ActiveSubagentRun>, StoreError> {
+        match self {
+            Self::ActiveSubagentRuns(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("active Subagent Runs")),
+        }
+    }
+
+    pub fn delivery_context(self) -> Result<DeliveryContext, StoreError> {
+        match self {
+            Self::DeliveryContext(context) => Ok(context),
+            _ => Err(Self::wrong_response("delivery context")),
+        }
+    }
+
+    pub fn queue_place(self) -> Result<u32, StoreError> {
+        match self {
+            Self::QueuePlace(place) => Ok(place),
+            _ => Err(Self::wrong_response("queue place")),
+        }
+    }
+
+    pub fn active_task_for_run(self) -> Result<Option<Id>, StoreError> {
+        match self {
+            Self::ActiveTaskForRun(task) => Ok(task),
+            _ => Err(Self::wrong_response("active Task for Run")),
+        }
+    }
+
+    pub fn steer_messages(self) -> Result<SteerMessages, StoreError> {
+        match self {
+            Self::SteerMessages(steers) => Ok(steers),
+            _ => Err(Self::wrong_response("steer Messages")),
+        }
+    }
+
+    pub fn standing_active_runs(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::StandingActiveRuns(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("active Standing Work Runs")),
+        }
+    }
+
+    pub fn standing_occurrence(self) -> Result<StandingOccurrence, StoreError> {
+        match self {
+            Self::StandingOccurrence(occurrence) => Ok(*occurrence),
+            _ => Err(Self::wrong_response("Standing Work occurrence")),
+        }
+    }
+
+    pub fn standing_handled_occurrences(
+        self,
+    ) -> Result<std::collections::BTreeSet<Timestamp>, StoreError> {
+        match self {
+            Self::StandingHandledOccurrences(instants) => Ok(instants),
+            _ => Err(Self::wrong_response("handled Standing Work occurrences")),
+        }
+    }
+
+    pub fn standing_unfired_checks(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::StandingUnfiredChecks(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("unfired Standing Work checks")),
+        }
+    }
+
+    pub fn wakeup_hydration(self) -> Result<WakeupHydration, StoreError> {
+        match self {
+            Self::WakeupHydration(hydration) => Ok(*hydration),
+            _ => Err(Self::wrong_response("WakeupState hydration")),
+        }
+    }
+
+    pub fn thread(self) -> Result<Option<ThreadView>, StoreError> {
+        match self {
+            Self::Thread(thread) => Ok(*thread),
+            _ => Err(Self::wrong_response("Thread")),
+        }
+    }
+
+    pub fn files_in_scope(self) -> Result<HashMap<Id, FileView>, StoreError> {
+        match self {
+            Self::FilesInScope(files) => Ok(files),
+            _ => Err(Self::wrong_response("Files in scope")),
+        }
+    }
+
+    pub fn compaction(self) -> Result<Option<CompactionView>, StoreError> {
+        match self {
+            Self::Compaction(compaction) => Ok(*compaction),
+            _ => Err(Self::wrong_response("Compaction")),
+        }
+    }
+
+    pub fn questions(self) -> Result<Vec<crate::state::QuestionView>, StoreError> {
+        match self {
+            Self::Questions(questions) => Ok(questions),
+            _ => Err(Self::wrong_response("Questions")),
+        }
+    }
+
+    pub fn question(self) -> Result<Option<crate::state::QuestionView>, StoreError> {
+        match self {
+            Self::Question(question) => Ok(*question),
+            _ => Err(Self::wrong_response("Question")),
+        }
+    }
+
+    pub fn approval(self) -> Result<Option<crate::state::ApprovalView>, StoreError> {
+        match self {
+            Self::Approval(approval) => Ok(*approval),
+            _ => Err(Self::wrong_response("Approval")),
+        }
+    }
+
+    pub fn bot_affected_groups(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::BotAffectedGroups(groups) => Ok(groups),
+            _ => Err(Self::wrong_response("Bot affected Groups")),
+        }
+    }
+
+    pub fn completion_tasks(self) -> Result<CompletionTaskIds, StoreError> {
+        match self {
+            Self::CompletionTasks(tasks) => Ok(tasks),
+            _ => Err(Self::wrong_response("completion Tasks")),
+        }
+    }
+
+    pub fn pending_question_ids(self) -> Result<Vec<Id>, StoreError> {
+        match self {
+            Self::PendingQuestionIds(questions) => Ok(questions),
+            _ => Err(Self::wrong_response("pending Questions")),
+        }
+    }
+
+    pub fn active_run_count(self) -> Result<u64, StoreError> {
+        match self {
+            Self::ActiveRunCount(count) => Ok(count),
+            _ => Err(Self::wrong_response("active Run count")),
+        }
+    }
+
+    pub fn metrics(self) -> Result<ProjectionMetrics, StoreError> {
+        match self {
+            Self::Metrics(metrics) => Ok(metrics),
+            _ => Err(Self::wrong_response("projection metrics")),
+        }
+    }
+
+    pub fn run_status_counts(self) -> Result<RunStatusCounts, StoreError> {
+        match self {
+            Self::RunStatusCounts(counts) => Ok(counts),
+            _ => Err(Self::wrong_response("Run status counts")),
+        }
+    }
+}
+
+pub fn read_limit(limit: Option<usize>) -> Result<Option<i64>, StoreError> {
+    limit
+        .map(|limit| {
+            i64::try_from(limit)
+                .map_err(|_| StoreError::Corrupt("read limit is too large".to_owned()))
+        })
+        .transpose()
+}
+
+pub fn sorted_unique_ids(mut ids: Vec<Id>) -> Vec<Id> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Quotes one folded query as an FTS5 phrase. Doubling a quote is FTS5's
+/// string-literal escape; the query never becomes FTS syntax.
+pub fn sqlite_fts_query(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
+}
+
+/// Makes one folded query a literal SQL LIKE substring. Both backends use the
+/// same escape rule so `%`, `_`, and `\\` remain searchable characters.
+pub fn search_like_pattern(query: &str) -> String {
+    let mut pattern = String::with_capacity(query.len() + 2);
+    pattern.push('%');
+    for character in query.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
+}
+
+/// Orders an indexed kind scan without forcing PostgreSQL to walk the record's
+/// sequence-primary-key index. The optional bound is applied after decoding.
+pub fn ordered_events(mut events: Vec<Event>, limit: Option<usize>) -> Vec<Event> {
+    events.sort_by_key(|event| event.seq);
+    if let Some(limit) = limit {
+        events.truncate(limit);
+    }
+    events
+}
+
+/// The Conversations whose current Hot ACL may authorize a Run page.
+#[derive(Clone, Debug)]
+pub struct RunListQuery {
+    pub acting: Id,
+    pub chats: Vec<Id>,
+    pub bot: Option<Id>,
+    pub chat: Option<Id>,
+    pub thread: Option<Id>,
+    pub before_seq: Option<Seq>,
+    /// The maximum number of terminal rows to fetch. Active markers are not
+    /// capped, so the caller can merge them into the same page.
+    pub terminal_limit: usize,
+}
+
+/// The child Runs one trace header lists.
+#[derive(Clone, Debug)]
+pub struct RunChildrenQuery {
+    pub parent: Id,
+    pub acting: Id,
+    pub chat: Id,
+    pub limit: usize,
+}
+
+/// The scope of one Subagent history read.
+#[derive(Clone, Debug, Default)]
+pub struct SubagentQuery {
+    pub chat: Option<Id>,
+    pub bot: Option<Id>,
+    pub acting: Option<Id>,
+    pub subagent: Option<Id>,
+    /// `None` does not filter by Thread; `Some(None)` selects the Chat-level
+    /// anchor, and `Some(Some(thread))` selects one Group Thread.
+    pub thread: Option<Option<Id>>,
+    pub limit: Option<usize>,
+    /// Select only active Runs and omit terminal result/error/step payloads.
+    pub active_only: bool,
+}
+
+/// One projected Run and the auxiliary values its history view needs.
+#[derive(Clone, Debug)]
+pub struct RunSnapshot {
+    pub run: RunView,
+    pub metadata: Option<StoredRunMetadata>,
+    pub has_reasoning: bool,
+    /// Only the fields needed to count external calls in list and summary
+    /// reads. Full actions are loaded only for a one-Run detail read.
+    pub action_tools: Vec<RunActionTool>,
+}
+
+/// The small action projection used by list and Message summary reads.
+#[derive(Clone, Debug)]
+pub struct RunActionTool {
+    pub tool: String,
+    pub server: Option<Id>,
+    /// The path a file tool reached, read with the call so a finished Run's
+    /// folded line can name the File without a detail read.
+    pub path: Option<String>,
+    /// How the call ended.
+    pub status: neha::record::ActionStatus,
+    /// A bounded prefix of a `shell` call's command, when it is a shell call.
+    pub command: Option<String>,
+    /// The process exit code a `shell` call recorded, when it recorded one.
+    pub exit_code: Option<i32>,
+    /// The script name a `run_skill_script` call invoked, when it did.
+    pub script: Option<String>,
+    /// Only built-in management calls contribute these identities. Neither
+    /// the tool output nor the instructions travel in a summary.
+    pub created_bot: Option<Id>,
+    pub instructions_bot: Option<Id>,
+    /// A bounded prefix of the failure message, when the call recorded one.
+    pub error: Option<String>,
+}
+
+/// One SQL snapshot of Run rows. `watermark` fences the Hot active overlay so
+/// a list never mixes a newer Hot row with an older terminal page.
+#[derive(Clone, Debug)]
+pub struct RunSnapshotBatch {
+    pub runs: Vec<RunSnapshot>,
+    pub watermark: Seq,
+}
+
+/// The Run identity, cursor, and action digest one picture route needs.
+#[derive(Clone, Debug)]
+pub struct ActionImageSnapshot {
+    pub run: Id,
+    pub chat: Id,
+    pub acting: Id,
+    pub status: RunStatus,
+    pub seq: Seq,
+    pub digest: Option<String>,
+}
+
+/// The Run identity and status needed by gates without loading its body.
+#[derive(Clone, Debug)]
+pub struct RunIdentity {
+    pub id: Id,
+    pub chat: Id,
+    pub thread: Option<Id>,
+    pub bot: Id,
+    pub acting: Id,
+    pub subagent: Option<Id>,
+    pub origin: RunOrigin,
+    pub status: RunStatus,
+    pub seq: Seq,
+}
+
+#[derive(Debug)]
+pub struct RunIdentityRow {
+    pub run_id: String,
+    pub chat_id: String,
+    pub thread_id: Option<String>,
+    pub bot_id: String,
+    pub acting_id: String,
+    pub subagent: Option<String>,
+    pub origin: String,
+    pub status: String,
+    pub seq: i64,
+}
+
+impl RunIdentityRow {
+    pub fn into_identity(self) -> Result<RunIdentity, StoreError> {
+        Ok(RunIdentity {
+            id: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            thread: optional_id(self.thread_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            subagent: optional_id(self.subagent)?,
+            origin: scalar(self.origin)?,
+            status: scalar(self.status)?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+/// The joined SQL row decoded before the route applies its Hot ACL.
+#[derive(Debug)]
+pub struct ActionImageRow {
+    pub run_id: String,
+    pub chat_id: String,
+    pub acting_id: String,
+    pub status: String,
+    pub seq: i64,
+    pub image_sha256: Option<String>,
+}
+
+impl ActionImageRow {
+    pub fn into_snapshot(self) -> Result<ActionImageSnapshot, StoreError> {
+        Ok(ActionImageSnapshot {
+            run: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            acting: id(self.acting_id)?,
+            status: scalar(self.status)?,
+            seq: seq(self.seq)?,
+            digest: self.image_sha256,
+        })
+    }
+}
+
+/// The Subagent fields list/show/stop need without loading Run bodies.
+#[derive(Clone, Debug)]
+pub struct SubagentRun {
+    pub id: Id,
+    pub subagent: Id,
+    pub chat: Id,
+    pub bot: Id,
+    pub acting: Id,
+    pub origin: RunOrigin,
+    pub seq: Seq,
+    pub started_at: Option<Timestamp>,
+    pub status: RunStatus,
+    pub title: Option<String>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub steps: u32,
+    pub plan: u32,
+    pub tainted: Option<bool>,
+}
+
+/// One consistent Subagent history read.
+#[derive(Clone, Debug)]
+pub struct SubagentBatch {
+    pub runs: Vec<SubagentRun>,
+}
+
+/// The joined Run row decoded without trusting malformed legacy JSON.
+#[derive(Debug)]
+pub struct RunReadRow {
+    pub run: RunRow,
+    pub finished_at: Option<i64>,
+    pub model_name: Option<String>,
+    pub thinking_level: Option<String>,
+    pub reasoning_present: i64,
+}
+
+impl RunReadRow {
+    pub fn into_snapshot(self) -> Result<RunSnapshot, StoreError> {
+        let has_reasoning = boolean(self.reasoning_present)?;
+        let metadata = self
+            .model_name
+            .map(|model_name| {
+                Ok::<StoredRunMetadata, StoreError>(StoredRunMetadata {
+                    run: id(self.run.run_id.clone())?,
+                    model_name,
+                    thinking_level: thinking_level_from_text(self.thinking_level)?,
+                    has_reasoning,
+                })
+            })
+            .transpose()?;
+        let finished_at = optional_timestamp(self.finished_at)?;
+        let mut run = self.run.into_view()?;
+        run.finished_at = finished_at;
+        Ok(RunSnapshot {
+            run,
+            metadata,
+            has_reasoning,
+            action_tools: Vec::new(),
+        })
+    }
+}
+
+/// The slim Subagent row returned by both SQL backends.
+#[derive(Debug)]
+pub struct SubagentReadRow {
+    pub run_id: String,
+    pub subagent: String,
+    pub chat_id: String,
+    pub bot_id: String,
+    pub acting_id: String,
+    pub origin: String,
+    pub seq: i64,
+    pub started_at: Option<i64>,
+    pub status: String,
+    pub subagent_title: Option<String>,
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub step_count: i64,
+    pub plan_count: i64,
+    pub tainted: Option<i64>,
+}
+
+pub struct RunUsageRow {
+    pub bot_id: String,
+    pub started_at: i64,
+    pub uncached_input: i64,
+    pub cache_read: i64,
+    pub cache_write: i64,
+    pub output: i64,
+    pub reasoning: i64,
+}
+
+pub fn corrupt(reason: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(reason.into())
+}
+
+pub fn id(text: String) -> Result<Id, StoreError> {
+    text.parse().map_err(|_| corrupt("id is not a UUID"))
+}
+
+pub fn optional_id(text: Option<String>) -> Result<Option<Id>, StoreError> {
+    text.map(id).transpose()
+}
+
+pub fn timestamp(value: i64) -> Result<Timestamp, StoreError> {
+    Timestamp::from_microseconds(value).ok_or_else(|| corrupt("timestamp is out of range"))
+}
+
+pub fn optional_timestamp(value: Option<i64>) -> Result<Option<Timestamp>, StoreError> {
+    value.map(timestamp).transpose()
+}
+
+pub fn seq(value: i64) -> Result<Seq, StoreError> {
+    Seq::from_i64(value).ok_or_else(|| corrupt("sequence is out of range"))
+}
+
+pub fn optional_seq(value: Option<i64>) -> Result<Option<Seq>, StoreError> {
+    value.map(seq).transpose()
+}
+
+pub fn boolean(value: i64) -> Result<bool, StoreError> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(corrupt("projection boolean is not zero or one")),
+    }
+}
+
+pub fn count(value: i64) -> Result<u32, StoreError> {
+    u32::try_from(value).map_err(|_| corrupt("projection count is out of range"))
+}
+
+pub fn total(value: i64) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| corrupt("projection count is negative"))
+}
+
+pub fn bytes(value: i64) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| corrupt("projection byte count is negative"))
+}
+
+pub fn json<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
+    serde_json::from_str(text)
+        .map_err(|error| corrupt(format!("projection JSON is invalid: {error}")))
+}
+
+pub fn scalar<T: DeserializeOwned>(text: String) -> Result<T, StoreError> {
+    serde_json::from_value(Value::String(text))
+        .map_err(|error| corrupt(format!("projection scalar is invalid: {error}")))
+}
+
+fn optional_json<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>, StoreError> {
+    text.map(|text| json(&text)).transpose()
+}
+
+/// One projected candidate, decoded without trusting malformed legacy JSON.
+#[derive(Debug)]
+pub enum StandingBaselineCandidate {
+    /// The firing proves baseline ownership; the last Action may still omit a shell.
+    Shell(Option<neha::computer::ShellOutput>),
+    /// A malformed candidate makes the projection fall back to Hot state.
+    Invalid,
+}
+
+/// Decodes the same Checked/Started proof that Hot `standing_check_is_baseline`
+/// uses. A malformed outcome makes the projection fall back rather than guess.
+pub fn standing_baseline_runs(outcomes: impl IntoIterator<Item = String>) -> Option<HashSet<Id>> {
+    let mut runs = HashSet::new();
+    for outcome in outcomes {
+        let Ok(outcome) = serde_json::from_str::<StandingOutcome>(&outcome) else {
+            return None;
+        };
+        match outcome {
+            StandingOutcome::Checked { run } => {
+                runs.insert(run);
+            }
+            StandingOutcome::Started {
+                check: Some(check), ..
+            } => {
+                runs.insert(check);
+            }
+            StandingOutcome::Started { check: None, .. } | StandingOutcome::Skipped { .. } => {}
+        }
+    }
+    Some(runs)
+}
+
+/// One coarse baseline candidate before Watcher identity is compared.
+#[derive(Debug)]
+pub struct StandingBaselineCandidateRow {
+    pub run_id: String,
+    pub actions_json: String,
+    pub standing_command: Option<String>,
+    pub standing_interval: Option<i64>,
+    pub standing_generation: Option<i64>,
+    pub standing_manual: Option<i64>,
+}
+
+pub fn standing_baseline_from_rows(
+    rows: impl IntoIterator<Item = StandingBaselineCandidateRow>,
+    outcomes: impl IntoIterator<Item = String>,
+    request: &StandingBaselineRequest,
+) -> Option<neha::computer::ShellOutput> {
+    let (command, interval, generation) = request.comparable_identity()?;
+    let manual = i64::from(request.manual);
+    let rows = rows.into_iter().collect::<Vec<_>>();
+    if rows.iter().any(|row| {
+        row.standing_command.is_none()
+            || row.standing_interval.is_none()
+            || row.standing_generation.is_none()
+            || row.standing_manual.is_none()
+    }) {
+        return None;
+    }
+    let baselines = standing_baseline_runs(outcomes)?;
+    for row in rows {
+        if row.standing_command.as_deref() != Some(command)
+            || row.standing_interval != Some(interval)
+            || row.standing_generation != Some(generation)
+            || row.standing_manual != Some(manual)
+        {
+            continue;
+        }
+        let Ok(run) = row.run_id.parse::<Id>() else {
+            return None;
+        };
+        if !baselines.contains(&run) {
+            continue;
+        }
+        match standing_baseline_shell(row.run_id, row.actions_json) {
+            StandingBaselineCandidate::Shell(shell) => {
+                if shell.is_some() {
+                    return shell;
+                }
+            }
+            StandingBaselineCandidate::Invalid => return None,
+        }
+    }
+    None
+}
+
+pub fn standing_baseline_shell(run_id: String, actions_json: String) -> StandingBaselineCandidate {
+    if run_id.parse::<Id>().is_err() {
+        return StandingBaselineCandidate::Invalid;
+    }
+    let Ok(actions) = serde_json::from_str::<Vec<ActionDto>>(&actions_json) else {
+        return StandingBaselineCandidate::Invalid;
+    };
+    StandingBaselineCandidate::Shell(
+        actions
+            .last()
+            .and_then(|action| action.shell.as_deref().cloned()),
+    )
+}
+
+impl MessageRow {
+    pub fn into_view(self) -> Result<MessageView, StoreError> {
+        Ok(MessageView {
+            id: id(self.message_id)?,
+            chat: id(self.chat_id)?,
+            author: json(&self.author)?,
+            acting: optional_id(self.acting_id)?,
+            text: self.text,
+            file: optional_id(self.file_id)?,
+            card: optional_json(self.card_json)?,
+            at: timestamp(self.at)?,
+            seq: seq(self.seq)?,
+            run: optional_id(self.run_id)?,
+            runs: json(&self.runs_json)?,
+            mentions: json(&self.mentions_json)?,
+            all_bots: boolean(self.all_bots)?,
+            thread_id: optional_id(self.thread_id)?,
+            reply_to: optional_id(self.reply_to_id)?,
+            handoff: optional_json(self.handoff_json)?,
+            compacted: Some(boolean(self.compacted)?),
+            compacted_summary: self.compacted_summary,
+            run_summary: None,
+            automation: optional_json(self.automation_json)?,
+
+            app_context: Vec::new(),
+        })
+    }
+}
+
+impl ThreadRow {
+    pub fn into_snapshot(self) -> Result<ThreadSnapshot, StoreError> {
+        let status = scalar(self.last_run_status)?;
+        Ok(ThreadSnapshot {
+            status,
+            thread: ThreadView {
+                id: id(self.thread_id)?,
+                chat: id(self.group_id)?,
+                author: json(&self.author)?,
+                preview: self.preview,
+                card: self.card_kind,
+                file: optional_id(self.file_id)?,
+                created: timestamp(self.created)?,
+                created_seq: seq(self.created_seq)?,
+                reply_count: count(self.reply_count)?,
+                latest: optional_json(self.latest_json)?,
+                participants: json(&self.participants_json)?,
+                last_activity: timestamp(self.last_activity)?,
+                last_activity_seq: seq(self.last_activity_seq)?,
+            },
+        })
+    }
+}
+
+impl FileRow {
+    pub fn into_view(self) -> Result<FileView, StoreError> {
+        Ok(FileView {
+            id: id(self.file_id)?,
+            chat: id(self.chat_id)?,
+            name: self.name,
+            media_type: self.media_type,
+            size: bytes(self.size)?,
+            sha256: self.sha256,
+            author: json(&self.author)?,
+            acting: optional_id(self.acting_id)?,
+            at: timestamp(self.at)?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl TaskRow {
+    pub fn into_view(self) -> Result<TaskView, StoreError> {
+        Ok(TaskView {
+            task: id(self.task_id)?,
+            group: id(self.group_id)?,
+            root_message: id(self.root_message_id)?,
+            thread: id(self.thread_id)?,
+            owner: id(self.owner_id)?,
+            assignee: optional_id(self.assignee_id)?,
+            tags: json(&self.tags_json)?,
+            needs: json(&self.needs_json)?,
+            state: scalar(self.state)?,
+            active_run: optional_id(self.active_run_id)?,
+            claimed_by: optional_id(self.claimed_by_id)?,
+            created: timestamp(self.created)?,
+            changed_seq: seq(self.changed_seq)?,
+        })
+    }
+}
+
+impl CompactionRow {
+    pub fn into_view(self) -> Result<CompactionView, StoreError> {
+        Ok(CompactionView {
+            chat: id(self.chat_id)?,
+            thread: optional_id(self.thread_id)?,
+            bot: id(self.bot_id)?,
+            up_to_seq: seq(self.up_to_seq)?,
+            summary: self.summary,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl StandingHistoryRow {
+    pub fn into_view(self) -> Result<StandingWorkFireView, StoreError> {
+        Ok(StandingWorkFireView {
+            scheduled_at: timestamp(self.scheduled_at)?,
+            fired_at: timestamp(self.fired_at)?,
+            outcome: json(&self.outcome_json)?,
+            run_status: self.run_status.map(scalar).transpose()?,
+            run_error: self.run_error,
+        })
+    }
+}
+
+impl RunRow {
+    pub fn into_view(self) -> Result<RunView, StoreError> {
+        let usage = Usage {
+            uncached_input: bytes(self.usage_uncached_input)?,
+            cache_read: bytes(self.usage_cache_read)?,
+            cache_write: bytes(self.usage_cache_write)?,
+            output: bytes(self.usage_output)?,
+            reasoning: bytes(self.usage_reasoning)?,
+        };
+        Ok(RunView {
+            cwd_configured: false,
+            id: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            command: id(self.command_id)?,
+            settles_command: false,
+            allow_silent: false,
+            origin: scalar(self.origin)?,
+            standing_work: optional_id(self.standing_work_id)?,
+            quiet: boolean(self.quiet)?,
+            standing_command: self.standing_command,
+            standing_interval: self.standing_interval.map(bytes).transpose()?,
+            standing_generation: self.standing_generation.map(bytes).transpose()?,
+            standing_scheduled_at: optional_timestamp(self.standing_scheduled_at)?,
+            standing_manual: boolean(self.standing_manual)?,
+            standing_instruction: None,
+            session_time_zone: None,
+            budget_deadline: None,
+            message: id(self.message_id)?,
+            thread_id: optional_id(self.thread_id)?,
+            subagent: optional_id(self.subagent)?,
+            subagent_title: self.subagent_title,
+            subagent_parent: optional_id(self.subagent_parent)?,
+            input: self.input,
+            result: self.result,
+            delivered: boolean(self.delivered)?,
+            seq: seq(self.seq)?,
+            started: optional_seq(self.started_seq)?,
+            started_at: optional_timestamp(self.started_at)?,
+            // RunRow has no physical end-time column. RunReadRow fills this
+            // from the RunFinished event at usage_seq; RunShow skips the field.
+            finished_at: None,
+            status: scalar(self.status)?,
+            reply: optional_id(self.reply_id)?,
+            usage: Some(usage),
+            usage_seq: seq(self.usage_seq)?,
+            error: self.error,
+            approval: optional_id(self.approval_id)?,
+            vault_request: optional_id(self.vault_request_id)?,
+            question: optional_id(self.question_id)?,
+            cwd: self.cwd,
+            cwd_writable: boolean(self.cwd_writable)?,
+            once_grant: None,
+            once_read_grant: None,
+            computer: optional_id(self.computer_id)?,
+            access: optional_json(self.access_json)?,
+            tainted: self.tainted.map(boolean).transpose()?,
+            steps: json::<Vec<StepDto>>(&self.steps_json)?
+                .into_iter()
+                .map(StepView::from)
+                .collect(),
+            actions: json::<Vec<ActionDto>>(&self.actions_json)?
+                .into_iter()
+                .map(ActionView::from)
+                .collect(),
+            plan: json(&self.plan_json)?,
+            waiting: optional_json(self.waiting_json)?,
+        })
+    }
+}
+
+impl ActionRow {
+    pub fn into_view(self) -> Result<ActionView, StoreError> {
+        Ok(ActionView {
+            id: id(self.action_id)?,
+            step: u32::try_from(self.step)
+                .map_err(|_| corrupt("projection action step is out of range"))?,
+            tool: self.tool,
+            arguments: json(&self.arguments_json)?,
+            server: optional_id(self.server_id)?,
+            computer: optional_id(self.computer_id)?,
+            skill: optional_id(self.skill_id)?,
+            script: self.script,
+            script_sha256: self.script_sha256,
+            finished: boolean(self.finished)?,
+            status: scalar(self.status)?,
+            output: self.output,
+            shell: optional_json(self.shell_json)?,
+            truncated: boolean(self.truncated)?,
+            omitted_bytes: bytes(self.omitted_bytes)?,
+            error: self.error,
+            image: self.image_sha256,
+        })
+    }
+}
+
+impl PageRow {
+    pub fn into_view(self) -> Result<PageView, StoreError> {
+        Ok(PageView {
+            id: id(self.page_id)?,
+            chat: id(self.chat_id)?,
+            owner: id(self.owner_id)?,
+            bot: id(self.bot_id)?,
+            title: self.title,
+            access: json(&self.access)?,
+            read_only: boolean(self.read_only)?,
+            current_version: count(self.current_version)?,
+            media_type: self.media_type,
+            size: bytes(self.size)?,
+            sha256: self.sha256,
+            created: timestamp(self.created)?,
+            updated: timestamp(self.updated)?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+pub fn page_summary(page: PageView, account: Id) -> PageSummary {
+    PageSummary {
+        id: page.id,
+        chat: page.chat,
+        title: page.title,
+        current_version: page.current_version,
+        owner: page.owner,
+        bot: page.bot,
+        access: page.access,
+        shared: page.owner != account,
+        updated: page.updated,
+    }
+}
+
+pub fn bot_usages(
+    rows: Vec<RunUsageRow>,
+    now: Timestamp,
+) -> Result<HashMap<Id, BotUsage>, StoreError> {
+    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+    let seven_days = now.as_microseconds().saturating_sub(7 * DAY_MICROS);
+    let thirty_days = now.as_microseconds().saturating_sub(30 * DAY_MICROS);
+    let mut usages: HashMap<Id, BotUsage> = HashMap::new();
+    for row in rows {
+        let bot = id(row.bot_id)?;
+        let started = timestamp(row.started_at)?;
+        let usage = Usage {
+            uncached_input: bytes(row.uncached_input)?,
+            cache_read: bytes(row.cache_read)?,
+            cache_write: bytes(row.cache_write)?,
+            output: bytes(row.output)?,
+            reasoning: bytes(row.reasoning)?,
+        };
+        let aggregate = usages.entry(bot).or_default();
+        aggregate.since = Some(aggregate.since.map_or(started, |since| since.min(started)));
+        // `Usage` addition saturates. Folding rows in Rust avoids SQLite's
+        // integer-overflow error and PostgreSQL NUMERIC-to-BIGINT overflow.
+        aggregate.total += usage;
+        let started = started.as_microseconds();
+        if started <= now.as_microseconds() && started >= thirty_days {
+            aggregate.last_30_days += usage;
+            if started >= seven_days {
+                aggregate.last_7_days += usage;
+            }
+        }
+    }
+    Ok(usages)
+}
+
+/// The Standing Work firing columns needed to rebuild its public history view.
+#[derive(Debug)]
+pub struct StandingHistoryRow {
+    pub scheduled_at: i64,
+    pub fired_at: i64,
+    pub outcome_json: String,
+    pub run_status: Option<String>,
+    pub run_error: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct PageVersionReadRow {
+    pub page_id: String,
+    pub version: i64,
+    pub media_type: String,
+    pub size: i64,
+    pub sha256: String,
+    pub at: i64,
+    pub seq: i64,
+}
+
+#[derive(Debug)]
+pub struct QuestionReadRow {
+    pub question_id: String,
+    pub message_id: Option<String>,
+    pub run_id: String,
+    pub chat_id: String,
+    pub bot_id: String,
+    pub acting_id: String,
+    pub step: i64,
+    pub call: String,
+    pub input_json: String,
+    pub decision_json: Option<String>,
+    pub answer_id: Option<String>,
+    pub expired: i64,
+    pub closed: i64,
+    pub expires_at: Option<i64>,
+    pub seq: i64,
+}
+
+#[derive(Debug)]
+pub struct MessageCursorReadRow {
+    pub chat_id: String,
+    pub message_id: String,
+    pub seq: i64,
+    pub at: i64,
+    pub thread_id: Option<String>,
+    pub author: String,
+    pub reply_to_id: Option<String>,
+    pub handoff_json: Option<String>,
+    pub text: String,
+    pub file_id: Option<String>,
+    pub card_json: Option<String>,
+}
+
+impl SubagentReadRow {
+    pub fn into_run(self) -> Result<SubagentRun, StoreError> {
+        Ok(SubagentRun {
+            id: id(self.run_id)?,
+            subagent: id(self.subagent)?,
+            chat: id(self.chat_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            origin: scalar(self.origin)?,
+            seq: seq(self.seq)?,
+            started_at: optional_timestamp(self.started_at)?,
+            status: scalar(self.status)?,
+            title: self.subagent_title,
+            result: self.result,
+            error: self.error,
+            steps: count(self.step_count)?,
+            plan: count(self.plan_count)?,
+            tainted: self.tainted.map(boolean).transpose()?,
+        })
+    }
+}
+
+impl PageVersionReadRow {
+    pub fn into_version(self) -> Result<(Id, crate::state::PageVersionView), StoreError> {
+        Ok((
+            id(self.page_id)?,
+            crate::state::PageVersionView {
+                version: count(self.version)?,
+                media_type: self.media_type,
+                size: u64::try_from(self.size)
+                    .map_err(|_| corrupt("page version size is negative"))?,
+                sha256: self.sha256,
+                at: timestamp(self.at)?,
+                seq: seq(self.seq)?,
+            },
+        ))
+    }
+}
+
+impl QuestionReadRow {
+    pub fn into_view(self) -> Result<crate::state::QuestionView, StoreError> {
+        Ok(crate::state::QuestionView {
+            question: id(self.question_id)?,
+            message: id(self
+                .message_id
+                .ok_or_else(|| corrupt("question row is missing message_id"))?)?,
+            run: id(self.run_id)?,
+            chat: id(self.chat_id)?,
+            bot: id(self.bot_id)?,
+            acting: id(self.acting_id)?,
+            step: count(self.step)?,
+            index: 0,
+            call: self.call,
+            input: json(&self.input_json)?,
+            decision: optional_json(self.decision_json)?,
+            answer: optional_id(self.answer_id)?,
+            expired: boolean(self.expired)?,
+            closed: boolean(self.closed)?,
+            expires_at: self.expires_at.map(timestamp).transpose()?,
+            seq: seq(self.seq)?,
+        })
+    }
+}
+
+impl MessageCursorReadRow {
+    pub fn into_view(self) -> Result<MessageView, StoreError> {
+        Ok(MessageView {
+            id: id(self.message_id)?,
+            chat: id(self.chat_id)?,
+            author: json(&self.author)?,
+            acting: None,
+            text: self.text,
+            file: optional_id(self.file_id)?,
+            card: optional_json(self.card_json)?,
+            app_context: Vec::new(),
+            at: timestamp(self.at)?,
+            seq: seq(self.seq)?,
+            run: None,
+            runs: Vec::new(),
+            mentions: Vec::new(),
+            all_bots: false,
+            thread_id: optional_id(self.thread_id)?,
+            reply_to: optional_id(self.reply_to_id)?,
+            handoff: optional_json(self.handoff_json)?,
+            compacted: Some(false),
+            compacted_summary: None,
+            run_summary: None,
+            // A cursor row keeps only the fields a history window needs; a
+            // Message compacted out of `proj_messages` has no attribution left.
+            automation: None,
+        })
+    }
+}

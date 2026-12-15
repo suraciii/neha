@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::deployment::ensure_real_directory;
 use crate::home::Home;
 use crate::secrets::Secrets;
-use crate::store::{Store, StoreError, StoredPushSubscription, StoredSecret};
+use crate::store::{StoreError, StoredPushSubscription, StoredSecret};
 
 #[cfg(feature = "test-support")]
 static FAIL_CLEANUP: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
@@ -89,7 +89,7 @@ fn mcp_credential(name: &str) -> Option<Option<Id>> {
 /// part of the import.
 pub(crate) async fn import(
     home: &Home,
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: &Secrets,
 ) -> Result<(), StoreError> {
     validate_legacy_paths(home)?;
@@ -358,7 +358,7 @@ fn read_entry(entry: &fs::DirEntry) -> Result<Vec<u8>, StoreError> {
 }
 
 fn io_error(error: std::io::Error) -> StoreError {
-    StoreError::Database(sqlx::Error::Io(error))
+    StoreError::Database(error.to_string())
 }
 
 /// Returns whether a legacy sealed Provider, MCP, or VAPID value is present.

@@ -37,14 +37,16 @@ async fn invalidate_restored_credentials_inner(
     space_id: Option<&str>,
     require_database: bool,
 ) -> Result<(), StoreError> {
-    let home = Home::resolve(root)?;
-    home.validate_layout()?;
+    let home = Home::resolve(root).map_err(|error| StoreError::Home(error.to_string()))?;
+    home.validate_layout()
+        .map_err(|error| StoreError::Home(error.to_string()))?;
     ensure_real_directory(&home.root().join("db"))?;
     ensure_real_directory(&home.root().join("state"))?;
     if require_database {
         ensure_database_present(&home)?;
     }
-    crate::home::rename_legacy_database(home.root())?;
+    crate::home::rename_legacy_database(home.root())
+        .map_err(|error| StoreError::Home(error.to_string()))?;
     match std::fs::symlink_metadata(home.db_path()) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => {
@@ -53,7 +55,7 @@ async fn invalidate_restored_credentials_inner(
             ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(StoreError::Database(sqlx::Error::Io(error))),
+        Err(error) => return Err(StoreError::Database(error.to_string())),
     }
 
     let store = Arc::new(Store::open_with_space(&home, space_id).await?);
@@ -81,7 +83,7 @@ async fn invalidate_restored_credentials_inner(
         // plaintext Worker tokens and push state can follow the normal
         // import path; a Home with ciphertext takes the failure path below.
         std::fs::create_dir_all(home.root().join("secrets"))
-            .map_err(|error| StoreError::Database(sqlx::Error::Io(error)))?;
+            .map_err(|error| StoreError::Database(error.to_string()))?;
     }
     let secrets = if key_missing {
         Err(StoreError::Corrupt(
@@ -90,7 +92,7 @@ async fn invalidate_restored_credentials_inner(
     } else {
         Secrets::load_with_kek(
             &home,
-            Arc::clone(&store),
+            store.clone(),
             store.space_scope().to_owned(),
             deployment,
             kek,
@@ -99,7 +101,7 @@ async fn invalidate_restored_credentials_inner(
         .map_err(|error| StoreError::Corrupt(error.to_string()))
     };
     let imported = match &secrets {
-        Ok(secrets) => crate::legacy::import(&home, &store, secrets).await,
+        Ok(secrets) => crate::legacy::import(&home, store.as_ref(), secrets).await,
         Err(error) => Err(StoreError::Corrupt(error.to_string())),
     };
     let discarded = if imported.is_err() {
@@ -137,7 +139,7 @@ fn ensure_database_present(home: &Home) -> Result<(), StoreError> {
                 ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(StoreError::Database(sqlx::Error::Io(error))),
+            Err(error) => return Err(StoreError::Database(error.to_string())),
         }
     }
     Err(StoreError::Corrupt(
@@ -152,6 +154,6 @@ pub(crate) fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {
             "a restored Space directory is not a real directory".to_owned(),
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(StoreError::Database(sqlx::Error::Io(error))),
+        Err(error) => Err(StoreError::Database(error.to_string())),
     }
 }

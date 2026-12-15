@@ -2730,7 +2730,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
         .await
         .unwrap();
     let message_one = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:message:one",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2741,7 +2741,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
     )
     .await;
     let message_two = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:message:two",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2758,7 +2758,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
     )
     .await;
     let message_three = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:message:three",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2773,7 +2773,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
     )
     .await;
     let message_four = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:message:four",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2784,7 +2784,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
     )
     .await;
     let message_five = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:message:five",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2798,7 +2798,7 @@ async fn seed_history<F: ContractFixture>() -> (ContractStores, HistoryContract)
     // Matching words in another Conversation must never leak into search,
     // window, or Thread-activity queries on either backend.
     let _other_message = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:message:other",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2876,7 +2876,7 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
         .await
         .unwrap();
     let _message_one = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:file:one",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2910,7 +2910,7 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
         .await
         .unwrap();
     let message_two = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:file:two",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2921,7 +2921,7 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
     )
     .await;
     let message_three = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "history:file:three",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -2963,13 +2963,17 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
     // match after it.
     let request = history_search(group, max, &["blue", "latte"]);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [message_three, message_two]
     );
     // Cross-field splits (one word only in text, one only in filename) do not
     // match on either backend.
     let request = history_search(group, max, &["attachment", "notes"]);
-    assert!(search_history(&fixture.store, request).await.is_empty());
+    assert!(
+        search_history(fixture.store.as_ref(), request)
+            .await
+            .is_empty()
+    );
     // The carrier answers with its File so the Model can name it.
     let matches = fixture
         .store
@@ -2986,13 +2990,16 @@ async fn history_search_matches_a_file_name_on_its_carrier<F: ContractFixture>()
     let mut request = history_search(group, max, &["blue", "latte"]);
     request.limit = 1;
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [message_three]
     );
     let mut request = history_search(group, max, &["blue", "latte"]);
     request.limit = 1;
     request.before_seq = Some(message_three);
-    assert_eq!(search_history(&fixture.store, request).await, [message_two]);
+    assert_eq!(
+        search_history(fixture.store.as_ref(), request).await,
+        [message_two]
+    );
 }
 
 async fn history_thread_activity_stops_at_the_cutoff<F: ContractFixture>() {
@@ -3002,7 +3009,7 @@ async fn history_thread_activity_stops_at_the_cutoff<F: ContractFixture>() {
 
     // One root and one reply in the first Thread; each later root starts its
     // own Thread.
-    let activity = group_activity(&fixture.store, group, max).await;
+    let activity = group_activity(fixture.store.as_ref(), group, max).await;
     assert!(
         activity
             .iter()
@@ -3027,13 +3034,13 @@ async fn history_thread_activity_stops_at_the_cutoff<F: ContractFixture>() {
 
     // A bound before the reply shows the Thread's older state, and a Thread
     // that did not exist yet is absent.
-    let activity = group_activity(&fixture.store, group, history.message_one).await;
+    let activity = group_activity(fixture.store.as_ref(), group, history.message_one).await;
     assert_eq!(
         activity,
         [(history.thread_one, history.message_one, 0)],
         "only the first Thread existed at the earlier cursor"
     );
-    let activity = group_activity(&fixture.store, group, history.message_three).await;
+    let activity = group_activity(fixture.store.as_ref(), group, history.message_three).await;
     assert!(
         activity
             .iter()
@@ -3111,12 +3118,12 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
     // Every word must appear; the newest match comes first.
     let request = history_search(chat, max, &["blue", "latte"]);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_two, history.message_one]
     );
     let request = history_search(chat, max, &["latte"]);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [
             history.message_three,
             history.message_two,
@@ -3125,25 +3132,31 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
     );
     // No Message holds both words, so the AND fails even though each matches.
     let request = history_search(chat, max, &["blue", "mocha"]);
-    assert!(search_history(&fixture.store, request).await.is_empty());
+    assert!(
+        search_history(fixture.store.as_ref(), request)
+            .await
+            .is_empty()
+    );
     // Two-character words bypass the trigram prefilter and still match.
     let request = history_search(chat, max, &["部署", "脚本"]);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_three, history.message_two]
     );
     // LIKE wildcards, backslashes, quotes, and 3-char CJK trigrams match
     // literally on both SQLite FTS5 and PostgreSQL.
     let request = history_search(chat, max, &[r#"100%_raw\path"#, r#""quoted""#, "部署中"]);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_four]
     );
     // Unescaped `%` or `_` would match "blue" in message_one/two/five.
     for literal in ["bl%e", "bl_e"] {
         let request = history_search(chat, max, &[literal]);
         assert!(
-            search_history(&fixture.store, request).await.is_empty(),
+            search_history(fixture.store.as_ref(), request)
+                .await
+                .is_empty(),
             "literal wildcard {literal:?} must not match as a LIKE pattern"
         );
     }
@@ -3152,13 +3165,13 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
     let mut request = history_search(chat, max, &["blue"]);
     request.author = Some(HistoryAuthor::Bot);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_five, history.message_two]
     );
     let mut request = history_search(chat, max, &["blue"]);
     request.author = Some(HistoryAuthor::User);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_one]
     );
 
@@ -3166,13 +3179,13 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
     let mut request = history_search(chat, max, &["latte"]);
     request.thread = Some(history.thread_one);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_two, history.message_one]
     );
     let mut request = history_search(chat, max, &["latte"]);
     request.thread = Some(history.thread_two);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_three]
     );
 
@@ -3181,19 +3194,19 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
     request.since = Some(history_at(20));
     request.until = Some(history_at(30));
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_three, history.message_two]
     );
     let mut request = history_search(chat, max, &["latte"]);
     request.until = Some(history_at(10));
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_one]
     );
     let mut request = history_search(chat, max, &["latte"]);
     request.since = Some(history_at(30));
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_three]
     );
 
@@ -3201,23 +3214,23 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
     let mut request = history_search(chat, max, &["latte"]);
     request.before_seq = Some(history.message_two);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_one]
     );
     let mut request = history_search(chat, max, &["latte"]);
     request.before_seq = Some(history.message_three);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_two, history.message_one]
     );
     let request = history_search(chat, history.message_two, &["latte"]);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_two, history.message_one]
     );
     let request = history_search(chat, history.message_one, &["latte"]);
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_one]
     );
 
@@ -3225,13 +3238,13 @@ async fn history_search_holds_every_word_author_time_and_cursor<F: ContractFixtu
     let mut request = history_search(chat, max, &["latte"]);
     request.limit = 1;
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_three]
     );
     let mut request = history_search(chat, max, &["latte"]);
     request.limit = 2;
     assert_eq!(
-        search_history(&fixture.store, request).await,
+        search_history(fixture.store.as_ref(), request).await,
         [history.message_three, history.message_two]
     );
 }
@@ -3245,7 +3258,7 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     let mut request = history_window(chat, max, 4);
     request.around_seq = Some(history.message_two);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [
             history.message_one,
             history.message_two,
@@ -3256,7 +3269,7 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     let mut request = history_window(chat, max, 3);
     request.around_seq = Some(history.message_two);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [
             history.message_two,
             history.message_three,
@@ -3267,14 +3280,14 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     let mut request = history_window(chat, max, 1);
     request.around_seq = Some(history.message_two);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_two]
     );
     let mut request = history_window(chat, max, 4);
     request.around_seq = Some(history.message_two);
     request.thread = Some(history.thread_one);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_one, history.message_two]
     );
 
@@ -3282,14 +3295,14 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     let mut request = history_window(chat, max, 2);
     request.after_seq = Some(history.message_one);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_two, history.message_three]
     );
     let mut request = history_window(chat, max, 10);
     request.after_seq = Some(history.message_one);
     request.before_seq = Some(history.message_four);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_two, history.message_three]
     );
 
@@ -3297,13 +3310,13 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     let mut request = history_window(chat, max, 2);
     request.before_seq = Some(history.message_three);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_one, history.message_two]
     );
     // Neither cursor: the newest Messages, ascending.
     let request = history_window(chat, max, 2);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_four, history.message_five]
     );
 
@@ -3311,13 +3324,13 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     let mut request = history_window(chat, history.message_three, 10);
     request.after_seq = Some(history.message_one);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_two, history.message_three]
     );
     let mut request = history_window(chat, history.message_three, 4);
     request.around_seq = Some(history.message_two);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [
             history.message_one,
             history.message_two,
@@ -3328,7 +3341,7 @@ async fn history_window_reads_around_after_before_and_the_cutoff<F: ContractFixt
     let mut request = history_window(chat, history.message_one, 4);
     request.around_seq = Some(history.message_two);
     assert_eq!(
-        read_history(&fixture.store, request).await,
+        read_history(fixture.store.as_ref(), request).await,
         [history.message_one]
     );
 }
@@ -4158,7 +4171,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     }
 
     append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "search:msg:wild-user",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -4174,7 +4187,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     )
     .await;
     append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "search:msg:second-carrier",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -4190,7 +4203,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     )
     .await;
     append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "search:msg:decoy",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -4205,7 +4218,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     )
     .await;
     append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "search:msg:bot",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -4221,7 +4234,7 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     )
     .await;
     let last_seq = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "search:msg:other",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -5376,7 +5389,7 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
         .unwrap();
 
     let root_seq = append_history_message(
-        &fixture.store,
+        fixture.store.as_ref(),
         "parity:root",
         EventDraft::new(
             EventKind::MessageAdded,
@@ -5948,7 +5961,10 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     let meta = fixture.store.projection_metadata().await.unwrap();
     assert_eq!(meta.last_seq, last_seq);
     assert!(meta.additive_projections_present);
-    assert_eq!(meta.trust(), ProjectionTrust::Trusted);
+    assert_eq!(
+        meta.trust(crate::schema::build_schema_version()),
+        ProjectionTrust::Trusted
+    );
 
     let (rebuilt_two, rebuilt_seq) = fixture.store.rebuild_projections().await.unwrap();
     assert_eq!(rebuilt_seq, last_seq);
@@ -5956,7 +5972,12 @@ async fn int4_projections_preload_metadata_and_aux_parity<F: ContractFixture>() 
     assert!(rebuilt_two.questions.contains_key(&question));
     assert!(rebuilt_two.approvals.iter().any(|a| a.approval == approval));
     assert_eq!(
-        fixture.store.projection_metadata().await.unwrap().trust(),
+        fixture
+            .store
+            .projection_metadata()
+            .await
+            .unwrap()
+            .trust(crate::schema::build_schema_version()),
         ProjectionTrust::Trusted
     );
 
@@ -7126,7 +7147,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
 /// statement, and never resurrects a deleted row or overwrites an active one.
 async fn workspace_archive_restore_failure_is_one_cas<F: ContractFixture>() {
     let fixture = F::open().await;
-    let store = &fixture.store;
+    let store = fixture.store.as_ref();
     let computer = Id::new();
     let seeded = WorkspaceArchiveRow {
         computer_id: computer,

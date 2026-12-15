@@ -1,7 +1,21 @@
-//! The Record domain: the persisted read models and their contracts.
+//! The Record domain: persisted read models, state, projections, and ports.
 //!
-//! The Record owns the Space's events, the projected state views, and the
-//! persistence contracts around them. This crate carries the state views;
-//! the schema, store, and projection contracts join it in later phases.
+//! The Record owns the Space's events, the projected state views, the commit
+//! plan, and the backend-neutral persistence contracts. SQL implementations
+//! live in `neha-record-sql` (and temporarily in the Space shell).
 
+pub mod approval_text;
+pub mod audience;
+pub mod billing;
+pub mod channel;
+pub mod clock;
+pub mod commit;
+pub mod config;
+pub mod entities;
+pub mod locks;
+pub mod ownership;
+pub mod projection;
 pub mod state;
+pub mod store;
+pub mod store_error;
+pub mod wait_window;

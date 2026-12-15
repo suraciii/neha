@@ -27,6 +27,7 @@ use crate::billing::{
 };
 use crate::seam::{ComputeUsageDebit, DelegatedModels, HostedComputePricing};
 use crate::state::SharedState;
+#[cfg(test)]
 use crate::store::Store;
 
 /// How long one Hosted Compute session runs before its next ledger slice.
@@ -116,7 +117,7 @@ fn charge_slice(
 
 /// Meters worker-backed Hosted Computer sessions for one Space.
 pub struct ComputeMeter {
-    store: Store,
+    store: Arc<dyn crate::store::RecordBackend>,
     state: SharedState,
     space_id: Option<Id>,
     delegated: Option<Arc<dyn DelegatedModels>>,
@@ -194,7 +195,7 @@ impl ComputeMeter {
     /// Builds a meter with the production 60-second slice interval.
     #[must_use]
     pub fn new(
-        store: Store,
+        store: Arc<dyn crate::store::RecordBackend>,
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
@@ -215,7 +216,7 @@ impl ComputeMeter {
     /// Builds a meter with an explicit slice interval (tests inject a short one).
     #[must_use]
     pub fn new_with_settle_interval(
-        store: Store,
+        store: Arc<dyn crate::store::RecordBackend>,
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
@@ -239,7 +240,7 @@ impl ComputeMeter {
     /// time deterministic.
     #[allow(clippy::too_many_arguments)]
     fn with_clock(
-        store: Store,
+        store: Arc<dyn crate::store::RecordBackend>,
         state: SharedState,
         space_id: Option<Id>,
         delegated: Option<Arc<dyn DelegatedModels>>,
@@ -393,11 +394,13 @@ impl ComputeMeter {
     pub async fn check_allowed(&self, owner: Id, acting: Id) -> Result<(), ComputeRefusal> {
         let worker = self.worker_runtime();
         check_compute_allowed(ComputeCheckContext {
-            store: &self.store,
+            store: self.store.as_ref(),
             delegated_models: self.delegated.as_ref(),
             space_id: self.space_id,
             pricing: self.pricing.as_deref(),
-            worker_runtime: worker.as_deref(),
+            worker_runtime: worker
+                .as_deref()
+                .map(|worker| worker as &dyn crate::billing::BillingNotifier),
             owner,
             acting_user: acting,
             now: Timestamp::now(),
@@ -715,7 +718,7 @@ impl ComputeMeter {
         let (Some(delegated), Some(space_id)) = (&self.delegated, self.space_id) else {
             return;
         };
-        reconcile_unsynced_compute_usage(&self.store, delegated, space_id).await;
+        reconcile_unsynced_compute_usage(self.store.as_ref(), delegated, space_id).await;
         // The replay marks each row synced; re-read to learn whether every one
         // landed, or the read itself failed, instead of assuming this attempt
         // succeeded.
@@ -1373,7 +1376,7 @@ mod tests {
         delegated.debit_ok.store(false, Ordering::SeqCst);
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1446,7 +1449,7 @@ mod tests {
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1483,7 +1486,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(Arc::clone(&delegated) as Arc<dyn DelegatedModels>),
@@ -1566,7 +1569,7 @@ mod tests {
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::new(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1632,7 +1635,7 @@ mod tests {
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1676,7 +1679,7 @@ mod tests {
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::new(
-            store.clone(),
+            store.backend(),
             state.clone(),
             Some(space_id),
             Some(meter),
@@ -1711,7 +1714,7 @@ mod tests {
             policy_gate: Mutex::new(None),
         });
         let paused_meter = ComputeMeter::new(
-            store,
+            store.backend(),
             state,
             Some(space_id),
             Some(paused),
@@ -1739,7 +1742,7 @@ mod tests {
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::new(
-            store,
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1772,7 +1775,7 @@ mod tests {
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1832,7 +1835,7 @@ mod tests {
         });
         let meter: Arc<dyn DelegatedModels> = free.clone();
         let meter = ComputeMeter::with_clock(
-            store,
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1865,7 +1868,7 @@ mod tests {
         let space_id = delegated.space_id;
         let meter: Arc<dyn DelegatedModels> = delegated.clone();
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(meter),
@@ -1937,7 +1940,7 @@ mod tests {
         // The DelegatedModels stub would answer $0.06/hr; the Control Plane
         // row says $0.12/hr and must win for both kinds of Hosted deployment.
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(delegated.clone() as Arc<dyn DelegatedModels>),
@@ -1974,7 +1977,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(delegated.clone() as Arc<dyn DelegatedModels>),
@@ -2026,7 +2029,7 @@ mod tests {
         let space_id = delegated.space_id;
         delegated.debit_ok.store(false, Ordering::SeqCst);
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(delegated.clone() as Arc<dyn DelegatedModels>),
@@ -2070,7 +2073,7 @@ mod tests {
         let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter = ComputeMeter::new_with_settle_interval(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(delegated.clone() as Arc<dyn DelegatedModels>),
@@ -2120,7 +2123,7 @@ mod tests {
         let (_dir, store, state, delegated, clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter = ComputeMeter::with_clock(
-            store.clone(),
+            store.backend(),
             state,
             Some(space_id),
             Some(delegated.clone() as Arc<dyn DelegatedModels>),
@@ -2159,7 +2162,7 @@ mod tests {
         let (_dir, store, state, delegated, _clock) = fixture().await;
         let space_id = delegated.space_id;
         let meter = ComputeMeter::new_with_settle_interval(
-            store,
+            store.backend(),
             state,
             Some(space_id),
             Some(delegated as Arc<dyn DelegatedModels>),
@@ -2209,7 +2212,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some((Arc::clone(&entered), Arc::clone(&release)));
         let meter = ComputeMeter::new_with_settle_interval(
-            store,
+            store.backend(),
             state,
             Some(space_id),
             Some(delegated as Arc<dyn DelegatedModels>),

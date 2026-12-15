@@ -37,8 +37,10 @@ use tokio::task::JoinHandle;
 use crate::presence::NoticeKind;
 use crate::secrets::{Secrets, SecretsError};
 use crate::state::{ContainerKind, HasGrants, SharedState, State, StateAccess};
+use crate::store::ProjectedStore;
+#[cfg(test)]
+use crate::store::Store as DatabaseStore;
 use crate::store::read::{PushMessage, PushNotificationRequest, PushNotifications, PushRun};
-use crate::store::{ProjectedStore, Store as DatabaseStore};
 
 /// Session-liveness and presence queries the Web Push worker uses without
 /// holding `SpaceServer`.
@@ -267,7 +269,7 @@ impl reqwest::dns::Resolve for PublicResolver {
 
 /// The Space's push devices and signing key.
 pub(crate) struct Push {
-    database: Arc<DatabaseStore>,
+    database: Arc<dyn crate::store::RecordBackend>,
     store: tokio::sync::Mutex<Store>,
     /// A database read or decode failure. Notifications stay disabled until a
     /// later start can read the stored subscription set.
@@ -294,7 +296,7 @@ impl Push {
     /// Push is optional: a broken key or database row disables notifications
     /// instead of refusing to open the Space.
     pub(crate) async fn open(
-        database: Arc<DatabaseStore>,
+        database: Arc<dyn crate::store::RecordBackend>,
         secrets: &Secrets,
         contact: String,
     ) -> Arc<Self> {
@@ -303,7 +305,7 @@ impl Push {
 
     /// Loads this Space's push state around an existing connection pool.
     pub(crate) async fn with_http(
-        database: Arc<DatabaseStore>,
+        database: Arc<dyn crate::store::RecordBackend>,
         secrets: &Secrets,
         contact: String,
         client: Arc<reqwest::Client>,

@@ -300,7 +300,7 @@ pub(crate) async fn enqueue(
         Some(launch) => {
             crate::bot::commands::runs::inspect_scrubber(
                 &plane.state,
-                &plane.store,
+                plane.store.as_ref(),
                 Some(&plane.secrets),
                 row.acting_user_id,
                 computer,

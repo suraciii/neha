@@ -27,7 +27,6 @@ use serde::Serialize;
 
 use crate::bot::run::recovery::{RecordedToolNames, recorded_call_result};
 use crate::state::{MessageView, State};
-use crate::store::Store;
 use crate::store::read::{
     HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest,
     ThreadActivityRequest, message_model_text,
@@ -90,7 +89,7 @@ impl HistoryScope {
 
 /// Answers one history tool call from the record.
 pub(crate) async fn answer(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     mcp: &dyn RecordedToolNames,
@@ -221,7 +220,7 @@ fn access(
 
 /// Searches one Conversation's history, or lists a Group's Threads.
 async fn search(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     call: &SearchHistoryCall,
@@ -294,7 +293,7 @@ struct SearchQuery<'a> {
 
 /// Searches one Conversation for Messages that hold every word.
 async fn search_matches(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     query: &SearchQuery<'_>,
@@ -388,7 +387,7 @@ struct ThreadListQuery {
 
 /// Lists a Group's Threads, most recently active first.
 async fn thread_list(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     query: &ThreadListQuery,
@@ -502,7 +501,7 @@ async fn thread_list(
 
 /// Lists a Group's most recently active Threads, or reads one Thread.
 async fn group_read(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     call: &GroupReadCall,
@@ -534,7 +533,7 @@ async fn group_read(
 
 /// Reads one Group Thread's Messages, oldest first.
 async fn group_thread(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     thread: Id,
@@ -585,7 +584,7 @@ async fn group_thread(
 
 /// Searches the whole Group's history at its latest cursor.
 async fn group_search(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     call: &GroupSearchCall,
@@ -753,7 +752,7 @@ fn canvas_snippet(content: &str, terms: &[String]) -> String {
 }
 
 /// Reads the record's latest cursor, which a Group tool reads as it stands.
-async fn live_seq(store: &Store) -> Result<Seq, LoopError> {
+async fn live_seq(store: &dyn crate::store::RecordBackend) -> Result<Seq, LoopError> {
     store
         .last_seq()
         .await
@@ -762,7 +761,7 @@ async fn live_seq(store: &Store) -> Result<Seq, LoopError> {
 
 /// Reads one window of Messages or one recorded tool result.
 async fn read(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     mcp: &dyn RecordedToolNames,
@@ -852,7 +851,7 @@ async fn read(
 /// Group Memory entry at `seq` so `read_history(around_seq=<memory.seq>)`
 /// stays inside that entry's Thread without widening arbitrary cursors.
 async fn anchor_thread(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     scope: &HistoryScope,
     seq: Seq,

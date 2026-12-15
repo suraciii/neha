@@ -703,7 +703,7 @@ pub mod test_support {
     use crate::identity::Identity;
     use crate::secrets::Secrets;
     use crate::state::State;
-    use crate::store::{Store, StoreError, StoreReader};
+    use crate::store::{StoreError, StoreReader};
 
     pub use super::{start_with_clock, start_with_presence_clock};
 
@@ -1230,8 +1230,8 @@ pub mod test_support {
     }
 
     /// Returns the runtime's Record.
-    pub fn store(server: &SpaceServer) -> &Store {
-        &server.store
+    pub fn store(server: &SpaceServer) -> &crate::store::ProjectedStore {
+        server.store.as_ref()
     }
 
     /// Appends through the production projection, State, wakeup, and publish path.
@@ -1440,6 +1440,7 @@ pub mod test_support {
             .expect("a PostgreSQL runtime has a Pod")
             .drain()
             .await
+            .map_err(StoreError::from)
     }
 
     /// Renews the Pod row without touching any Space lease.
@@ -1450,6 +1451,7 @@ pub mod test_support {
             .expect("a PostgreSQL runtime has a Pod")
             .renew()
             .await
+            .map_err(StoreError::from)
     }
 
     /// Writes one durable wakeup deadline under the lease.
@@ -1526,7 +1528,7 @@ pub mod test_support {
         /// The Space's home directory, reconstructed for tests that inspect it.
         pub home: Home,
         /// The record.
-        pub store: &'a Store,
+        pub store: &'a crate::store::ProjectedStore,
         /// The in-process projection.
         pub state: crate::state::StateRef<'a>,
         /// The Provider keys.
@@ -2105,7 +2107,7 @@ pub mod test_support {
 
             Fields {
                 home: Home::resolve(&self.home_root).expect("the running Space home"),
-                store: &server.store,
+                store: server.store.as_ref(),
                 state: &server.state,
                 secrets: &server.secrets,
                 identity: &server.identity,

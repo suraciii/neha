@@ -46,7 +46,7 @@ use zeroize::Zeroizing;
 
 use crate::secrets::{Secrets, SecretsError};
 use crate::state::State;
-use crate::store::{Store, StoreError, StoredVaultValue};
+use crate::store::{StoreError, StoredVaultValue};
 
 /// One Vault entry a run's actions receive through their environment.
 ///
@@ -281,7 +281,7 @@ pub(super) fn vault_listing(state: &State, viewer: Id, chat: Option<Id>) -> Vaul
 /// that lands during the probe re-reads only the changed row.
 pub(super) async fn vault_list_json(
     listing: VaultListing,
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: &Secrets,
     state: crate::state::StateRef<'_>,
 ) -> Value {
@@ -373,7 +373,7 @@ pub(super) async fn vault_list_json(
 /// projection changed while it was probed is queried again.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn vault_entry_readable(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: &Secrets,
     state: crate::state::StateRef<'_>,
     entry: Id,
@@ -446,7 +446,7 @@ pub(super) fn open_stored_vault_value(
 
 /// Re-reads one changed entry without turning a query failure into a missing row.
 pub(super) async fn refresh_vault_value(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     entry: Id,
     values: &mut HashMap<Id, StoredVaultValue>,
 ) -> Result<(), StoreError> {
@@ -490,7 +490,7 @@ fn current_vault_value(
 /// replacement re-reads only this entry before the bounded retry expires.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn read_selected_vault_value(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
@@ -518,7 +518,7 @@ pub(super) async fn read_selected_vault_value(
 /// behind.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn read_selected_vault_value_bounded(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
@@ -543,7 +543,7 @@ pub(super) async fn read_selected_vault_value_bounded(
 /// corrupt row is unreadable, and a changed generation refreshes only this
 /// entry before the bounded retry expires.
 async fn read_vault_value_bounded<F>(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     secrets: &Secrets,
     mut selected: VaultValueRef,
     values: &mut HashMap<Id, StoredVaultValue>,
@@ -683,7 +683,7 @@ pub(crate) struct SecretFieldTarget<'a> {
 /// entry cleanly. Fails closed with a value-free error if the entry is
 /// unavailable, unreadable, or lacks the requested secret field.
 pub(crate) async fn resolve_secret_field(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     target: SecretFieldTarget<'_>,
@@ -950,7 +950,7 @@ fn current_owner_vault_value(
 /// the read. Every failure is value-free: it names the entry or field, never
 /// a value or ciphertext.
 pub(crate) async fn resolve_owner_vault_field(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
@@ -1235,7 +1235,7 @@ pub(crate) fn usable_ssh_credential(
 /// treated as absent. The credential is validated before it is returned, and
 /// it is never repeated in an error.
 pub(crate) async fn ssh_auth_from_credential(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
@@ -1314,7 +1314,7 @@ pub(crate) async fn ssh_auth_from_credential(
 /// unreadable, and an entry whose schema cannot derive distinct delivery names
 /// is left out too rather than failing the entries that can arrive.
 pub(super) async fn secret_environment(
-    store: &Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
     owner: Id,
@@ -1567,7 +1567,7 @@ mod tests {
         field: &str,
     ) -> Result<ResolvedVaultField, String> {
         resolve_owner_vault_field(
-            &space.plane.store,
+            space.plane.store.as_ref(),
             &space.plane.state,
             &space.plane.secrets,
             owner,

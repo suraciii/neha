@@ -330,7 +330,7 @@ pub(crate) struct PrerequisiteEvidence {
 /// conversational text. Titles and names are escaped and cut, so a rendered
 /// line never passes the byte bound.
 pub(crate) async fn load_prerequisite_evidence(
-    store: &crate::store::Store,
+    store: &dyn crate::store::RecordBackend,
     state: crate::state::StateRef<'_>,
     run: Id,
 ) -> HashMap<Id, PrerequisiteEvidence> {

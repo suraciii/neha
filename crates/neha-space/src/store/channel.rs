@@ -5,9 +5,9 @@
 use neha::id::Id;
 use neha::time::Timestamp;
 
+use super::StoredChannelConnection;
+use super::sql_error::SqlError as StoreError;
 use crate::db::{DbExec, DbRow};
-
-use super::{StoreError, StoredChannelConnection};
 
 /// The portable column list of `channel_connections`.
 pub(crate) const CONNECTION_COLUMNS: &str = "id, user_id, channel_kind, target_bot_id, \
@@ -98,7 +98,8 @@ async fn clear_other_connections_for_key(
     let rows = exec.fetch_all(q).await?;
     for other in rows {
         let id = required_id(other.get_str("id")?)?;
-        delete_channel_connection_with_secret(exec, id, &crate::channel::secret_name(id)).await?;
+        delete_channel_connection_with_secret(exec, id, &neha_record::channel::secret_name(id))
+            .await?;
     }
     Ok(())
 }
@@ -662,7 +663,8 @@ pub(crate) async fn delete_channel_connections_for_user(
     let mut removed = Vec::with_capacity(rows.len());
     for row in rows {
         let id = required_id(row.get_str("id")?)?;
-        delete_channel_connection_with_secret(exec, id, &crate::channel::secret_name(id)).await?;
+        delete_channel_connection_with_secret(exec, id, &neha_record::channel::secret_name(id))
+            .await?;
         removed.push(id);
     }
     Ok(removed)

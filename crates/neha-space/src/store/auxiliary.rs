@@ -12,10 +12,11 @@ use neha::time::Timestamp;
 
 use crate::db::{DbExec, DbVal, Sql, batch_chunks};
 
+use super::sql_error::SqlError as StoreError;
 use super::{
     CommandRecord, ContinuationWrite, MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS,
-    ReasoningRow, ReasoningSummary, RunMetadataWrite, StoreError, StoredPushSubscription,
-    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, thinking_level_from_text,
+    ReasoningRow, ReasoningSummary, RunMetadataWrite, StoredPushSubscription, StoredReasoning,
+    StoredRunMetadata, StoredSecret, StoredVaultValue, thinking_level_from_text,
     thinking_level_to_text,
 };
 

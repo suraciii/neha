@@ -27,6 +27,7 @@ use super::preload::{
     PRELOAD_CHUNK, PRELOAD_PAIR_CHUNK, PreloadBatch, PreloadError, PreloadRequest,
     projection_snapshot, requested_pairs,
 };
+use super::read::FromDbRow;
 use super::read::{
     ACTION_COLUMNS, ACTIVE_RUN_STATUSES, ActionImageRow, ActiveSubagentRun, BotReplyQuery,
     CompletionTaskIds, DeliveryContext, DeliveryContextQuery, FILE_COLUMNS, FileSearch,
@@ -45,10 +46,51 @@ use super::read::{
     sorted_unique_ids, sqlite_fts_query, standing_baseline_from_rows, total,
 };
 use super::rows::event_from_row;
+use super::sql_error::SqlError;
+use super::sql_error::SqlError as StoreError;
 use super::{
     ApprovalRouting, EventPage, PageRouting, RawEvent, RawEventPage, Routing, RoutingIds,
-    RunRouting, StoreError, TaskRouting,
+    RunRouting, TaskRouting,
 };
+
+/// The internal error of one preload read before it becomes a [`PreloadError`].
+enum PreloadReadError {
+    Sql(SqlError),
+    Preload(PreloadError),
+}
+
+impl From<sqlx::Error> for PreloadReadError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Sql(SqlError::from(error))
+    }
+}
+
+impl From<SqlError> for PreloadReadError {
+    fn from(error: SqlError) -> Self {
+        Self::Sql(error)
+    }
+}
+
+impl From<neha_record::store_error::StoreError> for PreloadReadError {
+    fn from(error: neha_record::store_error::StoreError) -> Self {
+        Self::Sql(SqlError::from(error))
+    }
+}
+
+impl From<PreloadError> for PreloadReadError {
+    fn from(error: PreloadError) -> Self {
+        Self::Preload(error)
+    }
+}
+
+impl From<PreloadReadError> for PreloadError {
+    fn from(error: PreloadReadError) -> Self {
+        match error {
+            PreloadReadError::Sql(error) => Self::Store(error.into()),
+            PreloadReadError::Preload(error) => error,
+        }
+    }
+}
 
 const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, command, data \
                       FROM events";
@@ -721,8 +763,17 @@ pub(crate) async fn read_raw_events_from(
 /// watermark inside the caller's repeatable-read snapshot transaction.
 pub(crate) async fn read_preload(
     exec: &mut DbExec<'_>,
-    mut request: PreloadRequest,
+    request: PreloadRequest,
 ) -> Result<PreloadBatch, PreloadError> {
+    read_preload_inner(exec, request)
+        .await
+        .map_err(PreloadError::from)
+}
+
+async fn read_preload_inner(
+    exec: &mut DbExec<'_>,
+    mut request: PreloadRequest,
+) -> Result<PreloadBatch, PreloadReadError> {
     let expected_seq = request.expected_seq;
     let mut marker_q = exec.sql();
     marker_q
@@ -2061,7 +2112,7 @@ async fn read_handoff_count(
         }
     }
     q.push(" AND bot_id IS NULL)");
-    total(exec.fetch_i64(q).await?)
+    total(exec.fetch_i64(q).await?).map_err(StoreError::from)
 }
 
 async fn read_lane_runs(
@@ -2593,6 +2644,7 @@ async fn read_compaction(
         .as_ref()
         .map(|row| CompactionRow::from_db_row(row)?.into_view())
         .transpose()
+        .map_err(StoreError::from)
 }
 
 async fn read_questions_in(
@@ -2611,7 +2663,8 @@ async fn read_questions_in(
         .await?
         .iter()
         .map(|row| QuestionReadRow::from_db_row(row)?.into_view())
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)
 }
 
 async fn read_question(
@@ -2631,6 +2684,7 @@ async fn read_question(
         .as_ref()
         .map(|row| QuestionReadRow::from_db_row(row)?.into_view())
         .transpose()
+        .map_err(StoreError::from)
 }
 
 async fn read_approval(
@@ -2740,6 +2794,7 @@ async fn read_standing_history(
         .iter()
         .map(|row| StandingHistoryRow::from_db_row(row)?.into_view())
         .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)
         .map(Some)
 }
 
@@ -2881,7 +2936,10 @@ async fn search_messages(
     }
     rows.sort_by_key(|row| std::cmp::Reverse(row.seq));
     rows.truncate(search.limit);
-    rows.into_iter().map(MessageRow::into_view).collect()
+    rows.into_iter()
+        .map(MessageRow::into_view)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)
 }
 
 fn push_search_files_select(q: &mut Sql<'_>) {
@@ -3107,7 +3165,8 @@ async fn search_conversation_history(
         .await?
         .iter()
         .map(|row| MessageRow::from_db_row(row)?.into_view())
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)
 }
 
 async fn read_group_thread_activity(
@@ -3144,13 +3203,13 @@ async fn read_group_thread_activity(
     exec.fetch_all(q)
         .await?
         .into_iter()
-        .map(|row| {
-            ThreadActivity::from_row(
+        .map(|row| -> Result<ThreadActivity, StoreError> {
+            Ok(ThreadActivity::from_row(
                 row.col_str(0)?,
                 row.col_i64(1)?,
                 row.col_i64(2)?,
                 row.col_i64(3)?,
-            )
+            )?)
         })
         .collect()
 }
@@ -3251,5 +3310,8 @@ async fn read_conversation_window(
         rows.reverse();
         rows
     };
-    rows.into_iter().map(MessageRow::into_view).collect()
+    rows.into_iter()
+        .map(MessageRow::into_view)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::from)
 }

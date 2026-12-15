@@ -1285,7 +1285,7 @@ async fn serve_add_ssh_computer(
         ));
     }
     let auth = crate::vault::ssh_auth_from_credential(
-        &plane.store,
+        plane.store.as_ref(),
         &plane.state,
         &plane.secrets,
         log.acting,
@@ -1523,7 +1523,7 @@ pub(crate) async fn recover_composite(
     if let SpaceManagementCall::AddComputer(arguments) = call {
         return recover_add_computer(plane, action, acting, arguments, fingerprint).await;
     }
-    let store = &plane.store;
+    let store = plane.store.as_ref();
     let Some(steps) = board_steps(call) else {
         return Ok(None);
     };
@@ -1562,7 +1562,7 @@ async fn recover_add_computer(
     arguments: &AddComputerArguments,
     fingerprint: &str,
 ) -> Result<Option<Value>, crate::store::StoreError> {
-    let store = &plane.store;
+    let store = plane.store.as_ref();
     let Some(added_record) = store.command(step_command(action, "add")).await? else {
         return Ok(None);
     };
@@ -1952,7 +1952,8 @@ async fn read_board(
     // The Task list is the Board's own read path, so a Grant change between
     // the two reads refuses the Tasks instead of exposing them.
     let tasks =
-        crate::commands::list_from_bot(&plane.store, &plane.state, board, log.acting).await?;
+        crate::commands::list_from_bot(plane.store.as_ref(), &plane.state, board, log.acting)
+            .await?;
     let tasks = serde_json::from_value::<Vec<TaskView>>(tasks)
         .map_err(|_| ApiError::internal("the Task read returned no Tasks"))?;
     let tasks_total = tasks.len();

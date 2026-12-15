@@ -1,0 +1,2472 @@
+//! The authoritative event audience: who may receive one recorded event, and
+//! the minimal per-viewer shape they receive.
+//!
+//! Two consumers ask this module the same question from different places.
+//! [`candidate_accounts`] tells the live fanout which connections may queue an
+//! event; it is a deliberate superset because the record, not the queue, is the
+//! authority. [`project_for_viewer`] tells a subscription what one account
+//! finally receives after the projection, redaction, and capability rules.
+//! Both read the one kind table in [`of`], and both resolve a resource that Hot
+//! State no longer holds through the same [`AudienceContext`]:
+//!
+//! - [`AudienceContext::Live`] uses routing captured before a commit evicted a
+//!   terminal Run or decided Approval.
+//! - [`AudienceContext::CatchUp`] uses the SQL routing rows behind the
+//!   two-phase Hot-presence fence.
+//! - [`AudienceContext::FullState`] is the complete-State oracle a full
+//!   rebuild produces; nothing was evicted, so State alone answers.
+//!
+//! Live delivery, a catch-up page, and a FullState rebuild therefore resolve
+//! the same event for the same viewer the same way.
+
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
+
+use neha::id::Id;
+use neha::record::{
+    Author, BotAccess, Event, EventKind, GroupMemberRef, GroupPrincipal, PageAccess,
+};
+use neha::surface::{
+    BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
+    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, BOT_WORKING_DIR_CAPABILITY,
+    COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
+    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
+    RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+};
+use neha::vault::VaultTemplate;
+use serde_json::Value;
+
+use crate::commit::CommitRoutingMeta;
+use crate::state::{HasGrants, State};
+use crate::store::{Routing, RoutingIds};
+
+/// Where Hot State no longer has the facts an event names.
+///
+/// A Live context is handed the routing the commit captured before it applied
+/// the event and evicted terminal control rows. A CatchUp context is handed
+/// SQL routing plus the Hot presence observed around that read, so a resource
+/// deleted inside the read window cannot be resurrected. A FullState context
+/// is the test/rebuild oracle whose State is complete.
+#[derive(Clone, Copy)]
+pub enum AudienceContext<'a> {
+    /// A live commit: routing was captured before commit eviction.
+    Live {
+        /// The Hot State after the commit applied and evicted.
+        state: &'a State,
+        /// Pre-eviction routing for Runs, Approvals, Questions, and Vault
+        /// requests the commit touched. Absent when the commit evicted none.
+        routing: Option<&'a CommitRoutingMeta>,
+    },
+    /// Catch-up from the record: SQL routing plus its Hot-presence fence.
+    CatchUp {
+        /// The Hot State at the page read.
+        state: &'a State,
+        /// SQL routing plus the Hot presence observed around that read.
+        authority: Option<&'a RoutingAuthority>,
+    },
+    /// A complete State: nothing was evicted, so State alone answers.
+    #[cfg_attr(not(test), allow(dead_code))]
+    FullState(&'a State),
+}
+
+/// The Hot resources one page observed while reading its routing rows.
+#[derive(Default)]
+pub struct HotPresence {
+    runs: HashSet<Id>,
+    approvals: HashSet<Id>,
+    tasks: HashSet<Id>,
+    pages: HashSet<Id>,
+}
+
+impl HotPresence {
+    /// Records which requested resources Hot State held at one observation.
+    pub fn observe(state: &State, ids: &RoutingIds) -> Self {
+        let requested_approvals = ids.approvals.iter().copied().collect::<HashSet<_>>();
+        Self {
+            runs: ids
+                .runs
+                .iter()
+                .filter(|run| state.runs.contains_key(run))
+                .copied()
+                .collect(),
+            approvals: if requested_approvals.is_empty() {
+                HashSet::new()
+            } else {
+                state
+                    .approvals
+                    .iter()
+                    .filter(|approval| requested_approvals.contains(&approval.approval))
+                    .map(|approval| approval.approval)
+                    .collect()
+            },
+            tasks: ids
+                .tasks
+                .iter()
+                .filter(|task| state.tasks.contains_key(task))
+                .copied()
+                .collect(),
+            pages: ids
+                .pages
+                .iter()
+                .filter(|page| state.page_acls.contains_key(page))
+                .copied()
+                .collect(),
+        }
+    }
+}
+
+/// Routing rows plus the Hot presence observed at their linearization point.
+pub struct RoutingAuthority {
+    /// The SQL routing rows for one record page.
+    pub routing: Routing,
+    /// Which requested resources Hot State held after the routing read.
+    pub hot: HotPresence,
+}
+
+impl RoutingAuthority {
+    /// Drops the routes of resources deleted inside the read window.
+    ///
+    /// A resource present before SQL but absent afterwards was deleted between
+    /// the two observations, so its old route must not resurrect it. A resource
+    /// absent at both observations is historical/evicted state and keeps its
+    /// route.
+    pub fn retain_live(&mut self, before: &HotPresence) {
+        self.routing
+            .runs
+            .retain(|run, _| !before.runs.contains(run) || self.hot.runs.contains(run));
+        self.routing.approvals.retain(|approval, _| {
+            !before.approvals.contains(approval) || self.hot.approvals.contains(approval)
+        });
+        self.routing
+            .tasks
+            .retain(|task, _| !before.tasks.contains(task) || self.hot.tasks.contains(task));
+        self.routing
+            .pages
+            .retain(|page, _| !before.pages.contains(page) || self.hot.pages.contains(page));
+    }
+}
+
+/// The resource identifiers one record page needs to route its events.
+pub fn routing_ids(events: &[Event]) -> RoutingIds {
+    let mut runs = HashSet::new();
+    let mut approvals = HashSet::new();
+    let mut tasks = HashSet::new();
+    let mut pages = HashSet::new();
+    for event in events {
+        for (key, ids) in [
+            ("run", &mut runs),
+            ("approval", &mut approvals),
+            ("task", &mut tasks),
+            ("page", &mut pages),
+        ] {
+            if let Some(id) = event_id(event, key) {
+                ids.insert(id);
+            }
+        }
+    }
+    let sorted = |ids: HashSet<Id>| {
+        let mut ids = ids.into_iter().collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    RoutingIds {
+        runs: sorted(runs),
+        approvals: sorted(approvals),
+        tasks: sorted(tasks),
+        pages: sorted(pages),
+    }
+}
+
+/// The resolved delivery audience of one event for the live queue.
+///
+/// `Everyone` is the Space-wide audience (the fanout stops filtering);
+/// `Accounts` is a deliberate superset of the accounts the final projection may
+/// show it to; `Nobody` queues no event payload at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Audience {
+    /// Every account in the Space.
+    Everyone,
+    /// The listed accounts may receive it.
+    Accounts(HashSet<Id>),
+    /// No account may receive it.
+    Nobody,
+}
+
+/// One event kind's audience rule armed with the payload facts it names.
+///
+/// [`of`] is the only table that maps a kind to a rule; the candidate and
+/// viewer paths below both match this small enum instead of keeping their own
+/// per-kind lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Every account reads it.
+    Everyone,
+    /// Accounts that administer the Space read it.
+    Admins,
+    /// No account reads it.
+    Nobody,
+    /// The author and the acting User read it, through the shared gates.
+    Own,
+    /// Accounts that may use the named Bot read it.
+    BotUsers,
+    /// A shared Bot's picture or description change reaches its Users; any
+    /// other update stays Own.
+    BotSharedUpdate,
+    /// Readers of the named Group read it.
+    GroupReaders,
+    /// Group creation, joins, and leaves follow their own membership rule.
+    GroupMembership,
+    /// A deletion reaches the members it records, or everyone when public.
+    GroupDeletion,
+    /// A grant reaches its principal and the Group's readers.
+    GroupGrant,
+    /// Readers of the Group that holds the named Task read it.
+    TaskReaders,
+    /// Readers of the named Board read it.
+    BoardReaders,
+    /// Board lifecycle and Grant changes can invalidate a reader's access.
+    BoardAccess,
+    /// A Message or File follows its Conversation's stream.
+    ConversationStream,
+    /// An Approval follows its Conversation, redacted for non-actors.
+    ApprovalStream,
+    /// A Question or its terminal outcome reaches its Conversation's readers.
+    QuestionReaders,
+    /// A Run's own stream: the Acting User, while the Conversation is readable.
+    RunStream,
+    /// Page content follows the Page's own ACL.
+    PageContent,
+    /// A share change reaches both sides of the change.
+    PageSharing,
+    /// A deletion reaches the audience the Page had.
+    PageDeletion,
+    /// A transfer reaches both owners and the Page's audience.
+    PageTransfer,
+    /// A Provider is Space-wide without an owner, and its owner's with one.
+    Provider,
+    /// A Space MCP server is every member's; a personal one its owner's.
+    McpScope,
+    /// A Space skill is every member's; a Bot's is subject to Bot access.
+    Skill,
+    /// A Bot-scoped memory or rule is hidden once the reader loses the Bot.
+    BotRestricted,
+}
+
+/// The authoritative audience rule for every event kind.
+///
+/// Exhaustive over [`EventKind::ALL`] by construction: adding a kind without a
+/// row is a compile error, and there is no wildcard arm.
+#[must_use]
+pub fn of(kind: EventKind) -> Kind {
+    match kind {
+        // Space-wide facts every member can already read.
+        EventKind::UserJoined
+        | EventKind::UserRemoved
+        | EventKind::UserUpdated
+        | EventKind::UserTransferred
+        | EventKind::SpaceUpdated
+        | EventKind::SpaceQuotasUpdated
+        | EventKind::SpaceReviewModel
+        | EventKind::BotAccessChanged
+        | EventKind::BotDeleted
+        | EventKind::PluginRemoved => Kind::Everyone,
+        // The pending invitation and package metadata belong to Admins only.
+        EventKind::InvitationChanged
+        | EventKind::PluginInstalled
+        | EventKind::PluginUpdated
+        | EventKind::PluginEnabled
+        | EventKind::PluginDisabled
+        | EventKind::PluginReported => Kind::Admins,
+        // The file access a Run pinned is the Computer's, not a User's, event.
+        EventKind::RunAccess => Kind::Nobody,
+        EventKind::BotMoved | EventKind::BotRenamed => Kind::BotUsers,
+        EventKind::BotUpdated => Kind::BotSharedUpdate,
+        EventKind::ProviderAdded
+        | EventKind::ProviderUpdated
+        | EventKind::ProviderModelsUpdated
+        | EventKind::ProviderKeyReplaced
+        | EventKind::ProviderRemoved => Kind::Provider,
+        EventKind::GroupCreated | EventKind::GroupMemberAdded | EventKind::GroupMemberRemoved => {
+            Kind::GroupMembership
+        }
+        EventKind::GroupBotSubscriptionSet
+        | EventKind::GroupBoardSet
+        | EventKind::GroupCanvasSaved
+        | EventKind::GroupUpdated => Kind::GroupReaders,
+        EventKind::GroupDeleted => Kind::GroupDeletion,
+        EventKind::GroupGrantSet | EventKind::GroupGrantRevoked => Kind::GroupGrant,
+        EventKind::TaskCreated | EventKind::TaskUpdated | EventKind::TaskStateChanged => {
+            Kind::TaskReaders
+        }
+        EventKind::BoardUpdated => Kind::BoardReaders,
+        EventKind::BoardCreated
+        | EventKind::BoardGrantSet
+        | EventKind::BoardGrantRevoked
+        | EventKind::BoardArchived
+        | EventKind::BoardCanvasSaved
+        | EventKind::BoardDeleted => Kind::BoardAccess,
+        // The compacted span belongs to its Conversation: every Chat or Group
+        // Thread reader with the compaction capability receives it.
+        EventKind::MessageAdded
+        | EventKind::FileAdded
+        | EventKind::FileDeleted
+        | EventKind::ChatCompacted => Kind::ConversationStream,
+        EventKind::PageCreated
+        | EventKind::PageSaved
+        | EventKind::PageRenamed
+        | EventKind::PageArchived => Kind::PageContent,
+        EventKind::PageAccessChanged => Kind::PageSharing,
+        EventKind::PageDeleted => Kind::PageDeletion,
+        EventKind::PageTransferred => Kind::PageTransfer,
+        EventKind::RunQueued
+        | EventKind::RunStarted
+        | EventKind::RunContext
+        | EventKind::RunFinished
+        | EventKind::RunStep
+        | EventKind::ActionStarted
+        | EventKind::ActionFinished
+        | EventKind::RunReply
+        | EventKind::RunSteered
+        | EventKind::SubagentAnswered
+        | EventKind::RunPlanned
+        | EventKind::RunWaiting
+        | EventKind::RunResumed => Kind::RunStream,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired => {
+            Kind::ApprovalStream
+        }
+        EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired => {
+            Kind::QuestionReaders
+        }
+        EventKind::MemoryAdded | EventKind::MemoryAnswered | EventKind::RuleAdded => {
+            Kind::BotRestricted
+        }
+        EventKind::SkillAdded | EventKind::SkillUpdated | EventKind::SkillRemoved => Kind::Skill,
+        EventKind::McpServerAdded
+        | EventKind::McpServerUpdated
+        | EventKind::McpServerRemoved
+        | EventKind::McpServerAuthRequired
+        | EventKind::McpOAuthClientSet
+        | EventKind::McpOAuthClientCleared => Kind::McpScope,
+        // Everything else belongs to its author and the User a Bot acts for,
+        // after the shared Conversation and Run gates.
+        EventKind::BotCreated
+        | EventKind::ComputerCreated
+        | EventKind::ComputerUpdated
+        | EventKind::ComputerRenamed
+        | EventKind::ComputerDeleted
+        | EventKind::ComputerGrantAdded
+        | EventKind::ComputerGrantRemoved
+        | EventKind::LocalExecutionPolicySet
+        | EventKind::ChatCreated
+        | EventKind::GroupStateChanged
+        | EventKind::RuleRemoved
+        | EventKind::BotSkillEnabled
+        | EventKind::BotSkillDisabled
+        | EventKind::BotMcpEnabled
+        | EventKind::BotMcpDisabled
+        | EventKind::MemoryRemoved
+        | EventKind::VaultRequested
+        | EventKind::VaultSaved
+        | EventKind::VaultAnswered
+        | EventKind::VaultDeclined
+        | EventKind::CredentialExpired
+        | EventKind::VaultRemoved
+        | EventKind::VaultUsed
+        | EventKind::VaultUpdated
+        | EventKind::VaultRequestGranted
+        | EventKind::ScreenControl
+        | EventKind::StandingWorkAdded
+        | EventKind::StandingWorkUpdated
+        | EventKind::StandingWorkRemoved
+        | EventKind::StandingWorkFired
+        | EventKind::StandingWorkFingerprint
+        | EventKind::StandingWorkAutoPaused
+        | EventKind::StandingWorkStopped
+        | EventKind::NotificationMuted
+        | EventKind::UserInFlightMode
+        | EventKind::UserApprovalMode
+        | EventKind::UserPrimaryBotSet => Kind::Own,
+    }
+}
+
+/// Whether one event can change who reads the events after it on a page.
+///
+/// A catch-up page keeps one [`Visibility`] snapshot and rebuilds it before an
+/// event that can change the answer for later events. The transport only asks
+/// this function; the classification stays here with the audience rules it
+/// belongs to.
+#[must_use]
+pub fn changes_audience(kind: EventKind) -> bool {
+    matches!(
+        of(kind),
+        Kind::GroupMembership
+            | Kind::GroupDeletion
+            | Kind::GroupGrant
+            | Kind::BoardAccess
+            | Kind::PageSharing
+            | Kind::PageDeletion
+            | Kind::PageTransfer
+    ) || matches!(
+        kind,
+        EventKind::BotAccessChanged
+            | EventKind::BotDeleted
+            | EventKind::PageArchived
+            | EventKind::UserRemoved
+    )
+}
+
+/// What the projection lets one account read right now.
+///
+/// The filter is rebuilt when a page starts, never held across a send: a
+/// record page is filtered from a snapshot, and an event that changed the
+/// snapshot reaches the next page.
+#[derive(Clone, Default)]
+pub struct Visibility {
+    /// Whether the account administers the Space.
+    pub administers: bool,
+    /// The Bots the account may use.
+    pub usable_bots: HashSet<Id>,
+    /// The Bots the account owns.
+    pub owned_bots: HashSet<Id>,
+    /// The Chats the account owns and may still open.
+    pub readable_chats: HashSet<Id>,
+    /// The Groups the account currently belongs to.
+    pub readable_groups: HashSet<Id>,
+    /// The Groups the account may write in.
+    pub posting_groups: HashSet<Id>,
+    /// Every Group the projection knows.
+    pub known_groups: HashSet<Id>,
+    /// The (Group, Bot) pairs where the Bot still holds a Group grant.
+    pub group_bots: HashSet<(Id, Id)>,
+    /// The Runs the account acts for.
+    pub readable_runs: HashSet<Id>,
+    /// The Conversation that holds each Approval.
+    pub approval_conversations: HashMap<Id, Id>,
+    /// The Conversation that holds each Run.
+    pub run_conversations: HashMap<Id, Id>,
+    /// The Subagent title of each Run that has one.
+    pub run_subagent_titles: HashMap<Id, String>,
+    /// The Thread that holds each Run, derived from its anchor Message.
+    pub run_threads: HashMap<Id, Option<Id>>,
+    /// The Run each Approval belongs to.
+    pub approval_runs: HashMap<Id, Id>,
+    /// The owner of each Local Computer an event names; a known non-Local
+    /// Computer is recorded as `None` so an unknown/deleted Computer can fail
+    /// closed without hiding a Hosted or SSH Computer's directory.
+    pub local_computer_owners: ComputerLocalOwners,
+    /// The owner of the Local Computer each Run runs on; `None` when the Run's
+    /// recorded Home Computer is not Local. Absent when neither the Run nor
+    /// its recorded Computer names a known machine.
+    pub run_local_owners: HashMap<Id, Option<Id>>,
+    /// The Pages the account may read.
+    pub readable_pages: HashSet<Id>,
+    /// The source Chat, Group, or Board of each Page a page event names.
+    ///
+    /// A Page shared with a Group or Board follows that container's audience;
+    /// an access change must reach the readers of both the old and the new
+    /// source container.
+    pub page_sources: HashMap<Id, Id>,
+    /// The Group that holds each Task.
+    pub task_groups: HashMap<Id, Id>,
+    /// Boards the account may see, including legacy attached Boards.
+    pub readable_boards: HashSet<Id>,
+    /// Only standalone Boards have Conversation and Task streams.
+    pub known_boards: HashSet<Id>,
+    pub posting_boards: HashSet<Id>,
+    pub board_bots: HashSet<(Id, Id)>,
+    /// Whether `readable_chats` and `readable_runs` are the projection's answer
+    /// rather than a test hook's role-only filter.
+    pub readable_chats_known: bool,
+}
+
+/// Local owners of the Computers a projection's events name.
+///
+/// The map type keeps the subscription oracle's `(Id, Id)` construction (all
+/// Local Computers it lists) while projections can record a known non-Local
+/// Computer with no Local owner.
+#[derive(Clone, Debug, Default)]
+pub struct ComputerLocalOwners(HashMap<Id, Option<Id>>);
+
+impl ComputerLocalOwners {
+    fn insert_known(&mut self, computer: Id, owner: Option<Id>) {
+        self.0.insert(computer, owner);
+    }
+
+    fn get(&self, computer: &Id) -> Option<Option<Id>> {
+        self.0.get(computer).copied()
+    }
+}
+
+impl FromIterator<(Id, Id)> for ComputerLocalOwners {
+    fn from_iter<I: IntoIterator<Item = (Id, Id)>>(iter: I) -> Self {
+        Self(
+            iter.into_iter()
+                .map(|(computer, owner)| (computer, Some(owner)))
+                .collect(),
+        )
+    }
+}
+
+/// The routing facts resolved for one Run.
+struct RunFacts {
+    chat: Id,
+    acting: Id,
+    title: Option<String>,
+    thread: Option<Id>,
+    /// The Run's recorded Home Computer. Kept by routing even when the Run
+    /// leaves Hot State and its Bot later moves to another Computer.
+    computer: Option<Id>,
+}
+
+/// The routing facts resolved for one Approval.
+struct ApprovalFacts {
+    chat: Id,
+    acting: Option<Id>,
+}
+
+/// The routing facts resolved for one Question or Vault request.
+struct RequestFacts {
+    chat: Id,
+    acting: Id,
+}
+
+struct ApprovalPage {
+    conversations: HashMap<Id, Id>,
+    runs: HashMap<Id, Id>,
+}
+
+impl AudienceContext<'_> {
+    fn state(&self) -> &State {
+        match self {
+            Self::Live { state, .. } | Self::CatchUp { state, .. } | Self::FullState(state) => {
+                state
+            }
+        }
+    }
+
+    /// Resolves one Run's placement and Subagent facts.
+    ///
+    /// Hot State wins when it still holds the Run. Otherwise Live uses the
+    /// routing captured before eviction and CatchUp uses SQL routing only when
+    /// the Hot-presence fence proves the Run was not deleted inside the read
+    /// window. A route's Thread is preferred because SQL keeps it even when the
+    /// anchor Message left Hot history.
+    fn run(&self, run: Id) -> Option<RunFacts> {
+        let state = self.state();
+        let route = match self {
+            Self::Live { routing, .. } => {
+                routing
+                    .and_then(|meta| meta.runs.get(&run))
+                    .map(|route| RunFacts {
+                        chat: route.chat,
+                        acting: route.acting,
+                        title: route.subagent_title.clone(),
+                        thread: route.thread_id,
+                        computer: route.computer,
+                    })
+            }
+            Self::CatchUp { authority, .. } => authority
+                .and_then(|authority| authority.routing.runs.get(&run))
+                .map(|route| RunFacts {
+                    chat: route.chat,
+                    acting: route.acting,
+                    title: route.subagent_title.clone(),
+                    thread: route.thread_id,
+                    computer: route.computer,
+                }),
+            Self::FullState(_) => None,
+        };
+        if let Some(view) = state.runs.get(&run) {
+            return Some(RunFacts {
+                chat: view.chat,
+                acting: view.acting,
+                title: view.subagent_title.clone(),
+                thread: route
+                    .as_ref()
+                    .and_then(|route| route.thread)
+                    .or_else(|| state.run_thread_id(view)),
+                computer: view
+                    .computer
+                    .or_else(|| route.as_ref().and_then(|route| route.computer)),
+            });
+        }
+        if let Self::CatchUp {
+            authority: Some(authority),
+            ..
+        } = self
+            && authority.hot.runs.contains(&run)
+        {
+            return None;
+        }
+        route
+    }
+
+    /// Resolves one Approval's Conversation and Run.
+    fn approval(&self, approval: Id) -> Option<ApprovalFacts> {
+        let state = self.state();
+        if let Some(view) = state
+            .approvals
+            .iter()
+            .find(|view| view.approval == approval)
+        {
+            return Some(ApprovalFacts {
+                chat: view.chat,
+                acting: Some(view.acting),
+            });
+        }
+        match self {
+            Self::Live { routing, .. } => routing.and_then(|meta| {
+                meta.approvals.get(&approval).map(|route| ApprovalFacts {
+                    chat: route.chat,
+                    acting: Some(route.acting),
+                })
+            }),
+            Self::CatchUp {
+                authority: Some(authority),
+                ..
+            } => {
+                if authority.hot.approvals.contains(&approval) {
+                    return None;
+                }
+                authority
+                    .routing
+                    .approvals
+                    .get(&approval)
+                    .map(|route| ApprovalFacts {
+                        chat: route.chat,
+                        acting: None,
+                    })
+            }
+            Self::CatchUp { .. } | Self::FullState(_) => None,
+        }
+    }
+
+    /// Resolves one Question's Conversation and acting User for the candidate
+    /// audience. Catch-up pages do not request Question routes, and exact
+    /// terminal visibility reads the Run route instead.
+    fn question(&self, question: Id) -> Option<RequestFacts> {
+        let state = self.state();
+        if let Some(view) = state.questions.get(&question) {
+            return Some(RequestFacts {
+                chat: view.chat,
+                acting: view.acting,
+            });
+        }
+        match self {
+            Self::Live { routing, .. } => routing.and_then(|meta| {
+                meta.questions.get(&question).map(|route| RequestFacts {
+                    chat: route.chat,
+                    acting: route.acting,
+                })
+            }),
+            Self::CatchUp { .. } | Self::FullState(_) => None,
+        }
+    }
+
+    /// Resolves one Vault request's Conversation and acting User for the
+    /// candidate audience.
+    fn vault_request(&self, request: Id) -> Option<RequestFacts> {
+        let state = self.state();
+        if let Some(view) = state.vault_requests.get(&request) {
+            return Some(RequestFacts {
+                chat: view.chat,
+                acting: view.acting,
+            });
+        }
+        match self {
+            Self::Live { routing, .. } => routing.and_then(|meta| {
+                meta.vault_requests.get(&request).map(|route| RequestFacts {
+                    chat: route.chat,
+                    acting: route.acting,
+                })
+            }),
+            Self::CatchUp { .. } | Self::FullState(_) => None,
+        }
+    }
+
+    /// Resolves the Group that holds one Task.
+    fn task(&self, task: Id) -> Option<Id> {
+        let state = self.state();
+        if let Some(view) = state.tasks.get(&task) {
+            return Some(view.group);
+        }
+        match self {
+            Self::CatchUp {
+                authority: Some(authority),
+                ..
+            } if !authority.hot.tasks.contains(&task) => {
+                authority.routing.tasks.get(&task).map(|route| route.group)
+            }
+            Self::Live { .. } | Self::CatchUp { .. } | Self::FullState(_) => None,
+        }
+    }
+}
+
+impl Visibility {
+    /// Builds the entries every rule for one event or one record page can read.
+    ///
+    /// The entries are a snapshot of this context: Hot State is authoritative,
+    /// and routing fills only resources Hot no longer holds. The Board lookup
+    /// scans attached Groups because Hot keeps no Board-to-Group index.
+    pub fn for_events(context: &AudienceContext<'_>, account: Id, events: &[Event]) -> Self {
+        let state = context.state();
+        let approval_page = approval_page(context, events);
+        let mut view = Self {
+            administers: state
+                .users
+                .get(&account)
+                .is_some_and(|user| user.role.administers()),
+            readable_chats_known: true,
+            ..Self::default()
+        };
+        let mut conversations = HashSet::new();
+        let mut runs = HashSet::new();
+        let mut tasks = HashSet::new();
+        let mut pages = HashSet::new();
+        let mut bots = HashSet::new();
+        let mut boards = HashSet::new();
+        for event in events {
+            for key in ["chat", "source_chat", "group"] {
+                if let Some(conversation) = event_id(event, key) {
+                    conversations.insert(conversation);
+                }
+            }
+            if let Some(groups) = event.data.get("groups").and_then(Value::as_array) {
+                for group in groups.iter().filter_map(Value::as_str) {
+                    if let Ok(group) = group.parse() {
+                        conversations.insert(group);
+                    }
+                }
+            }
+            for (key, ids) in [
+                ("run", &mut runs),
+                ("task", &mut tasks),
+                ("page", &mut pages),
+                ("bot", &mut bots),
+            ] {
+                if let Some(id) = event_id(event, key) {
+                    ids.insert(id);
+                }
+            }
+            if let Author::Bot(bot) = event.author {
+                bots.insert(bot);
+            }
+            if let Some(computer) = event_id(event, "computer")
+                && let Some(value) = state.computers.get(&computer)
+            {
+                view.local_computer_owners
+                    .insert_known(computer, (value.kind == "local").then_some(value.owner));
+            }
+            if let Some(board) = event_id(event, "board") {
+                boards.insert(board);
+            }
+        }
+
+        for (approval, conversation) in &approval_page.conversations {
+            view.approval_conversations.insert(*approval, *conversation);
+            conversations.insert(*conversation);
+            if let Some(run) = approval_page.runs.get(approval) {
+                view.approval_runs.insert(*approval, *run);
+                runs.insert(*run);
+            }
+        }
+
+        for run in runs {
+            let Some(facts) = context.run(run) else {
+                continue;
+            };
+            // Resolve the Run's recorded Home Computer, not its Bot's current
+            // one: a Bot moved to a Hosted Computer must not expose the
+            // directory a Run worked in on its old Local Computer.
+            if let Some(computer) = facts.computer
+                && let Some(value) = state.computers.get(&computer)
+            {
+                let owner = (value.kind == "local").then_some(value.owner);
+                view.run_local_owners.insert(run, owner);
+                view.local_computer_owners.insert_known(value.id, owner);
+            }
+            view.run_conversations.insert(run, facts.chat);
+            view.run_threads.insert(run, facts.thread);
+            conversations.insert(facts.chat);
+            if let Some(title) = facts.title {
+                view.run_subagent_titles.insert(run, title);
+            }
+            if facts.acting == account && state.reads_conversation(facts.chat, account) {
+                view.readable_runs.insert(run);
+            }
+        }
+
+        for task in tasks {
+            let Some(group) = context.task(task) else {
+                continue;
+            };
+            view.task_groups.insert(task, group);
+            conversations.insert(group);
+        }
+
+        for page in pages {
+            if state.page_readable(page, account) {
+                view.readable_pages.insert(page);
+            }
+            if let Some(acl) = state.page_acls.get(&page) {
+                view.page_sources.insert(page, acl.source_chat);
+                // An access change must reach the readers of the source
+                // container too: they are the ones that lose the Page.
+                conversations.insert(acl.source_chat);
+            }
+        }
+
+        let bot_ids: Vec<Id> = bots.iter().copied().collect();
+        for bot in bots {
+            if let Some(bot) = state.bots.get(&bot) {
+                if bot.access.allows(bot.owner, account) {
+                    view.usable_bots.insert(bot.id);
+                }
+                if bot.owner == account {
+                    view.owned_bots.insert(bot.id);
+                }
+            }
+        }
+
+        for board in boards {
+            if let Some(board) = state.boards.get(&board)
+                && state.board_readable(board, account, view.administers)
+            {
+                view.readable_boards.insert(board.board);
+            }
+        }
+
+        for conversation in conversations {
+            if let Some(chat) = state.chats.get(&conversation) {
+                if state.reads_chat(conversation, account).is_some() {
+                    view.readable_chats.insert(chat.id);
+                }
+            } else if let Some(board) = state
+                .boards
+                .get(&conversation)
+                .filter(|board| board.standalone)
+            {
+                view.known_boards.insert(conversation);
+                let grants = board.grants();
+                if grants.can_read(account) {
+                    view.readable_boards.insert(conversation);
+                }
+                if !board.archived && grants.can_post(account) {
+                    view.posting_boards.insert(conversation);
+                }
+                for bot in &bot_ids {
+                    if grants.bot_role(*bot).is_some() {
+                        view.board_bots.insert((conversation, *bot));
+                    }
+                }
+            } else if state.groups.contains_key(&conversation) {
+                view.known_groups.insert(conversation);
+                if state.user_in_group(conversation, account) {
+                    view.readable_groups.insert(conversation);
+                }
+                if state
+                    .group_role(conversation, account)
+                    .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+                {
+                    view.posting_groups.insert(conversation);
+                }
+                for bot in &bot_ids {
+                    if state.bot_role(conversation, *bot).is_some() {
+                        view.group_bots.insert((conversation, *bot));
+                    }
+                }
+            }
+        }
+        view
+    }
+}
+
+/// Resolves every Approval a record page names in one pass over Hot State.
+///
+/// A page may name up to 256 distinct Approvals, so resolving each one by
+/// scanning `state.approvals` would be quadratic while the shared read guard is
+/// held. The routing lookup runs only for requested Approvals Hot no longer
+/// holds, and CatchUp respects the two-phase Hot-presence fence.
+fn approval_page(context: &AudienceContext<'_>, events: &[Event]) -> ApprovalPage {
+    let requested = routing_ids(events)
+        .approvals
+        .into_iter()
+        .collect::<HashSet<_>>();
+    let mut page = ApprovalPage {
+        conversations: HashMap::new(),
+        runs: HashMap::new(),
+    };
+    if requested.is_empty() {
+        return page;
+    }
+    note_approval_hot_scan();
+    for approval in &context.state().approvals {
+        if !requested.contains(&approval.approval) {
+            continue;
+        }
+        page.conversations.insert(approval.approval, approval.chat);
+        page.runs.insert(approval.approval, approval.run);
+    }
+    match context {
+        AudienceContext::Live {
+            routing: Some(meta),
+            ..
+        } => {
+            for approval in &requested {
+                if page.conversations.contains_key(approval) {
+                    continue;
+                }
+                if let Some(route) = meta.approvals.get(approval) {
+                    page.conversations.insert(*approval, route.chat);
+                    page.runs.insert(*approval, route.run);
+                }
+            }
+        }
+        AudienceContext::CatchUp {
+            authority: Some(authority),
+            ..
+        } => {
+            for approval in &requested {
+                if page.conversations.contains_key(approval)
+                    || authority.hot.approvals.contains(approval)
+                {
+                    continue;
+                }
+                if let Some(route) = authority.routing.approvals.get(approval) {
+                    page.conversations.insert(*approval, route.chat);
+                    page.runs.insert(*approval, route.run);
+                }
+            }
+        }
+        AudienceContext::Live { routing: None, .. }
+        | AudienceContext::CatchUp {
+            authority: None, ..
+        }
+        | AudienceContext::FullState(_) => {}
+    }
+    page
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    /// How many times this thread scanned Hot State for an Approval page.
+    static APPROVAL_HOT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn note_approval_hot_scan() {
+    APPROVAL_HOT_SCANS.with(|scans| scans.set(scans.get() + 1));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_approval_hot_scans() {
+    APPROVAL_HOT_SCANS.with(|scans| scans.set(0));
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn approval_hot_scans() -> usize {
+    APPROVAL_HOT_SCANS.with(std::cell::Cell::get)
+}
+
+#[cfg(all(not(test), not(feature = "test-support")))]
+fn note_approval_hot_scan() {}
+
+/// Returns the accounts whose live queue may admit an event.
+///
+/// The set is deliberately a superset: the subscription consumer still applies
+/// the final visibility and projection rules when it dequeues the event. A
+/// resource the routing cannot resolve widens the candidate audience to the
+/// whole Space rather than risk dropping an event that a race makes visible.
+pub fn candidate_accounts(event: &Event, context: &AudienceContext<'_>) -> Audience {
+    let state = context.state();
+    match of(event.kind) {
+        Kind::Everyone => return Audience::Everyone,
+        Kind::Admins => return Audience::Accounts(administrators(state)),
+        Kind::Nobody => return Audience::Nobody,
+        Kind::GroupDeletion => return member_deletion_candidates(event),
+        Kind::BoardAccess if event.kind == EventKind::BoardDeleted => {
+            return if has_board_members(event) {
+                member_deletion_candidates(event)
+            } else {
+                legacy_board_deletion_candidates(state, event)
+            };
+        }
+        Kind::GroupGrant | Kind::BoardAccess => {
+            if event.data.get("principal").and_then(|principal| {
+                serde_json::from_value::<GroupPrincipal>(principal.clone()).ok()
+            }) == Some(GroupPrincipal::Everyone)
+            {
+                return Audience::Everyone;
+            }
+        }
+        Kind::PageDeletion => return page_deletion_candidates(state, event),
+        Kind::Provider if event.data.get("owner").is_none_or(Value::is_null) => {
+            return Audience::Everyone;
+        }
+        Kind::McpScope if event.data.get("scope").and_then(Value::as_str) == Some("space") => {
+            return Audience::Everyone;
+        }
+        Kind::Skill if event.data.get("library").and_then(Value::as_str) == Some("space") => {
+            return Audience::Everyone;
+        }
+        _ => {}
+    }
+    parties(event, context)
+}
+
+/// The superset audience built from every party one event names.
+fn parties(event: &Event, context: &AudienceContext<'_>) -> Audience {
+    let state = context.state();
+    let mut accounts = HashSet::new();
+    let mut everyone = false;
+    if let Author::User(author) = event.author {
+        accounts.insert(author);
+    }
+    if let Some(acting) = event.acting {
+        accounts.insert(acting);
+    }
+    for key in [
+        "owner",
+        "user",
+        "acting",
+        "from",
+        "to",
+        "creator",
+        "archived_by",
+        "deleted_by",
+        "added_by",
+        "removed_by",
+        "by",
+    ] {
+        add_id(event.data.get(key), &mut accounts);
+    }
+    if let Some(users) = event.data.get("users").and_then(Value::as_array) {
+        for user in users {
+            add_id(Some(user), &mut accounts);
+        }
+    }
+    add_principal(event.data.get("member"), state, &mut accounts);
+    add_principal(event.data.get("principal"), state, &mut accounts);
+
+    if let Some(bot) = data_id(event, "bot")
+        && !add_bot_audience(state, bot, &mut accounts, &mut everyone)
+    {
+        everyone = true;
+    }
+    for key in ["chat", "source_chat", "group"] {
+        if let Some(conversation) = data_id(event, key)
+            && !add_conversation_audience(state, conversation, &mut accounts, &mut everyone)
+        {
+            everyone = true;
+        }
+    }
+    if let Some(groups) = event.data.get("groups").and_then(Value::as_array) {
+        for group in groups.iter().filter_map(Value::as_str) {
+            if let Ok(group) = group.parse()
+                && !add_group_audience(state, group, &mut accounts, &mut everyone)
+            {
+                everyone = true;
+            }
+        }
+    }
+    if let Some(run) = data_id(event, "run")
+        && !add_run_audience(context, run, &mut accounts, &mut everyone)
+    {
+        everyone = true;
+    }
+    if let Some(approval) = data_id(event, "approval")
+        && !add_approval_audience(context, approval, &mut accounts, &mut everyone)
+    {
+        everyone = true;
+    }
+    if let Some(question) = data_id(event, "question")
+        && !add_question_audience(context, question, &mut accounts, &mut everyone)
+    {
+        everyone = true;
+    }
+    if let Some(request) = data_id(event, "request")
+        && !add_request_audience(context, request, &mut accounts, &mut everyone)
+    {
+        everyone = true;
+    }
+    if let Some(page) = data_id(event, "page") {
+        if !add_page_audience(state, page, &mut accounts, &mut everyone) {
+            everyone = true;
+        }
+        if event.kind == EventKind::PageAccessChanged {
+            add_page_access_audience(
+                state,
+                event,
+                event.data.get("previous"),
+                None,
+                &mut accounts,
+                &mut everyone,
+            );
+            add_page_access_audience(
+                state,
+                event,
+                event.data.get("access"),
+                None,
+                &mut accounts,
+                &mut everyone,
+            );
+        } else if event.kind == EventKind::PageTransferred {
+            add_page_access_audience(
+                state,
+                event,
+                event.data.get("access"),
+                None,
+                &mut accounts,
+                &mut everyone,
+            );
+        }
+    }
+    if let Some(task) = data_id(event, "task")
+        && !add_task_audience(state, task, &mut accounts, &mut everyone)
+    {
+        everyone = true;
+    }
+    if let Some(board) = data_id(event, "board") {
+        if matches!(
+            event.kind,
+            EventKind::BoardCreated | EventKind::BoardUpdated
+        ) && state
+            .boards
+            .get(&board)
+            .is_some_and(|board| !board.standalone)
+        {
+            accounts.extend(administrators(state));
+        }
+        if !add_board_audience(state, board, &mut accounts, &mut everyone) {
+            everyone = true;
+        }
+    }
+
+    if everyone {
+        Audience::Everyone
+    } else {
+        Audience::Accounts(accounts)
+    }
+}
+
+// A standalone Board's snapshot always includes its Owner. Attached Boards
+// have no such members, even when newer writers include the empty array.
+fn has_board_members(event: &Event) -> bool {
+    event
+        .data
+        .get("members")
+        .and_then(Value::as_array)
+        .is_some_and(|members| !members.is_empty())
+}
+
+fn member_deletion_candidates(event: &Event) -> Audience {
+    let mut accounts = HashSet::new();
+    if let Author::User(author) = event.author {
+        accounts.insert(author);
+    }
+    if let Some(acting) = event.acting {
+        accounts.insert(acting);
+    }
+    if event
+        .data
+        .get("was_public")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Audience::Everyone;
+    }
+    if let Some(members) = event.data.get("members").and_then(Value::as_array) {
+        for member in members.iter().filter_map(Value::as_str) {
+            if let Ok(member) = member.parse() {
+                accounts.insert(member);
+            }
+        }
+    }
+    Audience::Accounts(accounts)
+}
+
+fn legacy_board_deletion_candidates(state: &State, event: &Event) -> Audience {
+    let mut accounts = HashSet::new();
+    if let Author::User(author) = event.author {
+        accounts.insert(author);
+    }
+    if let Some(acting) = event.acting {
+        accounts.insert(acting);
+    }
+    accounts.extend(administrators(state));
+    let mut everyone = false;
+    add_id(event.data.get("owner"), &mut accounts);
+    if let Some(groups) = event.data.get("groups").and_then(Value::as_array) {
+        for group in groups.iter().filter_map(Value::as_str) {
+            if let Ok(group) = group.parse()
+                && !add_group_audience(state, group, &mut accounts, &mut everyone)
+            {
+                everyone = true;
+            }
+        }
+    }
+    if everyone {
+        Audience::Everyone
+    } else {
+        Audience::Accounts(accounts)
+    }
+}
+
+fn page_deletion_candidates(state: &State, event: &Event) -> Audience {
+    let mut accounts = HashSet::new();
+    let mut everyone = false;
+    if let Author::User(author) = event.author {
+        accounts.insert(author);
+    }
+    if let Some(acting) = event.acting {
+        accounts.insert(acting);
+    }
+    add_page_access_audience(
+        state,
+        event,
+        event.data.get("access"),
+        event.data.get("source_chat"),
+        &mut accounts,
+        &mut everyone,
+    );
+    if everyone {
+        Audience::Everyone
+    } else {
+        Audience::Accounts(accounts)
+    }
+}
+
+fn administrators(state: &State) -> HashSet<Id> {
+    state
+        .users
+        .values()
+        .filter(|user| user.role.administers())
+        .map(|user| user.id)
+        .collect()
+}
+
+fn data_id(event: &Event, key: &str) -> Option<Id> {
+    event_id(event, key)
+}
+
+fn event_id(event: &Event, key: &str) -> Option<Id> {
+    event
+        .data
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse().ok())
+}
+
+/// Returns the Bot an event is about, when it names one.
+fn event_bot(event: &Event) -> Option<Id> {
+    event_id(event, "bot")
+}
+
+/// Returns whether a shared Bot update carries a field every User of the Bot
+/// may read: its picture or its description.
+///
+/// The owner's instructions, grants, Model, and management capability are not
+/// shared; an update that changes only those stays with its owner.
+fn shares_bot_update(event: &Event) -> bool {
+    event.data.get("picture").is_some()
+        || event.data.get("description").is_some()
+        || event.data.get("clear_description").and_then(Value::as_bool) == Some(true)
+}
+
+fn add_id(value: Option<&Value>, accounts: &mut HashSet<Id>) {
+    if let Some(id) = value.and_then(Value::as_str).and_then(|id| id.parse().ok()) {
+        accounts.insert(id);
+    }
+}
+
+fn add_principal(value: Option<&Value>, state: &State, accounts: &mut HashSet<Id>) {
+    let Some(value) = value else {
+        return;
+    };
+    if let Ok(principal) = serde_json::from_value::<GroupPrincipal>(value.clone()) {
+        match principal {
+            GroupPrincipal::User { id } => {
+                accounts.insert(id);
+            }
+            GroupPrincipal::Bot { id } => {
+                if let Some(owner) = state.bots.get(&id).map(|bot| bot.owner) {
+                    accounts.insert(owner);
+                }
+            }
+            GroupPrincipal::Everyone => {}
+        }
+    }
+    if let Ok(member) = serde_json::from_value::<GroupMemberRef>(value.clone()) {
+        match member {
+            GroupMemberRef::User { id } => {
+                accounts.insert(id);
+            }
+            GroupMemberRef::Bot { id } => {
+                if let Some(owner) = state.bots.get(&id).map(|bot| bot.owner) {
+                    accounts.insert(owner);
+                }
+            }
+        }
+    }
+}
+
+fn add_bot_audience(
+    state: &State,
+    bot: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(bot) = state.bots.get(&bot) else {
+        return false;
+    };
+    accounts.insert(bot.owner);
+    match &bot.access {
+        BotAccess::OwnerOnly => {}
+        BotAccess::Everyone => *everyone = true,
+        BotAccess::Named { users } => accounts.extend(users),
+    }
+    true
+}
+
+fn add_group_audience(
+    state: &State,
+    group: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(group) = state.groups.get(&group) else {
+        return false;
+    };
+    accounts.insert(group.owner);
+    if group.everyone.is_some() {
+        *everyone = true;
+    }
+    for member in &group.members {
+        match member.member {
+            GroupMemberRef::User { id } => {
+                accounts.insert(id);
+            }
+            GroupMemberRef::Bot { id } => {
+                if let Some(owner) = state.bots.get(&id).map(|bot| bot.owner) {
+                    accounts.insert(owner);
+                }
+            }
+        }
+    }
+    true
+}
+
+fn add_conversation_audience(
+    state: &State,
+    conversation: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    if let Some(chat) = state.chats.get(&conversation) {
+        accounts.insert(chat.owner);
+        return add_bot_audience(state, chat.bot, accounts, everyone);
+    }
+    if state
+        .boards
+        .get(&conversation)
+        .is_some_and(|board| board.standalone)
+    {
+        return add_board_audience(state, conversation, accounts, everyone);
+    }
+    add_group_audience(state, conversation, accounts, everyone)
+}
+
+fn add_run_audience(
+    context: &AudienceContext<'_>,
+    run: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(facts) = context.run(run) else {
+        return false;
+    };
+    accounts.insert(facts.acting);
+    add_conversation_audience(context.state(), facts.chat, accounts, everyone)
+}
+
+fn add_approval_audience(
+    context: &AudienceContext<'_>,
+    approval: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(facts) = context.approval(approval) else {
+        return false;
+    };
+    if let Some(acting) = facts.acting {
+        accounts.insert(acting);
+    }
+    add_conversation_audience(context.state(), facts.chat, accounts, everyone)
+}
+
+fn add_question_audience(
+    context: &AudienceContext<'_>,
+    question: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(facts) = context.question(question) else {
+        return false;
+    };
+    accounts.insert(facts.acting);
+    add_conversation_audience(context.state(), facts.chat, accounts, everyone)
+}
+
+fn add_request_audience(
+    context: &AudienceContext<'_>,
+    request: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(facts) = context.vault_request(request) else {
+        return false;
+    };
+    accounts.insert(facts.acting);
+    add_conversation_audience(context.state(), facts.chat, accounts, everyone)
+}
+
+fn add_page_audience(
+    state: &State,
+    page: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(page) = state.page_acls.get(&page) else {
+        return false;
+    };
+    add_page_access(
+        state,
+        page.owner,
+        Some(page.source_chat),
+        &page.access,
+        accounts,
+        everyone,
+    );
+    true
+}
+
+fn add_page_access_audience(
+    state: &State,
+    event: &Event,
+    access: Option<&Value>,
+    source_chat: Option<&Value>,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) {
+    let Some(access) =
+        access.and_then(|value| serde_json::from_value::<PageAccess>(value.clone()).ok())
+    else {
+        return;
+    };
+    let owner = match event.author {
+        Author::User(owner) => owner,
+        Author::Bot(_) => return,
+    };
+    let source_chat = source_chat
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse().ok())
+        .or_else(|| {
+            event_id(event, "page")
+                .and_then(|page| state.page_acls.get(&page))
+                .map(|page| page.source_chat)
+        });
+    add_page_access(state, owner, source_chat, &access, accounts, everyone);
+}
+
+fn add_page_access(
+    state: &State,
+    owner: Id,
+    source_chat: Option<Id>,
+    access: &PageAccess,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) {
+    accounts.insert(owner);
+    match access {
+        PageAccess::OwnerOnly => {}
+        PageAccess::People { users } => accounts.extend(users),
+        PageAccess::Space => *everyone = true,
+        PageAccess::Group => {
+            if let Some(group) = source_chat {
+                add_group_audience(state, group, accounts, everyone);
+            }
+        }
+        PageAccess::Board => {
+            if let Some(board) = source_chat {
+                add_board_audience(state, board, accounts, everyone);
+            }
+        }
+    }
+}
+
+/// Whether one Page access reaches one viewer through the containers it names.
+fn page_access_visible(
+    access: &PageAccess,
+    owner: Id,
+    account: Id,
+    source: Option<Id>,
+    view: &Visibility,
+) -> bool {
+    if owner == account {
+        return true;
+    }
+    match access {
+        PageAccess::Group => source.is_some_and(|group| view.readable_groups.contains(&group)),
+        PageAccess::Board => source.is_some_and(|board| {
+            view.known_boards.contains(&board) && view.readable_boards.contains(&board)
+        }),
+        access => access.allows(owner, account),
+    }
+}
+
+fn add_task_audience(
+    state: &State,
+    task: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(task) = state.tasks.get(&task) else {
+        return false;
+    };
+    add_conversation_audience(state, task.group, accounts, everyone)
+}
+
+fn add_board_audience(
+    state: &State,
+    board: Id,
+    accounts: &mut HashSet<Id>,
+    everyone: &mut bool,
+) -> bool {
+    let Some(board) = state.boards.get(&board) else {
+        return false;
+    };
+    accounts.insert(board.owner);
+    if board.standalone {
+        *everyone |= board.everyone.is_some();
+        for grant in &board.members {
+            if let GroupMemberRef::User { id } = grant.member {
+                accounts.insert(id);
+            }
+        }
+        return true;
+    }
+    for group in state
+        .groups
+        .values()
+        .filter(|group| group.board_id == Some(board.board))
+    {
+        add_group_audience(state, group.id, accounts, everyone);
+    }
+    true
+}
+
+fn member_deletion_visible(account: Id, event: &Event) -> bool {
+    event.data.get("was_public").and_then(Value::as_bool) == Some(true)
+        || event
+            .data
+            .get("members")
+            .and_then(Value::as_array)
+            .is_some_and(|members| {
+                members
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|member| member.parse::<Id>().ok() == Some(account))
+            })
+}
+
+impl Visibility {
+    fn knows_threaded(&self, id: Id) -> bool {
+        self.known_groups.contains(&id) || self.known_boards.contains(&id)
+    }
+
+    fn reads_threaded(&self, id: Id) -> bool {
+        self.readable_groups.contains(&id)
+            || (self.known_boards.contains(&id) && self.readable_boards.contains(&id))
+    }
+}
+
+/// Returns whether one account may see an event, given what the projection
+/// lets it read now.
+pub fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool {
+    match of(event.kind) {
+        Kind::Everyone => true,
+        Kind::Admins => view.administers,
+        Kind::Nobody => false,
+        Kind::GroupDeletion => member_deletion_visible(account, event),
+        Kind::GroupGrant => {
+            let Some(group) = event_id(event, "group") else {
+                return false;
+            };
+            let principal = event.data.get("principal").and_then(|principal| {
+                serde_json::from_value::<GroupPrincipal>(principal.clone()).ok()
+            });
+            match principal {
+                Some(GroupPrincipal::Everyone) => true,
+                Some(GroupPrincipal::User { id }) if id == account => true,
+                _ => view.readable_groups.contains(&group),
+            }
+        }
+        Kind::GroupMembership => {
+            let Some(group) = event_id(event, "group") else {
+                return false;
+            };
+            if event.kind == EventKind::GroupCreated {
+                return matches!(event.author, Author::User(id) if id == account);
+            }
+            let member = event
+                .data
+                .get("member")
+                .and_then(|member| serde_json::from_value::<GroupMemberRef>(member.clone()).ok());
+            view.readable_groups.contains(&group)
+                || matches!(member, Some(GroupMemberRef::User { id }) if id == account)
+        }
+        Kind::GroupReaders => {
+            event_id(event, "group").is_some_and(|group| view.readable_groups.contains(&group))
+        }
+        Kind::TaskReaders => event_id(event, "task")
+            .and_then(|task| view.task_groups.get(&task))
+            .is_some_and(|group| view.reads_threaded(*group)),
+        Kind::BoardAccess if event.kind == EventKind::BoardDeleted => {
+            if has_board_members(event) {
+                return member_deletion_visible(account, event);
+            }
+            let Some(owner) = event.data.get("owner").and_then(Value::as_str) else {
+                return view.administers
+                    || matches!(event.author, Author::User(author) if author == account);
+            };
+            if owner == account.to_string() || view.administers {
+                return true;
+            }
+            event
+                .data
+                .get("groups")
+                .and_then(Value::as_array)
+                .is_some_and(|groups| {
+                    groups.iter().any(|group| {
+                        group
+                            .as_str()
+                            .and_then(|group| group.parse::<Id>().ok())
+                            .is_some_and(|group| view.readable_groups.contains(&group))
+                    })
+                })
+        }
+        Kind::BoardReaders | Kind::BoardAccess => {
+            let Some(board) = event_id(event, "board") else {
+                return false;
+            };
+            if matches!(
+                event.kind,
+                EventKind::BoardGrantSet | EventKind::BoardGrantRevoked
+            ) && let Some(principal) = event.data.get("principal").and_then(|principal| {
+                serde_json::from_value::<GroupPrincipal>(principal.clone()).ok()
+            }) && (principal == GroupPrincipal::Everyone
+                || principal == (GroupPrincipal::User { id: account }))
+            {
+                return true;
+            }
+            view.readable_boards.contains(&board)
+        }
+        Kind::ConversationStream => {
+            if view.readable_chats_known
+                && let Some(conversation) = conversation_of_event(event, view)
+            {
+                if view.knows_threaded(conversation) {
+                    return view.reads_threaded(conversation);
+                }
+                if !view.readable_chats.contains(&conversation) {
+                    return false;
+                }
+            }
+            // The Conversation's own stream passed, but a Message that names a
+            // Run still needs that Run's stream: a catch-up page must not
+            // reveal a Run's work through a readable Chat.
+            gates(account, event, view)
+        }
+        Kind::QuestionReaders => conversation_of_event(event, view).is_some_and(|conversation| {
+            if view.knows_threaded(conversation) {
+                view.reads_threaded(conversation)
+            } else {
+                view.readable_chats.contains(&conversation)
+            }
+        }),
+        Kind::ApprovalStream => {
+            if let Some(conversation) = conversation_of_event(event, view)
+                && view.knows_threaded(conversation)
+            {
+                return view.reads_threaded(conversation);
+            }
+            gates(account, event, view)
+        }
+        Kind::RunStream => gates(account, event, view),
+        Kind::PageContent => {
+            event_id(event, "page").is_some_and(|page| view.readable_pages.contains(&page))
+        }
+        Kind::PageSharing => {
+            let Author::User(owner) = event.author else {
+                return false;
+            };
+            let previous = event
+                .data
+                .get("previous")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<PageAccess>(value).ok());
+            let access = event
+                .data
+                .get("access")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<PageAccess>(value).ok());
+            let source =
+                event_id(event, "page").and_then(|page| view.page_sources.get(&page).copied());
+            owner == account
+                || previous.is_some_and(|access| {
+                    page_access_visible(&access, owner, account, source, view)
+                })
+                || access.is_some_and(|access| {
+                    page_access_visible(&access, owner, account, source, view)
+                })
+        }
+        Kind::PageDeletion => {
+            let Author::User(owner) = event.author else {
+                return false;
+            };
+            let access = event
+                .data
+                .get("access")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<PageAccess>(value).ok());
+            let group = event
+                .data
+                .get("source_chat")
+                .and_then(Value::as_str)
+                .and_then(|group| group.parse::<Id>().ok());
+            if (matches!(access, Some(PageAccess::Group))
+                && group.is_some_and(|group| view.readable_groups.contains(&group)))
+                || (matches!(access, Some(PageAccess::Board))
+                    && group.is_some_and(|id| {
+                        view.known_boards.contains(&id) && view.readable_boards.contains(&id)
+                    }))
+            {
+                return true;
+            }
+            owner == account || access.is_some_and(|access| access.allows(owner, account))
+        }
+        Kind::PageTransfer => {
+            let from = event_id(event, "from");
+            let to = event_id(event, "to");
+            let access = event
+                .data
+                .get("access")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<PageAccess>(value).ok());
+            to == Some(account)
+                || from == Some(account)
+                || from
+                    .is_some_and(|from| access.is_some_and(|access| access.allows(from, account)))
+        }
+        Kind::BotUsers => {
+            own(account, event)
+                || event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot))
+        }
+        Kind::BotSharedUpdate => {
+            own(account, event)
+                || (shares_bot_update(event)
+                    && event_bot(event).is_some_and(|bot| view.usable_bots.contains(&bot)))
+        }
+        Kind::Provider => event.data.get("owner").is_none_or(Value::is_null) || own(account, event),
+        Kind::McpScope => {
+            if event.data.get("scope").and_then(Value::as_str) == Some("space") {
+                return true;
+            }
+            gates(account, event, view)
+        }
+        Kind::Skill => {
+            if matches!(event.kind, EventKind::SkillAdded | EventKind::SkillUpdated)
+                && !bot_restriction_holds(event, view)
+            {
+                return false;
+            }
+            if event.data.get("library").and_then(Value::as_str) == Some("space") {
+                return true;
+            }
+            gates(account, event, view)
+        }
+        Kind::BotRestricted => bot_restriction_holds(event, view) && gates(account, event, view),
+        Kind::Own => gates(account, event, view),
+    }
+}
+
+/// A Bot-scoped memory or rule stops reaching a User who may no longer use the
+/// Bot, even when they wrote it while they could.
+fn bot_restriction_holds(event: &Event, view: &Visibility) -> bool {
+    event_bot(event).is_none_or(|bot| view.usable_bots.contains(&bot))
+}
+
+/// The shared gates every rule falls through to: the Conversation's stream and
+/// the Run's stream, then the author and acting User.
+fn gates(account: Id, event: &Event, view: &Visibility) -> bool {
+    if view.readable_chats_known
+        && let Some(conversation) = conversation_of_event(event, view)
+    {
+        if view.knows_threaded(conversation) {
+            if !view.reads_threaded(conversation) {
+                return false;
+            }
+        } else if !view.readable_chats.contains(&conversation) {
+            return false;
+        }
+    }
+    if view.readable_chats_known
+        && !matches!(
+            event.kind,
+            EventKind::QuestionRequested | EventKind::QuestionDecided | EventKind::QuestionExpired
+        )
+        && let Some(run) = event_id(event, "run")
+        && !view.readable_runs.contains(&run)
+    {
+        return false;
+    }
+    own(account, event)
+}
+
+fn own(account: Id, event: &Event) -> bool {
+    matches!(event.author, Author::User(author) if author == account)
+        || event.acting == Some(account)
+}
+
+fn conversation_of_event(event: &Event, view: &Visibility) -> Option<Id> {
+    event_id(event, "chat")
+        .or_else(|| {
+            event_id(event, "approval")
+                .and_then(|approval| view.approval_conversations.get(&approval).copied())
+        })
+        .or_else(|| {
+            event_id(event, "run").and_then(|run| view.run_conversations.get(&run).copied())
+        })
+}
+
+/// Projects one recorded event onto the fields a reader without a newer
+/// capability decodes.
+///
+/// A caller that named the thinking capability reads the recorded payload; a
+/// caller that does not reads the shape written before the mapping existed.
+/// Its `ModelData` rejects the new `thinking` field, and its level vocabulary
+/// has no `off`, so the keys are removed for that reader alone. Events are
+/// notifications either way: a current client refetches the Providers and Bots
+/// it cares about, and the command surface (`model_list`, `provider_list`,
+/// `bot_show`) carries a Model's thinking mapping. Only the wire frame
+/// changes; the recorded event stays as written.
+pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event {
+    let kind = event.kind;
+    let Some(data) = event.data.as_object_mut() else {
+        return event;
+    };
+    // A Run a background process woke is a value an older client's closed
+    // `RunOrigin` cannot decode. It reads the older vocabulary's ordinary
+    // unattended Run instead: the record and a capable client keep the real
+    // origin.
+    if !capabilities.contains(PROCESS_EVENTS_CAPABILITY)
+        && data
+            .get("origin")
+            .is_some_and(|origin| origin == "process_event")
+    {
+        data.insert(
+            "origin".to_owned(),
+            Value::String("subagent_delivery".to_owned()),
+        );
+    }
+    // A client that declared only the original `vault` capability reads the
+    // event shape it published: its `VaultSaved` decoder has no `sealed` field
+    // and rejects unknown keys, so the generation reference is absent for that
+    // reader alone. A caller that named `vault_update` reads the generation
+    // (replacement events only reach such callers). The recorded event keeps
+    // it either way.
+    if kind == EventKind::VaultSaved && !capabilities.contains(VAULT_UPDATE_CAPABILITY) {
+        data.remove("sealed");
+    }
+    // A schema-aware client renders a form from the schema. A built-in
+    // template names its own, so the projection fills the resolved shape a
+    // client would otherwise have to know how to expand; the recorded event
+    // keeps the template alone. A client without the capability never reads
+    // either key.
+    if kind == EventKind::VaultRequested
+        && capabilities.contains(VAULT_STRUCTURED_CAPABILITY)
+        && data.get("schema").is_none_or(Value::is_null)
+    {
+        let resolved = data
+            .get("template")
+            .and_then(Value::as_str)
+            .and_then(|template| VaultTemplate::from_str(template).ok())
+            .and_then(VaultTemplate::schema);
+        if let Some(schema) = resolved
+            && let Ok(value) = serde_json::to_value(schema)
+        {
+            data.insert("schema".to_owned(), value);
+        }
+    }
+    // The schema-shaped Vault fields were added after the base vocabulary. A
+    // reader that did not name `vault_structured` decodes the shape it
+    // published: an older `VaultRequested`/`VaultSaved`/`VaultUpdated` has no
+    // template, schema, values, defaults, or one-off run, and never receives
+    // the grant event at all.
+    if !capabilities.contains(VAULT_STRUCTURED_CAPABILITY) {
+        match kind {
+            EventKind::VaultRequested => {
+                data.remove("template");
+                data.remove("schema");
+                data.remove("defaults");
+                data.remove("ephemeral_only");
+            }
+            EventKind::VaultSaved => {
+                data.remove("template");
+                data.remove("schema");
+                data.remove("values");
+                data.remove("ephemeral_run");
+            }
+            EventKind::VaultUpdated => {
+                data.remove("values");
+            }
+            _ => {}
+        }
+        // A reader that reads the shape before schemas also reads the version
+        // that shape was published at: the record's v2 marker would otherwise
+        // tell it the payload is newer than the one it holds.
+        if matches!(
+            kind,
+            EventKind::VaultRequested | EventKind::VaultSaved | EventKind::VaultUpdated
+        ) {
+            event.version = neha::record::KIND_VERSION;
+        }
+    }
+    // One-off secure forms (`ephemeral_only`) and the `one_time_code` field
+    // format arrived after `vault_structured`. A client that names
+    // `vault_structured` without `vault_secure_forms` has a strict decoder on
+    // `VaultRequested` and a closed `VaultFieldFormat` enum, so remove
+    // `ephemeral_only` and degrade `one_time_code` to an unformatted secret
+    // string for that reader alone.
+    if !capabilities.contains(VAULT_SECURE_FORMS_CAPABILITY) {
+        match kind {
+            EventKind::VaultRequested => {
+                data.remove("ephemeral_only");
+                if let Some(schema) = data.get_mut("schema") {
+                    degrade_vault_secure_forms_schema(schema);
+                }
+            }
+            EventKind::VaultSaved => {
+                if let Some(schema) = data.get_mut("schema") {
+                    degrade_vault_secure_forms_schema(schema);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The picture was added to the create event after the base vocabulary. A
+    // reader that did not name the capability still decodes the shape it
+    // published; the current client reads the field.
+    if kind == EventKind::BotCreated && !capabilities.contains(BOT_PICTURE_CAPABILITY) {
+        data.remove("picture");
+    }
+    if kind == EventKind::BotUpdated && !capabilities.contains(BOT_PICTURE_UPDATE_CAPABILITY) {
+        data.remove("picture");
+    }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_RESPONSE_CAPABILITY)
+    {
+        data.remove("response_mode");
+    }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_MANAGEMENT_CAPABILITY)
+    {
+        data.remove("manage_bots");
+    }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_INSTRUCTIONS_CAPABILITY)
+    {
+        data.remove("instructions");
+        data.remove("clear_instructions");
+    }
+    // A working folder belongs to a Local Computer's machine. A reader that
+    // did not name the capability receives the Bot and Computer shapes written
+    // before the field existed; the recorded event keeps it either way.
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_WORKING_DIR_CAPABILITY)
+    {
+        data.remove("working_dir");
+        data.remove("clear_working_dir");
+    }
+    if kind == EventKind::ComputerUpdated
+        && !capabilities.contains(COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY)
+    {
+        data.remove("default_working_dir");
+        data.remove("clear_default_working_dir");
+        // A folder-only update is the version 1 shape this reader knows; a
+        // screen geometry keeps the newer version.
+        if !data.contains_key("screen_geometry") && event.version > neha::record::KIND_VERSION {
+            event.version = neha::record::KIND_VERSION;
+        }
+    }
+    // The Run's working-directory source arrived after the base RunContext
+    // vocabulary. A reader without the capability reads the version 1 shape it
+    // published: no configured marker, and the version that shape was
+    // published at.
+    if kind == EventKind::RunContext && !capabilities.contains(RUN_WORKING_DIR_CAPABILITY) {
+        data.remove("configured");
+        if event.version > neha::record::KIND_VERSION {
+            event.version = neha::record::KIND_VERSION;
+        }
+    }
+    // A discovery description is an index an older reader can read past. The
+    // same capability also carries `GroupUpdated`, whose kind that reader's
+    // closed vocabulary cannot decode.
+    if !capabilities.contains(ENTITY_DESCRIPTION_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::BotCreated
+                | EventKind::BotUpdated
+                | EventKind::BoardCreated
+                | EventKind::BoardUpdated
+                | EventKind::GroupCreated
+                | EventKind::GroupUpdated
+        )
+    {
+        data.remove("description");
+        data.remove("clear_description");
+    }
+    // The catalog-first metadata was added to Provider events after the base
+    // vocabulary. A reader that did not name the capability still decodes the
+    // shape it published; the current client reads these fields.
+    if !capabilities.contains(neha::surface::MODEL_PRICING_CAPABILITY)
+        && kind == EventKind::SpaceUpdated
+    {
+        data.remove("allow_personal_providers");
+    }
+    if !capabilities.contains(neha::surface::MODEL_PRICING_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded
+                | EventKind::ProviderModelsUpdated
+                | EventKind::ProviderKeyReplaced
+                | EventKind::ProviderRemoved
+        )
+    {
+        data.remove("owner");
+        if let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) {
+            for model in models {
+                if let Some(model) = model.as_object_mut() {
+                    model.remove("pricing");
+                    if let Some(overrides) =
+                        model.get_mut("overrides").and_then(Value::as_object_mut)
+                    {
+                        overrides.remove("pricing");
+                    }
+                    if let Some(sources) = model
+                        .get_mut("field_sources")
+                        .and_then(Value::as_object_mut)
+                    {
+                        sources.remove("pricing");
+                    }
+                }
+            }
+        }
+    }
+    if !capabilities.contains(MODEL_METADATA_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+        )
+    {
+        data.remove("metadata_vendor");
+        data.remove("discovery_mode");
+        if let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) {
+            for model in models {
+                if let Some(model) = model.as_object_mut() {
+                    model.remove("source");
+                    model.remove("overrides");
+                    model.remove("display_name");
+                    model.remove("status");
+                    model.remove("release_date");
+                    model.remove("metadata_unavailable");
+                    model.remove("field_sources");
+                }
+            }
+        }
+    }
+    if !capabilities.contains(neha::surface::PROVIDER_MANAGEMENT_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+        )
+        && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
+    {
+        for model in models {
+            if let Some(overrides) = model.get_mut("overrides").and_then(Value::as_object_mut) {
+                overrides.remove("enabled");
+            }
+        }
+    }
+    if !capabilities.contains(MODEL_METADATA_FIELDS_CAPABILITY)
+        && matches!(
+            kind,
+            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+        )
+        && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
+    {
+        for model in models {
+            if let Some(model) = model.as_object_mut() {
+                model.remove("metadata_unavailable");
+                model.remove("field_sources");
+            }
+        }
+    }
+    if capabilities.contains(THINKING_CAPABILITY) {
+        return event;
+    }
+    if matches!(
+        kind,
+        EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
+    ) && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
+    {
+        for model in models {
+            if let Some(model) = model.as_object_mut() {
+                // The accepted-level list beside it is what the older reader
+                // understands; the mapping is not.
+                model.remove("thinking");
+            }
+        }
+    }
+    // A level the older vocabulary cannot name is absent for it: a Provider
+    // keeps its protocol default, and a Bot inherits its Model's level.
+    if data.get("thinking").is_some_and(|level| level == "off") {
+        data.remove("thinking");
+        if kind == EventKind::BotUpdated {
+            // The older vocabulary clears a level with `reset_thinking`;
+            // without it the reader would keep the level it already had.
+            data.insert("reset_thinking".to_owned(), Value::Bool(true));
+        }
+    }
+    event
+}
+
+/// Returns whether a caller's declared capabilities admit one event kind.
+///
+/// A kind the protocol version already carries needs no capability; a later
+/// Presentation kind reaches only a caller that named the capability the
+/// command surface gives it.
+fn admits(capabilities: &HashSet<String>, kind: EventKind) -> bool {
+    neha::surface::event_capability(kind).is_none_or(|capability| capabilities.contains(capability))
+}
+
+/// Returns whether an Approval event's owner-local fields must be hidden from
+/// `account` under this visibility snapshot.
+fn hides_approval_event(event: &Event, view: &Visibility, account: Id) -> bool {
+    let computer =
+        event_id(event, "computer").and_then(|computer| view.local_computer_owners.get(&computer));
+    let bot = event_id(event, "bot").or(match event.author {
+        Author::Bot(bot) => Some(bot),
+        _ => None,
+    });
+    crate::approval_text::hides_card_path(
+        computer,
+        bot.is_some_and(|bot| view.owned_bots.contains(&bot)),
+        account,
+    )
+}
+
+/// Recomputes one Approval event's summary without the working directory.
+fn hidden_event_summary(data: &Value) -> Value {
+    let style = data
+        .get("path_style")
+        .and_then(|value| serde_json::from_value::<neha::folder::PathStyle>(value.clone()).ok())
+        .unwrap_or_default();
+    let tool = data.get("tool").and_then(Value::as_str).unwrap_or_default();
+    let arguments = data.get("arguments").cloned().unwrap_or(Value::Null);
+    Value::String(crate::approval_text::hidden_approval_summary(
+        tool, &arguments, style,
+    ))
+}
+
+/// The minimal event one viewer receives, or `None` when it is not theirs.
+///
+/// A Group reader who cannot read a Run's own stream receives the aggregate
+/// `GroupStateChanged` instead of the Run, a shared Bot User receives only a
+/// picture or description change, a deleted Board drops the audience it
+/// carried, and a Group Approval is redacted for everyone but the Acting User.
+///
+/// Capability admission happens before that aggregate rewrite. The live queue
+/// drops a kind the connection's capabilities do not admit before it ever
+/// reaches this projection, so a Group reader without the `screen` capability
+/// receives nothing for `RunWaiting` or `RunResumed`; catch-up must not
+/// resurrect those as `GroupStateChanged`.
+pub fn project_for_viewer(
+    account: Id,
+    event: Event,
+    view: &Visibility,
+    capabilities: &HashSet<String>,
+) -> Option<Event> {
+    if !admits(capabilities, event.kind) {
+        return None;
+    }
+    if matches!(
+        event.kind,
+        EventKind::RunQueued
+            | EventKind::RunStarted
+            | EventKind::RunFinished
+            | EventKind::RunWaiting
+            | EventKind::RunResumed
+    ) && let Some(run) = event_id(&event, "run")
+        && let Some(group) = view.run_conversations.get(&run).copied()
+        && view.readable_groups.contains(&group)
+        && !view.readable_runs.contains(&run)
+    {
+        let mut projected = event;
+        projected.kind = EventKind::GroupStateChanged;
+        projected.data = serde_json::json!({"group": group});
+        projected.acting = None;
+        return Some(projected);
+    }
+    if !visible_to(account, &event, view) {
+        return None;
+    }
+    // A shared Reader learns that a Bot's picture or description changed, but
+    // none of the private settings that may share the same update. The owner
+    // keeps the full event; capability projection may still remove a field
+    // from an older Reader below.
+    // A reader from before schemas rejects an empty chosen list, because its
+    // own rule names 1 to 64 Bots. The event is presentation, so a reader
+    // without the capability skips it and keeps the entries it already lists
+    // instead of reading a payload its rules refuse. The cursor still advances:
+    // the event stays in the record.
+    if !capabilities.contains(VAULT_STRUCTURED_CAPABILITY)
+        && matches!(event.kind, EventKind::VaultSaved | EventKind::VaultUpdated)
+        && event
+            .data
+            .get("bots")
+            .and_then(|bots| bots.get("chosen"))
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return None;
+    }
+    let shared_bot_update = event.kind == EventKind::BotUpdated
+        && event_bot(&event).is_some_and(|bot| !view.owned_bots.contains(&bot));
+    let mut event = project_event(event, capabilities);
+    if event.kind == EventKind::RunContext {
+        // A Run's working directory on a Local Computer belongs to the
+        // machine's owner. Another User acting for a shared Bot receives the
+        // event without the host path; capability projection still applies.
+        let hide = match event_id(&event, "run")
+            .and_then(|run| view.run_local_owners.get(&run).copied())
+        {
+            Some(Some(owner)) => owner != account,
+            Some(None) => false,
+            // The recorded Home Computer is unknown (an older record or a
+            // machine that left the record): fail closed for everyone but
+            // the Bot's own owner rather than fall back to the Bot's current
+            // machine.
+            None => match event.author {
+                Author::Bot(bot) => !view.owned_bots.contains(&bot),
+                _ => true,
+            },
+        };
+        if hide && let Some(data) = event.data.as_object_mut() {
+            data.remove("working_dir");
+            data.remove("cwd");
+        }
+    }
+    if shared_bot_update && let Some(data) = event.data.as_object_mut() {
+        data.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "bot" | "picture" | "description" | "clear_description"
+            )
+        });
+        // After the capability and private-field cuts, a reader with nothing
+        // new to apply would only refresh for an empty `{bot}` payload.
+        if data.len() <= 1 {
+            return None;
+        }
+    }
+    if event.kind == EventKind::ApprovalRequested {
+        // Another User's Local Computer directory is never part of the card
+        // an account receives, whether they act for the Run or only read the
+        // shared thread. A recorded Computer the projection cannot resolve
+        // (for example a deleted Local Computer) fails closed for everyone
+        // but the Bot's owner, exactly like RunContext. The derived summary
+        // drops the hidden directory too.
+        if hides_approval_event(&event, view, account) {
+            let summary = hidden_event_summary(&event.data);
+            if let Some(data) = event.data.as_object_mut() {
+                data.insert("cwd".to_owned(), Value::Null);
+                data.insert("summary".to_owned(), summary);
+                // A lasting scope or legacy folder grant may carry the same
+                // private Local directory: clear them with the cwd.
+                for key in [
+                    "lasting_scope",
+                    "lasting_scope_display",
+                    "grant_folder",
+                    "read_grant_folder",
+                ] {
+                    data.insert(key.to_owned(), Value::Null);
+                }
+            }
+        }
+    }
+    if event.kind == EventKind::BoardDeleted
+        && let Some(data) = event.data.as_object_mut()
+    {
+        // The audience travels in the record so the server can filter the
+        // event after the projection removed the Board; it is not client data.
+        data.remove("owner");
+        data.remove("groups");
+        data.remove("members");
+        data.remove("was_public");
+    }
+    if event.kind == EventKind::BotDeleted
+        && let Some(groups) = event.data.get_mut("groups").and_then(Value::as_array_mut)
+    {
+        groups.retain(|group| {
+            group
+                .as_str()
+                .and_then(|group| group.parse::<Id>().ok())
+                .is_some_and(|group| view.reads_threaded(group))
+        });
+    }
+    if matches!(
+        event.kind,
+        EventKind::ApprovalRequested | EventKind::ApprovalDecided | EventKind::ApprovalExpired
+    ) && event.acting != Some(account)
+        && let Some(conversation) = conversation_of_event(&event, view)
+        && view.knows_threaded(conversation)
+    {
+        let management =
+            event.data.get("reason").and_then(Value::as_str) == Some("space_management");
+        let id = |field: &str| {
+            event
+                .data
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<Id>().ok())
+        };
+        let local_computer_owner = id("computer")
+            .and_then(|computer| view.local_computer_owners.get(&computer))
+            .flatten();
+        let hide_path = hides_approval_event(&event, view, account);
+        // The Group's own rule, built from the projection's snapshot exactly as
+        // `State::approval_refusal` builds it from Hot state. A Bot removed from
+        // the Group closes the answer here too.
+        let can_answer = match (id("acting"), id("bot")) {
+            (Some(acting), Some(bot)) => crate::state::GroupApprovalFacts {
+                management,
+                acting,
+                bot,
+                member_post: view.posting_groups.contains(&conversation)
+                    || view.posting_boards.contains(&conversation),
+                bot_in_group: view.group_bots.contains(&(conversation, bot))
+                    || view.board_bots.contains(&(conversation, bot)),
+                owns_bot: view.owned_bots.contains(&bot),
+                local_computer_owner,
+            }
+            .refusal(account)
+            .is_none(),
+            _ => false,
+        };
+        let approval = event_id(&event, "approval");
+        let run = event_id(&event, "run")
+            .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
+        let title = run.and_then(|run| view.run_subagent_titles.get(&run));
+        let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
+        event.data = approval_audience_data(
+            event.kind,
+            &event.data,
+            conversation,
+            can_answer,
+            title.map(String::as_str),
+            thread,
+            hide_path,
+        );
+    }
+    Some(event)
+}
+
+/// The Approval shape a Group reader other than the Acting User receives.
+fn approval_audience_data(
+    kind: EventKind,
+    data: &Value,
+    conversation: Id,
+    can_answer: bool,
+    subagent_title: Option<&str>,
+    thread: Option<Id>,
+    hide_path: bool,
+) -> Value {
+    let field = |key: &str| data.get(key).cloned().unwrap_or(Value::Null);
+    match kind {
+        EventKind::ApprovalRequested => serde_json::json!({
+            "approval": field("approval"),
+            "conversation": conversation,
+            "bot": field("bot"),
+            "computer": field("computer"),
+            // The Subagent whose Run asks, so a member who cannot read the
+            // acting User's private Card still names the source.
+            "subagent_title": subagent_title,
+            "thread": thread,
+            "action": field("action"),
+            "tool": field("tool"),
+            "server": field("server"),
+            "arguments": field("arguments"),
+            "summary": if hide_path { hidden_event_summary(data) } else { field("summary") },
+            "reason": field("reason"),
+            "review_reason": field("review_reason"),
+            "cautions": field("cautions"),
+            "lasting_scope": if hide_path { Value::Null } else { field("lasting_scope") },
+            "cwd": if hide_path { Value::Null } else { field("cwd") },
+            "path_style": field("path_style"),
+            "waiting_on": field("acting"),
+            "decided": Value::Null,
+            "expires_at": field("expires_at"),
+            "expired": data.get("expired").cloned().unwrap_or(Value::Bool(false)),
+            "can_answer": can_answer,
+        }),
+        EventKind::ApprovalDecided => serde_json::json!({
+            "approval": field("approval"),
+            "conversation": conversation,
+            "subagent_title": subagent_title,
+            "thread": thread,
+            "decided": field("allow"),
+            "can_answer": false,
+        }),
+        EventKind::ApprovalExpired => serde_json::json!({
+            "approval": field("approval"),
+            "conversation": conversation,
+            "subagent_title": subagent_title,
+            "thread": thread,
+            "expired": true,
+            "can_answer": false,
+        }),
+        _ => data.clone(),
+    }
+}
+
+/// Strips `format: "one_time_code"` from a serialized `VaultSchema` so a client
+/// without [`VAULT_SECURE_FORMS_CAPABILITY`] still decodes the closed
+/// `VaultFieldFormat` enum as an unformatted single-line secret string.
+pub fn degrade_vault_secure_forms_schema(schema: &mut Value) {
+    let Some(fields) = schema.get_mut("fields").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for field in fields {
+        let Some(object) = field.as_object_mut() else {
+            continue;
+        };
+        if object.get("format").and_then(Value::as_str) == Some("one_time_code") {
+            object.remove("format");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

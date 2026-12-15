@@ -53,7 +53,7 @@ pub(crate) fn commit_reactor() -> CommitReactor {
 /// otherwise, and it cannot see a child that left Hot state, so the record
 /// carries the reactor's answer where every projection reads it.
 pub(crate) async fn derive_task_transitions(
-    store: &crate::store::Store,
+    store: &dyn crate::store::RecordBackend,
     state: &SharedState,
     drafts: Vec<EventDraft>,
 ) -> Result<Vec<EventDraft>, StoreError> {

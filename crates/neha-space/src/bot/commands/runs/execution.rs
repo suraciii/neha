@@ -88,7 +88,7 @@ pub(crate) async fn finish_quiet_run(
     pending: PendingRun,
 ) -> Result<Finished, ApiError> {
     let plane = &deps.plane;
-    let store: &ProjectedStore = &plane.store;
+    let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();
@@ -628,14 +628,14 @@ fn build_run_usage_meter(
     )
     .with_reservations(Arc::clone(&deps.plane.quota_reservations));
     if let Some(worker) = deps.plane.worker_runtime.as_ref() {
-        meter = meter.with_worker_runtime(Arc::downgrade(worker));
+        meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
     }
     Arc::new(meter)
 }
 
 pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {
     let plane = &deps.plane;
-    let store: &ProjectedStore = &plane.store;
+    let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
@@ -788,7 +788,7 @@ pub(crate) async fn finish_run_with(
         meter,
     } = input;
     let plane = &deps.plane;
-    let store: &ProjectedStore = &plane.store;
+    let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();

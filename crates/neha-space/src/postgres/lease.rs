@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::cluster::ClusterNode;
 use crate::db::{ScopedPgTx, set_space_config};
-use crate::store_error::StoreError;
+use crate::store::sql_error::SqlError as StoreError;
 
 struct LeaseInner {
     control_pool: PgPool,

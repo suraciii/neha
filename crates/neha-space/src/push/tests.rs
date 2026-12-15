@@ -45,7 +45,7 @@ async fn push() -> (tempfile::TempDir, Arc<Push>) {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
-    let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+    let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
         .await
         .unwrap();
     let push = Push::open(store, &secrets, "mailto:test@example.com".to_owned()).await;
@@ -661,7 +661,7 @@ async fn a_subscription_survives_a_restart() {
     drop(push);
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
-    let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+    let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
         .await
         .unwrap();
     let reopened = Push::open(store, &secrets, "mailto:test@example.com".to_owned()).await;
@@ -749,7 +749,7 @@ async fn a_shared_pool_keeps_subscriptions_and_vapid_keys_per_space() {
             let directory = tempfile::tempdir().unwrap();
             let home = Home::open(directory.path()).unwrap();
             let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
-            let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+            let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
                 .await
                 .unwrap();
             let push = Push::with_http(
@@ -1644,7 +1644,7 @@ async fn an_explicit_proxy_does_not_bypass_private_address_refusal() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
     let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
-    let secrets = Secrets::load(&home, Arc::clone(&store), store.space_scope().to_owned())
+    let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
         .await
         .unwrap();
     let mut push = Push::with_http(

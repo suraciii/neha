@@ -18,6 +18,8 @@ use sqlx::postgres::PgPool;
 use crate::postgres::lease::SpaceLease;
 #[cfg(feature = "postgres")]
 use crate::store::StoreError;
+#[cfg(feature = "postgres")]
+use crate::store::sql_error::sql_error;
 
 /// Opens a fenced Space-scoped PostgreSQL write transaction.
 ///
@@ -35,12 +37,12 @@ pub(crate) async fn begin_fenced(
     let permit = crate::postgres::space_semaphore(space_id)
         .acquire_owned()
         .await
-        .map_err(|_| StoreError::Database(sqlx::Error::PoolClosed))?;
-    let mut tx = pool.begin().await?;
+        .map_err(|_| StoreError::Database(sqlx::Error::PoolClosed.to_string()))?;
+    let mut tx = pool.begin().await.map_err(sql_error)?;
     lease.assert_owner(&mut tx).await?;
     let uuid = *space_id.as_uuid();
     if lease.space_id() != space_id {
-        set_space_config(&mut tx, uuid).await?;
+        set_space_config(&mut tx, uuid).await.map_err(sql_error)?;
     }
     Ok(ScopedPgTx::from_parts(tx, uuid, Some(permit)))
 }
