@@ -8,14 +8,19 @@ publish.workspace = true
 
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
-# turns it on; a production build does not compile it.
+# turns it on; a production build does not compile it. It also lets the
+# `neha-worker` binary honor the test-only archive path, size-limit, and
+# termination-log environment overrides; without it a production build always
+# uses `/workspace`, the fixed 4.8 GB limit, and `/dev/termination-log`.
 test-support = []
 
-# The channel to a Space, the Worker daemon, and the `neha-worker` multicall
-# binary. It stays off by default so `neha-loop` and `neha-space` never link
-# the WebSocket/TLS client stack a daemon needs.
+# The channel to a Space, the Worker daemon, the internal archive transfer
+# commands, and the `neha-worker` multicall binary. It stays off by default so
+# `neha-loop` and `neha-space` never link the WebSocket/TLS client stack a
+# daemon needs.
 daemon = [
     "dep:anyhow",
+    "dep:flate2",
     "dep:futures-util",
     "dep:json-subscriber",
     "dep:opentelemetry",
@@ -23,6 +28,7 @@ daemon = [
     "dep:rand",
     "dep:reqwest",
     "dep:rustls",
+    "dep:tar",
     "dep:tokio-tungstenite",
     "dep:tracing-opentelemetry",
     "dep:tracing-subscriber",
@@ -32,18 +38,20 @@ daemon = [
 [dependencies]
 anyhow = { workspace = true, optional = true }
 base64.workspace = true
+flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 json-subscriber = { workspace = true, features = ["tracing-opentelemetry-0-34"], optional = true }
 neha = { path = "../neha" }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
-reqwest = { workspace = true, features = ["json", "query", "rustls"], optional = true }
+reqwest = { workspace = true, features = ["json", "query", "rustls", "stream"], optional = true }
 rustls = { workspace = true, features = ["aws-lc-rs"], optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
+tar = { workspace = true, optional = true }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }

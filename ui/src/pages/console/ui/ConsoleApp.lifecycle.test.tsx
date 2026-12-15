@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostAccount } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import type { ReceivedSpaceInvitation, Space } from "../model/hostTypes";
 import ConsoleApp from "./ConsoleApp";
 
 const operator: HostAccount = {
@@ -28,6 +29,46 @@ const member: HostAccount = {
   status: "active",
   created_at: 0,
 };
+
+const operatorSpace: Space = {
+  id: "space-operator",
+  owner_account_id: operator.id,
+  address: "operator-lab",
+  name: "Operator Lab",
+  status: "active",
+  role: "owner",
+  url: "https://operator-lab.example.test/",
+  created_at: 0,
+  deleted_at: null,
+};
+
+const memberSpace: Space = {
+  id: "space-member",
+  owner_account_id: member.id,
+  address: "member-home",
+  name: "Member Home",
+  status: "active",
+  role: "owner",
+  url: "https://member-home.example.test/",
+  created_at: 0,
+  deleted_at: null,
+};
+
+function receivedInvitation(
+  overrides: Partial<ReceivedSpaceInvitation> = {},
+): ReceivedSpaceInvitation {
+  return {
+    id: "inv-1",
+    space_id: "space-work",
+    space_name: "Work",
+    space_address: "work",
+    inviter: "Ada",
+    role: "member",
+    created_at: 1_700_000_000_000_000,
+    expires_at: 1_700_000_900_000_000,
+    ...overrides,
+  };
+}
 
 function capabilitiesFor(account: HostAccount | null, pendingCount: number) {
   return {
@@ -87,11 +128,21 @@ function mockLifecycle(options: {
   configGate?: (read: number) => Promise<void> | undefined;
   /** Overrides the Account the nth config read answers with (null models expiry). */
   configAccount?: (read: number, current: HostAccount | null) => HostAccount | null | undefined;
+  /** The Spaces the nth listing answers with for the session that asked. */
+  spaces?: (account: HostAccount) => Space[];
+  /** Delays the nth Spaces read, or resolves at once when it returns undefined. */
+  spacesGate?: (read: number) => Promise<void> | undefined;
+  /** The received invitations the Account's inbox answers with. */
+  inbox?: (account: HostAccount) => ReceivedSpaceInvitation[];
+  /** Delays the nth inbox read, or resolves at once when it returns undefined. */
+  inboxGate?: (read: number) => Promise<void> | undefined;
 }) {
   let current = options.current;
   let initialized = options.initialized ?? true;
   const pending = options.pending ?? (() => 0);
   let configReads = 0;
+  let spacesReads = 0;
+  let inboxReads = 0;
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
@@ -138,7 +189,11 @@ function mockLifecycle(options: {
       return jsonAnswer(operator);
     }
     if (path === "/api/host/spaces" && method === "GET") {
-      return jsonAnswer({ spaces: [] });
+      spacesReads += 1;
+      const read = spacesReads;
+      const snapshot = current;
+      await options.spacesGate?.(read);
+      return jsonAnswer({ spaces: snapshot ? (options.spaces?.(snapshot) ?? []) : [] });
     }
     if (path === "/api/host/me" && method === "GET") {
       if (!current) throw new Error("the Account page requires an Account");
@@ -177,6 +232,27 @@ function mockLifecycle(options: {
       if (!current) throw new Error("email verification requires an Account");
       current = { ...current, email_verified: true };
       return jsonAnswer(current);
+    }
+    if (path === "/api/host/space-invitations/received" && method === "GET") {
+      inboxReads += 1;
+      const read = inboxReads;
+      const snapshot = current;
+      await options.inboxGate?.(read);
+      if (!snapshot) throw new Error("the inbox requires an Account");
+      if (!snapshot.email_verified) {
+        return jsonAnswer(
+          { code: "email_unverified", message: "verify your email before reading invitations" },
+          403,
+        );
+      }
+      return jsonAnswer({ invitations: options.inbox?.(snapshot) ?? [] });
+    }
+    if (
+      path.startsWith("/api/host/space-invitations/received/") &&
+      path.endsWith("/decline") &&
+      method === "POST"
+    ) {
+      return new Response(null, { status: 204 });
     }
     if (path === "/api/host/invitations" && method === "GET") {
       return jsonAnswer({ invitations: [] });
@@ -572,5 +648,176 @@ describe("ConsoleApp account lifecycle", () => {
 
     await waitFor(() => expect(view.getByRole("link", { name: "Administration" })).toBeTruthy());
     expect(window.location.pathname).toBe("/console/spaces");
+  });
+
+  it("does not reload an unmounted inbox from the Account page after email verification", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    const { fetchSpy } = mockLifecycle({
+      current: { ...member, email_verified: false },
+      emailDelivery: true,
+      pending: () => 1,
+      inbox: () => [receivedInvitation()],
+    });
+    const inboxCalls = () =>
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/received");
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(view.getByRole("heading", { name: "Received invitations" })).toBeTruthy(),
+    );
+    const link = await waitFor(() =>
+      view.getByRole("link", { name: "Verify email in Account & security" }),
+    );
+    expect(inboxCalls()).toHaveLength(1);
+
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/account"));
+    await verifyEmailOnAccountPage(view);
+    await waitFor(() =>
+      expect(view.queryByRole("heading", { name: "Verify your email" })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config").length,
+      ).toBeGreaterThanOrEqual(2),
+    );
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+    expect(inboxCalls()).toHaveLength(1);
+
+    flush(() => fireEvent.click(view.getByRole("link", { name: /^Invitations/ })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/invitations"));
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+    expect(inboxCalls()).toHaveLength(2);
+  });
+
+  it("does not let a late inbox read set an earlier Account's pending badge after a switch", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    const gate = deferred();
+    const { fetchSpy } = mockLifecycle({
+      current: operator,
+      pending: (account) => (account.is_operator ? 2 : 0),
+      inboxGate: (read) => (read === 1 ? gate.promise : undefined),
+      inbox: () => [
+        receivedInvitation(),
+        receivedInvitation({ id: "inv-2", space_name: "Home" }),
+        receivedInvitation({ id: "inv-3", space_name: "Lab" }),
+      ],
+    });
+    const inboxCalls = () =>
+      fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/space-invitations/received");
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(inboxCalls()).toHaveLength(1));
+    expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("2");
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out" })));
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    await signIn(view, member.email ?? "");
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
+
+    gate.resolve();
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+
+    expect(view.queryByRole("link", { name: /^Invitations/ })).toBeNull();
+    expect(view.baseElement.querySelector(".console__nav-count")).toBeNull();
+  });
+
+  it("updates the pending badge from the same Account's inbox", async () => {
+    window.history.replaceState(null, "", "/console/invitations");
+    const { fetchSpy } = mockLifecycle({
+      current: member,
+      pending: () => 2,
+      inbox: () => [receivedInvitation(), receivedInvitation({ id: "inv-2", space_name: "Home" })],
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+    expect(view.getByText("Home")).toBeTruthy();
+    expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("2");
+
+    const decline = view.getAllByRole("button", { name: "Decline" })[0];
+    if (!decline) throw new Error("the Decline action is missing");
+    flush(() => fireEvent.click(decline));
+    await waitFor(() => expect(view.queryByText("Work")).toBeNull());
+    await waitFor(() =>
+      expect(view.getByRole("link", { name: /^Invitations/ }).textContent).toContain("1"),
+    );
+    expect(view.getByRole("link", { name: /^Invitations/ }).textContent).not.toContain("2");
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          String(url) === "/api/host/space-invitations/received/inv-1/decline" &&
+          init?.method === "POST",
+      ),
+    ).toBe(true);
+  });
+
+  it("discards a Spaces listing that answers after an Account switch", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    const gate = deferred();
+    const { fetchSpy } = mockLifecycle({
+      current: null,
+      pending: () => 0,
+      spaces: (account) => (account.is_operator ? [operatorSpace] : [memberSpace]),
+      spacesGate: (read) => (read === 1 ? gate.promise : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    await signIn(view, operator.email ?? "");
+    await waitFor(() =>
+      expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces")).toBe(true),
+    );
+    await waitFor(() => expect(view.getByRole("button", { name: "Sign out" })).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out" })));
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    await signIn(view, member.email ?? "");
+    await waitFor(() => expect(view.getByText("Member Home")).toBeTruthy());
+    expect(view.queryByText("Operator Lab")).toBeNull();
+
+    gate.resolve();
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+
+    expect(view.getByText("Member Home")).toBeTruthy();
+    expect(view.queryByText("Operator Lab")).toBeNull();
+  });
+
+  it("stops the joined Account flow when the post-join config read is superseded", async () => {
+    window.history.replaceState(null, "", "/invite#invite-secret");
+    const { fetchSpy } = mockLifecycle({
+      current: null,
+      redeemAccount: member,
+      pending: (account) => (account.id === member.id ? 1 : 0),
+      configAccount: (read) => (read === 2 ? null : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("button", { name: "Create account" })).toBeTruthy());
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Email"), { target: { value: "member@example.test" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Display name"), { target: { value: "Member" } }),
+    );
+    flush(() =>
+      fireEvent.input(view.getByLabelText("Password"), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(view.baseElement.querySelector("form") as HTMLFormElement));
+
+    await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
+    await new Promise((done) => setTimeout(done, 0));
+    flush();
+
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/spaces")).toHaveLength(
+      0,
+    );
+    expect(view.baseElement.textContent).not.toContain("Your Account is ready.");
   });
 });

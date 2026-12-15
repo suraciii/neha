@@ -9,8 +9,10 @@ kind: Component
 #   components:
 #     - deploy/k8s/overlays/cluster/saas-egress-proxy
 #
-# It removes the Workers' general internet egress, leaving them with DNS, the
-# Gateway, and one operator-provided Egress Proxy.
+# It removes the regular Workers' general internet egress, leaving them with
+# DNS, the Gateway, and one operator-provided Egress Proxy. Transfer Jobs
+# (`neha.role=transfer`) are not selected by the deleted public policies and
+# keep their direct TCP 443 object-store access.
 resources:
   - worker-egress-proxy-policy.yaml
 

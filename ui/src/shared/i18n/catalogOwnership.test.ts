@@ -43,6 +43,28 @@ function ownedOnlyBy(key: string, domain: string): boolean {
   return known !== undefined && known.length === 1 && known[0] === domain;
 }
 
+// The main Space app loads the app catalog and the five auxiliary Space
+// catalogs; the Console loads none of them. Shared account and authentication
+// components ship in both entries, so copy owned only by the Space app is
+// unreachable there and must not be referenced from those sources.
+const spaceAppOnlyCatalogs = [
+  "app",
+  "botGrants",
+  "chatActions",
+  "chatGrants",
+  "chatTarget",
+  "settingsGrants",
+] as const;
+
+function ownedOnlyBySpaceApp(key: string): boolean {
+  const known = owners.get(key);
+  return (
+    known !== undefined &&
+    known.length === 1 &&
+    spaceAppOnlyCatalogs.some((domain) => known[0] === domain)
+  );
+}
+
 function entryCatalogs(file: string): string[] {
   const source = readFileSync(join(SRC, "app", file), "utf8");
   const declared = new Set<string>();
@@ -373,16 +395,16 @@ describe("catalog ownership", () => {
     expect(leaks).toEqual([]);
   });
 
-  it("does not reference app-only keys from the Console, Account, or authentication sources", () => {
+  it("does not reference Space-app-only keys from the Console, Account, or authentication sources", () => {
     const leaks: string[] = [];
     for (const { rel, refs } of scanned) {
       if (!isAppOnlySource(rel)) continue;
       for (const key of refs.literals) {
-        if (ownedOnlyBy(key, "app")) leaks.push(`${rel}: t("${key}")`);
+        if (ownedOnlyBySpaceApp(key)) leaks.push(`${rel}: t("${key}")`);
       }
       for (const prefix of refs.prefixes) {
         for (const key of matchingKeys(prefix)) {
-          if (ownedOnlyBy(key, "app")) leaks.push(`${rel}: t(\`${prefix}…\`) -> ${key}`);
+          if (ownedOnlyBySpaceApp(key)) leaks.push(`${rel}: t(\`${prefix}…\`) -> ${key}`);
         }
       }
     }

@@ -21,6 +21,10 @@ spec:
   podSelector:
     matchLabels:
       neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: NotIn
+        values: ["transfer"]
   policyTypes: ["Egress"]
   egress:
     - to:

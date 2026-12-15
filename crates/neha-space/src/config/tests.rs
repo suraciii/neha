@@ -2460,3 +2460,77 @@ fn passivation_idle_keeps_default_and_positive_bounds() {
         );
     }
 }
+
+#[test]
+fn workspace_archive_policy_defaults_to_off_and_validates_its_bounds() {
+    use super::{
+        MAX_WORKSPACE_ARCHIVE_IDLE_DAYS, WorkspaceArchivePolicy,
+        workspace_archive_policy_from_lookup,
+    };
+
+    assert_eq!(
+        workspace_archive_policy_from_lookup(os_env_lookup(&[])).unwrap(),
+        WorkspaceArchivePolicy::default(),
+        "an unset deployment keeps archiving off"
+    );
+    for raw in ["", "  ", "0"] {
+        let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[(
+            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+            raw,
+        )]))
+        .unwrap();
+        assert_eq!(policy.idle_days, 0, "{raw:?}");
+        assert!(policy.enabled);
+        assert!(!policy.is_active());
+    }
+    for (raw, expected) in [("7", 7), (" 14 ", 14), ("3650", 3650)] {
+        let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[(
+            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+            raw,
+        )]))
+        .unwrap();
+        assert_eq!(
+            policy,
+            WorkspaceArchivePolicy {
+                idle_days: expected,
+                enabled: true
+            },
+            "{raw:?}"
+        );
+        assert!(policy.is_active());
+    }
+    for raw in ["-1", "abc", "1.5", "3651", "18446744073709551616"] {
+        let error = workspace_archive_policy_from_lookup(os_env_lookup(&[(
+            "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS",
+            raw,
+        )]))
+        .unwrap_err();
+        assert!(
+            matches!(&error, ConfigError::Invalid(message) if message.contains(
+                &format!("0 through {MAX_WORKSPACE_ARCHIVE_IDLE_DAYS}")
+            )),
+            "{raw:?}: {error}"
+        );
+    }
+    // An always-on deployment never archives and never schedules an archive
+    // wake, matching the Worker configuration's accepted true values.
+    for truthy in ["1", "true", "yes"] {
+        let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[
+            ("NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS", "7"),
+            ("NEHA_WORKER_ALWAYS_ON", truthy),
+        ]))
+        .unwrap();
+        assert_eq!(policy.idle_days, 7);
+        assert!(!policy.enabled, "{truthy}");
+        assert!(!policy.is_active());
+    }
+    for falsy in ["0", "false", "no"] {
+        let policy = workspace_archive_policy_from_lookup(os_env_lookup(&[
+            ("NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS", "7"),
+            ("NEHA_WORKER_ALWAYS_ON", falsy),
+        ]))
+        .unwrap();
+        assert!(policy.enabled, "{falsy}");
+        assert!(policy.is_active());
+    }
+}

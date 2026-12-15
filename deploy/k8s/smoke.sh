@@ -39,6 +39,10 @@ for tool in "$kind_bin" "$kubectl_bin" "$docker_bin" curl python3 git; do
     exit 1
   }
 done
+python3 -c 'import yaml' >/dev/null 2>&1 || {
+  echo "python3 with PyYAML is required for the NetworkPolicy manifest check" >&2
+  exit 1
+}
 
 cluster_ready=0
 space_pid=
@@ -197,6 +201,96 @@ done
   fi
 } > "$evidence/metadata.txt"
 chmod 600 "$evidence/metadata.txt"
+
+echo "==> verify Kind network policy manifests"
+"$kubectl_bin" kustomize "$root/overlays/kind" > "$run_tmp/kind-network.yaml"
+python3 - "$run_tmp/kind-network.yaml" <<'PY' | tee "$evidence/network-policy/manifest-check.txt"
+import sys
+import yaml
+
+documents = [
+    document
+    for document in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8"))
+    if document
+]
+
+def one(name, namespace):
+    matches = [
+        document
+        for document in documents
+        if document["kind"] == "NetworkPolicy"
+        and document["metadata"]["name"] == name
+        and document["metadata"].get("namespace") == namespace
+    ]
+    assert len(matches) == 1, (name, namespace)
+    return matches[0]
+
+regular = {
+    "matchLabels": {"neha.worker": "1"},
+    "matchExpressions": [
+        {"key": "neha.role", "operator": "NotIn", "values": ["transfer"]}
+    ],
+}
+transfer = {
+    "matchLabels": {"neha.worker": "1"},
+    "matchExpressions": [
+        {"key": "neha.role", "operator": "In", "values": ["transfer"]}
+    ],
+}
+regular_ipv4 = {
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "169.254.0.0/16",
+}
+regular_ipv6 = {"fc00::/7", "fe80::/10", "fd00:ec2::254/128"}
+transfer_ipv4 = regular_ipv4 | {"0.0.0.0/8", "127.0.0.0/8"}
+transfer_ipv6 = regular_ipv6 | {
+    "::/128",
+    "::1/128",
+    "::ffff:0:0/96",
+    "64:ff9b::/96",
+    "64:ff9b:1::/48",
+}
+for name in ("allow-dns", "allow-space", "allow-public-ipv4", "allow-public-ipv6"):
+    assert one(name, "neha-workers")["spec"]["podSelector"] == regular, name
+for name in (
+    "allow-transfer-dns",
+    "allow-transfer-https-ipv4",
+    "allow-transfer-https-ipv6",
+):
+    assert one(name, "neha-workers")["spec"]["podSelector"] == transfer, name
+for name, cidr, expected in (
+    ("allow-public-ipv4", "0.0.0.0/0", regular_ipv4),
+    ("allow-public-ipv6", "::/0", regular_ipv6),
+):
+    block = one(name, "neha-workers")["spec"]["egress"][0]["to"][0]["ipBlock"]
+    assert block["cidr"] == cidr and set(block["except"]) == expected, name
+for name, cidr, expected in (
+    ("allow-transfer-https-ipv4", "0.0.0.0/0", transfer_ipv4),
+    ("allow-transfer-https-ipv6", "::/0", transfer_ipv6),
+):
+    policy = one(name, "neha-workers")
+    block = policy["spec"]["egress"][0]["to"][0]["ipBlock"]
+    assert block["cidr"] == cidr and set(block["except"]) == expected, name
+    assert policy["spec"]["egress"][0]["ports"] == [
+        {"protocol": "TCP", "port": 443}
+    ], name
+ingress = one("allow-workers", "neha-system")
+peer = ingress["spec"]["ingress"][0]["from"][0]
+assert peer["namespaceSelector"]["matchLabels"] == {
+    "kubernetes.io/metadata.name": "neha-workers"
+}
+assert peer["podSelector"] == regular
+assert ingress["spec"]["ingress"][0]["ports"] == [
+    {"protocol": "TCP", "port": 7337}
+]
+print(
+    "Kind network policies valid: regular and transfer selectors, TCP 443 "
+    "object-store egress, and the special-range exclusions are intact."
+)
+PY
 
 echo "==> apply Kind overlay"
 k apply -k "$root/overlays/kind" | tee "$evidence/supervisor-contract/apply.txt"
@@ -408,6 +502,62 @@ k -n neha-workers wait --for=condition=Ready pod/"$probe_pod" --timeout=60s
   echo "supervisor_public_connect_exit=$status"
   [[ $status == 124 ]]
 } 2>&1 | tee "$evidence/network-policy/probes.txt"
+
+echo "==> NetworkPolicy transfer role probes"
+transfer_probe_pod="neha-netpol-transfer-$run_id"
+cat > "$run_tmp/netpol-transfer-pod.yaml" <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $transfer_probe_pod
+  namespace: neha-workers
+  labels:
+    neha.worker: "1"
+    neha.role: transfer
+    neha.computer: smoke-transfer
+    neha.space_id: $space_id
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: smoke-transfer
+      image: neha-worker:dev
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "300"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        privileged: false
+        readOnlyRootFilesystem: true
+YAML
+k apply -f "$run_tmp/netpol-transfer-pod.yaml" > /dev/null
+record_created pod neha-workers "$transfer_probe_pod"
+k -n neha-workers wait --for=condition=Ready pod/"$transfer_probe_pod" --timeout=60s
+{
+  echo '== transfer DNS allowed'
+  k -n neha-workers exec pod/"$transfer_probe_pod" -- getent hosts neha-space.neha-system.svc.cluster.local
+  echo '== transfer public 1.1.1.1:443 allowed'
+  k -n neha-workers exec pod/"$transfer_probe_pod" -- timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443'
+  echo 'transfer_https_connect_exit=0'
+  for target in "neha-space.neha-system.svc.cluster.local/7337" "1.1.1.1/80" "169.254.169.254/443" "10.244.0.99/443"; do
+    host=${target%/*}
+    port=${target#*/}
+    set +e
+    k -n neha-workers exec pod/"$transfer_probe_pod" -- timeout 3 bash -c "exec 3<>/dev/tcp/$host/$port"
+    status=$?
+    set -e
+    printf 'transfer %s exit=%s\n' "$target" "$status"
+    [[ $status == 124 ]]
+  done
+} 2>&1 | tee "$evidence/network-policy/transfer-probes.txt"
 
 model_pod="neha-smoke-model-$run_id"
 model_service="neha-smoke-model-$run_id"

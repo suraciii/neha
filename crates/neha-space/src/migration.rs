@@ -27,6 +27,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::commit::CommitPlan;
+use crate::config::WorkspaceArchivePolicy;
 use crate::home::{DATABASE_FILE, Home, HomeLock, HomeLockError};
 use crate::kek;
 use crate::postgres::schema::{MIGRATE_READER_ROLE, MIGRATE_READER_TABLES};
@@ -34,7 +35,7 @@ use crate::postgres::{self, PostgresError};
 use crate::projection::{ProjectionTable, ProjectionTrust};
 use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
-    V42_TABLES, V44_TABLES,
+    V42_TABLES, V44_TABLES, V45_TABLES,
 };
 use crate::secrets::{self, SecretsError};
 use crate::state::{State, WakeupState};
@@ -82,6 +83,7 @@ fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V40_TABLES)
         .chain(V42_TABLES)
         .chain(V44_TABLES)
+        .chain(V45_TABLES)
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -209,6 +211,10 @@ impl SourceSpace {
         self.schema_version >= 44
     }
 
+    fn can_copy_v45(&self) -> bool {
+        self.schema_version >= 45
+    }
+
     /// Validates that the source Space's database file exists at `root/db/space.db`.
     pub fn require_database_present(root: &Path) -> Result<(), MigrationError> {
         let database = root.join("db").join(DATABASE_FILE);
@@ -254,6 +260,7 @@ impl SourceSpace {
                     || V40_TABLES.contains(&table.as_str())
                     || V42_TABLES.contains(&table.as_str())
                     || V44_TABLES.contains(&table.as_str())
+                    || V45_TABLES.contains(&table.as_str())
                     || table.starts_with("proj_messages_fts")
                     || table.starts_with("sqlite_"),
                 || {
@@ -422,6 +429,7 @@ impl SourceSpace {
             self.can_copy_v40(),
             self.can_copy_v42(),
             self.can_copy_v44(),
+            self.can_copy_v45(),
         )
         .await
     }
@@ -694,6 +702,7 @@ fn primary_key(table: &str) -> &'static [&'static str] {
         "channel_inbound_messages" => &["connection_id", "message_id"],
         "channel_run_origins" => &["run_id"],
         "background_processes" => &["computer_id", "session_id"],
+        "computer_workspace_archives" => &["computer_id"],
         other => panic!("no primary key for {other}"),
     }
 }
@@ -1074,6 +1083,7 @@ async fn build_space_plans(
     include_v40: bool,
     include_v42: bool,
     include_v44: bool,
+    include_v45: bool,
 ) -> Result<Vec<TablePlan>, MigrationError> {
     let mut plans = Vec::new();
     for table in SPACE_SOURCE_TABLES
@@ -1085,6 +1095,7 @@ async fn build_space_plans(
         .chain(V40_TABLES)
         .chain(V42_TABLES)
         .chain(V44_TABLES)
+        .chain(V45_TABLES)
     {
         let columns = target_columns(connection, table).await?;
         require(
@@ -1122,7 +1133,8 @@ async fn build_space_plans(
                 || (!include_v38 && V38_TABLES.contains(&table))
                 || (!include_v40 && V40_TABLES.contains(&table))
                 || (!include_v42 && V42_TABLES.contains(&table))
-                || (!include_v44 && V44_TABLES.contains(&table)),
+                || (!include_v44 && V44_TABLES.contains(&table))
+                || (!include_v45 && V45_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1228,20 +1240,27 @@ pub fn version_label(minimum: Option<i64>) -> String {
     minimum.map_or_else(|| "NULL".to_owned(), |minimum| minimum.to_string())
 }
 
-/// Validates the target Space schema row and additive v37/v38/v40/v42/v44
+/// Validates the target Space schema row and additive v37/v38/v40/v42/v44/v45
 /// tables.
 pub async fn verify_target_space_version(
     connection: &mut PgConnection,
 ) -> Result<(i64, Option<i64>, bool), MigrationError> {
     let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
+    // An expanded pre-contract target cannot carry a migrated archive wakeup
+    // while an N-1 Pod may still serve it; refuse it in every migration path
+    // (dry-run, preflight, and the real copy) when archiving is enabled.
+    let archive_policy = migration_archive_policy()?;
+    if let Some(minimum) = space_minimum {
+        verify_archive_target_gate(archive_policy, minimum)?;
+    }
     let space_supported = (space_version == SCHEMA_VERSION
         && space_minimum == Some(SCHEMA_VERSION))
         || (space_version == SCHEMA_VERSION - 1 && space_minimum == Some(SCHEMA_VERSION - 1));
     Ok((space_version, space_minimum, space_supported))
 }
 
-/// Validates that target Space schema has v37, v38, v40, v42, and v44 objects
-/// present.
+/// Validates that target Space schema has v37, v38, v40, v42, v44, and v45
+/// objects present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1252,9 +1271,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v40_tables_present(connection).await?
         || !postgres::v42_tables_present(connection).await?
         || !postgres::v44_tables_present(connection).await?
+        || !postgres::v45_tables_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, or 44 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, or 45 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())
@@ -1348,6 +1368,7 @@ pub async fn target_spaces_have_data(
             .chain(V40_TABLES)
             .chain(V42_TABLES)
             .chain(V44_TABLES)
+            .chain(V45_TABLES)
             .chain(SPACE_SKIPPED_TABLES)
         {
             if table_exists(connection, table).await? {
@@ -1467,6 +1488,109 @@ pub async fn count_target_host(
     )))
     .fetch_one(&mut *connection)
     .await?)
+}
+
+/// Returns the archive deadline the migrated target's ledger implies.
+///
+/// The migration process reads the same `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` and
+/// `NEHA_WORKER_ALWAYS_ON` policy as a running Space; a deployment that
+/// disabled archiving gets no archive deadline, exactly like the online
+/// writers. A pre-contract target never receives an archive deadline: an N-1
+/// Pod would overwrite it, and the online contract gate makes the first Space
+/// open refresh the ledger (`ProjectedStore::open`).
+async fn migrated_archive_due(
+    connection: &mut PgConnection,
+    space: Id,
+    now: Timestamp,
+    policy: WorkspaceArchivePolicy,
+    target_minimum: i64,
+) -> Result<Option<Timestamp>, MigrationError> {
+    if target_minimum < SCHEMA_VERSION {
+        return Ok(None);
+    }
+    set_space_scope(connection, space).await?;
+    let mut exec = crate::db::DbExec::Postgres {
+        conn: connection,
+        space_id: Some(*space.as_uuid()),
+    };
+    Ok(crate::store::archive::earliest_archive_due(&mut exec, policy, now).await?)
+}
+
+fn migration_archive_policy() -> Result<WorkspaceArchivePolicy, MigrationError> {
+    crate::config::workspace_archive_policy_from_env().map_err(|error| invalid(error.to_string()))
+}
+
+async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String>, MigrationError> {
+    if !source.columns.contains_key("computer_workspace_archives") {
+        return Ok(Vec::new());
+    }
+    let mut connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT state FROM computer_workspace_archives \
+         WHERE state IN ('active', 'archiving', 'restoring') ORDER BY state",
+    )
+    .fetch_all(&mut connection)
+    .await?;
+    connection.close().await?;
+    Ok(states)
+}
+
+/// Refuses an expanded pre-contract target when the source ledger has rows
+/// that need a wakeup.
+///
+/// `active`, `archiving`, and `restoring` rows all produce an archive
+/// deadline (or an in-flight resume deadline); an N-1 schema 44 Pod would
+/// overwrite that wakeup and a cold Space would fail to start or finish its
+/// transfer. Only an empty ledger—or one containing just `archived` rows,
+/// which schedule nothing and wait for demand—can migrate into an expanded
+/// target with archiving disabled. Archiving enabled is already refused by
+/// [`verify_archive_target_gate`] regardless of the rows.
+pub async fn verify_archive_source_target_gate(
+    source: &SourceSpace,
+    target_minimum: i64,
+) -> Result<(), MigrationError> {
+    if target_minimum >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let policy = migration_archive_policy()?;
+    let states = source_archive_wakeup_states(source).await?;
+    if policy.is_active() || !states.is_empty() {
+        let reason = if policy.is_active() {
+            "Workspace archiving is enabled".to_owned()
+        } else {
+            format!(
+                "the source has Workspace archive rows that need a wakeup ({})",
+                states.join(", ")
+            )
+        };
+        return Err(invalid(format!(
+            "the PostgreSQL target is an expanded Space {target_minimum}/{target_minimum} baseline and {reason}; run migrate-schema --contract before migrating"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses an expanded pre-contract PostgreSQL target while Workspace
+/// archiving is enabled.
+///
+/// A schema 44 N-1 Pod can still serve the target after `--expand`, and it
+/// owns only the projection + archive-free wakeup calculation: it would
+/// overwrite the migrated archive deadline with a projection-only value. The
+/// online gate (`workspace_archives_ready`) keeps N-1 Pods from writing
+/// archive rows, but it cannot protect a wakeup written by offline
+/// migration, so the migration itself requires `--contract` first. With
+/// archiving disabled there is no archive deadline to protect and an expanded
+/// 44/44 target remains valid.
+fn verify_archive_target_gate(
+    policy: WorkspaceArchivePolicy,
+    space_minimum: i64,
+) -> Result<(), MigrationError> {
+    if policy.is_active() && space_minimum < SCHEMA_VERSION {
+        return Err(invalid(format!(
+            "the PostgreSQL target is an expanded Space {space_minimum}/{space_minimum} baseline; run migrate-schema --contract before migrating while Workspace archiving is enabled, because an N-1 Pod would overwrite the archive wakeup"
+        )));
+    }
+    Ok(())
 }
 
 pub async fn copy_table(
@@ -1636,6 +1760,9 @@ pub async fn migrate_space(
     options: SpaceMigrationOptions,
     report: &mut String,
 ) -> Result<(), MigrationError> {
+    let archive_policy = migration_archive_policy()?;
+    verify_archive_target_gate(archive_policy, space_min_reader_version)?;
+    verify_archive_source_target_gate(source, space_min_reader_version).await?;
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
@@ -1688,8 +1815,16 @@ pub async fn migrate_space(
         // Rebuild from copied authority events instead of copying shadow rows.
         postgres_store::rebuild_projections_in_transaction(&mut transaction, source.id).await?;
     }
-    let counts =
-        verify_space_in_transaction(source, plans, &key_plan, true, &mut transaction).await?;
+    let counts = verify_space_in_transaction(
+        source,
+        plans,
+        &key_plan,
+        true,
+        archive_policy,
+        space_min_reader_version,
+        &mut transaction,
+    )
+    .await?;
     transaction.commit().await?;
     if let Some(guard) = &mut key_file {
         guard.keep();
@@ -1710,6 +1845,11 @@ pub async fn verify_space_read_only(
     connection: &mut PgConnection,
     report: &mut String,
 ) -> Result<(), MigrationError> {
+    let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
+    let archive_policy = migration_archive_policy()?;
+    let target_minimum = space_minimum.unwrap_or(space_version);
+    verify_archive_target_gate(archive_policy, target_minimum)?;
+    verify_archive_source_target_gate(source, target_minimum).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
     }
@@ -1724,7 +1864,16 @@ pub async fn verify_space_read_only(
         prepare_key_file(&home, *key, false)?;
     }
     set_space_scope(connection, source.id).await?;
-    let counts = verify_space_in_transaction(source, plans, &key_plan, false, connection).await?;
+    let counts = verify_space_in_transaction(
+        source,
+        plans,
+        &key_plan,
+        false,
+        archive_policy,
+        target_minimum,
+        connection,
+    )
+    .await?;
     render_space(report, source, &counts, &key_plan.description)?;
     Ok(())
 }
@@ -1734,6 +1883,8 @@ async fn verify_space_in_transaction(
     plans: &[TablePlan],
     key_plan: &KeyPlan,
     write_wakeup: bool,
+    archive_policy: WorkspaceArchivePolicy,
+    target_minimum: i64,
     connection: &mut PgConnection,
 ) -> Result<Vec<TableVerification>, MigrationError> {
     let maximum: i64 =
@@ -1789,7 +1940,28 @@ async fn verify_space_in_transaction(
             .await?;
     let pg_now = Timestamp::from_microseconds(pg_now_micros)
         .ok_or_else(|| invalid("PostgreSQL now() is outside the Timestamp range"))?;
-    let next_wakeup = crate::state::schedule::next_wakeup_at_including_overdue(&state, pg_now);
+    let base_wakeup = crate::state::schedule::next_wakeup_at_including_overdue(&state, pg_now);
+    let next_wakeup = if write_wakeup {
+        // The offline migration is one of the authoritative wakeup writers: a
+        // migrated Space whose Hosted Computers carry archive rows must keep
+        // the archive deadline alongside the replayed Standing/expiry one.
+        let archive_due = migrated_archive_due(
+            connection,
+            source.id,
+            pg_now,
+            archive_policy,
+            target_minimum,
+        )
+        .await?;
+        match (base_wakeup, archive_due) {
+            (Some(base), Some(archive)) => Some(base.min(archive)),
+            (Some(base), None) => Some(base),
+            (None, Some(archive)) => Some(archive),
+            (None, None) => None,
+        }
+    } else {
+        base_wakeup
+    };
     if write_wakeup {
         if let Some(next) = next_wakeup {
             sqlx::query("INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, $2)")
@@ -1845,6 +2017,7 @@ async fn verify_space_in_transaction(
             || V40_TABLES.contains(&plan.target.as_str())
             || V42_TABLES.contains(&plan.target.as_str())
             || V44_TABLES.contains(&plan.target.as_str())
+            || V45_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if rebuilt_projections {
                 (
@@ -1926,7 +2099,11 @@ fn render_space(
     )
     .ok();
     writeln!(report, "  master key: {key_description}").ok();
-    writeln!(report, "  space_next_wakeups: derived from replayed State").ok();
+    writeln!(
+        report,
+        "  space_next_wakeups: derived from replayed State and archive ledger"
+    )
+    .ok();
     for table in SPACE_SKIPPED_TABLES {
         let count = source.counts.get(table).copied().unwrap_or(0);
         let reason = if RETIRED_V39_TABLES.contains(&table) {

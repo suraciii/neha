@@ -407,12 +407,15 @@ export default function ComputersSection(
   // A worker-backed Hosted Computer is controlled by its billing state, not by
   // whether it offers a Screen.
   const canWake = (computer: Computer) =>
-    computer.kind === "hosted" && computeSupported() && computer.asleep === true;
+    computer.kind === "hosted" &&
+    computeSupported() &&
+    computer.asleep === true &&
+    computer.restoring !== true;
   const canStop = (computer: Computer) =>
     computer.kind === "hosted" &&
     computeSupported() &&
-    computer.asleep !== true &&
-    (computer.online || computer.starting) &&
+    (computer.restoring === true ||
+      (computer.asleep !== true && (computer.online || computer.starting))) &&
     !props.computersCapability.always_on;
   // A Computer whose daemon serves no fence runs the Bot's shell with the
   // machine user's own rights: the folders the Bot names are ones the daemon
@@ -1323,7 +1326,7 @@ export default function ComputersSection(
     const workerBacked = computeSupported() && computer.kind === "hosted";
     const hosted = hostedWorkerState(computer, workerBacked || computerOffersScreen(computer));
     if (hosted === "awake") return "online";
-    if (hosted === "starting") return "wait";
+    if (hosted === "starting" || hosted === "restoring") return "wait";
     if (hosted === "failed") return "error";
     if (hosted === "asleep") return "offline";
     return computer.online ? "online" : "offline";

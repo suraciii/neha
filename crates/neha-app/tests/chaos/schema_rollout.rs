@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_host::test_support::postgres::{HOST_SCHEMA_VERSION, RETIRED_V39_TABLES, V37_TABLES};
-use neha_space::schema::SCHEMA_VERSION;
+use neha_space::schema::{SCHEMA_VERSION, V45_TABLES};
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -110,6 +110,15 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
+        // The N-1 baseline predates the schema 45 archive ledger; only the
+        // expand step may add it while the old binary keeps serving.
+        for table in V45_TABLES {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP TABLE IF EXISTS {table} CASCADE"
+            )))
+            .execute(&admin)
+            .await?;
+        }
 
         Ok(Self {
             _root: root,
@@ -325,6 +334,13 @@ impl Rollout {
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
+    for table in V45_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(!present, "the N-1 fixture must predate {table}");
+    }
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
         output.contains(&format!(
@@ -349,6 +365,16 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
             .fetch_one(&rollout.admin)
             .await?;
         assert!(present, "expand must keep retired {table} until contract");
+    }
+    for table in V45_TABLES {
+        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(table)
+            .fetch_one(&rollout.admin)
+            .await?;
+        assert!(
+            present,
+            "expand must create {table} while keeping N-1 compatible"
+        );
     }
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")

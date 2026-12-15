@@ -794,6 +794,14 @@ starting: boolean,
  */
 start_failed?: boolean,
 /**
+ * Whether a worker-backed Desktop is restoring its archived Workspace.
+ *
+ * `Some(true)` only while the Workspace restore is in flight. Every other
+ * state omits the field so an older client keeps showing the ordinary
+ * starting state without any change to its wire contract.
+ */
+restoring?: boolean,
+/**
  * When the current Hosted Compute billing session opened, while a
  * worker-backed Desktop is awake and billed.
  */

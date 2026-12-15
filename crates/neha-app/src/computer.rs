@@ -330,6 +330,39 @@ fn selected_pairings(pairings: &Pairings, requested: Option<&str>) -> Result<Vec
     Ok(selected)
 }
 
+/// Validates the saved pairing and Workspace a Linux service install will use.
+///
+/// The service manager may run with a different environment from this shell,
+/// so the caller resolves the configuration directory and user home first and
+/// pins the former in the unit. This performs the same local selection and
+/// workspace checks as `computer run`; it reads no credential beyond the
+/// pairing table and returns only the canonical Workspace override, never a
+/// token.
+#[cfg(target_os = "linux")]
+pub(crate) fn validate_service_pairing(
+    config_directory: &std::path::Path,
+    user_home: Option<&std::path::Path>,
+    space: Option<&str>,
+    workspace: Option<&std::path::Path>,
+) -> Result<Option<PathBuf>> {
+    if let Some(home) = user_home {
+        pairing::refuse_older_pairing_from(Some(home))?;
+    }
+    let pairings = Pairings::load_from(&pairing::config_path_in(config_directory))?;
+    let mut configs = selected_pairings(&pairings, space)?;
+    apply_workspace(
+        &mut configs,
+        space.is_some(),
+        pairings.spaces().len(),
+        workspace.map(std::path::Path::to_path_buf),
+    )?;
+    refuse_workspaces(
+        config_directory,
+        &pairing_table_workspaces(&pairings, &configs),
+    )?;
+    Ok(workspace.map(|_| configs[0].workspace.clone()))
+}
+
 /// Asserts that the desktop shell's origin names the one pairing this run
 /// serves.
 ///

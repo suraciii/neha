@@ -62,6 +62,8 @@ spec:
                   key: secret
             - name: NEHA_WORKER_IMAGE
               value: registry.example.com/neha/neha-worker:dev
+            # Base sets NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS to 0 (off). A SaaS
+            # production deployment with an S3 store sets 7 or 14 days here.
             - name: NEHA_HOST_KEY
               valueFrom:
                 secretKeyRef:

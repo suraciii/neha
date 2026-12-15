@@ -457,7 +457,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // these stages: a Local Computer's display already runs on that machine, and
   // the watch has no Hosted wake to describe. A panel opened without the Chat's
   // Computer keeps the generic starting note rather than guessing which stage
-  // it is in.
+  // it is in. A restoring Workspace keeps its own note while the record says
+  // it is restoring, whatever wait stage the Space reports.
   const startingPhase = (): ScreenPhase | null => {
     const computer = props.computer;
     if (!computer || !computerOffersScreen(computer)) return null;
@@ -1640,6 +1641,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       // A read-only Local watch never starts a Computer of the viewer's, so it
       // keeps its own note instead of the Hosted wakes.
       if (readOnly()) return t("screen.note.startingReadOnly");
+      if (props.computer?.restoring === true) return t("screen.note.restoring");
       if (phase() === "waking") return t("screen.note.waking");
       if (phase() === "starting_desktop") return t("screen.note.startingDesktop");
       if (phase() === "pulling_image") return t("screen.note.pullingImage");

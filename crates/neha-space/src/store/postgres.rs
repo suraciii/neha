@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(feature = "test-support")]
 use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
@@ -21,6 +21,7 @@ use sqlx::postgres::{PgConnection, PgPool};
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::commit::CommitPlan;
+use crate::config::WorkspaceArchivePolicy;
 use crate::db::{DbExec, ScopedPgTx, set_space_config};
 use crate::ownership::OwnershipGuard;
 use crate::postgres::cluster::{self, ClusterNode};
@@ -32,6 +33,7 @@ use crate::schema::SCHEMA_VERSION;
 use crate::state::wakeup::event_affects_wakeup;
 use crate::state::{State, WakeupState};
 
+use super::archive::WorkspaceArchiveRow;
 use super::preload::{PreloadBatch, PreloadError, PreloadRequest};
 #[cfg(test)]
 use super::read::{HistoryRequest, MessageSearch, StandingBaselineRequest};
@@ -44,7 +46,8 @@ use super::{
     PlannedAppend, Projection, QuotaPolicyWrite, RawEventPage, ReadBackend, ReasoningSummary,
     RecordBackend, Routing, RoutingIds, StoreError, StoredChannelConnection,
     StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    append, auxiliary, background, billing, channel, projection_metadata, reads,
+    WakeupContext, append, archive, auxiliary, background, billing, channel, projection_metadata,
+    reads,
 };
 
 const PAGE_SIZE: usize = 256;
@@ -60,6 +63,35 @@ const PAGE_SIZE: usize = 256;
 struct BackgroundProcessesReady(AtomicBool);
 
 impl BackgroundProcessesReady {
+    fn is_open(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn open(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// Latches `ready` open and returns the resulting gate value.
+    fn observe(&self, ready: bool) -> bool {
+        if ready {
+            self.open();
+        }
+        self.is_open()
+    }
+}
+
+/// The one-way mixed-version gate for Workspace archive persistence.
+///
+/// A Pod that opens a Space before `--contract` raised `min_reader_version`
+/// must not create archive rows or publish an archive deadline into
+/// `space_next_wakeups`: an N-1 reader cannot understand the table and would
+/// overwrite the wakeup with its own projection-only deadline. The gate is
+/// observed lazily and latches open on the first contract-version answer, so
+/// the steady state performs no extra query.
+#[derive(Debug, Default)]
+struct WorkspaceArchivesReady(AtomicBool);
+
+impl WorkspaceArchivesReady {
     fn is_open(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -100,6 +132,15 @@ pub(crate) struct PostgresStore {
     closed: AtomicBool,
     /// Latches the mixed-version background-process gate open for this Pod.
     background_processes_ready: BackgroundProcessesReady,
+    /// Latches the mixed-version Workspace archive gate open for this Pod.
+    workspace_archives_ready: WorkspaceArchivesReady,
+    /// Silent days before an eligible Workspace is archived; zero disables it.
+    workspace_archive_idle_days: AtomicU64,
+    /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
+    workspace_archive_enabled: AtomicBool,
+    /// Live projection context for refreshing the wakeup index after an
+    /// archive ledger mutation; absent on a bare `Store`.
+    wakeup_context: std::sync::Mutex<Option<WakeupContext>>,
     /// Last `space_next_wakeups` value committed on this lease; `None` forces
     /// the next planned commit to write so a freshly acquired lease never drops
     /// its initial persistence.
@@ -244,6 +285,10 @@ impl PostgresStore {
                 lease: lease.clone(),
                 closed: AtomicBool::new(false),
                 background_processes_ready: BackgroundProcessesReady::default(),
+                workspace_archives_ready: WorkspaceArchivesReady::default(),
+                workspace_archive_idle_days: AtomicU64::new(0),
+                workspace_archive_enabled: AtomicBool::new(true),
+                wakeup_context: std::sync::Mutex::new(None),
                 last_persisted_wakeup: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 wakeup_write_count: std::sync::atomic::AtomicU64::new(0),
@@ -436,6 +481,150 @@ impl PostgresStore {
         }
     }
 
+    fn archive_policy(&self) -> WorkspaceArchivePolicy {
+        WorkspaceArchivePolicy {
+            idle_days: u32::try_from(self.workspace_archive_idle_days.load(Ordering::Acquire))
+                .unwrap_or(u32::MAX),
+            enabled: self.workspace_archive_enabled.load(Ordering::Acquire),
+        }
+    }
+
+    /// Reads the contract-version gate from the pool without taking the Space
+    /// semaphore, the same safe path `background_processes_ready` uses.
+    async fn archive_gate(&self) -> Result<bool, StoreError> {
+        if self.workspace_archives_ready.is_open() {
+            return Ok(true);
+        }
+        let minimum: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                .fetch_optional(&self.pool)
+                .await?;
+        // A missing version row or minimum is pre-contract data: fail closed
+        // instead of publishing an archive wake an N-1 reader cannot preserve.
+        Ok(self.workspace_archives_ready.observe(
+            minimum
+                .flatten()
+                .is_some_and(|minimum| minimum >= SCHEMA_VERSION),
+        ))
+    }
+
+    /// Reads the same gate inside a transaction that already holds the Space
+    /// scope, so a wakeup aggregation and its archive query share one snapshot.
+    async fn archive_gate_in(&self, exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+        if self.workspace_archives_ready.is_open() {
+            return Ok(true);
+        }
+        let (connection, _) = exec
+            .pg_conn_mut()
+            .expect("the PostgreSQL store always executes against PostgreSQL");
+        let minimum: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
+                .fetch_optional(&mut *connection)
+                .await?;
+        Ok(self.workspace_archives_ready.observe(
+            minimum
+                .flatten()
+                .is_some_and(|minimum| minimum >= SCHEMA_VERSION),
+        ))
+    }
+
+    /// Merges the earliest archive deadline into an authoritative wakeup.
+    ///
+    /// This is the single place the archive ledger joins `space_next_wakeups`.
+    /// Before the contract gate opens it returns the projection deadline
+    /// unchanged and never reads the ledger, so an expanded N-1-compatible
+    /// schema cannot schedule an archive wake. With the gate open and
+    /// archiving disabled (`idle_days == 0` or always-on), `active` rows
+    /// contribute nothing but `archiving`/`restoring` rows still contribute
+    /// their short resume deadline, so a policy switch or rolling restart
+    /// never abandons an in-flight transfer. The default configuration with
+    /// no in-flight row keeps the projection deadline byte for byte.
+    async fn effective_wakeup(
+        &self,
+        exec: &mut DbExec<'_>,
+        base: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<Option<Timestamp>, StoreError> {
+        let policy = self.archive_policy();
+        if !self.archive_gate_in(exec).await? {
+            return Ok(base);
+        }
+        let archive_due = archive::earliest_archive_due(exec, policy, now).await?;
+        Ok(match (base, archive_due) {
+            (Some(base), Some(archive)) => Some(base.min(archive)),
+            (Some(base), None) => Some(base),
+            (None, Some(archive)) => Some(archive),
+            (None, None) => None,
+        })
+    }
+
+    fn wakeup_context(&self) -> Option<WakeupContext> {
+        self.wakeup_context
+            .lock()
+            .expect("wakeup context lock")
+            .clone()
+    }
+
+    /// Refreshes `space_next_wakeups` for one archive ledger mutation inside
+    /// the ledger transaction.
+    ///
+    /// This is not a second wakeup implementation: it reads the projection's
+    /// own deadline from the attached [`WakeupContext`] and runs the same
+    /// [`Self::effective_wakeup`] calculation every event append uses.
+    /// Without a live projection it writes nothing, and it skips the SQL write
+    /// when the persisted value already equals the effective one. The caller
+    /// holds the projection's write lock (when one is attached), so the base
+    /// cannot be older than a just-committed event append. With archiving
+    /// disabled an active row contributes nothing, but an `archiving` or
+    /// `restoring` row still contributes its resume deadline.
+    async fn refresh_archive_wakeup_in_tx(
+        &self,
+        tx: &mut ScopedPgTx,
+        context: Option<&WakeupContext>,
+        now: Timestamp,
+    ) -> Result<Option<Option<Timestamp>>, StoreError> {
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        let Some(base) = (context.base)(now) else {
+            return Ok(None);
+        };
+        let effective = self.effective_wakeup(&mut tx.exec(), base, now).await?;
+        let persisted = {
+            let mut exec = tx.exec();
+            persisted_wakeup_in_tx(&mut exec).await?
+        };
+        if persisted != effective {
+            cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
+        }
+        Ok(Some(effective))
+    }
+
+    /// Commits one archive ledger transaction and keeps the wakeup cache in
+    /// step with the value it persisted.
+    async fn commit_archive_ledger(
+        &self,
+        tx: ScopedPgTx,
+        wrote_wakeup: Option<Option<Timestamp>>,
+    ) -> Result<(), StoreError> {
+        if let Err(error) = tx.commit().await {
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = None;
+            return Err(StoreError::CommitUnknown(format!(
+                "PostgreSQL archive ledger COMMIT failed: {error}"
+            )));
+        }
+        if let Some(value) = wrote_wakeup {
+            *self
+                .last_persisted_wakeup
+                .lock()
+                .expect("wakeup cache lock") = Some(value);
+        }
+        Ok(())
+    }
+
     #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
     fn take_refuse_before_commit(&self, fingerprint: &str) -> bool {
         #[cfg(feature = "test-support")]
@@ -477,7 +666,13 @@ impl PostgresStore {
 
         let mut wrote_wakeup: Option<Option<Timestamp>> = None;
         if let Some(plan) = &planned.plan {
-            let desired_wakeup = plan.next_wakeup_at();
+            // The archive due joins the one authoritative wakeup calculation
+            // instead of writing `space_next_wakeups` behind the projection's
+            // back. With archiving off this is the plan's own deadline.
+            let base_wakeup = plan.next_wakeup_at();
+            let desired_wakeup = self
+                .effective_wakeup(&mut tx.exec(), base_wakeup, Timestamp::now())
+                .await?;
             let should_write_wakeup = plan.wakeup_affected()
                 || *self
                     .last_persisted_wakeup
@@ -584,7 +779,14 @@ impl PostgresStore {
         let (mut tx, _) = self.begin_fenced_write().await?;
         projection_metadata::finalize_rebuild_in_tx(&mut tx.exec(), &state, applied_seq, last)
             .await?;
-        let next_wakeup = wakeup.next_wakeup_at(&state, Timestamp::now());
+        let now = Timestamp::now();
+        let base_wakeup = wakeup.next_wakeup_at(&state, now);
+        // `reset_projections` cleared the wakeup index at the start of the
+        // rebuild; restore the archive deadline here alongside the replayed
+        // projection deadline so a rebuild never drops a pending archive.
+        let next_wakeup = self
+            .effective_wakeup(&mut tx.exec(), base_wakeup, now)
+            .await?;
         cluster::write_next_wakeup(tx.conn_mut(), self.space_id, next_wakeup).await?;
         if let Err(error) = tx.commit().await {
             *self
@@ -638,7 +840,13 @@ impl PostgresStore {
                 )));
             }
         }
-        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, next_wakeup_at).await?;
+        // Passivation must keep an archive deadline alive: a cold Space with
+        // no Standing Work or expiry would otherwise disappear from the wake
+        // scanner before its silent Workspace is due.
+        let effective_wakeup = self
+            .effective_wakeup(&mut tx.exec(), next_wakeup_at, Timestamp::now())
+            .await?;
+        cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective_wakeup).await?;
         if release_lease {
             self.lease.release_in_transaction(tx.conn_mut()).await?;
         }
@@ -652,7 +860,7 @@ impl PostgresStore {
         *self
             .last_persisted_wakeup
             .lock()
-            .expect("wakeup cache lock") = Some(next_wakeup_at);
+            .expect("wakeup cache lock") = Some(effective_wakeup);
         if release_lease {
             self.lease.mark_released();
             self.closed.store(true, Ordering::SeqCst);
@@ -1431,6 +1639,497 @@ impl RecordBackend for PostgresStore {
             background::delete_background_process(&mut tx.exec(), computer, &session).await?;
             tx.commit().await?;
             Ok(())
+        })
+    }
+
+    fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move { self.archive_gate().await })
+    }
+
+    fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
+        self.workspace_archive_idle_days
+            .store(u64::from(policy.idle_days), Ordering::Release);
+        self.workspace_archive_enabled
+            .store(policy.enabled, Ordering::Release);
+    }
+
+    fn workspace_archive_policy(&self) -> WorkspaceArchivePolicy {
+        self.archive_policy()
+    }
+
+    fn set_wakeup_context(&self, context: Option<WakeupContext>) {
+        *self.wakeup_context.lock().expect("wakeup context lock") = context;
+    }
+
+    fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            // Startup refresh only matters while archiving is enabled: then an
+            // active/in-flight row may add a deadline an offline migration or
+            // an earlier policy-off process did not write. With the policy off
+            // the default deployment keeps its projection-only wakeup and the
+            // first planned append still performs the initial write.
+            if !self.archive_policy().is_active() || !self.archive_gate().await? {
+                return Ok(());
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let Some(context) = context.as_ref() else {
+                return Ok(());
+            };
+            let now = Timestamp::now();
+            let Some(base) = (context.base)(now) else {
+                return Ok(());
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let effective = self.effective_wakeup(&mut tx.exec(), base, now).await?;
+            let persisted = {
+                let mut exec = tx.exec();
+                persisted_wakeup_in_tx(&mut exec).await?
+            };
+            if persisted != effective {
+                cluster::write_next_wakeup(tx.conn_mut(), self.space_id, effective).await?;
+            }
+            self.commit_archive_ledger(tx, Some(effective)).await?;
+            Ok(())
+        })
+    }
+
+    fn upsert_workspace_archive(
+        &self,
+        row: WorkspaceArchiveRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(());
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            archive::upsert_workspace_archive(&mut tx.exec(), &row).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(())
+        })
+    }
+
+    fn computer_workspace_archive(
+        &self,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(None);
+            }
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let row = archive::computer_workspace_archive(&mut tx.exec(), computer).await?;
+            tx.commit().await?;
+            Ok(row)
+        })
+    }
+
+    fn computer_workspace_archives(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<WorkspaceArchiveRow>, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(Vec::new());
+            }
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let rows = archive::computer_workspace_archives(&mut tx.exec()).await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    fn record_workspace_awake(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(());
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            archive::record_workspace_awake(&mut tx.exec(), computer, now).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(())
+        })
+    }
+
+    fn record_computer_unassigned(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(());
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            archive::record_computer_unassigned(&mut tx.exec(), computer, now).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(())
+        })
+    }
+
+    fn clear_computer_unassigned(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(());
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            archive::clear_computer_unassigned(&mut tx.exec(), computer, now).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(())
+        })
+    }
+
+    fn record_workspace_activity(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_policy().is_active() || !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let updated = archive::record_workspace_activity(&mut tx.exec(), computer, now).await?;
+            let wrote = if updated {
+                self.refresh_archive_wakeup_in_tx(
+                    &mut tx,
+                    context.as_ref(),
+                    timestamp_from_micros(now),
+                )
+                .await?
+            } else {
+                None
+            };
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(updated)
+        })
+    }
+
+    fn begin_workspace_archive(
+        &self,
+        computer: Id,
+        now: i64,
+        object_key: String,
+    ) -> BoxFuture<'_, Result<Option<i64>, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(None);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let generation =
+                archive::begin_workspace_archive(&mut tx.exec(), computer, now, &object_key)
+                    .await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(generation)
+        })
+    }
+
+    fn defer_workspace_archive(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_policy().is_active() || !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let updated = archive::defer_workspace_archive(&mut tx.exec(), computer, now).await?;
+            let wrote = if updated {
+                self.refresh_archive_wakeup_in_tx(
+                    &mut tx,
+                    context.as_ref(),
+                    timestamp_from_micros(now),
+                )
+                .await?
+            } else {
+                None
+            };
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(updated)
+        })
+    }
+
+    fn complete_workspace_archive(
+        &self,
+        computer: Id,
+        generation: i64,
+        object_key: String,
+        sha256: String,
+        bytes: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed = archive::complete_workspace_archive(
+                &mut tx.exec(),
+                computer,
+                generation,
+                &object_key,
+                &sha256,
+                bytes,
+                now,
+            )
+            .await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(changed)
+        })
+    }
+
+    fn fail_workspace_archive(
+        &self,
+        computer: Id,
+        generation: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed =
+                archive::fail_workspace_archive(&mut tx.exec(), computer, generation, now).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(changed)
+        })
+    }
+
+    fn begin_workspace_restore(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed = archive::begin_workspace_restore(&mut tx.exec(), computer, now).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(changed)
+        })
+    }
+
+    fn complete_workspace_restore(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed =
+                archive::complete_workspace_restore(&mut tx.exec(), computer, now).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(changed)
+        })
+    }
+
+    fn fail_workspace_restore(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed = archive::fail_workspace_restore(&mut tx.exec(), computer, now).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), timestamp_from_micros(now))
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(changed)
+        })
+    }
+
+    fn delete_computer_workspace_archive(
+        &self,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let changed =
+                archive::delete_computer_workspace_archive(&mut tx.exec(), computer).await?;
+            let wrote = self
+                .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
+                .await?;
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(changed)
+        })
+    }
+
+    fn settle_archived_reset(
+        &self,
+        computer: Id,
+        command: Id,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let gate = self.archive_gate().await?;
+            let context = if gate { self.wakeup_context() } else { None };
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let deleted = if gate {
+                archive::delete_computer_workspace_archive(&mut tx.exec(), computer).await?
+            } else {
+                false
+            };
+            // Missing commands return `UnclaimedCommand` and roll back the
+            // ledger delete with the transaction; already-settled commands are
+            // a harmless no-op.
+            auxiliary::settle_command(&mut tx.exec(), command, &result).await?;
+            let wrote = if gate {
+                self.refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
+                    .await?
+            } else {
+                None
+            };
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(deleted)
+        })
+    }
+
+    fn earliest_archive_due_at(&self) -> BoxFuture<'_, Result<Option<Timestamp>, StoreError>> {
+        Box::pin(async move {
+            let policy = self.archive_policy();
+            if !self.archive_gate().await? {
+                return Ok(None);
+            }
+            let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
+            let due =
+                archive::earliest_archive_due(&mut tx.exec(), policy, Timestamp::now()).await?;
+            tx.commit().await?;
+            Ok(due)
         })
     }
 
@@ -2349,6 +3048,21 @@ pub(crate) async fn rebuild_projections_in_transaction(
     Ok(())
 }
 
+fn timestamp_from_micros(now: i64) -> Timestamp {
+    Timestamp::from_microseconds(now).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+/// Reads the Space's persisted wakeup inside an already scoped transaction.
+async fn persisted_wakeup_in_tx(exec: &mut DbExec<'_>) -> Result<Option<Timestamp>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT next_due_at FROM space_next_wakeups")
+        .where_space_only();
+    match exec.fetch_optional(q).await? {
+        Some(row) => Ok(Timestamp::from_microseconds(row.get_i64("next_due_at")?)),
+        None => Ok(None),
+    }
+}
+
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
 }
@@ -2371,6 +3085,68 @@ mod tests {
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
     use crate::postgres::{test_admin_pool, test_pool, test_pool_shared_space};
+
+    async fn persisted_wakeup(pool: &PgPool, space: Id) -> Option<Timestamp> {
+        crate::postgres::cluster::next_wakeup(pool, space)
+            .await
+            .unwrap()
+    }
+
+    /// Appends a minimal valid Space with one far-future Standing Work.
+    async fn append_standing_setup(
+        record: &crate::store::Store,
+        owner: Id,
+        computer: Id,
+        bot: Id,
+        chat: Id,
+        work: Id,
+        due: Timestamp,
+    ) {
+        record
+            .append(AppendRequest::new(
+                Id::new(),
+                "archive-open:setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp/workspace"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": chat,
+                            "creator": owner,
+                            "name": "Later",
+                            "prompt": "check",
+                            "trigger": {"kind": "schedule", "at": due},
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+    }
 
     async fn insert_standing_seed(
         pool: &PgPool,
@@ -4245,6 +5021,973 @@ mod tests {
             "an opened gate never closes again, so the steady state skips the query"
         );
         assert!(gate.is_open());
+    }
+
+    #[test]
+    fn the_workspace_archives_gate_latches_open_and_never_closes() {
+        let gate = WorkspaceArchivesReady::default();
+        assert!(!gate.is_open());
+        assert!(
+            !gate.observe(false),
+            "a pre-contract answer keeps the archive gate closed"
+        );
+        assert!(gate.observe(true), "the contract version opens the gate");
+        assert!(
+            gate.observe(false),
+            "an opened gate never closes again, so the steady state skips the query"
+        );
+        assert!(gate.is_open());
+    }
+
+    #[tokio::test]
+    async fn workspace_archives_skip_until_the_contract_version_opens_the_gate() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL workspace-archive readiness test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        // This case mutates `neha_schema`, so it needs a schema of its own.
+        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let space = Id::new();
+        // An expanded but not yet contracted schema: physical version and
+        // minimum reader are the previous baseline while the archive table
+        // already exists, exactly the rolling N-1 phase.
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        let record = crate::store::Store::open_postgres((*pool).clone(), space)
+            .await
+            .unwrap();
+        record.set_workspace_archive_idle_days(7);
+        assert!(
+            !record.workspace_archives_ready().await.unwrap(),
+            "an expanded schema is not ready before contract"
+        );
+        let computer = Id::new();
+        let now = Timestamp::now().as_microseconds();
+        record.record_workspace_awake(computer, now).await.unwrap();
+        record
+            .record_computer_unassigned(computer, now)
+            .await
+            .unwrap();
+        assert_eq!(
+            record.computer_workspace_archive(computer).await.unwrap(),
+            None,
+            "archive writes are silently skipped before the gate opens"
+        );
+        assert_eq!(
+            record.earliest_archive_due_at().await.unwrap(),
+            None,
+            "archive wakeups are silently skipped before the gate opens"
+        );
+        // Contract raises the minimum reader version; the gate latches open.
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        assert!(record.workspace_archives_ready().await.unwrap());
+        record.record_workspace_awake(computer, now).await.unwrap();
+        record
+            .record_computer_unassigned(computer, now)
+            .await
+            .unwrap();
+        let row = record
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .expect("the archive row is written once the gate opens");
+        assert_eq!(
+            row.state,
+            crate::store::archive::WorkspaceArchiveState::Active
+        );
+        assert_eq!(row.unassigned_since, Some(now));
+        assert_eq!(
+            record.earliest_archive_due_at().await.unwrap(),
+            Some(Timestamp::from_microseconds(now).unwrap())
+        );
+        // Lowering the stored value again must not close the latched gate.
+        sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        assert!(record.workspace_archives_ready().await.unwrap());
+        record.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn archive_due_joins_append_rebuild_and_passivation_wakeups() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha::time::Timestamp;
+
+        use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+        use crate::store::{AppendRequest, ProjectedStore};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL archive wakeup test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        record.set_workspace_archive_idle_days(7);
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let day = 86_400_000_000_i64;
+        let hour = 3_600_000_000_i64;
+        let now = Timestamp::now().as_microseconds();
+        let standing_due = now + hour;
+        let archive_due = now + 2 * hour;
+        record
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: computer,
+                state: WorkspaceArchiveState::Active,
+                last_awake_at: archive_due - 7 * day,
+                unassigned_since: None,
+                archive_generation: 0,
+                object_key: None,
+                sha256: None,
+                bytes: None,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "archive-wakeup:setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "work": work,
+                            "bot": bot,
+                            "conversation": chat,
+                            "creator": owner,
+                            "name": "Later",
+                            "prompt": "check",
+                            "trigger": {"kind": "schedule", "at": Timestamp::from_microseconds(standing_due).unwrap()},
+                            "time_zone": "UTC",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        // `append_inner` keeps the earlier projection deadline.
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(Timestamp::from_microseconds(standing_due).unwrap())
+        );
+
+        // Removing the last Bot accelerates the archive deadline before the
+        // Standing Work one; a non-wakeup commit still refreshes the index.
+        let unassigned = now + 5_000_000;
+        record
+            .record_computer_unassigned(computer, unassigned)
+            .await
+            .unwrap();
+        assert_eq!(
+            record.earliest_archive_due_at().await.unwrap(),
+            Some(Timestamp::from_microseconds(unassigned).unwrap())
+        );
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "archive-wakeup:message".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "still quiet"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(Timestamp::from_microseconds(unassigned).unwrap()),
+            "append_inner must include the archive deadline"
+        );
+        drop(projected);
+
+        // Rebuilding the projection resets the wakeup index and restores the
+        // archive deadline on the single write path.
+        record.rebuild_projections().await.unwrap();
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(Timestamp::from_microseconds(unassigned).unwrap()),
+            "rebuild_projections_inner must restore the archive deadline"
+        );
+
+        // Passivating the cold Space must keep the archive deadline alive.
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        projected.prepare_passivation().await.unwrap();
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(Timestamp::from_microseconds(unassigned).unwrap()),
+            "close_projected_with must merge the archive deadline on passivation"
+        );
+        let lease = crate::postgres::cluster::lease_for_test(&pool, space)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(lease.0.is_none(), "passivation releases the writer lease");
+    }
+
+    #[tokio::test]
+    async fn archive_due_schedules_a_cold_space_with_no_projection_wakeup() {
+        use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL cold archive wakeup test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        record.set_workspace_archive_idle_days(7);
+        let computer = Id::new();
+        let due =
+            Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 60_000_000).unwrap();
+        record
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: computer,
+                state: WorkspaceArchiveState::Active,
+                last_awake_at: due.as_microseconds() - 7 * 86_400_000_000,
+                unassigned_since: None,
+                archive_generation: 0,
+                object_key: None,
+                sha256: None,
+                bytes: None,
+                updated_at: Timestamp::now().as_microseconds(),
+            })
+            .await
+            .unwrap();
+        // A cold Space has no Standing Work or expiry deadline of its own.
+        record
+            .close_projected_releasing_lease(Seq::ZERO, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(due),
+            "the archive deadline alone keeps a cold Space on the scanner"
+        );
+    }
+
+    #[tokio::test]
+    async fn ledger_mutations_refresh_the_authoritative_wakeup() {
+        use crate::store::ProjectedStore;
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL archive-ledger wakeup refresh test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        record.set_workspace_archive_idle_days(7);
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let day = 86_400_000_000_i64;
+        let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
+        let computer = Id::new();
+        let now0 = Timestamp::now().as_microseconds();
+        async fn wakeup(pool: &PgPool, space: Id) -> Option<Timestamp> {
+            crate::postgres::cluster::next_wakeup(pool, space)
+                .await
+                .unwrap()
+        }
+
+        // A wake writes the idle deadline without waiting for an event.
+        projected
+            .record_workspace_awake(computer, now0)
+            .await
+            .unwrap();
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(now0 + 7 * day).unwrap())
+        );
+        // Unassignment accelerates the deadline immediately; clearing it
+        // returns to the idle window.
+        let unassigned = now0 + 5_000_000;
+        projected
+            .record_computer_unassigned(computer, unassigned)
+            .await
+            .unwrap();
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(unassigned).unwrap()),
+            "unassigned acceleration reaches space_next_wakeups without an event"
+        );
+        projected
+            .clear_computer_unassigned(computer, now0 + 6_000_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(now0 + 7 * day).unwrap())
+        );
+        // Activity refreshes active due without clearing a concurrent
+        // unassign shortcut; the min formula still picks the earlier one.
+        let far_unassigned = now0 + 30 * day;
+        projected
+            .record_computer_unassigned(computer, far_unassigned)
+            .await
+            .unwrap();
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(now0 + 7 * day).unwrap())
+        );
+        let active_at = now0 + 6_200_000;
+        assert!(
+            projected
+                .record_workspace_activity(computer, active_at)
+                .await
+                .unwrap()
+        );
+        let active_row = projected
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(active_row.unassigned_since, Some(far_unassigned));
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(active_at + 7 * day).unwrap()),
+            "activity preserves unassigned_since and refreshes the active idle deadline"
+        );
+        // Deferral advances the persistent idle clock and refreshes wakeups.
+        let deferred = now0 + 6_500_000;
+        assert!(
+            projected
+                .defer_workspace_archive(computer, deferred)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(deferred + 7 * day).unwrap()),
+            "defer moves the wakeup index to the next idle window"
+        );
+
+        // An archive start publishes the short in-flight resume deadline.
+        let begin = now0 + 7_000_000;
+        let first_key = "spaces/s/workspaces/c/gen-1-nonce.tar.gz";
+        let generation = projected
+            .begin_workspace_archive(computer, begin, first_key)
+            .await
+            .unwrap()
+            .expect("the active row starts archiving");
+        assert_eq!(generation, 1);
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(begin + resume).unwrap())
+        );
+        // Defer only applies to active rows, so the in-flight resume deadline
+        // is unchanged while the transfer runs.
+        assert!(
+            !projected
+                .defer_workspace_archive(computer, begin + 1)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(begin + resume).unwrap())
+        );
+
+        // A failed archive persists the idle clock from the failure instant
+        // and immediately refreshes the wakeup index to that later deadline.
+        let fail = now0 + 8_000_000;
+        assert!(
+            projected
+                .fail_workspace_archive(computer, generation, fail)
+                .await
+                .unwrap()
+        );
+        let failed = projected
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(failed.last_awake_at, fail);
+        assert_eq!(failed.unassigned_since, None);
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(fail + 7 * day).unwrap()),
+            "a failed archive is not retried until the idle window elapses"
+        );
+
+        // A verified archive removes the wakeup entirely; a restore start
+        // publishes a resume deadline and its completion restores the idle one.
+        let begin_second = now0 + 9_000_000;
+        let second_key = "spaces/s/workspaces/c/gen-2-nonce.tar.gz";
+        let generation = projected
+            .begin_workspace_archive(computer, begin_second, second_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(generation, 2);
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(begin_second + resume).unwrap())
+        );
+        let completed = now0 + 10_000_000;
+        assert!(
+            !projected
+                .complete_workspace_archive(
+                    computer,
+                    generation,
+                    "spaces/s/workspaces/c/gen-2-wrong.tar.gz".into(),
+                    "digest".into(),
+                    64,
+                    completed,
+                )
+                .await
+                .unwrap(),
+            "a different pending object key cannot complete the archive"
+        );
+        assert!(
+            projected
+                .complete_workspace_archive(
+                    computer,
+                    generation,
+                    second_key.into(),
+                    "digest".into(),
+                    64,
+                    completed,
+                )
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            wakeup(&pool, space).await,
+            None,
+            "an archived row schedules no wakeup"
+        );
+
+        let restore = now0 + 11_000_000;
+        assert!(
+            projected
+                .begin_workspace_restore(computer, restore)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(restore + resume).unwrap())
+        );
+        let restored = now0 + 12_000_000;
+        assert!(
+            projected
+                .complete_workspace_restore(computer, restored)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(restored + 7 * day).unwrap())
+        );
+
+        // Deleting the row returns the Space to its projection-only deadline.
+        projected
+            .delete_computer_workspace_archive(computer)
+            .await
+            .unwrap();
+        assert_eq!(wakeup(&pool, space).await, None);
+
+        // Archiving disabled means tracking writes are no-ops and no wakeup is
+        // written; enabling it again lets the next wake create the row.
+        record.set_workspace_archive_idle_days(0);
+        projected
+            .record_workspace_awake(computer, now0 + 13_000_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            projected
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(wakeup(&pool, space).await, None);
+        record.set_workspace_archive_idle_days(7);
+        projected
+            .record_workspace_awake(computer, now0 + 14_000_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            projected
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_awake_at,
+            now0 + 14_000_000
+        );
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(now0 + 14_000_000 + 7 * day).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn in_flight_archive_passivation_publishes_a_resume_deadline() {
+        use crate::store::ProjectedStore;
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL in-flight archive passivation test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        record.set_workspace_archive_idle_days(7);
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
+        let computer = Id::new();
+        let start = Timestamp::now();
+        projected
+            .record_workspace_awake(computer, start.as_microseconds())
+            .await
+            .unwrap();
+        projected
+            .begin_workspace_archive(
+                computer,
+                start.as_microseconds() + 1_000_000,
+                "spaces/s/workspaces/c/gen-1-nonce.tar.gz",
+            )
+            .await
+            .unwrap()
+            .expect("the active row starts archiving");
+
+        let before = Timestamp::now();
+        projected.prepare_passivation().await.unwrap();
+        let after = Timestamp::now();
+        let due = crate::postgres::cluster::next_wakeup(&pool, space)
+            .await
+            .unwrap()
+            .expect("passivation writes the in-flight resume wakeup");
+        assert!(
+            due.as_microseconds() >= before.as_microseconds() + resume,
+            "the resume deadline must be at least {resume} us after the passivation instant: {due:?}"
+        );
+        assert!(
+            due.as_microseconds() <= after.as_microseconds() + resume,
+            "the resume deadline must be anchored to the wake instant: {due:?}"
+        );
+        assert!(
+            due.as_microseconds() >= start.as_microseconds() + resume,
+            "the deadline must not reuse the expired active deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn in_flight_restore_passivation_publishes_a_resume_deadline() {
+        use crate::store::ProjectedStore;
+        use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL in-flight restore passivation test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        record.set_workspace_archive_idle_days(7);
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        let resume = crate::store::archive::ARCHIVE_RESUME_MICROS;
+        let computer = Id::new();
+        record
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: computer,
+                state: WorkspaceArchiveState::Archived,
+                last_awake_at: 1_000,
+                unassigned_since: None,
+                archive_generation: 1,
+                object_key: Some("gen-1.tar.gz".to_owned()),
+                sha256: Some("digest".to_owned()),
+                bytes: Some(64),
+                updated_at: 1_000,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            None,
+            "an archived row alone schedules no wakeup"
+        );
+        let start = Timestamp::now();
+        assert!(
+            projected
+                .begin_workspace_restore(computer, start.as_microseconds())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(Timestamp::from_microseconds(start.as_microseconds() + resume).unwrap()),
+            "a restore start refreshes the wakeup immediately"
+        );
+
+        let before = Timestamp::now();
+        projected.prepare_passivation().await.unwrap();
+        let after = Timestamp::now();
+        let due = crate::postgres::cluster::next_wakeup(&pool, space)
+            .await
+            .unwrap()
+            .expect("passivation keeps the in-flight restore wakeup");
+        assert!(
+            due.as_microseconds() >= before.as_microseconds() + resume,
+            "the resume deadline must be at least {resume} us after the passivation instant: {due:?}"
+        );
+        assert!(
+            due.as_microseconds() <= after.as_microseconds() + resume,
+            "the resume deadline must be anchored to the wake instant: {due:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn projected_open_refreshes_a_missing_archive_deadline() {
+        use crate::store::ProjectedStore;
+        use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL projected-open archive refresh test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        // Archiving is disabled, as during an offline migration to an expanded
+        // pre-contract target where no archive deadline may be published.
+        record.set_workspace_archive_idle_days(0);
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let standing_due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+        append_standing_setup(&record, owner, computer, bot, chat, work, standing_due).await;
+        let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        assert_eq!(
+            persisted_wakeup(&pool, space).await,
+            Some(standing_due),
+            "with archiving off the projection-only deadline is written"
+        );
+
+        let day = 86_400_000_000_i64;
+        let archive_due =
+            Timestamp::from_microseconds(Timestamp::now().as_microseconds() + 120_000_000).unwrap();
+        record
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: computer,
+                state: WorkspaceArchiveState::Active,
+                last_awake_at: archive_due.as_microseconds() - 7 * day,
+                unassigned_since: None,
+                archive_generation: 0,
+                object_key: None,
+                sha256: None,
+                bytes: None,
+                updated_at: Timestamp::now().as_microseconds(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            persisted_wakeup(&pool, space).await,
+            Some(standing_due),
+            "an active row contributes nothing while archiving is disabled"
+        );
+        projected.prepare_passivation().await.unwrap();
+        assert_eq!(
+            persisted_wakeup(&pool, space).await,
+            Some(standing_due),
+            "passivation keeps the projection-only deadline while archiving is off"
+        );
+        drop(projected);
+        drop(record);
+
+        // After contract, a new owner with archiving enabled opens the same
+        // trusted projection; the one-time open refresh installs the ledger's
+        // archive deadline without waiting for an event.
+        let record = Arc::new(
+            crate::store::Store::open_postgres((*pool).clone(), space)
+                .await
+                .unwrap(),
+        );
+        record.set_workspace_archive_idle_days(7);
+        let _projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+        assert_eq!(
+            persisted_wakeup(&pool, space).await,
+            Some(archive_due),
+            "ProjectedStore::open refreshes the archive deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn policy_off_keeps_in_flight_resume_deadlines_and_converges() {
+        use crate::store::ProjectedStore;
+        use crate::store::archive::{
+            ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState,
+        };
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL policy-off in-flight archive test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        for (label, idle_days, enabled) in [("idle-zero", 0_u32, true), ("always-on", 7_u32, false)]
+        {
+            for restore in [false, true] {
+                let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+                let space = Id::new();
+                let record = Arc::new(
+                    crate::store::Store::open_postgres((*pool).clone(), space)
+                        .await
+                        .unwrap(),
+                );
+                record.set_workspace_archive_idle_days(idle_days);
+                record.set_workspace_archive_enabled(enabled);
+                let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+                let computer = Id::new();
+                let now = Timestamp::now();
+                if restore {
+                    record
+                        .upsert_workspace_archive(WorkspaceArchiveRow {
+                            computer_id: computer,
+                            state: WorkspaceArchiveState::Archived,
+                            last_awake_at: 1_000,
+                            unassigned_since: None,
+                            archive_generation: 1,
+                            object_key: Some("gen-1.tar.gz".to_owned()),
+                            sha256: Some("digest".to_owned()),
+                            bytes: Some(64),
+                            updated_at: 1_000,
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        persisted_wakeup(&pool, space).await,
+                        None,
+                        "{label}: archived schedules no wakeup"
+                    );
+                    assert!(
+                        projected
+                            .begin_workspace_restore(computer, now.as_microseconds())
+                            .await
+                            .unwrap()
+                    );
+                } else {
+                    record
+                        .upsert_workspace_archive(WorkspaceArchiveRow {
+                            computer_id: computer,
+                            state: WorkspaceArchiveState::Active,
+                            last_awake_at: now.as_microseconds(),
+                            unassigned_since: None,
+                            archive_generation: 0,
+                            object_key: None,
+                            sha256: None,
+                            bytes: None,
+                            updated_at: now.as_microseconds(),
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        persisted_wakeup(&pool, space).await,
+                        None,
+                        "{label}: an active row contributes no due while archiving is off"
+                    );
+                    assert!(
+                        projected
+                            .begin_workspace_archive(
+                                computer,
+                                now.as_microseconds(),
+                                "spaces/s/workspaces/c/gen-1-nonce.tar.gz",
+                            )
+                            .await
+                            .unwrap()
+                            .is_some()
+                    );
+                }
+                assert_eq!(
+                    persisted_wakeup(&pool, space).await,
+                    Some(
+                        Timestamp::from_microseconds(now.as_microseconds() + ARCHIVE_RESUME_MICROS)
+                            .unwrap()
+                    ),
+                    "{label}: a transition schedules the in-flight resume deadline even with policy off"
+                );
+
+                let before = Timestamp::now();
+                projected.prepare_passivation().await.unwrap();
+                let after = Timestamp::now();
+                let due = persisted_wakeup(&pool, space)
+                    .await
+                    .expect("{label}: passivation keeps the in-flight resume deadline");
+                assert!(
+                    due.as_microseconds() >= before.as_microseconds() + ARCHIVE_RESUME_MICROS,
+                    "{label}: resume deadline {due:?} predates the passivation instant"
+                );
+                assert!(
+                    due.as_microseconds() <= after.as_microseconds() + ARCHIVE_RESUME_MICROS,
+                    "{label}: resume deadline {due:?} is not anchored to the passivation instant"
+                );
+                drop(projected);
+                drop(record);
+
+                // A restarted owner re-derives the in-flight resume deadline at
+                // open even while archiving is disabled, then completion
+                // clears it so the transfer converges instead of sticking.
+                let record = Arc::new(
+                    crate::store::Store::open_postgres((*pool).clone(), space)
+                        .await
+                        .unwrap(),
+                );
+                record.set_workspace_archive_idle_days(idle_days);
+                record.set_workspace_archive_enabled(enabled);
+                let projected = ProjectedStore::open(Arc::clone(&record)).await.unwrap();
+                let after_open = Timestamp::now();
+                let reopened = persisted_wakeup(&pool, space)
+                    .await
+                    .expect("{label}: open keeps the in-flight resume deadline");
+                assert!(
+                    reopened.as_microseconds() >= before.as_microseconds() + ARCHIVE_RESUME_MICROS
+                        && reopened.as_microseconds()
+                            <= after_open.as_microseconds() + ARCHIVE_RESUME_MICROS,
+                    "{label}: reopened resume deadline {reopened:?} is not a valid in-flight deadline"
+                );
+                let done = Timestamp::now().as_microseconds();
+                if restore {
+                    assert!(
+                        projected
+                            .complete_workspace_restore(computer, done)
+                            .await
+                            .unwrap()
+                    );
+                    assert_eq!(
+                        projected
+                            .computer_workspace_archive(computer)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .state,
+                        WorkspaceArchiveState::Active
+                    );
+                } else {
+                    let generation = projected
+                        .computer_workspace_archive(computer)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .archive_generation;
+                    assert!(
+                        projected
+                            .complete_workspace_archive(
+                                computer,
+                                generation,
+                                "spaces/s/workspaces/c/gen-1-nonce.tar.gz".into(),
+                                "digest".into(),
+                                64,
+                                done,
+                            )
+                            .await
+                            .unwrap()
+                    );
+                }
+                assert_eq!(
+                    persisted_wakeup(&pool, space).await,
+                    None,
+                    "{label}: completing the transfer clears the resume wakeup"
+                );
+            }
+        }
     }
 
     #[tokio::test]

@@ -130,6 +130,7 @@ type AdminComputer = {
   screen: boolean;
   asleep: boolean;
   starting: boolean;
+  restoring?: boolean;
   bots: { id: string; name: string }[];
 };
 
@@ -1997,6 +1998,7 @@ export const space = {
     delete space.computer.execution_policy;
     delete space.otherComputer.execution_policy;
     delete space.hostedComputer.execution_policy;
+    delete space.computer.restoring;
     space.otherComputer.kind = "local";
     space.otherComputer.online = false;
     space.otherComputer.name = "Laptop";
@@ -2012,6 +2014,7 @@ export const space = {
     space.otherComputer.permissions = [];
     space.otherComputer.asleep = false;
     space.otherComputer.starting = false;
+    delete space.otherComputer.restoring;
     space.computer.supports_grants = true;
     space.computer.supports_full_access = true;
     space.otherComputer.supports_grants = true;
@@ -2037,6 +2040,7 @@ export const space = {
     space.hostedComputer.online = true;
     space.hostedComputer.asleep = false;
     space.hostedComputer.starting = false;
+    delete space.hostedComputer.restoring;
     // A test that created a Computer leaves the first three in place.
     space.computers = computers;
     space.bot.name = "Scout";

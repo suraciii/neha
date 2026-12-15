@@ -1477,7 +1477,7 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             let (url, invitation) =
                 host::create_space_invitation(&credential, label, max_uses, to.as_deref())
                     .await
-                    .map_err(invitation_refusal)?;
+                    .map_err(|error| invitation_refusal(error, InvitationList::Sent))?;
             if json {
                 let answer = CreatedSpaceInvitationAnswer {
                     url: url.as_deref(),
@@ -1562,14 +1562,14 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 .context("an invitation identifier looks like an Id")?;
             host::revoke_space_invitation_by_id(&credential, &invitation.to_string())
                 .await
-                .map_err(invitation_refusal)?;
+                .map_err(|error| invitation_refusal(error, InvitationList::Sent))?;
             println!("Revoked the invitation {invitation}.");
         }
         InvitationCommand::Received { json } => {
             let credential = HostCredential::load()?;
             let received = host::received_space_invitations(&credential)
                 .await
-                .map_err(invitation_refusal)?;
+                .map_err(|error| invitation_refusal(error, InvitationList::Received))?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&received)?);
                 return Ok(());
@@ -1615,7 +1615,7 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
                 requested_name,
             )
             .await
-            .map_err(invitation_refusal)?;
+            .map_err(|error| invitation_refusal(error, InvitationList::Received))?;
             host::remember_accepted_space(&mut credential, &accepted).context(
                 "the invitation was accepted, but the Space could not be saved; run `neha space list`",
             )?;
@@ -1655,15 +1655,33 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             let credential = HostCredential::load()?;
             host::decline_received_space_invitation(&credential, &invitation.to_string())
                 .await
-                .map_err(invitation_refusal)?;
+                .map_err(|error| invitation_refusal(error, InvitationList::Received))?;
             println!("Declined the invitation {invitation}.");
         }
     }
     Ok(())
 }
 
-/// Adds a recovery hint to a refusal from a received-invitation command.
-fn invitation_refusal(error: anyhow::Error) -> anyhow::Error {
+/// The invitation list a refusal recovery hint tells the caller to inspect.
+#[derive(Clone, Copy)]
+enum InvitationList {
+    /// Invitations sent to this Account, listed by `neha invitation received`.
+    Received,
+    /// Invitations this Space sent, listed by `neha invitation list`.
+    Sent,
+}
+
+impl InvitationList {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Received => "neha invitation received",
+            Self::Sent => "neha invitation list",
+        }
+    }
+}
+
+/// Adds a recovery hint to a refusal from an invitation command.
+fn invitation_refusal(error: anyhow::Error, list: InvitationList) -> anyhow::Error {
     let Some(refusal) = error.downcast_ref::<host::HostRefusal>() else {
         return error;
     };
@@ -1679,8 +1697,10 @@ fn invitation_refusal(error: anyhow::Error) -> anyhow::Error {
             );
         }
         "invitation_not_pending" => {
-            return error
-                .context("the invitation is no longer pending; run `neha invitation received`");
+            return error.context(format!(
+                "the invitation is no longer pending; run `{}`",
+                list.command()
+            ));
         }
         "membership_cleanup_pending" => {
             return error.context(
@@ -1715,11 +1735,16 @@ fn invitation_refusal(error: anyhow::Error) -> anyhow::Error {
         );
     }
     if refusal.status() == reqwest::StatusCode::NOT_FOUND {
-        return error.context("the invitation was not found; run `neha invitation received`");
+        return error.context(format!(
+            "the invitation was not found; run `{}`",
+            list.command()
+        ));
     }
     if refusal.status() == reqwest::StatusCode::CONFLICT {
-        return error
-            .context("the invitation is no longer pending; run `neha invitation received`");
+        return error.context(format!(
+            "the invitation is no longer pending; run `{}`",
+            list.command()
+        ));
     }
     error
 }

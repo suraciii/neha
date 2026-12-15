@@ -56,6 +56,8 @@ pub(crate) mod space_tasks;
 pub mod state;
 pub mod store;
 mod store_error;
+#[cfg(test)]
+pub(crate) mod test_fake_s3;
 pub mod ticket;
 #[doc(hidden)]
 pub mod transport;
@@ -323,7 +325,7 @@ pub mod test_support {
         };
         pub use super::super::schema::{
             RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
-            V44_TABLES,
+            V44_TABLES, V45_TABLES,
         };
 
         /// Exercises Space credential invalidation inside an existing PostgreSQL transaction.

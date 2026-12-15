@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 44;
+pub const SCHEMA_VERSION: i64 = 45;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -96,6 +96,17 @@ pub const V42_TABLES: [&str; 4] = [
 /// explicitly.
 #[doc(hidden)]
 pub const V44_TABLES: [&str; 1] = ["background_processes"];
+
+/// The auxiliary table added by the additive schema 45 expansion.
+///
+/// `computer_workspace_archives` is the durable archive ledger of one Hosted
+/// Computer's Workspace: its archive state, when the Computer was last awake,
+/// when its last Bot was removed, the archive generation, and the verified S3
+/// object metadata. It is not a projection, so replay never rebuilds it, and
+/// it is not part of the Event Record. The table carries no ciphertext and no
+/// archive bytes; the object lives in the deployment's File store.
+#[doc(hidden)]
+pub const V45_TABLES: [&str; 1] = ["computer_workspace_archives"];
 
 /// The projection tables added by the additive schema 38 expansion.
 ///
@@ -800,6 +811,27 @@ const VERSION_FORTY_FOUR_STATEMENTS: [&str; 3] = [
     "CREATE INDEX IF NOT EXISTS background_processes_chat \
       ON background_processes(chat_id, thread_id)",
 ];
+
+/// Version 45 adds the Hosted Computer Workspace archive ledger.
+///
+/// Every column uses a portable `TEXT`, `BIGINT`, or `INTEGER` type so the
+/// offline logical migration can copy the table to PostgreSQL unchanged. The
+/// pair `(space_id, computer_id)` is the key in PostgreSQL and `computer_id`
+/// alone is the key in this single-Space database. Timestamps are Unix
+/// microseconds, matching `space_next_wakeups`, so an archive deadline
+/// compares directly with the persistent wakeup index.
+const VERSION_FORTY_FIVE_STATEMENTS: [&str; 1] =
+    ["CREATE TABLE IF NOT EXISTS computer_workspace_archives (\
+         computer_id TEXT NOT NULL, \
+         state TEXT NOT NULL, \
+         last_awake_at INTEGER NOT NULL, \
+         unassigned_since INTEGER, \
+         archive_generation INTEGER NOT NULL DEFAULT 0, \
+         object_key TEXT, \
+         sha256 TEXT, \
+         bytes INTEGER, \
+         updated_at INTEGER NOT NULL, \
+         PRIMARY KEY(computer_id))"];
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -852,6 +884,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_TWO_STATEMENTS,
     &VERSION_FORTY_THREE_STATEMENTS,
     &VERSION_FORTY_FOUR_STATEMENTS,
+    &VERSION_FORTY_FIVE_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
@@ -984,6 +1017,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     // before the column existed; a reader treats that end as tainted.
     ensure_v43_tainted_column(connection).await?;
     ensure_v44_tables(connection).await?;
+    ensure_v45_tables(connection).await?;
     // A restored or partially-created database may predate the projection
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1338,6 +1372,30 @@ async fn ensure_v44_tables(connection: &mut SqliteConnection) -> Result<(), Sche
         return Ok(());
     }
     for statement in VERSION_FORTY_FOUR_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut *connection)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Adds the schema 45 Workspace archive ledger idempotently.
+///
+/// The table extends a database that already reached the schema 44
+/// background-process table; a restored pre-44 backup is left for the normal
+/// migration path. Re-running the statement repairs a database whose table was
+/// dropped after it reached 45.
+async fn ensure_v45_tables(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_v44: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name = 'background_processes'",
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if has_v44 == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_FORTY_FIVE_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
             .await?;

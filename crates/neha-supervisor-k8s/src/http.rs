@@ -35,6 +35,10 @@ use tokio_util::sync::CancellationToken;
 use crate::error::Error;
 use crate::leader::{FORWARDED_HEADER, FORWARDED_VALUE, LeaderTarget, LeaderTasks};
 use crate::supervisor::{REQUEST_BUDGET, Supervisor};
+use crate::transfer::{
+    ArchiveRequest, ArchiveStatusResponse, RestoreRequest, RestoreStatusResponse,
+    TransferAcceptedResponse,
+};
 
 /// Tracks detached operations so shutdown can drain them.
 #[derive(Default)]
@@ -374,6 +378,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/workers/{computer}/reset",
             get(reset_status).post(reset_worker),
         )
+        .route(
+            "/v1/workers/{computer}/archive",
+            get(archive_status).post(archive_worker),
+        )
+        .route(
+            "/v1/workers/{computer}/restore",
+            get(restore_status).post(restore_worker),
+        )
         .route("/v1/workers/{computer}", delete(delete_worker))
         .route(
             "/v1/spaces/{space_id}/workers",
@@ -589,14 +601,7 @@ fn validated_worker(
     if request.token.is_empty() {
         return Err(Error::BadRequest("token is required".to_owned()));
     }
-    if let Err(error) = neha::cluster::validate_worker_image(request.image.as_deref()) {
-        return Err(Error::BadRequest(match error {
-            neha::cluster::WorkerImageError::Empty => "image must not be empty".to_owned(),
-            neha::cluster::WorkerImageError::NotAReference => {
-                "image is not an image reference".to_owned()
-            }
-        }));
-    }
+    validated_image(request.image.as_deref())?;
     Ok(CreateWorkerRequest {
         computer,
         workspace: request.workspace,
@@ -605,6 +610,103 @@ fn validated_worker(
         token: request.token,
         image: request.image.map(|image| image.trim().to_owned()),
     })
+}
+
+fn validated_image(image: Option<&str>) -> Result<(), Error> {
+    if let Err(error) = neha::cluster::validate_worker_image(image) {
+        return Err(Error::BadRequest(match error {
+            neha::cluster::WorkerImageError::Empty => "image must not be empty".to_owned(),
+            neha::cluster::WorkerImageError::NotAReference => {
+                "image is not an image reference".to_owned()
+            }
+        }));
+    }
+    Ok(())
+}
+
+/// Resolves the optional `space_id` carried by both the query string and the
+/// request body, refusing a disagreement between the two.
+fn resolved_space_id(
+    body_space: Option<&str>,
+    query_space: Option<&str>,
+) -> Result<Option<String>, Error> {
+    let body_space = body_space
+        .map(|value| identifier(value, "space_id"))
+        .transpose()?;
+    let query_space = query_space
+        .map(|value| identifier(value, "space_id"))
+        .transpose()?;
+    match (body_space, query_space) {
+        (Some(body), Some(query)) if body != query => Err(Error::BadRequest(
+            "space_id disagrees between the query string and the body".to_owned(),
+        )),
+        (Some(space), _) | (None, Some(space)) => Ok(Some(space)),
+        (None, None) => Ok(None),
+    }
+}
+
+fn validated_archive(
+    mut request: ArchiveRequest,
+    computer: &str,
+    query_space: Option<&str>,
+    public_base: Option<&str>,
+) -> Result<ArchiveRequest, Error> {
+    let computer = identifier(computer, "computer")?;
+    request.space_id = resolved_space_id(request.space_id.as_deref(), query_space)?;
+    let expected_workspace =
+        neha::cluster::expected_workspace(&computer, request.space_id.as_deref());
+    if request.workspace != expected_workspace {
+        return Err(Error::BadRequest(
+            "workspace does not match the Computer".to_owned(),
+        ));
+    }
+    if let Some(public_host) = &request.public_host {
+        validate_public_host(public_host, request.space_id.as_deref(), public_base)?;
+    }
+    if request.generation == 0 {
+        return Err(Error::BadRequest(
+            "generation must be greater than zero".to_owned(),
+        ));
+    }
+    crate::transfer::validate_transfer_url(&request.url, "url").map_err(Error::BadRequest)?;
+    crate::transfer::encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
+    Ok(request)
+}
+
+fn validated_restore(
+    mut request: RestoreRequest,
+    computer: &str,
+    query_space: Option<&str>,
+    public_base: Option<&str>,
+) -> Result<RestoreRequest, Error> {
+    let computer = identifier(computer, "computer")?;
+    request.space_id = resolved_space_id(request.space_id.as_deref(), query_space)?;
+    let expected_workspace =
+        neha::cluster::expected_workspace(&computer, request.space_id.as_deref());
+    if request.workspace != expected_workspace {
+        return Err(Error::BadRequest(
+            "workspace does not match the Computer".to_owned(),
+        ));
+    }
+    if let Some(public_host) = &request.public_host {
+        validate_public_host(public_host, request.space_id.as_deref(), public_base)?;
+    }
+    if request.token.is_empty() {
+        return Err(Error::BadRequest("token is required".to_owned()));
+    }
+    validated_image(request.image.as_deref())?;
+    if request.generation == 0 {
+        return Err(Error::BadRequest(
+            "generation must be greater than zero".to_owned(),
+        ));
+    }
+    crate::transfer::validate_transfer_url(&request.download_url, "download_url")
+        .map_err(Error::BadRequest)?;
+    crate::transfer::encode_transfer_headers(&request.download_headers)
+        .map_err(Error::BadRequest)?;
+    request.sha256 =
+        crate::transfer::normalize_sha256(&request.sha256).map_err(Error::BadRequest)?;
+    Ok(request)
 }
 
 async fn start_worker(
@@ -764,6 +866,134 @@ async fn delete_worker(
                 .delete_worker(&computer, space_id.as_deref(), epoch)
                 .await?;
             Ok(StatusCode::NO_CONTENT.into_response())
+        },
+    )
+    .await
+}
+
+async fn archive_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let Query(query) = query.map_err(query_error)?;
+    let request: ArchiveRequest = request_body(&body)?;
+    let request = validated_archive(
+        request,
+        &computer,
+        query.space_id.as_deref(),
+        state.supervisor.public_base(),
+    )?;
+    let supervisor = Arc::clone(&state.supervisor);
+    let location = format!(
+        "computer={computer} space={}",
+        request.space_id.as_deref().unwrap_or("-")
+    );
+    let generation = request.generation;
+    spawn_operation(&state, "archive", location, async move {
+        supervisor.archive_worker(&computer, epoch, request).await?;
+        Ok((
+            StatusCode::ACCEPTED,
+            Json(TransferAcceptedResponse { generation }),
+        )
+            .into_response())
+    })
+    .await
+}
+
+async fn archive_status(
+    State(state): State<Arc<AppState>>,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Error> {
+    let computer = identifier(&computer, "computer")?;
+    let Query(query) = query.map_err(query_error)?;
+    let space_id = query
+        .space_id
+        .as_deref()
+        .map(|value| identifier(value, "space_id"))
+        .transpose()?;
+    let supervisor = Arc::clone(&state.supervisor);
+    spawn_operation(
+        &state,
+        "archive_status",
+        format!(
+            "computer={computer} space={}",
+            space_id.as_deref().unwrap_or("-")
+        ),
+        async move {
+            let status: ArchiveStatusResponse = supervisor
+                .archive_status(&computer, space_id.as_deref())
+                .await?;
+            Ok(Json(status).into_response())
+        },
+    )
+    .await
+}
+
+async fn restore_worker(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let epoch = request_epoch(&headers)?;
+    let computer = identifier(&computer, "computer")?;
+    let Query(query) = query.map_err(query_error)?;
+    let request: RestoreRequest = request_body(&body)?;
+    let request = validated_restore(
+        request,
+        &computer,
+        query.space_id.as_deref(),
+        state.supervisor.public_base(),
+    )?;
+    let supervisor = Arc::clone(&state.supervisor);
+    let location = format!(
+        "computer={computer} space={}",
+        request.space_id.as_deref().unwrap_or("-")
+    );
+    let generation = request.generation;
+    spawn_operation(&state, "restore", location, async move {
+        supervisor.restore_worker(&computer, epoch, request).await?;
+        Ok((
+            StatusCode::ACCEPTED,
+            Json(TransferAcceptedResponse { generation }),
+        )
+            .into_response())
+    })
+    .await
+}
+
+async fn restore_status(
+    State(state): State<Arc<AppState>>,
+    Path(computer): Path<String>,
+    query: Result<Query<WorkerQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Error> {
+    let computer = identifier(&computer, "computer")?;
+    let Query(query) = query.map_err(query_error)?;
+    let space_id = query
+        .space_id
+        .as_deref()
+        .map(|value| identifier(value, "space_id"))
+        .transpose()?;
+    let supervisor = Arc::clone(&state.supervisor);
+    spawn_operation(
+        &state,
+        "restore_status",
+        format!(
+            "computer={computer} space={}",
+            space_id.as_deref().unwrap_or("-")
+        ),
+        async move {
+            let status: RestoreStatusResponse = supervisor
+                .restore_status(&computer, space_id.as_deref())
+                .await?;
+            Ok(Json(status).into_response())
         },
     )
     .await

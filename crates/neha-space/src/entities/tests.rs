@@ -762,6 +762,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         asleep: false,
         starting: false,
         start_failed: None,
+        restoring: None,
         awake_since: None,
         draining_reason: None,
         supports_grants: true,

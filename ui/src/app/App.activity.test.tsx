@@ -1210,10 +1210,20 @@ describe("App run activity", () => {
     await openCard(view);
     expect(element(view, ".activity__status").textContent).toBe("Waking…");
 
+    // A Workspace restore is the same wait: the live wake status stays.
+    space.hostedComputer.starting = false;
+    space.hostedComputer.asleep = true;
+    space.hostedComputer.restoring = true;
+    emitComputerChanged("p5");
+    await waitFor(() => expect(title(view)).toBe("Waking Default Computer…"));
+    expect(element(view, ".activity__status").textContent).toBe("Waking…");
+
     // Once the Hosted Computer comes online, the live wake message gives way to
     // the normal running tool state.
     space.hostedComputer.online = true;
+    space.hostedComputer.asleep = false;
     space.hostedComputer.starting = false;
+    space.hostedComputer.restoring = false;
     emitComputerChanged("p5");
     await waitFor(() => expect(title(view)).toBe("Shell command"));
     expect(cardText(view)).not.toContain("Waking");

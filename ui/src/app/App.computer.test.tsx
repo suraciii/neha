@@ -376,7 +376,7 @@ describe("the Chat's Computer panel", () => {
     expect(view.baseElement.querySelector(".computer__fact dd .state-text--online")).toBeNull();
   });
 
-  it("shows a Hosted Computer as asleep, starting, or awake", async () => {
+  it("shows a Hosted Computer as asleep, starting, restoring, or awake", async () => {
     desktop();
     space.bot.computer = "p5";
     space.hostedComputer.online = false;
@@ -394,6 +394,15 @@ describe("the Chat's Computer panel", () => {
     expect(fact(starting, "Status")).toBe("Setting up");
     expect(element(starting, ".computer__screen").textContent).toContain("Setting up");
 
+    space.hostedComputer.restoring = true;
+    cleanup();
+    const restoring = await inspectComputer();
+    expect(fact(restoring, "Status")).toBe("Restoring workspace");
+    expect(element(restoring, ".computer__screen").textContent).toContain("Restoring workspace");
+    expect(restoring.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
+    expect(restoring.container.querySelector(".computer__fact dd .state-text--danger")).toBeNull();
+
+    space.hostedComputer.restoring = false;
     space.hostedComputer.starting = false;
     space.hostedComputer.online = true;
     cleanup();

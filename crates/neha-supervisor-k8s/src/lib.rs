@@ -10,6 +10,7 @@ pub mod error;
 pub mod http;
 pub mod leader;
 pub mod supervisor;
+mod transfer;
 
 pub use config::Config;
 pub use error::Error;

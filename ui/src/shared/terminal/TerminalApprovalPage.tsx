@@ -159,13 +159,20 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
 
   const busy = () => state() === "approving" || state() === "declining";
 
+  // The Console seeds `{surface, step, entry}` on its document; changing the
+  // device address replaces the path but must keep that state so the shell
+  // still steps inside the Console.
+  function replaceDeviceAddress(path: string): void {
+    history.replaceState(history.state, "", path);
+  }
+
   function enterCode(value: string): void {
     const next = normalizeDeviceCode(value);
     if (next === "") return;
     setCode(next);
     setError(null);
     setState("ready");
-    history.replaceState({}, "", `/device?code=${encodeURIComponent(formatDeviceCode(next))}`);
+    replaceDeviceAddress(`/device?code=${encodeURIComponent(formatDeviceCode(next))}`);
   }
 
   function retry(): void {
@@ -189,7 +196,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
       await api.deviceApprove(formatDeviceCode(code()));
     } catch (reason) {
       if (refusesCode(reason)) {
-        history.replaceState({}, "", "/device");
+        replaceDeviceAddress("/device");
         setState("invalid");
       } else {
         setError(messageFor(reason));
@@ -197,7 +204,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
       }
       return;
     }
-    history.replaceState({}, "", "/device");
+    replaceDeviceAddress("/device");
     setState("approved");
   }
 
@@ -216,7 +223,7 @@ export default function TerminalApprovalPage(props: TerminalApprovalPageProps) {
       }
       return;
     }
-    history.replaceState({}, "", "/device");
+    replaceDeviceAddress("/device");
     setState("declined");
   }
 

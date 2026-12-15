@@ -22,9 +22,43 @@ metadata:
   name: allow-dns
   namespace: neha-workers
 spec:
+  # Managed Pods carry `neha.worker=1` and `neha.role=worker|transfer`. A
+  # pre-upgrade Worker lacks `neha.role` and is treated as a regular Worker.
   podSelector:
     matchLabels:
       neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: NotIn
+        values: ["transfer"]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-transfer-dns
+  namespace: neha-workers
+spec:
+  podSelector:
+    matchLabels:
+      neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: In
+        values: ["transfer"]
   policyTypes: ["Egress"]
   egress:
     - to:
@@ -49,6 +83,10 @@ spec:
   podSelector:
     matchLabels:
       neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: NotIn
+        values: ["transfer"]
   policyTypes: ["Egress"]
   egress:
     - to:
@@ -71,6 +109,10 @@ spec:
   podSelector:
     matchLabels:
       neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: NotIn
+        values: ["transfer"]
   policyTypes: ["Egress"]
   egress:
     - to:
@@ -92,6 +134,10 @@ spec:
   podSelector:
     matchLabels:
       neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: NotIn
+        values: ["transfer"]
   policyTypes: ["Egress"]
   egress:
     - to:
@@ -101,6 +147,72 @@ spec:
               - fc00::/7
               - fe80::/10
               - fd00:ec2::254/128
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-transfer-https-ipv4
+  namespace: neha-workers
+spec:
+  # A transfer Job uploads or downloads one archive directly at the configured
+  # S3-compatible endpoint over HTTPS. Private, CGNAT, link-local, metadata,
+  # loopback, unspecified, IPv4-mapped, and NAT64 destinations stay excluded,
+  # so the endpoint must be public or have its own explicit policy in the
+  # deployment overlay.
+  podSelector:
+    matchLabels:
+      neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: In
+        values: ["transfer"]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 127.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-transfer-https-ipv6
+  namespace: neha-workers
+spec:
+  podSelector:
+    matchLabels:
+      neha.worker: "1"
+    matchExpressions:
+      - key: neha.role
+        operator: In
+        values: ["transfer"]
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - ::/128
+              - ::1/128
+              - ::ffff:0:0/96
+              - 64:ff9b::/96
+              - 64:ff9b:1::/48
+              - fc00::/7
+              - fe80::/10
+              - fd00:ec2::254/128
+      ports:
+        - protocol: TCP
+          port: 443
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -130,6 +242,8 @@ metadata:
   name: allow-workers
   namespace: neha-system
 spec:
+  # Only regular Workers may reach the Gateway or Space on port 7337. Transfer
+  # Jobs never need the Gateway and are denied here as well as in neha-workers.
   podSelector:
     matchLabels:
       app.kubernetes.io/name: neha-space
@@ -142,6 +256,10 @@ spec:
           podSelector:
             matchLabels:
               neha.worker: "1"
+            matchExpressions:
+              - key: neha.role
+                operator: NotIn
+                values: ["transfer"]
       ports:
         - protocol: TCP
           port: 7337

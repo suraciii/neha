@@ -7,8 +7,7 @@ use std::collections::HashMap;
 #[cfg(feature = "test-support")]
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(feature = "test-support")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -20,6 +19,7 @@ use sqlx::{Connection, SqliteConnection, SqlitePool};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::commit::CommitPlan;
+use crate::config::WorkspaceArchivePolicy;
 use crate::db::{DbExec, DbRead};
 use crate::home::Home;
 use crate::projection::ProjectionMetadata;
@@ -28,6 +28,7 @@ use crate::state::{State, WakeupState};
 
 #[cfg(feature = "postgres")]
 use super::RawEventPage;
+use super::archive::{self, WorkspaceArchiveRow};
 use super::background::{self, BackgroundProcessRow};
 #[cfg(feature = "test-support")]
 use super::legacy_marker_fails_for_test;
@@ -139,6 +140,10 @@ pub(crate) struct SqliteStore {
     writer_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The stable identity authenticated by every `space_secrets` row.
     space_scope: String,
+    /// Silent days before an eligible Workspace is archived; zero disables it.
+    workspace_archive_idle_days: AtomicU64,
+    /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
+    workspace_archive_enabled: AtomicBool,
     #[cfg(feature = "test-support")]
     database_path: PathBuf,
     /// The append fingerprints a test makes the record refuse, under
@@ -268,6 +273,8 @@ impl SqliteStore {
             reader,
             writer_task: std::sync::Mutex::new(Some(writer_task)),
             space_scope,
+            workspace_archive_idle_days: AtomicU64::new(0),
+            workspace_archive_enabled: AtomicBool::new(true),
             #[cfg(feature = "test-support")]
             database_path: home.db_path(),
             #[cfg(feature = "test-support")]
@@ -1157,6 +1164,305 @@ impl RecordBackend for SqliteStore {
                     })
                 })
                 .await
+        })
+    }
+
+    fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        // One process owns the SQLite database, so there is no mixed-version
+        // reader to hold back: a Space that opened this build can use the
+        // archive table the same build just created.
+        Box::pin(async { Ok(true) })
+    }
+
+    fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
+        self.workspace_archive_idle_days
+            .store(u64::from(policy.idle_days), Ordering::Release);
+        self.workspace_archive_enabled
+            .store(policy.enabled, Ordering::Release);
+    }
+
+    fn workspace_archive_policy(&self) -> WorkspaceArchivePolicy {
+        WorkspaceArchivePolicy {
+            idle_days: u32::try_from(self.workspace_archive_idle_days.load(Ordering::Acquire))
+                .unwrap_or(u32::MAX),
+            enabled: self.workspace_archive_enabled.load(Ordering::Acquire),
+        }
+    }
+
+    fn upsert_workspace_archive(
+        &self,
+        row: WorkspaceArchiveRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(
+                        async move { archive::upsert_workspace_archive(&mut exec, &row).await },
+                    )
+                })
+                .await
+        })
+    }
+
+    fn computer_workspace_archive(
+        &self,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
+        Box::pin(async move {
+            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+            archive::computer_workspace_archive(&mut read.exec(), computer).await
+        })
+    }
+
+    fn computer_workspace_archives(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<WorkspaceArchiveRow>, StoreError>> {
+        Box::pin(async move {
+            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+            archive::computer_workspace_archives(&mut read.exec()).await
+        })
+    }
+
+    fn record_workspace_awake(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::record_workspace_awake(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn record_computer_unassigned(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::record_computer_unassigned(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn clear_computer_unassigned(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::clear_computer_unassigned(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn record_workspace_activity(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+            if !policy.is_active() {
+                return Ok(false);
+            }
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::record_workspace_activity(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn begin_workspace_archive(
+        &self,
+        computer: Id,
+        now: i64,
+        object_key: String,
+    ) -> BoxFuture<'_, Result<Option<i64>, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::begin_workspace_archive(&mut exec, computer, now, &object_key)
+                            .await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn defer_workspace_archive(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+            if !policy.is_active() {
+                return Ok(false);
+            }
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::defer_workspace_archive(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn complete_workspace_archive(
+        &self,
+        computer: Id,
+        generation: i64,
+        object_key: String,
+        sha256: String,
+        bytes: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::complete_workspace_archive(
+                            &mut exec,
+                            computer,
+                            generation,
+                            &object_key,
+                            &sha256,
+                            bytes,
+                            now,
+                        )
+                        .await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn fail_workspace_archive(
+        &self,
+        computer: Id,
+        generation: i64,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::fail_workspace_archive(&mut exec, computer, generation, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn begin_workspace_restore(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::begin_workspace_restore(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn complete_workspace_restore(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::complete_workspace_restore(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn fail_workspace_restore(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::fail_workspace_restore(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn delete_computer_workspace_archive(
+        &self,
+        computer: Id,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::delete_computer_workspace_archive(&mut exec, computer).await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn settle_archived_reset(
+        &self,
+        computer: Id,
+        command: Id,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        let deleted =
+                            archive::delete_computer_workspace_archive(&mut exec, computer).await?;
+                        auxiliary::settle_command(&mut exec, command, &result).await?;
+                        Ok(deleted)
+                    })
+                })
+                .await
+        })
+    }
+
+    fn earliest_archive_due_at(&self) -> BoxFuture<'_, Result<Option<Timestamp>, StoreError>> {
+        Box::pin(async move {
+            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+            let mut read = DbRead::acquire_sqlite(&self.reader).await?;
+            archive::earliest_archive_due(&mut read.exec(), policy, Timestamp::now()).await
         })
     }
 

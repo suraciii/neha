@@ -403,8 +403,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     capability() !== null &&
     computeSupported() &&
     capability()?.always_on !== true &&
-    props.computer.asleep !== true &&
-    (props.computer.online === true || props.computer.starting === true);
+    (props.computer.restoring === true ||
+      (props.computer.asleep !== true &&
+        (props.computer.online === true || props.computer.starting === true)));
   async function stopComputer() {
     const computer = props.computer;
     if (computer === null || stopping()) return;
@@ -515,9 +516,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       if (!failed) setWakeFailed(false);
     },
   );
-  // Only an awake Desktop reads as online; a sleeping, starting, or failed one
-  // is reported through its worker phase. An SSH Computer reads as online while
-  // the Space reports it Ready or Connected.
+  // Only an awake Desktop reads as online; a sleeping, restoring, starting, or
+  // failed one is reported through its worker phase. An SSH Computer reads as
+  // online while the Space reports it Ready or Connected.
   const computerOnline = (): boolean =>
     desktopState() === "awake" || (desktopState() === null && props.computer?.online === true);
   const computerFailed = (target: PanelTarget): boolean =>

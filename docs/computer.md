@@ -84,51 +84,58 @@ python3 scripts/install.py --prefix /usr/local
 
 ```
 
-There is no separate `--service` switch: `neha computer run` is a foreground
-process, and the systemd unit below is the service wrapper.
-
-Pair once, as that same account and with the same `NEHA_COMPUTER_HOME` the
-service will use. Pairing needs the Space owner's approval or a startup ticket:
+`neha computer run` is a foreground process. Pair once as that same account,
+with the same `NEHA_COMPUTER_HOME` the service will use; pairing needs the
+Space owner's approval or a startup ticket:
 
 ```bash
-sudo -u neha env NEHA_COMPUTER_HOME=/var/lib/neha-computer \
-  /usr/local/bin/neha computer pair --space https://neha.example.com
+neha computer pair --space https://neha.example.com
 ```
 
-Keep `/var/lib/neha-computer` writable by `neha` and private to it; it holds the
-pairing table and the machine's ticket, not the Bot files. The daemon is the
-long-running half. Under systemd, put those same values in a unit so the
-service receives exactly the pairing it was given:
-
-```ini
-[Unit]
-Description=Neha Local Computer
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=neha
-Environment=NEHA_COMPUTER_HOME=/var/lib/neha-computer
-ExecStart=/usr/local/bin/neha computer run --space https://neha.example.com
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
+Then install and start the service:
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now neha-computer.service
-journalctl -u neha-computer.service -f
+neha computer service install
 ```
 
-The daemon is a foreground process, not a self-daemonizing one: the service
-manager is what keeps it alive, restarts it after a crash, and stops it on
-shutdown. Use a user unit with `loginctl enable-linger neha` when a system unit
-does not fit the host's policy. A unit that runs `neha computer run` must not
-run `neha computer pair` as well; pairing is a one-time interactive step.
+`install` writes `~/.config/systemd/user/neha-computer.service`, reloads the
+user manager, enables the unit, and starts or restarts it. It is idempotent:
+run it again after upgrading the binary or changing `--space` or `--workspace`.
+The unit pins the configuration directory the install validated, so the
+service reads the same pairing even when systemd's environment differs from
+your shell. Manage it with `neha computer service status [--json]`,
+`restart`, `start`, `stop`, and `uninstall`. `status` prints the unit path,
+whether it is installed, its active and enabled state, and a short recent
+summary; `--json` is stable for scripts and Agents.
+
+An absolute `XDG_CONFIG_HOME` moves the unit to
+`$XDG_CONFIG_HOME/systemd/user/neha-computer.service`; your systemd user
+manager must have been started with that same `XDG_CONFIG_HOME` (as a normal
+desktop or login session does) to load it.
+
+The user unit stays up after you log out when lingering is enabled; `install`
+prints a tip such as `sudo loginctl enable-linger $USER` when it is not. For a
+machine-wide unit, run the install with `sudo`:
+
+```bash
+sudo /usr/local/bin/neha computer service install --system --space https://neha.example.com
+```
+
+The system unit lives at `/etc/systemd/system/neha-computer.service` and runs
+as the account that invoked `sudo` (never root). `uninstall`, `start`, `stop`,
+`restart`, and `status --json` take the same `--system` flag. A deployment that
+keeps the pairing under a dedicated `NEHA_COMPUTER_HOME` must pass that same
+value to pairing and to the `sudo` install, for example
+`sudo env NEHA_COMPUTER_HOME=/var/lib/neha-computer /usr/local/bin/neha computer
+service install --system --space https://neha.example.com`; the unit pins it.
+If the install lacks permission to write the unit or talk to systemd, the
+error names `sudo` or suggests omitting `--system`.
+
+`neha computer service` is Linux-only. On macOS and Windows, use the desktop
+app or run `neha computer run` in the foreground.
+
+A unit that runs `neha computer run` must not run `neha computer pair` as well;
+pairing is a one-time interactive step.
 
 Linux without a desktop still has no screen, application, or browser tools.
 File and shell tools work; the Bot's shell runs natively as the account that
@@ -271,6 +278,8 @@ $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-id>
 The Space creates that directory when the Bot first works there. A Space restart keeps the root and the directories, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.
 
 A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext`, `python3` with Pillow and openpyxl, and `uv`. The Workspace is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
+
+In a Cluster deployment with S3 storage and `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0, a Hosted Computer that stays unused for the archive window has its Workspace archived and its volume released. The next wake restores the Workspace before the Worker starts. The Computer shows the starting state while it restores, and a client that knows the restore state says that it is restoring the Workspace. Docker and Compose Supervisors do not implement archive or restore.
 
 `neha computer reset <computer-id>` clears every Bot's directory in the Computer's Workspace: every file and folder inside the root is deleted, and the Workspace root stays. Only the Computer's owner can reset it, and only a Hosted Computer is reset.
 
@@ -754,7 +763,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Local Computer paired to a Hosted Space can be revoked but not deleted; the Local Space's own machine cannot be unpaired. Re-pairing this machine's recorded default resumes it, while any other record stays offline and a new Computer takes the pairing.
 - An SSH Computer can be deleted, and its sealed credential goes with it. The Space refuses Delete while a Bot, a Grant, or a Run still uses it, and a User may own at most 20.
 - One machine may serve several Spaces. Each has its own pairing entry, Local Computer, and Workspace root; `neha computer unpair --space <url>` forgets one entry, and one Space's revocation leaves the others serving.
-- Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. Saving and restoring a Workspace are not available.
+- Moving a Bot does not carry its files: a Local or Hosted Computer keeps a Workspace, and the new one gives the Bot a directory of its own; an SSH Computer creates nothing and uses its login or default remote directory. In a Cluster deployment with S3 storage and archiving enabled, a Hosted Computer's silent Workspace is archived and restored automatically; saving or restoring one by hand is not available.
 - A Hosted Computer in a Local Space still runs only in the Space process. The containerized Hosted Space runs it in a worker container; a Local Computer never does.
 - An SSH Computer has no Screen and no working folder. A Bot there runs with the remote account's own rights, and a read-only one refuses every action that runs or writes.
 - There is no client command to start, stop, or delete a Hosted Computer, and no on-demand stop for a process-local one. A worker-backed Hosted Computer wakes on its first Computer tool and stops from its idle setting; the Supervisor is internal. A provider-backed Hosted machine is not specified yet.

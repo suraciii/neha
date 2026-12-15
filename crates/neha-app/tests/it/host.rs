@@ -4237,6 +4237,18 @@ async fn direct_invitation_refusals_map_each_backend_code() {
             "this Space has too many pending direct invitations",
             "limit of pending direct invitations",
         ),
+        (
+            StatusCode::CONFLICT,
+            "conflict",
+            "the invitation is no longer pending",
+            "the invitation is no longer pending; run `neha invitation list`",
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "the invitation was not found",
+            "the invitation was not found; run `neha invitation list`",
+        ),
     ] {
         let (server, requests) = space_invitation_refusal_server(status, code, message).await;
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -4257,6 +4269,10 @@ async fn direct_invitation_refusals_map_each_backend_code() {
             !stderr.contains("/__auth") && !stderr.contains("code="),
             "{code}: {stderr}"
         );
+        assert!(
+            !stderr.contains("neha invitation received"),
+            "{code}: {stderr}"
+        );
         assert!(refused.stdout.is_empty(), "{code}: {refused:?}");
         assert_eq!(
             take_space_invitation_requests(&requests).await,
@@ -4267,31 +4283,48 @@ async fn direct_invitation_refusals_map_each_backend_code() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revoking_an_invitation_refusal_maps_the_backend_code() {
-    let (server, requests) = space_invitation_refusal_server(
-        StatusCode::CONFLICT,
-        "invitation_not_pending",
-        "the invitation is no longer pending",
-    )
-    .await;
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let credential = directory.path().join("credential.json");
-    saved_deployment_with_token(&credential, &server, "host-token", true);
-
-    let invitation_id = Id::new().to_string();
-    let refused = cli(&credential, &["invitation", "revoke", &invitation_id], None);
-    assert!(!refused.status.success(), "{refused:?}");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    for expected in [
-        "invitation_not_pending",
-        "the invitation is no longer pending; run `neha invitation received`",
+    for (status, code, message, hint) in [
+        (
+            StatusCode::CONFLICT,
+            "invitation_not_pending",
+            "the invitation is no longer pending",
+            "the invitation is no longer pending; run `neha invitation list`",
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "the invitation was not found",
+            "the invitation was not found; run `neha invitation list`",
+        ),
+        (
+            StatusCode::CONFLICT,
+            "conflict",
+            "the invitation is no longer pending",
+            "the invitation is no longer pending; run `neha invitation list`",
+        ),
     ] {
-        assert!(stderr.contains(expected), "{stderr}");
+        let (server, requests) = space_invitation_refusal_server(status, code, message).await;
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let credential = directory.path().join("credential.json");
+        saved_deployment_with_token(&credential, &server, "host-token", true);
+
+        let invitation_id = Id::new().to_string();
+        let refused = cli(&credential, &["invitation", "revoke", &invitation_id], None);
+        assert!(!refused.status.success(), "{code}: {refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        for expected in [code, message, hint] {
+            assert!(stderr.contains(expected), "{code}: {stderr}");
+        }
+        assert!(
+            !stderr.contains("neha invitation received"),
+            "{code}: {stderr}"
+        );
+        assert!(refused.stdout.is_empty(), "{code}: {refused:?}");
+        assert_eq!(
+            take_space_invitation_requests(&requests).await,
+            vec![json!({})]
+        );
     }
-    assert!(refused.stdout.is_empty(), "{refused:?}");
-    assert_eq!(
-        take_space_invitation_requests(&requests).await,
-        vec![json!({})]
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4532,7 +4565,7 @@ async fn received_invitation_refusals_map_each_backend_code() {
             StatusCode::CONFLICT,
             "conflict",
             "the invitation is no longer pending",
-            "no longer pending",
+            "the invitation is no longer pending; run `neha invitation received`",
         ),
     ] {
         let invitation_id = Id::new().to_string();
@@ -4554,6 +4587,7 @@ async fn received_invitation_refusals_map_each_backend_code() {
         for expected in [code, message, hint] {
             assert!(stderr.contains(expected), "{code}: {stderr}");
         }
+        assert!(!stderr.contains("neha invitation list"), "{code}: {stderr}");
         assert!(
             !stderr.contains("/__auth")
                 && !stderr.contains("code=")
@@ -4610,6 +4644,10 @@ async fn declining_a_received_invitation_clears_it_and_explains_a_stale_id() {
     let stderr = String::from_utf8_lossy(&again.stderr);
     assert!(stderr.contains("no longer pending"), "{stderr}");
     assert!(stderr.contains("invitation_not_pending"), "{stderr}");
+    assert!(
+        stderr.contains("run `neha invitation received`"),
+        "{stderr}"
+    );
 
     let missing_id = Id::new().to_string();
     let missing = cli(&credential, &["invitation", "accept", &missing_id], None);

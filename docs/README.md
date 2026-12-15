@@ -19,7 +19,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Host many Spaces on one deployment](multi-space.md) — turn on Hosted mode, run Spaces from the Console, and keep each Space's data apart.
 - [Use Neha on Android](android.md) — install the APK, connect a Space, and know what the shell does.
 - [Run a Space in containers](container.md) — build and run a Hosted Space with Docker Compose, Caddy, and one Worker per Hosted Computer.
-- [Operate a Neha Cluster](cluster.md) — run the Kubernetes Gateway, Host, Space, and Supervisor roles; roll out schema changes; drain nodes; monitor leases; and back up PostgreSQL and S3.
+- [Operate a Neha Cluster](cluster.md) — run the Kubernetes Gateway, Host, Space, and Supervisor roles; roll out schema changes; drain nodes; monitor leases; archive silent Workspaces; and back up PostgreSQL and S3.
 - [Notifications](notifications.md) — enable Web Push on a phone or desktop, read why a client cannot subscribe, use the desktop app's native notices, and mute a Bot, Group, or Space.
 - [Chat channels](channels.md) — Connect a WeChat (ClawBot) account to a Space.
 - [Computers](computer.md) — the Default Computer a new Bot starts on, extra Hosted Computers and their sharing, adding an SSH Computer, pairing the machine that runs the Space, working folders, and the Local Computer's execution policy.
@@ -35,7 +35,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Vault](vault.md) — manage your Vault entries in Settings, answer a Bot's Credential request, and read MCP server credentials.
 - [Send and receive Files](files.md) — send a file in a Chat, download a File, and let a Bot take and deliver Files.
 - [Pages](pages.md) — ask a Bot for a report, share it, rename it, and delete it.
-- [Storage](storage.md) — where a Space keeps the bytes of its Files, and how to use an S3-compatible bucket.
+- [Storage](storage.md) — where a Space keeps the bytes of its Files and archived Workspaces, and how to use an S3-compatible bucket.
 - [Upgrade a Space](upgrading.md) — back up the deployment, replace the binary and the client, read the version and data policy, roll back, and return from Beta to Stable.
 
 New guides are added with the capability they document.

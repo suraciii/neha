@@ -24,9 +24,10 @@ use neha_space::migration::{
     count_target_host, ensure_target_spaces_not_running, invalid, list_tables, lock_space_roots,
     migrate_space, open_sqlite, parse_id, path_present, quote_ident, read_target_version,
     regular_file, require, table_columns, table_exists, target_columns, target_space_catalog_ids,
-    target_spaces_have_data, validate_source_plan, validate_spaces_resume, verify_catalog_identity,
-    verify_runtime_identity, verify_source_version, verify_space_read_only,
-    verify_target_space_objects, verify_target_space_version, version_label,
+    target_spaces_have_data, validate_source_plan, validate_spaces_resume,
+    verify_archive_source_target_gate, verify_catalog_identity, verify_runtime_identity,
+    verify_source_version, verify_space_read_only, verify_target_space_objects,
+    verify_target_space_version, version_label,
 };
 use neha_space::postgres;
 use neha_space::schema::SCHEMA_VERSION;
@@ -138,8 +139,11 @@ async fn migrate_locked(
             validate_resume_target(&mut preflight, &source, &catalog).await?;
         }
     } else if initialized {
-        verify_target_versions(&mut preflight).await?;
+        let versions = verify_target_versions(&mut preflight).await?;
         postgres::verify_runtime_role(&runtime).await?;
+        for space in &source.spaces {
+            verify_archive_source_target_gate(space, versions.space_min_reader_version).await?;
+        }
     }
     preflight.commit().await?;
 
@@ -158,6 +162,11 @@ async fn migrate_locked(
     } else {
         None
     };
+    if let Some(versions) = &target_versions {
+        for space in &source.spaces {
+            verify_archive_source_target_gate(space, versions.space_min_reader_version).await?;
+        }
+    }
 
     let mut report = String::new();
     writeln!(report, "Neha database migration").ok();
@@ -639,7 +648,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 44 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, and 14 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, and 14 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
