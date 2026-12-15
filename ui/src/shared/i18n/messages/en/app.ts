@@ -644,6 +644,8 @@ const app = {
   "chat.approval.reason.readGrant": "This action reads a folder you have not granted.",
   "chat.approval.reason.review": "Auto review asks: {reason}",
   "chat.approval.reason.reviewHeading": "Auto review asks before this call runs.",
+  "chat.approval.reason.reviewBoundary":
+    "This run read external content or crossed a shared boundary, so this action needs your confirmation.",
   "chat.approval.reason.rule": "A rule you set asks before this action.",
   "chat.approval.reason.spaceManagement": "This manages your Bots and Groups.",
   "chat.approval.reason.sshAction":
@@ -1034,6 +1036,8 @@ const app = {
   "localOnboarding.folder": "Default working folder (optional)",
   "localOnboarding.folderHint": "New Runs start here unless the Bot has its own working folder.",
   "localOnboarding.notNow": "Not now",
+  "localOnboarding.pairingFailed":
+    "This computer could not finish pairing. Check that the Local Computer is running, then try again.",
   "localOnboarding.title": "Run Bots on this computer",
   "localOnboarding.waiting": "Waiting for this computer to finish pairing…",
   "folder.choose": "Choose folder…",
@@ -1560,8 +1564,9 @@ const app = {
   "settings.appearance.system.hint": "Switch between light and dark with your device.",
   "settings.approvals.auto": "Auto review",
   "settings.approvals.auto.hint":
-    "A review model judges routine external writes: the Space's model wins, then config.toml, then the Space or deployment default model, then your own personal model.",
-  "settings.approvals.auto.summary": "The review model judges routine external writes.",
+    "A review model judges routine external writes, tainted Local changes, and actions on a machine set to Ask every time: the Space's model wins, then config.toml, then the Space or deployment default model, then your own personal model.",
+  "settings.approvals.auto.summary":
+    "The review model judges routine external writes, tainted Local changes, and actions on a machine set to Ask every time.",
   "settings.approvals.unavailable":
     "Auto review has no usable review model right now; standard rules apply for now.",
   "settings.approvals.computers.empty": "You have no Local Computer yet.",
@@ -1585,9 +1590,9 @@ const app = {
   "settings.approvals.model.title": "Approval model",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Skip routine cards in a private Chat; app control, a Local Computer's first use, and a tainted Run's durable writes still ask.",
+    "Skip routine cards in a private Chat and single-owner private Groups or Boards; app control, SSH actions, file transfers, and a Local Computer's first use still ask.",
   "settings.approvals.neverAsk.summary":
-    "Routine private-Chat cards are skipped; app control and unattended first use still ask.",
+    "Routine cards in a private Chat and single-owner private Groups or Boards are skipped; app control and a Local Computer's first use still ask.",
   "settings.approvals.standard": "Standard",
   "settings.approvals.standard.hint":
     "Sandboxed and read-only actions run on their own; external writes and this machine ask first.",

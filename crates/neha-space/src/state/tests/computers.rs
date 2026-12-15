@@ -466,6 +466,58 @@ fn recorded_owner_consent_reads_as_allow_on_a_record_without_a_policy() {
 }
 
 #[test]
+fn a_policy_change_forgets_the_consents_it_no_longer_covers() {
+    let owner = Id::new();
+    let local = Id::new();
+    let bot = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+            }),
+            1,
+        ))
+        .unwrap();
+
+    let set = |state: &mut State, policy: &str, seq: i64| {
+        state
+            .apply(&event(
+                EventKind::LocalExecutionPolicySet,
+                Author::User(owner),
+                serde_json::json!({"computer": local, "policy": policy}),
+                seq,
+            ))
+            .unwrap();
+    };
+
+    // AskEvery is still a machine that asks, so the all-my-Bots consent does
+    // not survive it; that per-Bot first use is unrelated to the policy and
+    // stays.
+    state.insert_owner_computer_allowed((owner, local));
+    state.insert_first_use_allowed((bot, owner, local));
+    set(&mut state, "ask_every", 2);
+    assert!(!state.owner_computer_allowed_contains(&(owner, local)));
+    assert!(state.first_use_allowed.contains(&(bot, owner, local)));
+
+    // AskFirst asks the next action, so the old first use is gone too.
+    state.insert_owner_computer_allowed((owner, local));
+    set(&mut state, "ask_first", 3);
+    assert!(!state.owner_computer_allowed_contains(&(owner, local)));
+    assert!(state.first_use_allowed.is_empty());
+
+    // Allow keeps the owner's all-my-Bots consent and can restore it.
+    state.insert_owner_computer_allowed((owner, local));
+    set(&mut state, "allow", 4);
+    assert!(state.owner_computer_allowed_contains(&(owner, local)));
+}
+
+#[test]
 fn a_local_computer_default_working_folder_replays_without_changing_sharing() {
     let owner = Id::new();
     let local = Id::new();

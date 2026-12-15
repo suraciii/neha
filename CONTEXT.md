@@ -9,7 +9,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
 | Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
-| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, folder grants, working folders), Screen |
+| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, working folders, execution policy), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
 | Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
@@ -160,7 +160,7 @@ How many Spaces one Account may own at once on a multi-Space deployment. Zero me
 _Avoid_: max Spaces, plan limit
 
 **Grant**:
-A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to use a Computer, to read a Page, to use a Vault entry, or to write in a folder. The owner may revoke it. Each resource owns its Grants. An Approval rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
+A lasting permission a User gives over something the User owns, to a Bot, to a User, to every Bot acting for a User, or to every User in the Space: to use a Bot, to use a Computer, to read a Page, or to use a Vault entry. The owner may revoke it. Each resource owns its Grants. An Approval rule decides whether the Actions it covers ask for an Approval; a Grant decides whether a Bot or a User may touch something.
 _Avoid_: access (as the term), share (as the term)
 
 **Account invitation**:
@@ -284,7 +284,7 @@ A call on the built-in loop's memory, history (`search_history`, `read_history`)
 _Avoid_: internal action, loop action
 
 **Approval**:
-A request from a Bot's loop asking whether one Action may run. The User answers Allow, Always allow, or Deny; a Group or Board offers Allow once and Deny.
+A request from a Bot's loop asking whether one Action may run. In a Chat, the Acting User answers Allow, Always allow, or Deny; a single-owner private Group or standalone, unarchived Board follows that same rule for its owner. Any other Group or Board offers one-time Allow or Deny answers from a User with Post or Manage, except that only the machine owner may answer a Local Computer's Actions.
 _Avoid_: permission, consent, confirmation (as the term)
 
 **Question**:

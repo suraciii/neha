@@ -230,6 +230,23 @@ pub(crate) async fn approval_decide(
             computer: view.computer
         });
     }
+    if allow
+        && lasting
+        && view.reason == ApprovalReason::FirstUseLocal
+        && computer_owner == Some(account.id)
+    {
+        // "Always allow all my Bots" is the machine's execution policy, not
+        // only a consent set on the projection: write the policy in the same
+        // transaction so a Settings reader and a replayed Space agree.
+        drafts.push(EventDraft::new(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(account.id),
+            json!({
+                "computer": view.computer,
+                "policy": neha::record::LocalExecutionPolicy::Allow,
+            }),
+        ));
+    }
     drafts.extend(lasting_consequences(
         context,
         &view,
@@ -392,6 +409,9 @@ fn answerable_group(state: &State, view: &ApprovalView, account: Id) -> Result<b
         )),
         Some(ApprovalRefusal::NotActing) => Err(ApiError::forbidden(
             "only the User the Bot acts for answers an approval",
+        )),
+        Some(ApprovalRefusal::NotComputerOwner) => Err(ApiError::forbidden(
+            "only the Local Computer's owner answers its approvals",
         )),
         Some(ApprovalRefusal::NotWriter) => Err(ApiError::forbidden(
             "only a Group writer answers an approval",
@@ -945,4 +965,43 @@ fn ensure_lasting_target_exists(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha::id::Id;
+    use serde_json::json;
+
+    #[test]
+    fn a_lasting_answer_is_refused_when_the_card_offers_no_lasting_scope() {
+        let owner = Id::new();
+        let view: ApprovalView = serde_json::from_value(json!({
+            "approval": Id::new(),
+            "run": Id::new(),
+            "bot": Id::new(),
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "acting": owner,
+            "action": Id::new(),
+            "index": 0,
+            "step": 1,
+            "call": "call-1",
+            "tool": "process_write",
+            "arguments": {"session": "bg-1", "input": "x"},
+            "summary": "process_write",
+            "reason": "first_use_local",
+            "ambiguous": false,
+            "cautions": [],
+            "lasting_scope": null,
+            "decided": null,
+            "expired": false,
+            "seq": neha::seq::Seq::from_i64(1).unwrap(),
+        }))
+        .expect("an unattended first-use card");
+        let refused = check_answer_shape(&view, owner, Some(owner), true, true)
+            .expect_err("a lasting answer cannot invent a scope the card never offered");
+        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(format!("{refused}").contains("offers no lasting answer"));
+    }
 }

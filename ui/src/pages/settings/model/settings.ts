@@ -44,7 +44,7 @@ import {
   isLocalDeployment,
   ProtocolError,
 } from "@/shared/api";
-import { providerWriteError } from "@/shared/lib/errors";
+import { providerWriteError, type WriteOutcome } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
 import { uuidv7 } from "@/shared/lib/uuid";
 import {
@@ -131,6 +131,7 @@ export interface SettingsDeps {
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
+  ruleEvents: Accessor<number>;
   loadMutes: () => Promise<void>;
   // The shell's guarded preference reader/writer: its answers are applied
   // only if no newer change landed while the command ran.
@@ -1245,20 +1246,27 @@ export function createSettings(deps: SettingsDeps) {
   // A Computer change owns one busy/error lifecycle: mark the pane busy, commit
   // one command, read the lists the change touched, and leave the pane. A list
   // read that fails still fails the change, so the User can retry it.
-  async function writeComputerChange(
+  async function writeComputerChangeOutcome(
     write: () => Promise<unknown>,
     refresh: () => Promise<void> = refreshComputerLists,
-  ): Promise<boolean> {
+  ): Promise<WriteOutcome> {
     const fail = beginWrite();
     try {
       await write();
       await refresh();
       patch({ managing: false });
-      return true;
+      return { ok: true };
     } catch (reason) {
       fail(reason);
-      return false;
+      return { ok: false, error: reason };
     }
+  }
+
+  async function writeComputerChange(
+    write: () => Promise<unknown>,
+    refresh: () => Promise<void> = refreshComputerLists,
+  ): Promise<boolean> {
+    return (await writeComputerChangeOutcome(write, refresh)).ok;
   }
 
   async function resetComputer(computer: string): Promise<boolean> {
@@ -1278,12 +1286,13 @@ export function createSettings(deps: SettingsDeps) {
 
   // A Local Computer's default working folder applies to its Bots that have
   // none of their own. An empty folder clears it, so each Bot uses its own.
+  // The refusal travels back so the folder field can name what the Space said.
   async function setComputerDefaultWorkingDir(
     computer: Computer,
     folder: string | null,
-  ): Promise<boolean> {
+  ): Promise<WriteOutcome> {
     const trimmed = folder?.trim() ?? "";
-    return await writeComputerChange(() =>
+    return await writeComputerChangeOutcome(() =>
       commands.command(
         "computer_update",
         trimmed === ""
@@ -1594,6 +1603,14 @@ export function createSettings(deps: SettingsDeps) {
     () => deps.providerEvents(),
     (count, previous) => {
       if (previous !== undefined && count !== previous) void refreshProviders();
+    },
+  );
+  // A rule another client saved or removed reaches an open Approvals list.
+  createEffect(
+    () => deps.ruleEvents(),
+    (count, previous) => {
+      if (previous === undefined || count === previous) return;
+      if (untrack(() => deps.open() && deps.section() === "approvals")) void refreshRules();
     },
   );
 

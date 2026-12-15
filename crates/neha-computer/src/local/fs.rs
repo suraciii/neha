@@ -251,10 +251,14 @@ impl LocalRuntime {
             path_within(path, denied)
                 // A denied root can be an ancestor of this Bot's own folder
                 // (for example NEHA_HOME containing the Workspace). The Bot's
-                // folder and the paths below it stay usable; every other path
+                // folder and the paths below it stay usable when the folder is
+                // a strict descendant of the denied root; a Workspace that is
+                // the denied root itself gets no exemption. Every other path
                 // under that root remains denied. A denied root inside the
                 // Bot's folder is unaffected.
-                && !(path_within(&self.root, denied) && path_within(path, &self.root))
+                && !(path_within(&self.root, denied)
+                    && !same_path(&self.root, denied)
+                    && path_within(path, &self.root))
         })
     }
 
@@ -558,8 +562,7 @@ impl LocalRuntime {
         }
         let resolved =
             std::fs::canonicalize(path).map_err(|error| format!("cannot list {shown}: {error}"))?;
-        #[cfg(windows)]
-        let resolved = win::normalize_dos_path(&resolved);
+        let resolved = normalize_dos_path(&resolved);
         if self.is_hidden(&resolved) || self.is_denied(&resolved) {
             return Err(hidden_error(&shown));
         }
@@ -670,12 +673,14 @@ fn resolve_machine_target(target: &Path) -> Result<PathBuf, String> {
                 return Ok(resolved);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // A final component that is a dangling symlink would send the
-                // write to a target nobody named; refuse it instead of
-                // treating the link's own name as an ordinary file.
-                if std::fs::symlink_metadata(&current)
-                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
-                {
+                // A final component that is a dangling symlink or junction
+                // would send the write to a target nobody named; refuse it
+                // instead of treating the link's own name as an ordinary
+                // file. A junction is a reparse point whose file type is not
+                // reported as a symlink.
+                if std::fs::symlink_metadata(&current).is_ok_and(|metadata| {
+                    metadata.file_type().is_symlink() || is_reparse_point(&metadata)
+                }) {
                     return Err(format!(
                         "the path is a symlink that points nowhere: {}",
                         target.display()
@@ -790,8 +795,8 @@ pub(super) fn path_within(path: &Path, root: &Path) -> bool {
 pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let path = super::windows_fs::normalize_dos_path(path);
-        let root = super::windows_fs::normalize_dos_path(root);
+        let path = normalize_dos_path(path);
+        let root = normalize_dos_path(root);
         relative_components(path.as_path(), &root, true)
     }
     #[cfg(target_os = "macos")]
@@ -801,6 +806,49 @@ pub(super) fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         relative_components(path, root, false)
+    }
+}
+
+/// Converts a verbatim Windows path to the DOS spelling used by path
+/// comparisons.
+///
+/// `std::fs::canonicalize` returns `\\?\C:\...` on Windows while a configured
+/// home (`USERPROFILE`) is an ordinary `C:\...` path. The prefix is lexical, so
+/// folding it on every platform lets a Unix test exercise the Windows spelling;
+/// a real POSIX path has no such prefix and passes through unchanged.
+pub(super) fn normalize_dos_path(path: &Path) -> PathBuf {
+    let path = path.to_string_lossy();
+    if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
+        PathBuf::from(format!("\\\\{unc}"))
+    } else if let Some(stripped) = path.strip_prefix("\\\\?\\") {
+        PathBuf::from(stripped)
+    } else {
+        path.into_owned().into()
+    }
+}
+
+/// Returns whether two paths name the same object under the platform's rules.
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
+    relative_to(left, right).is_some_and(|relative| relative.as_os_str().is_empty())
+}
+
+/// Returns whether one directory component of a Windows Workspace path is
+/// acceptable to the verified walk.
+///
+/// The final Workspace directory must be an ordinary directory. A junction or
+/// other reparse point on the way may be followed when the caller allows it
+/// (OneDrive, a Dev Drive mount); a non-directory is always refused.
+#[cfg(any(windows, test))]
+pub(super) fn directory_component_allowed(
+    reparse: bool,
+    is_dir: bool,
+    is_final: bool,
+    allow_reparse_ancestors: bool,
+) -> bool {
+    if reparse {
+        allow_reparse_ancestors && !is_final
+    } else {
+        is_dir
     }
 }
 
@@ -1581,7 +1629,10 @@ fn read_head_and_tail(
 
 #[cfg(test)]
 mod tests {
-    use super::{PathStyle, relative_components, requested_input};
+    use super::{
+        PathStyle, directory_component_allowed, normalize_dos_path, relative_components,
+        requested_input, same_path,
+    };
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -1640,5 +1691,33 @@ mod tests {
             None,
             "a parent component is never a relative path below the root"
         );
+    }
+
+    #[test]
+    fn a_windows_workspace_walk_allows_reparse_ancestors_but_not_the_final_directory() {
+        assert!(directory_component_allowed(false, true, false, false));
+        assert!(directory_component_allowed(false, true, true, true));
+        assert!(!directory_component_allowed(false, false, false, true));
+        assert!(
+            directory_component_allowed(true, true, false, true),
+            "a OneDrive or Dev Drive ancestor junction may be followed"
+        );
+        assert!(!directory_component_allowed(true, true, false, false));
+        assert!(
+            !directory_component_allowed(true, true, true, true),
+            "the Workspace root itself must stay an ordinary directory"
+        );
+    }
+
+    #[test]
+    fn verbatim_windows_paths_fold_before_comparison() {
+        let verbatim = normalize_dos_path(Path::new(r"\\?\C:\Users\Ada\project"));
+        assert_eq!(verbatim, PathBuf::from(r"C:\Users\Ada\project"));
+        assert_eq!(
+            normalize_dos_path(Path::new(r"\\?\UNC\server\share\project")),
+            PathBuf::from(r"\\server\share\project")
+        );
+        assert!(same_path(Path::new("/a"), Path::new("/a")));
+        assert!(!same_path(Path::new("/a"), Path::new("/a/project")));
     }
 }

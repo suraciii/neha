@@ -225,6 +225,69 @@ async fn a_windows_machine_path_follows_an_ancestor_junction() {
     );
 }
 
+/// OneDrive and Dev Drive users can put a Workspace below a junction or other
+/// reparse-point ancestor. The final Workspace directory itself must still be
+/// an ordinary directory.
+#[test]
+fn a_workspace_below_a_junction_ancestor_opens() {
+    let directory = tempfile::tempdir().unwrap();
+    let real = directory.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let junction = directory.path().join("junction");
+    create_junction(&junction, &real);
+
+    let workspace = junction.join("workspace");
+    let root = LocalRuntime::open_workspace(&workspace)
+        .expect("a Workspace below a junction ancestor opens");
+    assert!(workspace.is_dir());
+    drop(root);
+
+    let final_junction = directory.path().join("workspace-link");
+    create_junction(&final_junction, &workspace);
+    assert!(
+        LocalRuntime::open_workspace(&final_junction).is_err(),
+        "a Workspace root that is itself a junction is not followed"
+    );
+}
+
+#[tokio::test]
+async fn a_dangling_junction_refuses_a_machine_write() {
+    let workspace = tempfile::tempdir().unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let real = parent.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let junction = parent.path().join("linked");
+    create_junction(&junction, &real);
+    std::fs::remove_dir(&real).unwrap();
+    assert!(
+        !junction.exists(),
+        "the junction must point at a missing target"
+    );
+
+    let runtime = LocalRuntime::machine(workspace.path().join("bot")).unwrap();
+    let target = junction.join("created.txt");
+    let write = runtime
+        .execute(Action::WriteFile {
+            path: target.to_string_lossy().into_owned(),
+            content: "no".to_owned(),
+        })
+        .await;
+    assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
+    assert!(
+        write.output.text.contains("points nowhere"),
+        "a dangling junction is refused as a link: {}",
+        write.output.text
+    );
+    assert!(
+        !real.join("created.txt").exists(),
+        "no target is created through the dangling junction"
+    );
+    assert!(
+        !target.exists(),
+        "the link path must not become an ordinary file"
+    );
+}
+
 #[tokio::test]
 async fn a_windows_machine_creates_a_nested_file() {
     let workspace = tempfile::tempdir().unwrap();

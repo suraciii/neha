@@ -22,7 +22,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, GetFinalPathNameByHandleW, READ_CONTROL,
 };
 
-use super::fs::is_reparse_point;
+pub(super) use super::fs::normalize_dos_path;
+use super::fs::{directory_component_allowed, is_reparse_point};
 
 const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
@@ -74,21 +75,28 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-/// Opens one ordinary directory without following a reparse point.
-pub(super) fn open_directory_path(path: &Path) -> std::io::Result<File> {
-    open_directory_path_with_final_access(path, DIRECTORY_READ_ACCESS)
-}
-
-/// Opens a directory whose final handle also carries create-child access.
-pub(super) fn open_directory_for_write(path: &Path) -> std::io::Result<File> {
-    open_directory_path_with_final_access(path, DIRECTORY_WRITE_ACCESS)
+/// Opens a Workspace root for writing, allowing junction or reparse-point
+/// ancestors (for example OneDrive or a Dev Drive mount) while the final
+/// directory itself must still be an ordinary directory.
+pub(super) fn open_workspace_for_write(path: &Path) -> std::io::Result<File> {
+    open_directory_path_with_final_access(path, DIRECTORY_WRITE_ACCESS, true)
 }
 
 pub(super) fn create_verified_directory(path: &Path) -> std::io::Result<PathBuf> {
-    walk_verified_directory(path, true)
+    walk_verified_directory(path, true, false)
 }
 
-fn walk_verified_directory(path: &Path, create_missing: bool) -> std::io::Result<PathBuf> {
+/// Creates a Workspace root whose ancestors may be junctions or reparse points,
+/// while the Workspace directory itself must still be an ordinary directory.
+pub(super) fn create_workspace_directory(path: &Path) -> std::io::Result<PathBuf> {
+    walk_verified_directory(path, true, true)
+}
+
+fn walk_verified_directory(
+    path: &Path,
+    create_missing: bool,
+    allow_reparse_ancestors: bool,
+) -> std::io::Result<PathBuf> {
     if !path.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -118,11 +126,29 @@ fn walk_verified_directory(path: &Path, create_missing: bool) -> std::io::Result
         }
         match std::fs::symlink_metadata(&current) {
             Ok(metadata) => {
-                if is_reparse_point(&metadata) || !metadata.is_dir() {
+                let reparse = is_reparse_point(&metadata);
+                let is_final = components.peek().is_none();
+                if !directory_component_allowed(
+                    reparse,
+                    metadata.is_dir(),
+                    is_final,
+                    allow_reparse_ancestors,
+                ) {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
                         format!("{} is not an ordinary directory", current.display()),
                     ));
+                }
+                if reparse {
+                    // An ancestor junction or reparse point may resolve to the
+                    // real directory (OneDrive, a Dev Drive mount). Follow it
+                    // only to verify the directory it names.
+                    if !std::fs::metadata(&current).is_ok_and(|metadata| metadata.is_dir()) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("{} is not an ordinary directory", current.display()),
+                        ));
+                    }
                 }
             }
             Err(error) if create_missing && error.kind() == std::io::ErrorKind::NotFound => {
@@ -137,11 +163,19 @@ fn walk_verified_directory(path: &Path, create_missing: bool) -> std::io::Result
             "the directory path is empty",
         ));
     }
-    let file = open_directory_path(&current)?;
+    let file = open_directory_path_with_final_access(
+        &current,
+        DIRECTORY_READ_ACCESS,
+        allow_reparse_ancestors,
+    )?;
     opened_path(&file)
 }
 
-fn open_directory_path_with_final_access(path: &Path, final_access: u32) -> std::io::Result<File> {
+fn open_directory_path_with_final_access(
+    path: &Path,
+    final_access: u32,
+    allow_reparse_ancestors: bool,
+) -> std::io::Result<File> {
     if !path.is_absolute() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -164,12 +198,14 @@ fn open_directory_path_with_final_access(path: &Path, final_access: u32) -> std:
                 "a directory path cannot contain `..`",
             ));
         }
-        let access = if index + 1 == names.len() {
+        let is_final = index + 1 == names.len();
+        let access = if is_final {
             final_access
         } else {
             DIRECTORY_READ_ACCESS
         };
-        current = open_relative_directory(&current, name, access)?;
+        current =
+            open_relative_directory(&current, name, access, allow_reparse_ancestors && !is_final)?;
     }
     Ok(current)
 }
@@ -218,18 +254,6 @@ pub(super) fn opened_path(file: &File) -> std::io::Result<PathBuf> {
     Ok(normalize_dos_path(Path::new(&path)))
 }
 
-/// Converts a verbatim Windows path to the DOS spelling used by path comparisons.
-pub(super) fn normalize_dos_path(path: &Path) -> PathBuf {
-    let path = path.to_string_lossy();
-    if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
-        PathBuf::from(format!("\\\\{unc}"))
-    } else if let Some(stripped) = path.strip_prefix("\\\\?\\") {
-        PathBuf::from(stripped)
-    } else {
-        path.into_owned().into()
-    }
-}
-
 /// Resolves the existing prefix of a target through verified handles and
 /// appends any missing suffix lexically. Short-name aliases therefore compare
 /// as the same object as their final paths without creating anything.
@@ -260,7 +284,7 @@ pub(super) fn final_target_path(path: &Path) -> std::io::Result<PathBuf> {
                 "the file path contains `..`",
             ));
         }
-        match open_relative_directory(&current, name, DIRECTORY_READ_ACCESS) {
+        match open_relative_directory(&current, name, DIRECTORY_READ_ACCESS, false) {
             Ok(directory) => {
                 current = directory;
                 final_path = opened_path(&current)?;
@@ -290,7 +314,7 @@ pub(super) fn final_target_path(path: &Path) -> std::io::Result<PathBuf> {
             }
             opened_path(&file)
         }
-        Err(_) => match open_relative_directory(&current, last, DIRECTORY_READ_ACCESS) {
+        Err(_) => match open_relative_directory(&current, last, DIRECTORY_READ_ACCESS, false) {
             Ok(directory) => opened_path(&directory),
             Err(_) => {
                 final_path.push(last);
@@ -310,13 +334,25 @@ pub(super) fn open_machine_read(path: &Path) -> std::io::Result<(File, std::fs::
     Ok((file, metadata))
 }
 
-fn open_relative_directory(parent: &File, name: &OsStr, access: u32) -> std::io::Result<File> {
+fn open_relative_directory(
+    parent: &File,
+    name: &OsStr,
+    access: u32,
+    follow_reparse: bool,
+) -> std::io::Result<File> {
+    let options = FILE_DIRECTORY_FILE
+        | FILE_SYNCHRONOUS_IO_NONALERT
+        | if follow_reparse {
+            0
+        } else {
+            FILE_OPEN_REPARSE_POINT
+        };
     let file = open_relative(
         parent,
         name,
         access,
         FILE_OPEN,
-        FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        options,
         FILE_ATTRIBUTE_DIRECTORY,
     )
     .map(|(file, _)| file)

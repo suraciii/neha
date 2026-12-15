@@ -190,6 +190,7 @@ export function createRoute(deps: RouteDeps) {
   const [peopleEvents, setPeopleEvents] = createSignal(0);
   const [providerEvents, setProviderEvents] = createSignal(0);
   const [computerEvents, setComputerEvents] = createSignal(0);
+  const [ruleEvents, setRuleEvents] = createSignal(0);
   let mediaQuery: MediaQueryList | null = null;
   let onMediaChange: ((event: MediaQueryListEvent) => void) | null = null;
   let wideQuery: MediaQueryList | null = null;
@@ -1059,6 +1060,8 @@ export function createRoute(deps: RouteDeps) {
     setProviderEvents,
     computerEvents,
     setComputerEvents,
+    ruleEvents,
+    setRuleEvents,
     selectView,
     openPluginsTab,
     selectPluginsTab,

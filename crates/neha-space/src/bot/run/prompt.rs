@@ -628,6 +628,16 @@ fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
     } else {
         "a POSIX shell (sh) on macOS or Linux"
     };
+    // The machine's owner's workspace and working directory are the owner's
+    // paths. Another User acting through a shared Bot learns only that this
+    // is a restricted Local Computer in shared context.
+    if run_view.acting != computer.owner {
+        return Some(format!(
+            "\n\nLocal Computer: you run on another User's machine in {shell}, in shared \
+             context. This is a restricted Local Computer: only its owner approves Local \
+             actions here, and its directories are not shown to you."
+        ));
+    }
     let mut text =
         format!("\n\nLocal Computer: you run natively on the owner's machine in {shell}.");
     if !computer.workspace.trim().is_empty() {
@@ -2831,6 +2841,40 @@ mod tests {
         let text = prompt(&windows);
         assert!(text.contains("PowerShell on Windows"), "{text}");
         assert!(text.contains("C:\\Users\\Ada\\Neha\\"), "{text}");
+    }
+
+    #[test]
+    fn another_users_local_run_prompt_names_no_owner_directory() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local
+                .state
+                .computers
+                .get_mut(&local.computer)
+                .expect("the Computer");
+            computer.kind = "local".to_owned();
+            computer.workspace = "/home/ada/Neha".to_owned();
+        }
+        let other = Id::new();
+        {
+            let run = local.state.runs.get_mut(&local.run).expect("the Run");
+            run.acting = other;
+            run.cwd = Some("/home/ada/project".to_owned());
+        }
+        let text = super::local_computer_prompt(&local.state, local.run, local.bot)
+            .expect("a Local Computer prompt");
+        assert!(
+            text.contains("restricted Local Computer"),
+            "the prompt names the restricted machine: {text}"
+        );
+        assert!(
+            !text.contains("/home/ada"),
+            "the owner's workspace and working directory stay private: {text}"
+        );
+        assert!(
+            !text.contains(&local.bot.to_string()),
+            "the Bot's default directory is a host path too: {text}"
+        );
     }
 
     #[test]

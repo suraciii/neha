@@ -1951,7 +1951,9 @@ pub(crate) async fn computer_update(
                     .links
                     .access_capabilities(current.id)
                     .map(|access| access.path_style)
-                    .unwrap_or(current.path_style);
+                    .unwrap_or_else(|| {
+                        crate::computer_link::workspace_path_style(&current.workspace)
+                    });
                 Some(Some(crate::commands::checked_working_dir(path, style)?))
             }
             (None, true) => Some(None),
@@ -4401,7 +4403,8 @@ pub(crate) fn viewed_computer(
         computer.supports_local_control = links.supports_local_control(computer.id);
         computer.screen_viewers = Some(links.screen_viewers(computer.id));
         let known = links.access_capabilities(computer.id);
-        let access = known.unwrap_or(AccessCapabilities::UNSUPPORTED);
+        let access = known
+            .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.workspace));
         computer.supports_grants = access.grants;
         computer.supports_full_access = access.full_access;
         computer.supports_cwd = access.supports_cwd;

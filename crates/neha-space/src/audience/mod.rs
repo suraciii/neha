@@ -451,6 +451,12 @@ pub(crate) struct Visibility {
     pub(crate) run_threads: HashMap<Id, Option<Id>>,
     /// The Run each Approval belongs to.
     pub(crate) approval_runs: HashMap<Id, Id>,
+    /// The owner of each Local Computer an event names.
+    pub(crate) local_computer_owners: HashMap<Id, Id>,
+    /// The owner of the Local Computer each Run runs on; `None` when the Run's
+    /// recorded Home Computer is not Local. Absent when neither the Run nor
+    /// its recorded Computer names a known machine.
+    pub(crate) run_local_owners: HashMap<Id, Option<Id>>,
     /// The Pages the account may read.
     pub(crate) readable_pages: HashSet<Id>,
     /// The source Chat, Group, or Board of each Page a page event names.
@@ -478,6 +484,9 @@ struct RunFacts {
     acting: Id,
     title: Option<String>,
     thread: Option<Id>,
+    /// The Run's recorded Home Computer. Kept by routing even when the Run
+    /// leaves Hot State and its Bot later moves to another Computer.
+    computer: Option<Id>,
 }
 
 /// The routing facts resolved for one Approval.
@@ -524,6 +533,7 @@ impl AudienceContext<'_> {
                         acting: route.acting,
                         title: route.subagent_title.clone(),
                         thread: route.thread_id,
+                        computer: route.computer,
                     })
             }
             Self::CatchUp { authority, .. } => authority
@@ -533,6 +543,7 @@ impl AudienceContext<'_> {
                     acting: route.acting,
                     title: route.subagent_title.clone(),
                     thread: route.thread_id,
+                    computer: route.computer,
                 }),
             Self::FullState(_) => None,
         };
@@ -542,8 +553,12 @@ impl AudienceContext<'_> {
                 acting: view.acting,
                 title: view.subagent_title.clone(),
                 thread: route
+                    .as_ref()
                     .and_then(|route| route.thread)
                     .or_else(|| state.run_thread_id(view)),
+                computer: view
+                    .computer
+                    .or_else(|| route.as_ref().and_then(|route| route.computer)),
             });
         }
         if let Self::CatchUp {
@@ -704,6 +719,15 @@ impl Visibility {
                     ids.insert(id);
                 }
             }
+            if let Author::Bot(bot) = event.author {
+                bots.insert(bot);
+            }
+            if let Some(computer) = event_id(event, "computer")
+                && let Some(value) = state.computers.get(&computer)
+                && value.kind == "local"
+            {
+                view.local_computer_owners.insert(computer, value.owner);
+            }
             if let Some(board) = event_id(event, "board") {
                 boards.insert(board);
             }
@@ -722,6 +746,18 @@ impl Visibility {
             let Some(facts) = context.run(run) else {
                 continue;
             };
+            // Resolve the Run's recorded Home Computer, not its Bot's current
+            // one: a Bot moved to a Hosted Computer must not expose the
+            // directory a Run worked in on its old Local Computer.
+            if let Some(computer) = facts.computer
+                && let Some(value) = state.computers.get(&computer)
+            {
+                let owner = (value.kind == "local").then_some(value.owner);
+                view.run_local_owners.insert(run, owner);
+                if let Some(owner) = owner {
+                    view.local_computer_owners.insert(value.id, owner);
+                }
+            }
             view.run_conversations.insert(run, facts.chat);
             view.run_threads.insert(run, facts.thread);
             conversations.insert(facts.chat);
@@ -2162,6 +2198,29 @@ pub(crate) fn project_for_viewer(
     let shared_bot_update = event.kind == EventKind::BotUpdated
         && event_bot(&event).is_some_and(|bot| !view.owned_bots.contains(&bot));
     let mut event = project_event(event, capabilities);
+    if event.kind == EventKind::RunContext {
+        // A Run's working directory on a Local Computer belongs to the
+        // machine's owner. Another User acting for a shared Bot receives the
+        // event without the host path; capability projection still applies.
+        let hide = match event_id(&event, "run")
+            .and_then(|run| view.run_local_owners.get(&run).copied())
+        {
+            Some(Some(owner)) => owner != account,
+            Some(None) => false,
+            // The recorded Home Computer is unknown (an older record or a
+            // machine that left the record): fail closed for everyone but
+            // the Bot's own owner rather than fall back to the Bot's current
+            // machine.
+            None => match event.author {
+                Author::Bot(bot) => !view.owned_bots.contains(&bot),
+                _ => true,
+            },
+        };
+        if hide && let Some(data) = event.data.as_object_mut() {
+            data.remove("working_dir");
+            data.remove("cwd");
+        }
+    }
     if shared_bot_update && let Some(data) = event.data.as_object_mut() {
         data.retain(|key, _| {
             matches!(
@@ -2174,6 +2233,19 @@ pub(crate) fn project_for_viewer(
         if data.len() <= 1 {
             return None;
         }
+    }
+    if event.kind == EventKind::ApprovalRequested
+        && let Some(computer) = event_id(&event, "computer")
+        && view
+            .local_computer_owners
+            .get(&computer)
+            .is_some_and(|owner| *owner != account)
+        && let Some(data) = event.data.as_object_mut()
+    {
+        // Another User's Local Computer directory is never part of the card
+        // an account receives, whether they act for the Run or only read the
+        // shared thread.
+        data.insert("cwd".to_owned(), Value::Null);
     }
     if event.kind == EventKind::BoardDeleted
         && let Some(data) = event.data.as_object_mut()
@@ -2211,6 +2283,8 @@ pub(crate) fn project_for_viewer(
                 .and_then(Value::as_str)
                 .and_then(|id| id.parse::<Id>().ok())
         };
+        let local_computer_owner =
+            id("computer").and_then(|computer| view.local_computer_owners.get(&computer).copied());
         // The Group's own rule, built from the projection's snapshot exactly as
         // `State::approval_refusal` builds it from Hot state. A Bot removed from
         // the Group closes the answer here too.
@@ -2224,6 +2298,7 @@ pub(crate) fn project_for_viewer(
                 bot_in_group: view.group_bots.contains(&(conversation, bot))
                     || view.board_bots.contains(&(conversation, bot)),
                 owns_bot: view.owned_bots.contains(&bot),
+                local_computer_owner,
             }
             .refusal(account)
             .is_none(),
@@ -2241,6 +2316,7 @@ pub(crate) fn project_for_viewer(
             can_answer,
             title.map(String::as_str),
             thread,
+            local_computer_owner.is_some_and(|owner| owner != account),
         );
     }
     Some(event)
@@ -2254,6 +2330,7 @@ fn approval_audience_data(
     can_answer: bool,
     subagent_title: Option<&str>,
     thread: Option<Id>,
+    hide_cwd: bool,
 ) -> Value {
     let field = |key: &str| data.get(key).cloned().unwrap_or(Value::Null);
     match kind {
@@ -2275,7 +2352,7 @@ fn approval_audience_data(
             "review_reason": field("review_reason"),
             "cautions": field("cautions"),
             "lasting_scope": field("lasting_scope"),
-            "cwd": field("cwd"),
+            "cwd": if hide_cwd { Value::Null } else { field("cwd") },
             "path_style": field("path_style"),
             "waiting_on": field("acting"),
             "decided": Value::Null,

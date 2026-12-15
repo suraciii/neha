@@ -4,7 +4,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { space } from "@/test/fakeSpace";
+import { emitComputerChanged, space } from "@/test/fakeSpace";
 import { drain, element, openSettingsSection, renderApp, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -225,6 +225,27 @@ describe("Local Space first-run onboarding", () => {
     expect(footerButton("Allow and start").disabled).toBe(true);
     expect(footerButton("Not now").disabled).toBe(false);
     expect(complete).not.toHaveBeenCalled();
+    await element(view, ".roster");
+  });
+
+  it("reads the Computers again when a Computer notice arrives during onboarding", async () => {
+    // The Space still lists only its own Computer when the step opens. The
+    // Local Computer's creation notice must not be dropped: the list is read
+    // again and the waiting step offers Allow.
+    space.computers = [space.hostedComputer];
+    const { pending } = installBridge({ pending: true });
+    const view = renderApp();
+    await waitFor(() => expect(pending).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).not.toBeNull(),
+    );
+    expect(footerButton("Allow and start").disabled).toBe(true);
+
+    space.computers = [space.hostedComputer, space.computer];
+    emitComputerChanged(space.computer.id);
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
+    expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull();
     await element(view, ".roster");
   });
 

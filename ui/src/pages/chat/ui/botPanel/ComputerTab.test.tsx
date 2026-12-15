@@ -1,11 +1,14 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, Computer } from "@/shared/api";
+import { type Bot, type Commands, type Computer, ProtocolError } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import { botUsageOf } from "@/test/fakeSpace";
 import ComputerTab from "./ComputerTab";
 
+// The legacy fenced Local Computer declares its sandbox. A native Local
+// Computer (and an offline one that has not shaken hands yet) does not.
 const home: Computer = {
   id: "p1",
   owner: "u1",
@@ -24,6 +27,7 @@ const home: Computer = {
   supports_full_access: true,
   supports_cwd: false,
   path_style: "posix",
+  sandboxed: true,
 };
 
 const laptop: Computer = {
@@ -116,13 +120,13 @@ function renderTab(
   shown: Bot,
   computers: Computer[] = [home, laptop, hosted],
   options: {
-    onWorkingDir?: (folder: string | null) => Promise<boolean>;
+    onWorkingDir?: (folder: string | null) => Promise<WriteOutcome>;
     onOpenApprovals?: () => void;
   } = {},
 ) {
   const command = vi.fn(async () => ({}));
   const commands = { command } as unknown as Commands;
-  const onWorkingDir = options.onWorkingDir ?? vi.fn(async () => true);
+  const onWorkingDir = options.onWorkingDir ?? vi.fn(async () => ({ ok: true }) as WriteOutcome);
   const view = render(() => (
     <ComputerTab
       computer={() => computers.find((known) => known.id === shown.computer) ?? null}
@@ -421,7 +425,7 @@ describe("ComputerTab native Local Computer", () => {
   });
 
   it("saves and clears the working folder through its callback", async () => {
-    const onWorkingDir = vi.fn(async () => true);
+    const onWorkingDir = vi.fn(async () => ({ ok: true }) as WriteOutcome);
     const { view } = renderTab({ ...bot, working_dir: "/old/folder" }, [nativeHome()], {
       onWorkingDir,
     });
@@ -438,7 +442,9 @@ describe("ComputerTab native Local Computer", () => {
   });
 
   it("keeps the typed path and says so when the save is refused", async () => {
-    const onWorkingDir = vi.fn(async () => false);
+    const onWorkingDir = vi.fn(
+      async () => ({ ok: false, error: new Error("refused") }) as WriteOutcome,
+    );
     const { view } = renderTab(bot, [nativeHome()], { onWorkingDir });
     const input = view.container.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
     if (!input) throw new Error("no working folder field");
@@ -450,6 +456,52 @@ describe("ComputerTab native Local Computer", () => {
       ),
     );
     expect(input.value).toBe("/missing/folder");
+  });
+
+  it("shows the Space's reason when the working folder is refused", async () => {
+    const onWorkingDir = vi.fn(
+      async () =>
+        ({
+          ok: false,
+          error: new ProtocolError(
+            "invalid_argument",
+            "a working directory must be an absolute path",
+          ),
+        }) as WriteOutcome,
+    );
+    const { view } = renderTab(bot, [nativeHome()], { onWorkingDir });
+    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
+    if (!input) throw new Error("no working folder field");
+    flush(() => fireEvent.input(input, { target: { value: "relative/folder" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save folder" })));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "a working directory must be an absolute path",
+      ),
+    );
+    expect(input.value).toBe("relative/folder");
+  });
+
+  it("keeps the working folder and policy for an offline Local Computer that has not shaken hands", () => {
+    const offline = nativeHome({ online: false, sandboxed: undefined });
+    const { view } = renderTab({ ...bot, working_dir: "/projects/tickets" }, [offline], {
+      onOpenApprovals: vi.fn(),
+    });
+    const text = view.container.textContent ?? "";
+    expect(elementValue(view.container, 'input[name="bot_working_dir"]')).toBe("/projects/tickets");
+    expect(text).toContain("Working folder");
+    expect(text).toContain("Execution policy");
+    expect(text).not.toContain("Read & write folders");
+    expect(text).not.toContain("Read-only folders");
+    expect(text).not.toContain("Allow writes everywhere");
+    expect(text).not.toContain("Full access is on.");
+  });
+
+  it("describes a granted offline Local Computer by its execution policy", () => {
+    const offline: Computer = { ...laptop, sandboxed: undefined };
+    const { view } = renderTab(grantedBot, [home, offline, travel]);
+    expect(view.container.textContent).not.toContain("/Volumes/Work");
+    expect(view.container.textContent).not.toContain("Full access is on.");
   });
 
   it("keeps the legacy Local, Hosted, and SSH panels as PR-1 left them", () => {

@@ -416,36 +416,6 @@ async fn approve_check(fixture: &mut Fixture, work: Id) -> Id {
     run
 }
 
-async fn approve_check_as(socket: &mut Socket, fixture: &Fixture, work: Id) -> Id {
-    fixture
-        .wait_for("the check approval", || {
-            let state = fixture.state();
-            state.approvals.iter().any(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
-        })
-        .await;
-    let (run, approval) = {
-        let state = fixture.state();
-        let approval = state
-            .approvals
-            .iter()
-            .find(|approval| {
-                state
-                    .runs
-                    .get(&approval.run)
-                    .is_some_and(|run| run.quiet && run.standing_work == Some(work))
-            })
-            .unwrap();
-        (approval.run, approval.approval)
-    };
-    decide_approval(socket, approval, true, false).await;
-    run
-}
-
 async fn answer_incomplete_shell(device: &mut Socket) {
     let id = match next_host_frame(device).await {
         neha_computer::channel::HostFrame::Action { id, .. } => id,
@@ -1746,7 +1716,8 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .unwrap()
         .work;
     fixture.clock.advance(Duration::from_secs(300));
-    approve_check_as(&mut creator_socket, &fixture, work).await;
+    // A Local Computer's approvals are answered by the machine's owner.
+    approve_check(&mut fixture, work).await;
     answer_shell(&mut fixture.local.device, 0, "old", "").await;
     fixture
         .wait_for_full("the baseline", |state| {
@@ -1791,7 +1762,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
         .find(|approval| approval.run == second)
         .map(|approval| approval.approval);
     if let Some(approval) = approval {
-        decide_approval(&mut creator_socket, approval, true, false).await;
+        decide_approval(&mut fixture.local.socket, approval, true, false).await;
     }
     fixture
         .wait_for("the second action", || {

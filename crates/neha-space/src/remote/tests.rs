@@ -9,7 +9,7 @@ use neha_computer::channel::{DeviceFrame, HostFrame};
 use neha_computer::{Action, ActionStatus, ByteError, ComputerRuntime, ToolOutput};
 use tokio::sync::{Notify, mpsc, watch};
 
-use super::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
+use super::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE, is_absolute_delivery_path};
 use crate::computer_link::{Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, answer};
 
 /// A runtime over a fresh channel, with a 50ms answer limit.
@@ -907,6 +907,112 @@ async fn a_file_write_working_directory_is_gated_by_channel_version() {
     assert_eq!(working_dir.as_deref(), Some("/data/work"));
     assert!(working_dir_fallback);
     current_link.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+}
+
+#[test]
+fn an_absolute_delivery_path_follows_the_computers_path_style() {
+    use neha::folder::PathStyle;
+
+    assert!(is_absolute_delivery_path("/tmp/out.bin", PathStyle::Posix));
+    assert!(!is_absolute_delivery_path("C:/out.bin", PathStyle::Posix));
+    assert!(!is_absolute_delivery_path(
+        r"\\server\share\out.bin",
+        PathStyle::Posix
+    ));
+
+    assert!(is_absolute_delivery_path("C:/out.bin", PathStyle::Windows));
+    assert!(is_absolute_delivery_path(r"C:\out.bin", PathStyle::Windows));
+    assert!(is_absolute_delivery_path(
+        r"\\server\share\out.bin",
+        PathStyle::Windows
+    ));
+    assert!(!is_absolute_delivery_path(
+        "/tmp/out.bin",
+        PathStyle::Windows
+    ));
+    assert!(!is_absolute_delivery_path(r"\rooted", PathStyle::Windows));
+    assert!(!is_absolute_delivery_path("C:relative", PathStyle::Windows));
+    assert!(!is_absolute_delivery_path(
+        "out/report.bin",
+        PathStyle::Windows
+    ));
+}
+
+#[tokio::test]
+async fn a_windows_path_is_relative_on_a_posix_computer_and_absolute_on_windows() {
+    use neha::folder::PathStyle;
+    use neha_computer::channel::WRITE_WORKING_DIR_VERSION;
+
+    let old = WRITE_WORKING_DIR_VERSION - 1;
+
+    // On a pre-21 POSIX Computer `C:/out.bin` is a relative name, so with a
+    // configured working folder it must be refused instead of stripped and
+    // sent to the Bot's folder.
+    let (posix_old, _link, mut outgoing) = runtime_at_version(old);
+    let posix_old = Arc::new(
+        posix_old
+            .with_working_dir("/data/work")
+            .with_working_dir_fallback(true),
+    );
+    let refused = posix_old.write_bytes("C:/out.bin", b"x".to_vec()).await;
+    let Err(ByteError::Failed(message)) = refused else {
+        panic!("a POSIX Computer treats a drive path as relative: {refused:?}");
+    };
+    assert!(message.contains("channel version"), "{message}");
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no Write frame reaches a POSIX daemon that cannot honor the working folder"
+    );
+
+    // On a pre-21 Windows Computer the same path is absolute, so the working
+    // directory fields are stripped and the write reaches the daemon.
+    let (windows_old, windows_link, mut outgoing) =
+        runtime_at_version_with_style(old, PathStyle::Windows);
+    let windows_old = Arc::new(
+        windows_old
+            .with_working_dir(r"C:\work")
+            .with_working_dir_fallback(true),
+    );
+    let writer = tokio::spawn({
+        let runtime = Arc::clone(&windows_old);
+        async move { runtime.write_bytes("C:/out.bin", b"x".to_vec()).await }
+    });
+    let HostFrame::Write {
+        id,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(working_dir, None);
+    assert!(!working_dir_fallback);
+    windows_link.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+
+    // The current POSIX Computer receives the working folder and its fallback
+    // flag for the same relative path.
+    let (posix, posix_link, mut outgoing) = runtime_at_version(WRITE_WORKING_DIR_VERSION);
+    let posix = Arc::new(
+        posix
+            .with_working_dir("/data/work")
+            .with_working_dir_fallback(true),
+    );
+    let writer = tokio::spawn(async move { posix.write_bytes("C:/out.bin", b"x".to_vec()).await });
+    let HostFrame::Write {
+        id,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(working_dir.as_deref(), Some("/data/work"));
+    assert!(working_dir_fallback);
+    posix_link.deliver(id, Answer::Bytes(Vec::new()));
     assert_eq!(writer.await.unwrap(), Ok(()));
 }
 
@@ -2715,13 +2821,23 @@ async fn an_action_already_sent_is_not_replayed_when_the_channel_closes() {
 fn runtime_at_version(
     version: u32,
 ) -> (RemoteRuntime, Arc<ComputerLink>, mpsc::Receiver<HostFrame>) {
+    runtime_at_version_with_style(version, neha::folder::PathStyle::Posix)
+}
+
+fn runtime_at_version_with_style(
+    version: u32,
+    path_style: neha::folder::PathStyle,
+) -> (RemoteRuntime, Arc<ComputerLink>, mpsc::Receiver<HostFrame>) {
     let links = ComputerLinks::new();
     let computer = Id::new();
     let (frames, outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
     let link = links.connect_with_version(
         computer,
         frames,
-        crate::computer_link::AccessCapabilities::SUPPORTED,
+        crate::computer_link::AccessCapabilities {
+            path_style,
+            ..crate::computer_link::AccessCapabilities::SUPPORTED
+        },
         None,
         None,
         crate::computer_link::ScreenDeclaration::default(),

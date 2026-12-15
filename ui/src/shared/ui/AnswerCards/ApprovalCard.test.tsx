@@ -769,6 +769,27 @@ describe("ApprovalCard", () => {
     ]);
   });
 
+  it("names a Standard-mode boundary card without claiming Auto review", () => {
+    // A boundary card whose Run read external content never reached the
+    // reviewer, so it must not say Auto review decided it.
+    const boundary = card({ ...byRule, reason: "review" });
+    expect(texts(boundary.container, ".approval__reason")).toEqual([
+      "This run read external content or crossed a shared boundary, so this action needs your confirmation.",
+    ]);
+    expect(boundary.container.textContent).not.toContain("Auto review");
+
+    // Only a sentence from the reviewer belongs beside the Auto review line.
+    const reviewed = card({
+      ...byRule,
+      reason: "review",
+      review_reason: "the write follows external content",
+    });
+    expect(texts(reviewed.container, ".approval__reason")).toEqual([
+      "Auto review asks before this call runs.",
+      "Auto review asks: the write follows external content",
+    ]);
+  });
+
   it("offers the approval settings shortcut only with a callback and an answerable card", () => {
     let opened = 0;
     const withLink = render(() => (

@@ -24,8 +24,8 @@ const pageKind = process.argv.includes("--neha-root")
 
 if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld("nehaDesktop", {
-    // Opening the Local Space always starts this machine's fenced Local
-    // Computer; there is no separate opt-in.
+    // Opening the Local Space always starts this machine's Local Computer;
+    // there is no separate opt-in.
     chooseLocal: () => ipcRenderer.invoke(CHANNELS.chooseLocal),
     connectRemote: (url) => ipcRenderer.invoke(CHANNELS.connectRemote, String(url)),
     // A remote Space whose sign-in needs the browser resolves only after the

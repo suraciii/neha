@@ -2093,7 +2093,7 @@ async fn one_message_queues_multiple_runs_and_its_retry_keeps_the_snapshot() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_group_approval_is_visible_to_group_writers_and_they_may_answer() {
+async fn a_group_approval_is_visible_to_group_writers_and_only_the_machine_owner_answers() {
     let (mut fixture, mut outsider) = group_fixture(
         &["Scout"],
         vec![
@@ -2123,7 +2123,10 @@ async fn a_group_approval_is_visible_to_group_writers_and_they_may_answer() {
     assert_eq!(audience.len(), 1);
     assert_eq!(audience[0]["conversation"], fixture.group.to_string());
     assert_eq!(audience[0]["waiting_on"], fixture.owner_id.to_string());
-    assert_eq!(audience[0]["can_answer"], true);
+    assert_eq!(
+        audience[0]["can_answer"], false,
+        "another Group writer sees the Local Computer card but only its owner answers"
+    );
     assert_eq!(audience[0]["arguments"]["command"], "printf private-token");
     assert!(audience[0]["summary"].is_string());
     assert_eq!(
@@ -2138,10 +2141,24 @@ async fn a_group_approval_is_visible_to_group_writers_and_they_may_answer() {
         .await
         .unwrap_err()
         .0,
-        ErrorCode::InvalidArgument
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        try_command(
+            &mut fixture.member,
+            CommandCall::ApprovalDecide {
+                approval: approval_id,
+                allow: true,
+                lasting: false,
+            },
+        )
+        .await
+        .unwrap_err()
+        .0,
+        ErrorCode::Forbidden
     );
     command(
-        &mut fixture.member,
+        &mut fixture.owner,
         CommandCall::ApprovalDecide {
             approval: approval_id,
             allow: true,

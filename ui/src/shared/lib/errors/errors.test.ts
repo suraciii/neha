@@ -1,6 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, ProtocolError } from "@/shared/api";
-import { messageFor, providerWriteError } from "./errors";
+import { invalidArgumentReason, messageFor, providerWriteError } from "./errors";
+
+describe("invalid argument reasons", () => {
+  it("keeps the Space's own sentence for a refused value", () => {
+    expect(
+      invalidArgumentReason(
+        new ProtocolError("invalid_argument", "a working directory must be an absolute path"),
+      ),
+    ).toBe("a working directory must be an absolute path");
+    expect(invalidArgumentReason(new ApiError(400, "invalid_argument", "a Bot needs a name"))).toBe(
+      "a Bot needs a name",
+    );
+  });
+
+  it("leaves other failures and empty sentences to the caller's fallback", () => {
+    expect(invalidArgumentReason(new ProtocolError("forbidden", "no"))).toBeNull();
+    expect(invalidArgumentReason(new ProtocolError("invalid_argument", "   "))).toBeNull();
+    expect(invalidArgumentReason(new Error("refused"))).toBeNull();
+    expect(invalidArgumentReason(null)).toBeNull();
+  });
+});
 
 describe("provider write errors", () => {
   it("keeps the Space's invalid-argument sentence", () => {

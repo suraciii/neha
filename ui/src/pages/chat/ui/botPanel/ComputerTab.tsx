@@ -9,6 +9,7 @@ import {
 import { type MessageKey, t } from "@/shared/i18n";
 import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
+import { invalidArgumentReason, type WriteOutcome } from "@/shared/lib/errors";
 import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
 import Row from "@/shared/ui/DetailRow";
@@ -73,7 +74,7 @@ interface ComputerTabProps {
   onReadGrantRemove: (path: string) => void | Promise<void>;
   // BotPanel.onWorkingDir: saves this Bot's folder, or clears it to use the
   // Computer's default folder.
-  onWorkingDir: (folder: string | null) => Promise<boolean>;
+  onWorkingDir: (folder: string | null) => Promise<WriteOutcome>;
   // BotPanel.onOpenApprovals: opens Settings → Approvals from the policy row.
   onOpenApprovals?: () => void;
 }
@@ -114,11 +115,13 @@ export default function ComputerTab(props: ComputerTabProps) {
   // A Local Computer runs natively since channel 19; it advertises the legacy
   // full-access capability only for an un-updated Space. Folder Grants and
   // full access belong to an older fenced Local daemon, which declares its
-  // sandbox; a native one follows its execution policy instead.
+  // sandbox; a native one follows its execution policy instead. An offline
+  // machine has not shaken hands, so it declares nothing: only an explicit
+  // `sandboxed === true` is the old fenced daemon.
   const nativeLocal = () =>
-    props.computer()?.kind === "local" && props.computer()?.sandboxed === false;
+    props.computer()?.kind === "local" && props.computer()?.sandboxed !== true;
   const nativeGranted = (computer: Computer | null | undefined) =>
-    computer?.kind === "local" && computer?.sandboxed === false;
+    computer?.kind === "local" && computer?.sandboxed !== true;
   // What this Computer's daemon allows. A Space that names no capability leaves
   // the control off: an unnamed capability is one the panel does not offer, so a
   // Windows Computer never opens a grant it would refuse.
@@ -202,7 +205,7 @@ export default function ComputerTab(props: ComputerTabProps) {
     untrack(() => props.bot().working_dir ?? ""),
   );
   const [workingPending, setWorkingPending] = createSignal(false);
-  const [workingError, setWorkingError] = createSignal(false);
+  const [workingError, setWorkingError] = createSignal<string | null>(null);
   let shownWorkingBot = untrack(() => props.bot().id);
   let shownWorkingDir = untrack(() => props.bot().working_dir ?? "");
   createEffect(
@@ -211,10 +214,10 @@ export default function ComputerTab(props: ComputerTabProps) {
       if (id !== shownWorkingBot) {
         shownWorkingBot = id;
         setWorkingDraft(folder);
-        setWorkingError(false);
+        setWorkingError(null);
       } else if (folder !== shownWorkingDir) {
         setWorkingDraft(folder);
-        setWorkingError(false);
+        setWorkingError(null);
       }
       shownWorkingDir = folder;
     },
@@ -223,23 +226,23 @@ export default function ComputerTab(props: ComputerTabProps) {
   const workingBusy = () => props.busy() || workingPending();
   const workingChanged = () => workingDraft().trim() !== workingSaved();
 
-  async function writeWorkingFolder(folder: string | null): Promise<boolean> {
+  async function writeWorkingFolder(folder: string | null): Promise<WriteOutcome> {
     try {
       return await props.onWorkingDir(folder);
-    } catch {
-      return false;
+    } catch (reason) {
+      return { ok: false, error: reason };
     }
   }
 
   async function saveWorkingFolder() {
     if (workingBusy() || !workingChanged()) return;
     setWorkingPending(true);
-    setWorkingError(false);
+    setWorkingError(null);
     const folder = workingDraft().trim();
-    const saved = await writeWorkingFolder(folder === "" ? null : folder);
+    const outcome = await writeWorkingFolder(folder === "" ? null : folder);
     setWorkingPending(false);
-    if (!saved) {
-      setWorkingError(true);
+    if (!outcome.ok) {
+      setWorkingError(invalidArgumentReason(outcome.error) ?? t("bot.workingDir.error"));
       return;
     }
     setWorkingDraft(folder);
@@ -249,15 +252,15 @@ export default function ComputerTab(props: ComputerTabProps) {
     if (workingBusy()) return;
     if (workingSaved() === "") {
       setWorkingDraft("");
-      setWorkingError(false);
+      setWorkingError(null);
       return;
     }
     setWorkingPending(true);
-    setWorkingError(false);
-    const saved = await writeWorkingFolder(null);
+    setWorkingError(null);
+    const outcome = await writeWorkingFolder(null);
     setWorkingPending(false);
-    if (!saved) {
-      setWorkingError(true);
+    if (!outcome.ok) {
+      setWorkingError(invalidArgumentReason(outcome.error) ?? t("bot.workingDir.error"));
       return;
     }
     setWorkingDraft("");
@@ -647,7 +650,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                     disabled={workingBusy()}
                     onInput={(value) => {
                       setWorkingDraft(value);
-                      setWorkingError(false);
+                      setWorkingError(null);
                     }}
                   />
                   <div class="field-row">
@@ -665,7 +668,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                   <span class="field__hint">{t("bot.workingDir.hint")}</span>
                   <Show when={workingError()}>
                     <p class="field__error" role="alert">
-                      {t("bot.workingDir.error")}
+                      {workingError()}
                     </p>
                   </Show>
                 </form>

@@ -1151,6 +1151,20 @@ mod tests {
                 .iter()
                 .map(|approval| (approval.approval, approval.run))
                 .collect(),
+            local_computer_owners: state
+                .computers
+                .values()
+                .filter(|computer| computer.kind == "local")
+                .map(|computer| (computer.id, computer.owner))
+                .collect(),
+            run_local_owners: state
+                .runs
+                .values()
+                .filter_map(|run| {
+                    let computer = state.computers.get(&run.computer?)?;
+                    Some((run.id, (computer.kind == "local").then_some(computer.owner)))
+                })
+                .collect(),
             readable_pages: state
                 .page_acls
                 .keys()
@@ -1410,6 +1424,7 @@ mod tests {
                 RunRouting {
                     chat: view.chat,
                     acting: view.acting,
+                    computer: view.computer,
                     message: view.message,
                     subagent_title: view.subagent_title.clone(),
                     thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
@@ -1457,6 +1472,7 @@ mod tests {
                 RunRoutingMeta {
                     chat: view.chat,
                     acting: view.acting,
+                    computer: view.computer,
                     thread_id: view.thread_id.or_else(|| state.run_thread_id(view)),
                     subagent_title: view.subagent_title.clone(),
                 },

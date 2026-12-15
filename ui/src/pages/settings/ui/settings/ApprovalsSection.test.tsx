@@ -192,6 +192,19 @@ describe("ApprovalsSection approval mode", () => {
     const selected = renderSection({ approvalMode: "auto", autoReviewAvailable: false });
     expect(selected.getByRole("alert").textContent).toContain("standard rules apply for now");
   });
+
+  it("explains what Minimal prompts skips and what Auto review judges", () => {
+    const view = renderSection({ approvalMode: "standard", autoReviewAvailable: true });
+    const label = (name: RegExp) =>
+      view.getByRole("radio", { name }).closest("label")?.textContent ?? "";
+    // The low-friction mode covers the owner's private containers, not only a
+    // 1:1 Chat.
+    expect(label(/Minimal prompts/)).toContain("single-owner private Groups or Boards");
+    // Auto review is also the reviewer for tainted Local changes and the
+    // per-machine Ask every time policy.
+    expect(label(/Auto review/)).toContain("tainted Local changes");
+    expect(label(/Auto review/)).toContain("Ask every time");
+  });
 });
 
 describe("ApprovalsSection approval model", () => {

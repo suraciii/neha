@@ -298,10 +298,27 @@ pub(super) fn apply_execution_policy_set<S: StateAccess>(
     if computer.kind != "local" {
         return Err("only a Local Computer has an execution policy".to_owned());
     }
+    let owner = computer.owner;
     state
         .computer_mut(&data.computer)
         .ok_or("an execution policy names an existing Computer")?
         .execution_policy = Some(data.policy);
+    // A consent that lets every Bot run on the machine belongs only to the
+    // Allow policy. Leaving Allow returns the machine to asking, so an older
+    // "all my Bots" answer must not keep bypassing the new choice.
+    if data.policy != LocalExecutionPolicy::Allow {
+        state.retain_owner_computer_allowed(|(allowed_owner, computer)| {
+            !(*allowed_owner == owner && *computer == data.computer)
+        });
+    }
+    // Switching to "Ask once" asks the first-use question again right away:
+    // the earlier per-Bot first-use answers were granted under the previous
+    // policy and would otherwise keep every Bot running without a card.
+    if data.policy == LocalExecutionPolicy::AskFirst {
+        state.retain_first_use_allowed(|(_, acting, computer)| {
+            !(*acting == owner && *computer == data.computer)
+        });
+    }
     Ok(())
 }
 

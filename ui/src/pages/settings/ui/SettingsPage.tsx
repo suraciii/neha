@@ -42,6 +42,7 @@ export interface SettingsPageProps {
   peopleEvents: Accessor<number>;
   providerEvents: Accessor<number>;
   computerEvents: Accessor<number>;
+  ruleEvents: Accessor<number>;
   // The route the shell owns: the dialog is open, the section it shows, and
   // the narrow viewport's one-pane mode.
   open: Accessor<boolean>;
@@ -105,6 +106,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     peopleEvents: props.peopleEvents,
     providerEvents: props.providerEvents,
     computerEvents: props.computerEvents,
+    ruleEvents: props.ruleEvents,
     loadMutes: props.loadMutes,
     readInFlightMode: props.readInFlightMode,
     writeInFlightMode: props.writeInFlightMode,

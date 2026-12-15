@@ -2180,6 +2180,106 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
     running.shutdown().await;
 }
 
+/// A paused Local Computer still stops a background session it already runs,
+/// while the channel stays paired and the stop carries the Space-derived key.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_local_computer_still_stops_a_background_session() {
+    let (_dir, running, invite) = running().await;
+    let (mut local, _recorded) = local_bot_recording(
+        &running,
+        &invite,
+        vec![
+            tool(
+                "process_start",
+                json!({"command": "sleep 60", "background": true}),
+            ),
+            text("started it in the background"),
+            tool("process_stop", json!({"session_id": "bg-1"})),
+            text("stopped it"),
+        ],
+    )
+    .await;
+
+    let first = run_of(&submit(&mut local.socket, local.chat, "start it", None).await);
+    let approval = approval_for_run(&mut local.socket, first).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    let (id, owner_key) = match next_salient_frame(&mut local.device).await {
+        HostFrame::ProcessStart { id, owner_key, .. } => (
+            id,
+            owner_key.expect("a background start names its owner key"),
+        ),
+        other => panic!("expected a background start, got {other:?}"),
+    };
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("bg-1", 0, 0, "", false),
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, first).await["status"],
+        "succeeded"
+    );
+
+    // The owner pauses the machine before the stop is asked.
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::Disabled,
+        },
+    )
+    .await;
+    let second = run_of(&submit(&mut local.socket, local.chat, "stop it", None).await);
+    let frame = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        next_salient_frame(&mut local.device),
+    )
+    .await
+    .expect("the cleanup stop reaches the paused Computer");
+    let HostFrame::ProcessStop {
+        id,
+        session,
+        owner_key: stopped_owner,
+        ..
+    } = frame
+    else {
+        panic!("expected a process stop, got {frame:?}");
+    };
+    assert_eq!(session, "bg-1");
+    assert_eq!(
+        stopped_owner.as_deref(),
+        Some(owner_key.as_str()),
+        "the stop names the Space-derived owner key"
+    );
+    reply_process(
+        &mut local.device,
+        id,
+        &process_reply("bg-1", 0, 0, "", true),
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut local.socket, second).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "stopped it"
+    );
+    let listed = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        online_of(&listed, local.computer),
+        "the paused channel stays paired"
+    );
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 /// The access one Bot update carries, on one Computer.
 fn bot_access_update(
     bot: Id,
@@ -3623,14 +3723,45 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
     )
     .await;
     let mut member = open_socket(&running, session["token"].as_str().unwrap()).await;
-    let opened = command(
-        &mut member,
-        Id::new(),
-        CommandCall::ChatOpen { bot: local.bot },
+    // A shared Group keeps the machine's owner able to answer the Member's
+    // Local actions, while each User's background processes keep their own
+    // ownership key.
+    let group: Id = serde_json::from_value(
+        command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                name: "Work".to_owned(),
+                description: None,
+                users: vec![eve],
+                bots: vec![local.bot],
+                public: false,
+            }),
+        )
+        .await["group"]
+            .clone(),
     )
-    .await;
-    let chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
-    let member_run = run_of(&submit(&mut member, chat, "read that terminal", None).await);
+    .unwrap();
+    let chat = group;
+    let member_run = run_of(
+        &command(
+            &mut member,
+            Id::new(),
+            CommandCall::MessageSend(neha::surface::MessageSend {
+                chat,
+                text: "read that terminal".to_owned(),
+                file: None,
+                cwd: None,
+                cwd_writable: None,
+                mentions: vec![local.bot],
+                all_bots: false,
+                reply_to: None,
+                in_flight_mode: None,
+                app_context: Vec::new(),
+            }),
+        )
+        .await,
+    );
 
     // While the Member's Run works, every listing the Space sends names the
     // Member's own ownership key; the owner's calibration listing still sees
@@ -3638,47 +3769,65 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut saw_member_list = false;
     while tokio::time::Instant::now() < deadline {
-        let remaining = deadline - tokio::time::Instant::now();
-        let frame = match tokio::time::timeout(remaining, next_host_frame(&mut local.device)).await
+        // The machine owner confirms each Local lifecycle call the Member's
+        // Run asks; the request then reaches the daemon with the Member's key.
+        let pending = command(
+            &mut local.socket,
+            Id::new(),
+            CommandCall::ApprovalList { chat: Some(chat) },
+        )
+        .await;
+        if let Some(card) = pending
+            .as_array()
+            .and_then(|cards| cards.iter().find(|card| card["waiting_on"] == json!(eve)))
         {
-            Ok(frame) => frame,
-            Err(_) => break,
-        };
-        match frame {
-            HostFrame::ProcessList {
-                id,
-                owner_key: Some(listed_owner),
-                ..
-            } => {
-                if listed_owner == owner_key {
-                    reply_live_background_list(&mut local.device, id, local.bot, &owner_key).await;
-                } else {
-                    assert_ne!(
-                        listed_owner, owner_key,
-                        "a Member's listing must not name the owner's key"
-                    );
-                    saw_member_list = true;
-                    reply_empty_process_list(&mut local.device, id).await;
+            decide_approval(&mut local.socket, id_of(&card["approval"]), true, false).await;
+        }
+        let wait = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(std::time::Duration::from_millis(50));
+        if let Ok(frame) = tokio::time::timeout(wait, next_host_frame(&mut local.device)).await {
+            match frame {
+                HostFrame::ProcessList {
+                    id,
+                    owner_key: Some(listed_owner),
+                    ..
+                } => {
+                    if listed_owner == owner_key {
+                        reply_live_background_list(&mut local.device, id, local.bot, &owner_key)
+                            .await;
+                    } else {
+                        assert_ne!(
+                            listed_owner, owner_key,
+                            "a Member's listing must not name the owner's key"
+                        );
+                        saw_member_list = true;
+                        reply_empty_process_list(&mut local.device, id).await;
+                    }
                 }
+                HostFrame::ProcessRead { session, .. } => {
+                    panic!("a Member's Run reached the owner's session: {session}")
+                }
+                HostFrame::ProcessStop { session, .. } => {
+                    panic!("a Member's Run stopped the owner's session: {session}")
+                }
+                HostFrame::ProcessList {
+                    id,
+                    owner_key: None,
+                    ..
+                } => reply_empty_process_list(&mut local.device, id).await,
+                HostFrame::ProcessStopRun { .. } => {}
+                _ => {}
             }
-            HostFrame::ProcessRead { session, .. } => {
-                panic!("a Member's Run reached the owner's session: {session}")
-            }
-            HostFrame::ProcessStop { session, .. } => {
-                panic!("a Member's Run stopped the owner's session: {session}")
-            }
-            HostFrame::ProcessList {
-                id,
-                owner_key: None,
-                ..
-            } => reply_empty_process_list(&mut local.device, id).await,
-            HostFrame::ProcessStopRun { .. } => {}
-            _ => {}
         }
         let shown = command(
             &mut member,
             Id::new(),
-            CommandCall::ChatRead { chat, from: None },
+            CommandCall::ConversationRead {
+                conversation: chat,
+                from: None,
+                thread: None,
+            },
         )
         .await;
         if shown.as_array().is_some_and(|messages| {
@@ -3722,5 +3871,86 @@ async fn a_shared_bot_keeps_each_users_background_process_private() {
     local.provider_task.abort();
     local.socket.close(None).await.unwrap();
     member.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Pausing the machine after an Action was authorized but before it reaches
+/// the daemon fails that one request and keeps the channel paired.
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_a_local_computer_fails_an_in_flight_action_and_keeps_the_channel() {
+    let (_dir, running, invite) = running().await;
+    let mut local = local_bot(
+        &running,
+        &invite,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("after the pause"),
+        ],
+    )
+    .await;
+    let (reached, release) =
+        neha_space::test_support::server::pause_writer_for_test(local.computer);
+    let run = run_of(&submit(&mut local.socket, local.chat, "run pwd", None).await);
+    let approval = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(approval["reason"], "first_use_local");
+    decide_approval(&mut local.socket, id_of(&approval["approval"]), true, false).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the writer dequeues the Action and pauses");
+
+    // The owner pauses the machine while the Action sits in the writer.
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::Disabled,
+        },
+    )
+    .await;
+    release.notify_one();
+
+    let finished = wait_run(&mut local.socket, run).await;
+    assert_eq!(finished["status"], "succeeded", "{finished}");
+    assert_eq!(
+        last_message(&mut local.socket, local.chat).await["text"],
+        "after the pause"
+    );
+    // The request was answered failed where it stood; it never reached the
+    // daemon.
+    loop {
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            next_host_frame(&mut local.device),
+        )
+        .await
+        {
+            Ok(HostFrame::Action { .. }) => {
+                panic!("a paused machine received the authorized Action")
+            }
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+    let events = live_record(&running).await;
+    let action = events
+        .iter()
+        .find(|event| event.kind == EventKind::ActionFinished && event.data["run"] == json!(run))
+        .expect("the paused action is recorded");
+    assert_eq!(action.data["status"], "failed");
+    assert!(
+        action.data["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("paused")),
+        "the failed action names the pause: {}",
+        action.data["error"]
+    );
+    // The channel stayed paired and online through the pause.
+    let listed = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(online_of(&listed, local.computer));
+
+    local.device.close(None).await.unwrap();
+    local.provider_task.abort();
+    local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }
