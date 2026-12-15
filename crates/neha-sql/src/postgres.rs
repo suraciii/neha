@@ -1,0 +1,662 @@
+//! Optional PostgreSQL support shared by every SQL-backed crate.
+//!
+//! One process shares a business pool and an isolated control pool for a
+//! database URL. Scoped queries carry an explicit `space_id` predicate and set
+//! a transaction-local GUC for the forced row-level-security policy. Neither
+//! mechanism uses session state, so PgBouncer transaction pooling can reuse any
+//! connection.
+//!
+//! This module owns no schema: callers initialize their own schemas and pass
+//! enforceable role, table, and privilege names through these primitives.
+
+use std::collections::HashMap;
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use neha::id::Id;
+#[cfg(any(test, feature = "test-support"))]
+use sqlx::Connection;
+#[cfg(any(test, feature = "test-support"))]
+use sqlx::postgres::PgConnection;
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use thiserror::Error;
+
+#[cfg(any(test, feature = "test-support"))]
+use futures_util::future::BoxFuture;
+
+/// PostgreSQL pool or configuration operation failed.
+#[derive(Debug, Error)]
+pub enum PgError {
+    /// The pool or a query failed.
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    /// An environment value is invalid.
+    #[error("{0}")]
+    Config(String),
+}
+
+static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static CONTROL_POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static SPACE_SEMAPHORES: LazyLock<Mutex<HashMap<Id, Arc<tokio::sync::Semaphore>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Returns the process-wide fairness permit for one Space id.
+pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
+    let mut semaphores = SPACE_SEMAPHORES.lock().expect("Space semaphore registry");
+    semaphores
+        .entry(space_id)
+        .or_insert_with(|| {
+            Arc::new(tokio::sync::Semaphore::new(
+                pool_max_connections().saturating_sub(2).max(1) as usize,
+            ))
+        })
+        .clone()
+}
+
+/// The default number of connections in a PostgreSQL pool.
+#[doc(hidden)]
+pub const DEFAULT_POOL_MAX_CONNECTIONS: u32 = 10;
+
+/// Returns the configured PostgreSQL pool size.
+#[doc(hidden)]
+pub fn pool_max_connections() -> u32 {
+    std::env::var("NEHA_PG_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_POOL_MAX_CONNECTIONS)
+}
+
+/// The database selected for this process.
+pub enum Database {
+    /// The default local SQLite database.
+    Sqlite,
+    /// The process-wide business and control PostgreSQL pools.
+    Postgres(Arc<PgPools>),
+}
+
+/// Physically separated business and control-plane connection pools.
+#[doc(hidden)]
+pub struct PgPools {
+    /// The pool used by foreground queries.
+    pub business: Arc<PgPool>,
+    /// The two-connection pool used by background heartbeats and maintenance locks.
+    pub control: Arc<PgPool>,
+}
+
+/// Refuses roles that can bypass the row-level-security isolation boundary.
+pub async fn verify_runtime_role(pool: &PgPool) -> Result<(), PgError> {
+    let (superuser, bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(pool)
+            .await?;
+    if superuser || bypass {
+        return Err(PgError::Config(
+            "the PostgreSQL runtime role must not be a superuser or have BYPASSRLS".to_owned(),
+        ));
+    }
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_tables \
+         WHERE schemaname = current_schema() AND tableowner = current_user)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if owned {
+        return Err(PgError::Config(
+            "the PostgreSQL runtime role must not own Neha tables; use NEHA_PG_INIT_DATABASE_URL for schema setup".to_owned(),
+        ));
+    }
+    let tables: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()")
+            .fetch_one(pool)
+            .await?;
+    if tables == 0 {
+        return Err(PgError::Config(
+            "the PostgreSQL schema is not initialized; set NEHA_PG_INIT_DATABASE_URL to an owner role".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the one pool used by every backend for this URL.
+pub async fn shared_pool(url: &str) -> Result<Arc<PgPool>, PgError> {
+    if let Some(pool) = POOLS.lock().expect("PostgreSQL pool registry").get(url) {
+        return Ok(Arc::clone(pool));
+    }
+    let pool = Arc::new(build_pool(url, None).await?);
+    let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
+    Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
+}
+
+async fn shared_pool_with(
+    url: &str,
+    max_connections: u32,
+    statement_cache: usize,
+) -> Result<Arc<PgPool>, PgError> {
+    if let Some(pool) = POOLS.lock().expect("PostgreSQL pool registry").get(url) {
+        return Ok(Arc::clone(pool));
+    }
+    let pool = Arc::new(build_pool_with(url, None, max_connections, statement_cache).await?);
+    let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
+    Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
+}
+
+/// Returns the process-wide business and control pools for a URL.
+#[doc(hidden)]
+pub async fn shared_pools_with(
+    url: &str,
+    max_connections: u32,
+    statement_cache: usize,
+) -> Result<Arc<PgPools>, PgError> {
+    let business = shared_pool_with(url, max_connections, statement_cache).await?;
+    shared_pools_for_business(url, business).await
+}
+
+async fn shared_pools_for_business(
+    url: &str,
+    business: Arc<PgPool>,
+) -> Result<Arc<PgPools>, PgError> {
+    let control = {
+        let pools = CONTROL_POOLS
+            .lock()
+            .expect("PostgreSQL control pool registry");
+        pools.get(url).cloned()
+    };
+    let control = if let Some(pool) = control {
+        pool
+    } else {
+        let pool = Arc::new(control_pool_from(&business).await?);
+        CONTROL_POOLS
+            .lock()
+            .expect("PostgreSQL control pool registry")
+            .insert(url.to_owned(), Arc::clone(&pool));
+        pool
+    };
+    Ok(Arc::new(PgPools { business, control }))
+}
+
+/// Builds a two-connection pool with the same endpoint and session options.
+pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PgError> {
+    Ok(PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?)
+}
+
+/// Builds a PostgreSQL pool from `NEHA_PG_MAX_CONNECTIONS` and
+/// `NEHA_PG_STATEMENT_CACHE`.
+#[doc(hidden)]
+pub async fn build_pool(url: &str, options: Option<PgConnectOptions>) -> Result<PgPool, PgError> {
+    let max_connections = match std::env::var("NEHA_PG_MAX_CONNECTIONS") {
+        Ok(value) => value.trim().parse::<u32>().map_err(|_| {
+            PgError::Config("NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned())
+        })?,
+        Err(_) => pool_max_connections(),
+    };
+    let statement_cache_capacity = match std::env::var("NEHA_PG_STATEMENT_CACHE") {
+        Ok(value) => value.trim().parse::<usize>().map_err(|_| {
+            PgError::Config("NEHA_PG_STATEMENT_CACHE must be a non-negative integer".to_owned())
+        })?,
+        Err(_) => 0,
+    };
+    build_pool_with(url, options, max_connections, statement_cache_capacity).await
+}
+
+/// Builds a PostgreSQL pool with explicit size and statement-cache settings.
+#[doc(hidden)]
+pub async fn build_pool_with(
+    url: &str,
+    options: Option<PgConnectOptions>,
+    max_connections: u32,
+    statement_cache_capacity: usize,
+) -> Result<PgPool, PgError> {
+    if max_connections < 2 {
+        return Err(PgError::Config(
+            "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
+        ));
+    }
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let mut options = options.unwrap_or(parsed);
+    options = options.statement_cache_capacity(statement_cache_capacity);
+    Ok(PgPoolOptions::new()
+        .max_connections(max_connections)
+        .connect_with(options)
+        .await?)
+}
+
+/// Returns the PostgreSQL test database URL, or `None` when none is configured.
+///
+/// Database-backed tests skip when `NEHA_TEST_DATABASE_URL` is absent. CI and
+/// `just test-pg` set `NEHA_TEST_REQUIRE_POSTGRES=1`, where a missing URL is a
+/// configuration error: panicking here fails the run instead of silently
+/// reporting green with every PostgreSQL case skipped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_database_url() -> Option<String> {
+    let database_url = std::env::var("NEHA_TEST_DATABASE_URL").ok();
+    let require_postgres = std::env::var("NEHA_TEST_REQUIRE_POSTGRES").ok();
+    test_database_url_from(database_url.as_deref(), require_postgres.as_deref())
+}
+
+/// Applies the test-database environment policy to raw values.
+///
+/// Empty and `0` values are placeholders rather than a database URL or an
+/// enabled switch, so they are ignored exactly like an unset variable.
+#[cfg(any(test, feature = "test-support"))]
+fn test_database_url_from(
+    database_url: Option<&str>,
+    require_postgres: Option<&str>,
+) -> Option<String> {
+    let url = database_url.map(str::trim).filter(|value| {
+        !value.is_empty()
+            && *value != "0"
+            && (value.starts_with("postgres://") || value.starts_with("postgresql://"))
+    });
+    let required = require_postgres
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty() && value != "0");
+    assert!(
+        url.is_some() || !required,
+        "NEHA_TEST_REQUIRE_POSTGRES is set but NEHA_TEST_DATABASE_URL is missing; \
+         PostgreSQL tests must not silently skip"
+    );
+    url.map(str::to_owned)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+const TEST_RUNTIME_ROLE: &str = "neha_runtime";
+
+#[cfg(any(test, feature = "test-support"))]
+const TEST_RUNTIME_PASSWORD: &str = "neha_runtime";
+
+#[cfg(any(test, feature = "test-support"))]
+static TEST_RUNTIME_ROLE_READY: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Creates the shared test runtime role once per test database URL.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn ensure_test_runtime_role(
+    url: &str,
+    connection: &mut PgConnection,
+) -> Result<(), PgError> {
+    if TEST_RUNTIME_ROLE_READY
+        .lock()
+        .expect("runtime role cache")
+        .contains(url)
+    {
+        return Ok(());
+    }
+    let role_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime')")
+            .fetch_one(&mut *connection)
+            .await?;
+    if role_exists {
+        TEST_RUNTIME_ROLE_READY
+            .lock()
+            .expect("runtime role cache")
+            .insert(url.to_owned());
+        return Ok(());
+    }
+    let mut setup = connection.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(734_220_003)")
+        .execute(&mut *setup)
+        .await?;
+    let role_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime')")
+            .fetch_one(&mut *setup)
+            .await?;
+    if !role_exists {
+        sqlx::query("CREATE ROLE neha_runtime LOGIN PASSWORD 'neha_runtime'")
+            .execute(&mut *setup)
+            .await?;
+    }
+    setup.commit().await?;
+    TEST_RUNTIME_ROLE_READY
+        .lock()
+        .expect("runtime role cache")
+        .insert(url.to_owned());
+    Ok(())
+}
+
+/// Grants the test runtime role privileges on `schema` and revokes
+/// `UPDATE`/`DELETE` on each append-only table named by the caller.
+///
+/// The grants and revokes run in one transaction so concurrent shared-schema
+/// readers never observe a half-granted schema.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn grant_test_runtime_privileges(
+    connection: &mut PgConnection,
+    schema: &str,
+    append_only_tables: &[&str],
+) -> Result<(), PgError> {
+    let mut batch = format!(
+        "BEGIN;\n\
+         GRANT USAGE ON SCHEMA {schema} TO {TEST_RUNTIME_ROLE};\n\
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {TEST_RUNTIME_ROLE};\n\
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA {schema} TO {TEST_RUNTIME_ROLE};\n\
+         GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO {TEST_RUNTIME_ROLE};\n"
+    );
+    for table in append_only_tables {
+        batch.push_str(&format!(
+            "REVOKE UPDATE, DELETE ON {schema}.{table} FROM {TEST_RUNTIME_ROLE};\n"
+        ));
+    }
+    batch.push_str("COMMIT;\n");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(batch))
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+/// Creates an isolated schema and runtime pool using a caller-supplied owner
+/// initializer.
+///
+/// The runtime role receives table privileges and loses `UPDATE`/`DELETE` on
+/// every table in `append_only_tables`. Each table in `required_runtime_reads`
+/// must be readable by the runtime role after initialization.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn test_pool_with<F, E>(
+    url: &str,
+    required_runtime_reads: &[&str],
+    append_only_tables: &[&str],
+    init: F,
+) -> Result<(Arc<PgPool>, String), E>
+where
+    F: for<'a> FnOnce(&'a mut PgConnection) -> BoxFuture<'a, Result<(), E>>,
+    E: From<PgError> + From<sqlx::Error>,
+{
+    let schema = format!("neha_test_{}", uuid::Uuid::new_v4().simple());
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let admin_options = parsed.clone().statement_cache_capacity(0);
+    let mut connection = PgConnection::connect_with(&admin_options).await?;
+    ensure_test_runtime_role(url, &mut connection).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA {schema};\nSET search_path TO {schema}, public;\n"
+    )))
+    .execute(&mut connection)
+    .await?;
+    let admin_schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(admin_schema, schema);
+    init(&mut connection).await?;
+    grant_test_runtime_privileges(&mut connection, &schema, append_only_tables).await?;
+    for table in required_runtime_reads {
+        let granted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT has_table_privilege('{TEST_RUNTIME_ROLE}', $1, 'SELECT')"
+        )))
+        .bind(format!("{schema}.{table}"))
+        .fetch_one(&mut connection)
+        .await?;
+        assert!(granted, "the runtime role must read {table}");
+    }
+    connection.close().await?;
+    let runtime_options = parsed
+        .username(TEST_RUNTIME_ROLE)
+        .password(TEST_RUNTIME_PASSWORD)
+        .options([("search_path", format!("{schema},public"))])
+        .statement_cache_capacity(0);
+    let pool = Arc::new(build_pool(url, Some(runtime_options)).await?);
+    let search_path: String = sqlx::query_scalar("SHOW search_path")
+        .fetch_one(&*pool)
+        .await?;
+    assert_eq!(search_path, format!("{schema},public"));
+    Ok((pool, schema))
+}
+
+/// Creates one shared schema and runtime pool using a caller-supplied owner
+/// initializer.
+///
+/// `schema` names the shared schema and is returned to the caller. The runtime
+/// role loses `UPDATE`/`DELETE` on every table in `append_only_tables`.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn test_pool_shared_with<F, E>(
+    url: &str,
+    schema: &str,
+    append_only_tables: &[&str],
+    init: F,
+) -> Result<(Arc<PgPool>, String), E>
+where
+    F: for<'a> FnOnce(&'a mut PgConnection) -> BoxFuture<'a, Result<(), E>>,
+    E: From<PgError> + From<sqlx::Error>,
+{
+    let schema = schema.to_owned();
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let admin_base = parsed.clone().statement_cache_capacity(0);
+    let mut connection = PgConnection::connect_with(&admin_base).await?;
+    ensure_test_runtime_role(url, &mut connection).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE SCHEMA IF NOT EXISTS {schema}"
+    )))
+    .execute(&mut connection)
+    .await?;
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&mut connection)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ALTER DATABASE \"{}\" SET search_path = {schema}, public",
+        database.replace('"', "\"\"")
+    )))
+    .execute(&mut connection)
+    .await?;
+    connection.close().await?;
+    let admin_scoped = parsed
+        .clone()
+        .options([("search_path", format!("{schema},public"))])
+        .statement_cache_capacity(0);
+    let mut scoped = PgConnection::connect_with(&admin_scoped).await?;
+    init(&mut scoped).await?;
+    grant_test_runtime_privileges(&mut scoped, &schema, append_only_tables).await?;
+    scoped.close().await?;
+    let runtime_options = parsed
+        .username(TEST_RUNTIME_ROLE)
+        .password(TEST_RUNTIME_PASSWORD)
+        .options([("search_path", format!("{schema},public"))])
+        .statement_cache_capacity(0);
+    let pool = Arc::new(build_pool(url, Some(runtime_options)).await?);
+    Ok((pool, schema))
+}
+
+/// Opens an owner-role pool that searches a test fixture schema.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, PgError> {
+    let options = url
+        .parse::<PgConnectOptions>()?
+        .options([("search_path", format!("{schema},public"))]);
+    build_pool(url, Some(options)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PgConnectOptions, build_pool, test_database_url, test_database_url_from,
+        verify_runtime_role,
+    };
+
+    #[test]
+    fn space_semaphores_reuse_one_fairness_registry_per_space() {
+        let space = neha::id::Id::new();
+        let first = super::space_semaphore(space);
+        let second = super::space_semaphore(space);
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert_eq!(
+            first.available_permits(),
+            super::pool_max_connections().saturating_sub(2).max(1) as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn a_superuser_cannot_be_the_runtime_role() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL role test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let pool = build_pool(&url, None).await.unwrap();
+        let error = verify_runtime_role(&pool).await.unwrap_err();
+        assert!(error.to_string().contains("superuser"), "{error}");
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_bypassrls_role_cannot_be_the_runtime_role() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL BYPASSRLS test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let admin = build_pool(&url, None).await.unwrap();
+        let role = format!("neha_bypass_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role} LOGIN PASSWORD 'neha_bypass' BYPASSRLS"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let options = url
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .username(&role)
+            .password("neha_bypass");
+        let pool = build_pool(&url, Some(options)).await.unwrap();
+        let error = verify_runtime_role(&pool).await.unwrap_err();
+        assert!(error.to_string().contains("BYPASSRLS"), "{error}");
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_table_owner_cannot_be_the_runtime_role() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL table-owner test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let admin = build_pool(&url, None).await.unwrap();
+        let role = format!("neha_owner_{}", uuid::Uuid::new_v4().simple());
+        let table = format!("neha_owner_probe_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {role} LOGIN PASSWORD 'neha_owner'"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TABLE {table} (id integer)"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} OWNER TO {role}"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        let options = url
+            .parse::<PgConnectOptions>()
+            .unwrap()
+            .username(&role)
+            .password("neha_owner");
+        let pool = build_pool(&url, Some(options)).await.unwrap();
+        let error = verify_runtime_role(&pool).await.unwrap_err();
+        assert!(
+            error.to_string().contains("must not own Neha tables"),
+            "{error}"
+        );
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {role}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+
+    #[test]
+    fn postgres_test_database_url_ignores_placeholder_values() {
+        assert_eq!(test_database_url_from(None, None), None);
+        assert_eq!(test_database_url_from(None, Some("0")), None);
+        assert_eq!(test_database_url_from(None, Some("")), None);
+        assert_eq!(test_database_url_from(Some(""), Some("0")), None);
+        assert_eq!(test_database_url_from(Some("0"), Some("0")), None);
+        assert_eq!(
+            test_database_url_from(Some("  postgres://neha@127.0.0.1/neha "), Some("1")),
+            Some("postgres://neha@127.0.0.1/neha".to_owned())
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "NEHA_TEST_REQUIRE_POSTGRES is set")]
+    fn postgres_test_database_url_fails_closed_without_a_url_when_required() {
+        test_database_url_from(None, Some("1"));
+    }
+
+    #[test]
+    #[should_panic(expected = "NEHA_TEST_REQUIRE_POSTGRES is set")]
+    fn postgres_test_database_url_fails_closed_on_an_empty_url_when_required() {
+        test_database_url_from(Some(""), Some("1"));
+    }
+
+    #[test]
+    #[should_panic(expected = "NEHA_TEST_REQUIRE_POSTGRES is set")]
+    fn postgres_test_database_url_fails_closed_on_a_placeholder_url_when_required() {
+        test_database_url_from(Some("0"), Some("1"));
+    }
+
+    #[test]
+    fn postgres_test_database_url_fails_closed_from_the_environment() {
+        const CHILD_ENV: &str = "NEHA_TEST_DATABASE_URL_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let run = |database_url: Option<&str>| {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "postgres_test_database_url_fails_closed_from_the_environment",
+                        "--nocapture",
+                    ])
+                    .env(CHILD_ENV, "1")
+                    .env("NEHA_TEST_REQUIRE_POSTGRES", "1");
+                match database_url {
+                    Some(value) => {
+                        command.env("NEHA_TEST_DATABASE_URL", value);
+                    }
+                    None => {
+                        command.env_remove("NEHA_TEST_DATABASE_URL");
+                    }
+                }
+                let output = command.output().unwrap();
+                assert!(
+                    !output.status.success(),
+                    "test_database_url returned without a usable URL: {database_url:?}"
+                );
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    stderr.contains(
+                        "NEHA_TEST_REQUIRE_POSTGRES is set but NEHA_TEST_DATABASE_URL is missing"
+                    ),
+                    "{stderr}"
+                );
+            };
+            // Missing, empty, and placeholder URLs are all unusable when the
+            // requirement switch is on; each must panic rather than skip.
+            run(None);
+            run(Some(""));
+            run(Some("0"));
+            return;
+        }
+        test_database_url();
+        unreachable!("test_database_url returned without a usable URL");
+    }
+}

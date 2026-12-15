@@ -3209,6 +3209,7 @@ dependencies = [
  "neha-mcp",
  "neha-net",
  "neha-space-api",
+ "neha-sql",
  "neha-telemetry",
  "opendal",
  "opentelemetry",
@@ -3249,6 +3250,19 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "neha-sql"
+version = "2026.12.1"
+dependencies = [
+ "futures-util",
+ "neha",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
