@@ -53,6 +53,7 @@ sqlx = { workspace = true, features = ["runtime-tokio", "sqlite"] }
 uuid = { workspace = true, optional = true, features = ["v7"] }
 subtle.workspace = true
 thiserror.workspace = true
+zeroize = "1.9"
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
 tower = { workspace = true, features = ["util"] }
 toml = "1.2"

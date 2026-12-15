@@ -47,11 +47,13 @@ static ACCOUNT_RELEASE_PAUSES: Mutex<Option<HashMap<Id, ReleasePause>>> = Mutex:
 static FLOW_LATENCY_SCRIPTS: Mutex<Option<HashMap<Id, std::collections::VecDeque<Duration>>>> =
     Mutex::new(None);
 
-/// Scripts how long a test's next picture writes to one Bot's viewer take.
+/// Scripts how long a test's next full-size picture writes to one Bot's viewer
+/// take.
 ///
 /// The viewer loop asks for the next scripted duration after each picture
-/// write, so the flow policy can be exercised without a slow socket or a real
-/// wait. Once the script runs out, writes are measured as usual.
+/// chunk that feeds the flow policy (at least [`FLOW_MIN_CHUNK_BYTES`]), so the
+/// policy can be exercised without a slow socket or a real wait. Once the
+/// script runs out, writes are measured as usual.
 #[cfg(any(test, feature = "test-support"))]
 pub fn script_viewer_lag_for_test(bot: Id, latencies: impl IntoIterator<Item = Duration>) {
     if let Ok(mut scripts) = FLOW_LATENCY_SCRIPTS.lock() {
@@ -81,11 +83,13 @@ pub(crate) fn take_flow_latency_for_test(bot: Id) -> Option<Duration> {
 /// freshest position is sent and no position is sent late.
 pub const POINTER_INTERVAL: Duration = Duration::from_micros(16_667);
 
-/// What the Space tells a viewer about its screen.
+/// What the Space tells a viewer about its screen besides the picture.
+///
+/// These events travel on their own channel beside the bounded picture
+/// channel, so a full picture queue never drops a control, error, or stop
+/// notice behind it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenEvent {
-    /// The next piece of the picture, as the Computer's VNC server wrote it.
-    Bytes(Vec<u8>),
     /// The screen could not be served.
     Failed(String),
     /// The Computer refused one input event without ending the screen.
@@ -209,6 +213,13 @@ pub const FLOW_HARD_WRITE_LATENCY: Duration = Duration::from_secs(5);
 /// The JPEG quality a viewer starts with, following noVNC's default.
 pub const FLOW_QUALITY_START: u8 = 6;
 
+/// The smallest picture chunk whose write latency feeds the flow policy.
+///
+/// A small chunk can complete inside a congested socket's remaining buffer,
+/// so a single fast small write does not prove the picture stream recovered.
+/// Chunks below this size neither count as slow nor reset a slow run.
+pub const FLOW_MIN_CHUNK_BYTES: usize = 16 * 1024;
+
 /// How far each sustained lag step lowers the requested JPEG quality.
 pub const FLOW_QUALITY_STEP: u8 = 2;
 
@@ -251,8 +262,8 @@ pub enum FlowAction {
     Reconnect,
 }
 
-/// One viewer's lag policy: turns how long each picture write took into at
-/// most one flow ask.
+/// One viewer's lag policy: turns how long each full-size picture write took
+/// into at most one flow ask.
 ///
 /// The Space cannot see inside the RFB stream, so the policy only uses the
 /// duration of each relayed write. Keeping the decision here lets the
@@ -286,7 +297,22 @@ impl FlowPolicy {
     /// of soft writes steps the JPEG quality down to its floor, and a timely
     /// write resets the run. At the floor further slow writes keep the watch
     /// alive and ask for nothing more.
+    ///
+    /// This treats the write as a chunk at least [`FLOW_MIN_CHUNK_BYTES`]
+    /// large. Use [`Self::observe_chunk`] when the chunk size is known.
     pub fn observe_write(&mut self, took: Duration) -> FlowAction {
+        self.observe_chunk(FLOW_MIN_CHUNK_BYTES, took)
+    }
+
+    /// Observes one picture write of `bytes` bytes and returns what to ask.
+    ///
+    /// A chunk smaller than [`FLOW_MIN_CHUNK_BYTES`] is ignored: its write
+    /// time says too little about a congested stream, so it neither starts
+    /// nor clears a slow run.
+    pub fn observe_chunk(&mut self, bytes: usize, took: Duration) -> FlowAction {
+        if bytes < FLOW_MIN_CHUNK_BYTES {
+            return FlowAction::None;
+        }
         if took >= self.thresholds.hard_write {
             self.slow_writes = 0;
             return FlowAction::Reconnect;
@@ -354,8 +380,15 @@ struct Session {
     account: Id,
     /// The viewer's frames, until the Computer's connection takes them.
     from_viewer: Option<mpsc::Receiver<Vec<u8>>>,
-    /// What the viewer is told.
-    to_viewer: mpsc::Sender<ScreenEvent>,
+    /// Picture chunks the Computer wrote, with bounded backpressure.
+    bytes_tx: mpsc::Sender<Vec<u8>>,
+    /// Control events for the viewer, independent of the picture queue.
+    ///
+    /// The channel is unbounded because its events are small and bounded by
+    /// control changes and one refusal per refused input; a viewer that
+    /// stopped reading is detected by the picture writer and its receiver
+    /// closing, never by silently discarding a takeover or stop notice.
+    control_tx: mpsc::UnboundedSender<ScreenEvent>,
     /// Ends the relay without depending on its picture queue.
     cancel: tokio::sync::watch::Sender<bool>,
 }
@@ -416,8 +449,10 @@ pub struct Viewer {
     pub account: Id,
     /// Frames the viewer sends.
     pub to_computer: mpsc::Sender<Vec<u8>>,
-    /// What the viewer is told.
-    pub to_viewer: mpsc::Receiver<ScreenEvent>,
+    /// Picture chunks from the Computer, with bounded backpressure.
+    pub to_viewer: mpsc::Receiver<Vec<u8>>,
+    /// Control events for the viewer, never queued behind pictures.
+    pub control_events: mpsc::UnboundedReceiver<ScreenEvent>,
     /// Ends the relay when the session is taken away.
     pub cancelled: tokio::sync::watch::Receiver<bool>,
     /// Whether this viewer takes back control its account left waiting.
@@ -425,6 +460,20 @@ pub struct Viewer {
     /// A reconnected viewer inherits the account's control without claiming
     /// it again: control belongs to the User, not to the socket that took it.
     pub inherited_control: bool,
+}
+
+/// The Computer's end of one viewer's screen session.
+///
+/// The picture travels on the bounded byte channel; control events travel on
+/// the independent event channel, so filling the picture queue cannot drop a
+/// takeover, refusal, or stop notice.
+pub struct ScreenRelay {
+    /// Picture chunks relayed to the viewer, with bounded backpressure.
+    pub bytes_tx: mpsc::Sender<Vec<u8>>,
+    /// Control events relayed to the viewer.
+    pub control_tx: mpsc::UnboundedSender<ScreenEvent>,
+    /// Frames the viewer sends, until the Computer's connection takes them.
+    pub from_viewer: mpsc::Receiver<Vec<u8>>,
 }
 
 /// What closing one session did to the screen it showed.
@@ -456,7 +505,8 @@ impl Screens {
     pub(crate) fn open_scoped(&self, computer: Id, bot: Id, account: Id, shared: bool) -> Viewer {
         let session = Id::new().to_string();
         let (to_computer, from_viewer) = mpsc::channel(SCREEN_QUEUE);
-        let (to_viewer, viewer_events) = mpsc::channel(SCREEN_QUEUE);
+        let (bytes_tx, to_viewer) = mpsc::channel(SCREEN_QUEUE);
+        let (control_tx, control_events) = mpsc::unbounded_channel();
         let (cancel, cancelled) = tokio::sync::watch::channel(false);
         let mut inherited_control = false;
         if let Ok(mut inner) = self.inner.lock() {
@@ -476,7 +526,8 @@ impl Screens {
                     account,
                     shared,
                     from_viewer: Some(from_viewer),
-                    to_viewer,
+                    bytes_tx,
+                    control_tx,
                     cancel,
                 },
             );
@@ -487,7 +538,8 @@ impl Screens {
             bot,
             account,
             to_computer,
-            to_viewer: viewer_events,
+            to_viewer,
+            control_events,
             cancelled,
             inherited_control,
         }
@@ -498,18 +550,18 @@ impl Screens {
     /// A Computer may only attach to its own sessions: a session names the
     /// Computer when it opens, and the channel that carries it is already
     /// authenticated as that Computer.
-    pub fn attach(
-        &self,
-        session: &str,
-        computer: Id,
-    ) -> Option<(mpsc::Sender<ScreenEvent>, mpsc::Receiver<Vec<u8>>)> {
+    pub fn attach(&self, session: &str, computer: Id) -> Option<ScreenRelay> {
         let mut inner = self.inner.lock().ok()?;
         let entry = inner.sessions.get_mut(session)?;
         if entry.computer != computer {
             return None;
         }
         let from_viewer = entry.from_viewer.take()?;
-        Some((entry.to_viewer.clone(), from_viewer))
+        Some(ScreenRelay {
+            bytes_tx: entry.bytes_tx.clone(),
+            control_tx: entry.control_tx.clone(),
+            from_viewer,
+        })
     }
 
     /// Tells a waiting viewer what happened to its screen.
@@ -522,12 +574,13 @@ impl Screens {
                 .sessions
                 .get(session)
                 .filter(|entry| entry.computer == computer)
-                .map(|entry| entry.to_viewer.clone())
+                .map(|entry| entry.control_tx.clone())
         });
         if let Some(sender) = sender {
-            // A viewer that stopped reading is gone; the session is closed by
-            // its own task.
-            let _ = sender.try_send(event);
+            // A viewer that stopped reading is gone; its receiver closed and
+            // the session is closed by its own task. An open viewer never
+            // loses a control event to a full picture queue.
+            let _ = sender.send(event);
         }
     }
 
@@ -579,7 +632,7 @@ impl Screens {
             for session in sessions {
                 if let Some(entry) = inner.sessions.remove(&session) {
                     let _ = entry.cancel.send(true);
-                    let _ = entry.to_viewer.try_send(ScreenEvent::Stopped);
+                    let _ = entry.control_tx.send(ScreenEvent::Stopped);
                 }
             }
         }
@@ -632,7 +685,7 @@ impl Screens {
                 // The relay's own signal ends it even when its picture queue
                 // is full; the event is a courtesy for a viewer still reading.
                 let _ = entry.cancel.send(true);
-                let _ = entry.to_viewer.try_send(ScreenEvent::Stopped);
+                let _ = entry.control_tx.send(ScreenEvent::Stopped);
             }
         }
         inner.controls.retain(|(held, _), _| *held != computer);
@@ -660,6 +713,23 @@ impl Screens {
     #[must_use]
     pub fn pointer_interval(&self) -> Duration {
         Duration::from_micros(self.pointer_interval.load(Ordering::Relaxed))
+    }
+
+    /// Returns how many picture chunks wait for one viewer, for a test that
+    /// fills the bounded picture queue before a control event.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn picture_backlog_for_test(&self, session: &str) -> usize {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| {
+                inner
+                    .sessions
+                    .get(session)
+                    .map(|entry| SCREEN_QUEUE - entry.bytes_tx.capacity())
+            })
+            .unwrap_or(0)
     }
 
     /// Changes the pointer interval, so a test can observe a coalesced move.
@@ -1069,10 +1139,10 @@ mod tests {
     use neha::id::Id;
 
     use super::{
-        FLOW_HARD_WRITE_LATENCY, FLOW_QUALITY_FLOOR, FLOW_QUALITY_START, FLOW_QUALITY_STEP,
-        FLOW_SOFT_WRITE_COUNT, FLOW_SOFT_WRITE_LATENCY, FlowAction, FlowPolicy, FlowThresholds,
-        PointerThrottle, SCREEN_QUEUE, ScreenEvent, Screens, ViewerFrame, flow_lower_quality,
-        flow_reconnect,
+        FLOW_HARD_WRITE_LATENCY, FLOW_MIN_CHUNK_BYTES, FLOW_QUALITY_FLOOR, FLOW_QUALITY_START,
+        FLOW_QUALITY_STEP, FLOW_SOFT_WRITE_COUNT, FLOW_SOFT_WRITE_LATENCY, FlowAction, FlowPolicy,
+        FlowThresholds, PointerThrottle, SCREEN_QUEUE, ScreenEvent, Screens, ViewerFrame,
+        flow_lower_quality, flow_reconnect,
     };
 
     fn screens() -> Screens {
@@ -1089,18 +1159,21 @@ mod tests {
         let computer = Id::new();
         let bot = Id::new();
         let mut viewer = viewer(&screens, computer, bot, Id::new());
-        let (to_viewer, mut from_viewer) = screens
+        let super::ScreenRelay {
+            bytes_tx,
+            control_tx,
+            mut from_viewer,
+        } = screens
             .attach(&viewer.session, computer)
             .expect("the session belongs to this Computer");
         viewer.to_computer.send(vec![1, 2, 3]).await.expect("sent");
         assert_eq!(from_viewer.recv().await, Some(vec![1, 2, 3]));
-        to_viewer
-            .send(ScreenEvent::Bytes(vec![9]))
-            .await
-            .expect("sent");
+        bytes_tx.send(vec![9]).await.expect("sent");
+        assert_eq!(viewer.to_viewer.recv().await, Some(vec![9]));
+        control_tx.send(ScreenEvent::ControlReleased).expect("sent");
         assert_eq!(
-            viewer.to_viewer.recv().await,
-            Some(ScreenEvent::Bytes(vec![9]))
+            viewer.control_events.recv().await,
+            Some(ScreenEvent::ControlReleased)
         );
         let closed = screens.close(&viewer.session).expect("the session ends");
         assert_eq!((closed.computer, closed.bot), (computer, bot));
@@ -1136,7 +1209,7 @@ mod tests {
 
         assert!(*watching.cancelled.borrow(), "the viewer is told to stop");
         assert_eq!(
-            watching.to_viewer.try_recv(),
+            watching.control_events.try_recv(),
             Ok(ScreenEvent::Stopped),
             "the viewer learns why its screen ended"
         );
@@ -1183,10 +1256,41 @@ mod tests {
         );
         assert_eq!(SCREEN_QUEUE, 32);
         let mut viewer = viewer;
-        let event = viewer.to_viewer.try_recv().expect("the report is queued");
+        let event = viewer
+            .control_events
+            .try_recv()
+            .expect("the report is queued");
         assert_eq!(
             event,
             ScreenEvent::Failed("the screen did not start".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_full_picture_queue_leaves_the_control_channel_free() {
+        let screens = screens();
+        let computer = Id::new();
+        let mut viewer = viewer(&screens, computer, Id::new(), Id::new());
+        let relay = screens
+            .attach(&viewer.session, computer)
+            .expect("the session belongs to this Computer");
+        for index in 0..SCREEN_QUEUE {
+            relay
+                .bytes_tx
+                .try_send(vec![index as u8])
+                .expect("the picture queue takes its bound");
+        }
+        assert!(relay.bytes_tx.try_send(vec![0]).is_err());
+        assert_eq!(
+            screens.picture_backlog_for_test(&viewer.session),
+            SCREEN_QUEUE
+        );
+
+        screens.report(&viewer.session, computer, ScreenEvent::Stopped);
+        assert_eq!(
+            viewer.control_events.try_recv(),
+            Ok(ScreenEvent::Stopped),
+            "a full picture queue never delays a control event"
         );
     }
 
@@ -1287,6 +1391,35 @@ mod tests {
                 FlowAction::None
             );
         }
+    }
+
+    #[test]
+    fn a_small_fast_chunk_does_not_reset_a_slow_run() {
+        let mut policy = FlowPolicy::new();
+        for _ in 0..FLOW_SOFT_WRITE_COUNT - 1 {
+            assert_eq!(
+                policy.observe_write(FLOW_SOFT_WRITE_LATENCY),
+                FlowAction::None
+            );
+        }
+        // A tiny chunk can complete inside a congested socket's spare buffer,
+        // so its fast write neither proves recovery nor clears the slow run.
+        assert_eq!(
+            policy.observe_chunk(128, FLOW_SOFT_WRITE_LATENCY - Duration::from_millis(1)),
+            FlowAction::None
+        );
+        // A small slow chunk is not evidence of sustained lag either.
+        assert_eq!(
+            policy.observe_chunk(128, FLOW_HARD_WRITE_LATENCY),
+            FlowAction::None
+        );
+        assert_eq!(
+            policy.observe_chunk(FLOW_MIN_CHUNK_BYTES, FLOW_SOFT_WRITE_LATENCY),
+            FlowAction::LowerQuality {
+                quality: FLOW_QUALITY_START - FLOW_QUALITY_STEP,
+            },
+            "the slow run survives small chunks and completes on a full chunk"
+        );
     }
 
     #[test]

@@ -985,6 +985,10 @@ pub enum DeviceFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_local_viewing: bool,
         /// Whether a Local viewer can explicitly take the keyboard and mouse.
+        ///
+        /// A Local Wayland screen is read-only unless its owner explicitly
+        /// accepts unfenced control (`NEHA_WAYLAND_UNFENCED_CONTROL=1`), so
+        /// this is false there by default.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_local_control: bool,
         /// Whether this channel accepts Local application-targeted actions.
@@ -993,7 +997,10 @@ pub enum DeviceFrame {
         /// Whether this Computer can inject [`ControlEvent::Text`].
         ///
         /// Absent in a greeting written before the capability was declared; the
-        /// Space then sends no text event to it.
+        /// Space then sends no text event to it. False for a read-only Local
+        /// screen. On Local Linux X11 the display's keyboard map covers its
+        /// first two XKB levels: a character beyond them is refused as one
+        /// unsupported event instead of being typed through a remapped key.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_text_input: bool,
         /// Whether this Computer accepts the horizontal axis of
@@ -2252,13 +2259,12 @@ mod tests {
             (
                 DeviceFrame::ControlRejected {
                     session: "session-1".to_owned(),
-                    reason: "unsupported: the display's keyboard map does not support this text"
-                        .to_owned(),
+                    reason: "the display's keyboard map does not support this text".to_owned(),
                 },
                 json!({
                     "type": "control_rejected",
                     "session": "session-1",
-                    "reason": "unsupported: the display's keyboard map does not support this text",
+                    "reason": "the display's keyboard map does not support this text",
                 }),
             ),
             (
