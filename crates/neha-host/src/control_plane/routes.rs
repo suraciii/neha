@@ -2806,7 +2806,7 @@ async fn admin_system(
         .config
         .worker_config
         .as_ref()
-        .is_some_and(neha_space::workers::WorkerConfig::always_on);
+        .is_some_and(neha_supervisor_client::WorkerConfig::always_on);
     let deployment_mode = match hosting.proxy.deployment() {
         neha_space::config::DeploymentMode::Local => neha::deployment::DeploymentMode::Local,
         neha_space::config::DeploymentMode::Standalone => {

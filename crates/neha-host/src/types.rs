@@ -292,7 +292,7 @@ pub struct Config {
     /// Whether this process serves a multi-Space deployment.
     pub multi_space: bool,
     /// The worker Supervisor settings, when Hosted Computers run in workers.
-    pub worker_config: Option<neha_space::workers::WorkerConfig>,
+    pub worker_config: Option<neha_supervisor_client::WorkerConfig>,
     /// The optional transport that delivers Account email.
     pub mailer: Option<Mailer>,
 }

@@ -132,7 +132,7 @@ pub(crate) struct ControlPlane {
     /// The HTTP client that delivers email.
     pub(crate) mail_http: reqwest::Client,
     /// Deployment Model catalog metadata.
-    pub(crate) catalog: neha_space::model::catalog::CatalogStore,
+    pub(crate) catalog: neha_model_client::CatalogStore,
     /// How open registration is gated.
     pub(crate) env_registration_mode: crate::RegistrationMode,
     /// The default Space quota per Account.

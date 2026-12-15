@@ -108,7 +108,7 @@ async fn catalog_document() -> impl axum::response::IntoResponse {
 
 #[tokio::test]
 async fn hosted_spaces_share_only_their_http_pools() {
-    let worker_config = neha_space::workers::WorkerConfig::for_test(
+    let worker_config = neha_supervisor_client::WorkerConfig::for_test(
         "http://127.0.0.1:9",
         "supervisor-token",
         false,
@@ -631,7 +631,7 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
     let address = listener.local_addr().expect("an address");
     tokio::spawn(axum::serve(listener, supervisor).into_future());
 
-    let config = neha_space::workers::WorkerConfig::for_test(
+    let config = neha_supervisor_client::WorkerConfig::for_test(
         format!("http://{address}"),
         "supervisor-token",
         false,
@@ -2829,7 +2829,7 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
     let address = listener.local_addr().expect("an address");
     tokio::spawn(axum::serve(listener, supervisor).into_future());
 
-    let config = neha_space::workers::WorkerConfig::for_test(
+    let config = neha_supervisor_client::WorkerConfig::for_test(
         format!("http://{address}"),
         "supervisor-token",
         false,

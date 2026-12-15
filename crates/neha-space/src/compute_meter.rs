@@ -30,7 +30,7 @@ use crate::state::SharedState;
 use crate::store::Store;
 
 /// How long one Hosted Compute session runs before its next ledger slice.
-pub const DEFAULT_SETTLE_INTERVAL: Duration = Duration::from_secs(60);
+pub use neha_supervisor_client::DEFAULT_COMPUTE_SETTLE_INTERVAL as DEFAULT_SETTLE_INTERVAL;
 
 /// The monotonic time source a [`ComputeMeter`] bills elapsed time from.
 ///

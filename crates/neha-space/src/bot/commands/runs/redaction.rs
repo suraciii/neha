@@ -1149,7 +1149,7 @@ mod tests {
         // builder about a minute, which is a pre-existing cost of very long
         // Vault values and not this windowing test's subject. A plain-only
         // pattern matches the same bytes and builds at once.
-        let mut builder = neha_mcp::redact::SecretSetBuilder::new();
+        let mut builder = neha::redact::SecretSetBuilder::new();
         builder.add_plain_only(&secret);
         let scrubber = Scrubbed {
             secrets: builder.build(),

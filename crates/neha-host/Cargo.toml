@@ -29,7 +29,9 @@ lettre.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-channel = { path = "../neha-channel" }
 neha-host-api = { path = "../neha-host-api" }
+neha-model-client = { path = "../neha-model-client" }
 neha-space = { path = "../neha-space" }
+neha-supervisor-client = { path = "../neha-supervisor-client" }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
@@ -49,6 +51,7 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 neha-computer = { path = "../neha-computer" }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
+neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 p256 = "0.14"
 proptest.workspace = true
 rsa = "0.10"

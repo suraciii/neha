@@ -7,7 +7,9 @@
 //! numbers, timestamps, stable error codes, event classification, and
 //! the bounds a File must fit.
 
+pub mod billing;
 pub mod blob;
+pub mod catalog;
 pub mod compute_pool;
 pub mod computer;
 pub mod config;
@@ -22,6 +24,7 @@ pub mod id;
 pub mod memory;
 pub mod plugin;
 pub mod record;
+pub mod redact;
 pub mod role;
 pub mod routing;
 pub mod search;

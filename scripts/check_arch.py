@@ -178,14 +178,11 @@ NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("crates/neha-space/src/channel/inbound.rs", "commands"),
     ("crates/neha-space/src/channel/inbound.rs", "server"),
     ("crates/neha-space/src/channel/outbound.rs", "server"),
-    ("crates/neha-space/src/config.rs", "workers"),
     ("crates/neha-space/src/remote.rs", "bot"),
     ("crates/neha-space/src/screens.rs", "server"),
     ("crates/neha-space/src/screens/control.rs", "server"),
     ("crates/neha-space/src/state/runtime.rs", "bot"),
     ("crates/neha-space/src/store/channel.rs", "channel"),
-    ("crates/neha-space/src/transport.rs", "model"),
-    ("crates/neha-space/src/transport.rs", "workers"),
     ("crates/neha-space/src/workers.rs", "server"),
 })
 

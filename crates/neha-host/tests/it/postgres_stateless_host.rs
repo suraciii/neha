@@ -19,7 +19,7 @@ use neha_host::test_support::postgres as pg_test;
 use neha_host::{Config, Hosting, Mailer, Role, RunningHosting};
 use neha_space::config::Storage;
 use neha_space::server::test_support as server_test;
-use neha_space::workers::WorkerConfig;
+use neha_supervisor_client::WorkerConfig;
 use reqwest::StatusCode as HttpStatus;
 use serde_json::{Value, json};
 use sha2::Sha256;

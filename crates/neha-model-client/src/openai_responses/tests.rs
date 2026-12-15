@@ -9,7 +9,7 @@ use axum::routing::post;
 use serde_json::json;
 
 use super::image_data_url;
-use crate::model::{
+use crate::{
     ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
     ProviderProtocol, ThinkingLevel, Usage, bodies, event_stream, provider, record, recorder,
     request, screenshot_call, screenshot_result, sse, sse_reply, tool_image, wire,

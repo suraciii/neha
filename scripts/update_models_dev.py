@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch the models.dev catalog and its license into the Space crate.
+"""Fetch the models.dev catalog and its license into the model client crate.
 
 This is a manual release step. The build, the tests, and `just ci` read the
 committed seed and never touch the network; run this script only when the
@@ -26,7 +26,7 @@ API_URL = 'https://models.dev/api.json'
 LICENSE_URL = 'https://raw.githubusercontent.com/sst/models.dev/dev/LICENSE'
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / 'crates' / 'neha-space' / 'data'
+DATA = ROOT / 'crates' / 'neha-model-client' / 'data'
 CATALOG_PATH = DATA / 'models.dev.json.gz'
 LICENSE_PATH = DATA / 'MODELS_DEV_LICENSE'
 

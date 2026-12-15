@@ -13,22 +13,22 @@ use neha::cluster::{CreateWorkerRequest, ResetAcceptedResponse, ResetState, Rese
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
 
-use super::reset::{
-    ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
-};
-use super::transfer::{
-    ArchiveStatus, ArchiveStatusWire, ArchiveWireRequest, RestoreStart, RestoreStatus,
-    RestoreStatusWire, RestoreWireRequest, TransferAcceptedWire, TransferPostOutcome,
-    TransferStatusOutcome,
-};
-use super::{
+use crate::config::{
     ConnectRetryPolicy, CreateOutcome, DEFAULT_IMAGE_PULL_RETRY, IMAGE_PULL_RETRY_MAX,
     RESET_POLL_BASE, RESET_POLL_MAX, RESET_TIMEOUT, SUPERVISOR_ATTEMPTS, SUPERVISOR_RETRY_BASE,
     SUPERVISOR_RETRY_MAX, StartError, WorkerConfig,
 };
+use crate::reset::{
+    ResetError, ResetPoll, ResetPostOutcome, ResetStatus, ResetStatusError, ResetTracking,
+};
+use crate::transfer::{
+    ArchiveStatus, ArchiveStatusWire, ArchiveWireRequest, RestoreStart, RestoreStatus,
+    RestoreStatusWire, RestoreWireRequest, TransferAcceptedWire, TransferPostOutcome,
+    TransferStatusOutcome,
+};
 
 /// The small internal API the Supervisor exposes.
-pub(super) struct SupervisorClient {
+pub struct SupervisorClient {
     client: Arc<reqwest::Client>,
     base: String,
     token: String,
@@ -48,7 +48,7 @@ enum TransportError {
 }
 
 /// One Supervisor answer, classified before the Space retries anything.
-pub(super) enum SupervisorReply {
+pub enum SupervisorReply {
     /// The ordinary answer; the caller reads its status and body.
     Response(reqwest::Response),
     /// The Worker image is still downloading. Retrying inside this request
@@ -65,7 +65,7 @@ impl SupervisorReply {
     /// Only a create can normally observe `image_pulling`; a start, stop,
     /// delete, or status read that sees it is a Supervisor failure like any
     /// other transient status.
-    pub(super) fn response(self, operation: &str) -> Result<reqwest::Response, String> {
+    pub(crate) fn response(self, operation: &str) -> Result<reqwest::Response, String> {
         match self {
             Self::Response(response) => Ok(response),
             Self::ImagePulling { .. } => Err(format!(
@@ -77,14 +77,11 @@ impl SupervisorReply {
 
 impl SupervisorClient {
     #[cfg(test)]
-    pub(super) fn new(config: &WorkerConfig) -> Result<Self, String> {
+    pub(crate) fn new(config: &WorkerConfig) -> Result<Self, String> {
         Self::with_http(config, Arc::new(build_http_client()?))
     }
 
-    pub(super) fn with_http(
-        config: &WorkerConfig,
-        client: Arc<reqwest::Client>,
-    ) -> Result<Self, String> {
+    pub fn with_http(config: &WorkerConfig, client: Arc<reqwest::Client>) -> Result<Self, String> {
         Ok(Self {
             client,
             base: config.supervisor_url.clone(),
@@ -99,23 +96,23 @@ impl SupervisorClient {
 
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn http_for_test(&self) -> &Arc<reqwest::Client> {
+    pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
         &self.client
     }
 
     /// Returns the Supervisor base URL for tests that build a raw request.
     #[cfg(test)]
-    pub(super) fn base_for_test(&self) -> &str {
+    pub(crate) fn base_for_test(&self) -> &str {
         &self.base
     }
 
     /// Swaps the pooled client so a test can script its transport.
     #[cfg(test)]
-    pub(super) fn set_http(&mut self, client: Arc<reqwest::Client>) {
+    pub(crate) fn set_http(&mut self, client: Arc<reqwest::Client>) {
         self.client = client;
     }
 
-    pub(super) async fn create(
+    pub async fn create(
         &self,
         computer: Id,
         workspace: &str,
@@ -162,7 +159,7 @@ impl SupervisorClient {
         }
     }
 
-    pub(super) async fn start(&self, computer: Id, epoch: u64) -> Result<(), StartError> {
+    pub async fn start(&self, computer: Id, epoch: u64) -> Result<(), StartError> {
         let mut request = self
             .client
             .post(format!("{}/v1/workers/{computer}/start", self.base))
@@ -190,21 +187,17 @@ impl SupervisorClient {
         }
     }
 
-    pub(super) async fn stop(&self, computer: Id, epoch: u64) -> Result<(), String> {
+    pub async fn stop(&self, computer: Id, epoch: u64) -> Result<(), String> {
         self.post(computer, "stop", epoch).await
     }
 
-    pub(super) async fn delete(&self, computer: Id, epoch: u64) -> Result<(), String> {
+    pub async fn delete(&self, computer: Id, epoch: u64) -> Result<(), String> {
         self.delete_worker(computer, epoch, false).await
     }
 
     /// Removes one Worker for a cleanup path where 404 and 422 both mean there
     /// is no volume left to clear.
-    pub(super) async fn delete_treating_gone(
-        &self,
-        computer: Id,
-        epoch: u64,
-    ) -> Result<(), String> {
+    pub async fn delete_treating_gone(&self, computer: Id, epoch: u64) -> Result<(), String> {
         self.delete_worker(computer, epoch, true).await
     }
 
@@ -234,7 +227,7 @@ impl SupervisorClient {
     }
 
     /// Stops and removes every worker that belongs to one Space.
-    pub(super) async fn delete_space_workers(
+    pub async fn delete_space_workers(
         &self,
         space_id: Id,
         keep_data: bool,
@@ -257,7 +250,7 @@ impl SupervisorClient {
         }
     }
 
-    pub(super) async fn reset_status(&self, computer: Id) -> Result<ResetStatus, ResetStatusError> {
+    pub async fn reset_status(&self, computer: Id) -> Result<ResetStatus, ResetStatusError> {
         let mut request = self
             .client
             .get(format!("{}/v1/workers/{computer}/reset", self.base))
@@ -299,7 +292,7 @@ impl SupervisorClient {
         })
     }
 
-    pub(super) async fn poll_reset(&self, computer: Id, tracking: &mut ResetTracking) -> ResetPoll {
+    pub async fn poll_reset(&self, computer: Id, tracking: &mut ResetTracking) -> ResetPoll {
         let now = tokio::time::Instant::now();
         let status = match self.reset_status(computer).await {
             Ok(status) => status,
@@ -399,7 +392,7 @@ impl SupervisorClient {
         ResetPoll::Pending
     }
 
-    pub(super) async fn post_reset(&self, computer: Id, epoch: u64) -> ResetPostOutcome {
+    pub async fn post_reset(&self, computer: Id, epoch: u64) -> ResetPostOutcome {
         let mut request = self
             .client
             .post(format!("{}/v1/workers/{computer}/reset", self.base))
@@ -479,7 +472,7 @@ impl SupervisorClient {
     }
 
     /// Sends one `POST /v1/workers/{computer}/archive`.
-    pub(super) async fn archive_start(
+    pub async fn archive_start(
         &self,
         computer: Id,
         epoch: u64,
@@ -509,10 +502,7 @@ impl SupervisorClient {
     }
 
     /// Reads one `GET /v1/workers/{computer}/archive`.
-    pub(super) async fn archive_status(
-        &self,
-        computer: Id,
-    ) -> TransferStatusOutcome<ArchiveStatus> {
+    pub async fn archive_status(&self, computer: Id) -> TransferStatusOutcome<ArchiveStatus> {
         let mut request = self
             .client
             .get(format!("{}/v1/workers/{computer}/archive", self.base))
@@ -537,7 +527,7 @@ impl SupervisorClient {
     }
 
     /// Sends one `POST /v1/workers/{computer}/restore`.
-    pub(super) async fn restore_start(
+    pub async fn restore_start(
         &self,
         computer: Id,
         epoch: u64,
@@ -567,10 +557,7 @@ impl SupervisorClient {
     }
 
     /// Reads one `GET /v1/workers/{computer}/restore`.
-    pub(super) async fn restore_status(
-        &self,
-        computer: Id,
-    ) -> TransferStatusOutcome<RestoreStatus> {
+    pub async fn restore_status(&self, computer: Id) -> TransferStatusOutcome<RestoreStatus> {
         let mut request = self
             .client
             .get(format!("{}/v1/workers/{computer}/restore", self.base))
@@ -671,7 +658,7 @@ impl SupervisorClient {
         }
     }
 
-    pub(super) async fn wait_for_reset(
+    pub async fn wait_for_reset(
         &self,
         computer: Id,
         tracking: &mut ResetTracking,
@@ -701,7 +688,7 @@ impl SupervisorClient {
     }
 
     #[cfg(test)]
-    pub(super) async fn reset(&self, computer: Id, epoch: u64) -> Result<(), ResetError> {
+    pub(crate) async fn reset(&self, computer: Id, epoch: u64) -> Result<(), ResetError> {
         let before = match self.reset_status(computer).await {
             Ok(status) => status.generation,
             Err(_) => {
@@ -816,7 +803,7 @@ impl SupervisorClient {
     /// Supervisor process leaves a multi-second window with no endpoint, so
     /// connect refusals use their own capped exponential backoff budget
     /// separate from the short HTTP `503`/`429` retry loop.
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &self,
         operation: &str,
         request: reqwest::RequestBuilder,
@@ -878,7 +865,7 @@ impl SupervisorClient {
 }
 
 /// Builds the Worker Supervisor pool with its standalone timeout policy.
-pub(crate) fn build_http_client() -> Result<reqwest::Client, String> {
+pub fn build_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -951,4 +938,22 @@ fn supervisor_body_code(body: &str) -> Option<String> {
                 .and_then(|code| code.as_str())
                 .map(str::to_owned)
         })
+}
+
+/// Stops and removes every worker that belongs to one Space.
+#[doc(hidden)]
+pub async fn stop_space_workers(
+    config: &WorkerConfig,
+    http: Arc<reqwest::Client>,
+    space_id: &str,
+    keep_data: bool,
+    epoch: u64,
+) -> Result<(), String> {
+    let space_id = space_id
+        .parse::<Id>()
+        .map_err(|_| "the Space is not an identifier".to_owned())?;
+    let client = SupervisorClient::with_http(config, http)?;
+    client
+        .delete_space_workers(space_id, keep_data, epoch)
+        .await
 }

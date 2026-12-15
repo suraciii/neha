@@ -89,12 +89,12 @@ fn a_hosted_drain_waits_one_model_attempt_and_only_a_handoff_has_a_successor() {
     let handoff = DrainPolicy::graceful(true)
         .drain()
         .expect("a waiting drain");
-    assert_eq!(handoff.budget, neha_space::model::MODEL_ATTEMPT_TIMEOUT);
+    assert_eq!(handoff.budget, neha_model_client::MODEL_ATTEMPT_TIMEOUT);
     assert!(handoff.handoff);
     let restart = DrainPolicy::graceful(false)
         .drain()
         .expect("a waiting drain");
-    assert_eq!(restart.budget, neha_space::model::MODEL_ATTEMPT_TIMEOUT);
+    assert_eq!(restart.budget, neha_model_client::MODEL_ATTEMPT_TIMEOUT);
     assert!(!restart.handoff);
     assert!(DrainPolicy::immediate().drain().is_none());
 }

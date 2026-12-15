@@ -167,7 +167,7 @@ impl DeploymentRuntime {
             }
             neha_space::config::WorkerPlan::Supervisor(config) => config.as_ref(),
         };
-        let result = neha_space::workers::stop_space_workers(
+        let result = neha_supervisor_client::stop_space_workers(
             config,
             self.shared_transport.worker_http(),
             &id.to_string(),

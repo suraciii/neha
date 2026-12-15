@@ -13,13 +13,16 @@ layer = "app"
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
 test-support = [
+    "neha/test-support",
     "neha-blob/test-support",
     "neha-channel/test-support",
     "neha-mcp/test-support",
+    "neha-model-client/test-support",
     "neha-net/test-support",
     "neha-sql/test-support",
     "neha-space-api/test-support",
     "neha-ssh/test-support",
+    "neha-supervisor-client/test-support",
     "neha-telemetry/test-support",
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
@@ -29,7 +32,6 @@ postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-sql/postgres"]
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 bytes.workspace = true
-eventsource-stream = "0.2"
 flate2.workspace = true
 tempfile.workspace = true
 futures-util.workspace = true
@@ -41,10 +43,12 @@ neha-channel = { path = "../neha-channel" }
 neha-crypto = { path = "../neha-crypto" }
 neha-loop = { path = "../neha-loop" }
 neha-mcp = { path = "../neha-mcp" }
+neha-model-client = { path = "../neha-model-client" }
 neha-net = { path = "../neha-net", features = ["cluster"] }
 neha-space-api = { path = "../neha-space-api" }
 neha-sql = { path = "../neha-sql" }
 neha-ssh = { path = "../neha-ssh" }
+neha-supervisor-client = { path = "../neha-supervisor-client" }
 neha-telemetry = { path = "../neha-telemetry" }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
@@ -73,11 +77,14 @@ proptest.workspace = true
 tracing-opentelemetry.workspace = true
 socket2 = "0.6"
 neha-blob = { path = "../neha-blob", features = ["test-support"] }
+neha = { path = "../neha", features = ["cluster", "test-support"] }
 neha-mcp = { path = "../neha-mcp", features = ["test-support"] }
+neha-model-client = { path = "../neha-model-client", features = ["test-support"] }
 neha-net = { path = "../neha-net", features = ["test-support"] }
 neha-space-api = { path = "../neha-space-api", features = ["test-support"] }
 neha-sql = { path = "../neha-sql", features = ["test-support"] }
 neha-ssh = { path = "../neha-ssh", features = ["test-support"] }
+neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 neha-telemetry = { path = "../neha-telemetry", features = ["test-support"] }
 tar.workspace = true
 tower = { workspace = true, features = ["util"] }

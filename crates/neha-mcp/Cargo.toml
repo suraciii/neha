@@ -11,10 +11,9 @@ layer = "infra"
 
 [features]
 # What tests need from inside the crate; production builds leave it off.
-test-support = []
+test-support = ["neha/test-support"]
 
 [dependencies]
-aho-corasick = "1"
 base64.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
