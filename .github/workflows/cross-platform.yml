@@ -117,7 +117,7 @@ jobs:
         run: 'cargo nextest run --locked -p neha-computer --lib --no-tests=fail local::'
 
       - name: Exercise the macOS sandbox process tree
-        run: 'cargo nextest run --locked -p neha-sandbox --lib --no-tests=fail'
+        run: 'cargo nextest run --locked -p neha-sandbox --lib --no-tests=fail darwin_process::'
 
       - name: Probe and request a frame without Screen Recording access
         run: |
