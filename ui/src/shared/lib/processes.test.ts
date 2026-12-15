@@ -3,6 +3,7 @@ import type { Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   commandHeadline,
+  detectCodingAgent,
   ENDED_PROCESS_LIMIT,
   listedProcesses,
   processCwd,
@@ -85,6 +86,144 @@ describe("process wording", () => {
     expect(processDetail(item({ status: "exited", exit_code: 2 }), now)).toBe("Exit code 2");
     expect(processDetail(item({ status: "exited" }), now)).toBeNull();
     expect(processDuration(item({ started_at: undefined }), now)).toBeNull();
+  });
+});
+
+describe("coding agent detection", () => {
+  it("recognizes the four tools behind common command wrappers", () => {
+    expect(
+      detectCodingAgent(
+        item({
+          command:
+            'cd /workspace/neha && env NODE_ENV=test /usr/local/bin/dsh --profile headless --session-id=session-abc --json "fix it"',
+        }),
+      ),
+    ).toEqual({
+      tool: "dsh",
+      sessionId: "session-abc",
+      copyValue: "session-abc",
+      copyKind: "session",
+    });
+    expect(
+      detectCodingAgent(
+        item({ command: "npx pi -p --mode json --session-id session-pi --session ignored" }),
+      ),
+    ).toEqual({
+      tool: "pi",
+      sessionId: "session-pi",
+      copyValue: "pi --session session-pi",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "pnpm exec pi --session=session-two" }))).toEqual({
+      tool: "pi",
+      sessionId: "session-two",
+      copyValue: "pi --session session-two",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(item({ command: "pnpm exec /opt/bin/codex exec resume codex-one" })),
+    ).toEqual({
+      tool: "Codex",
+      sessionId: "codex-one",
+      copyValue: "codex resume codex-one",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "codex resume codex-two" }))).toEqual({
+      tool: "Codex",
+      sessionId: "codex-two",
+      copyValue: "codex resume codex-two",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(item({ command: "env FOO=bar claude --session-id=claude-one" })),
+    ).toEqual({
+      tool: "Claude",
+      sessionId: "claude-one",
+      copyValue: "claude --resume claude-one",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: 'claude --resume "claude two"' }))).toEqual({
+      tool: "Claude",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(detectCodingAgent(item({ command: "claude --resume claude-two" }))).toEqual({
+      tool: "Claude",
+      sessionId: "claude-two",
+      copyValue: "claude --resume claude-two",
+      copyKind: "resume",
+    });
+  });
+
+  it("keeps the tool when no safe session flag is present", () => {
+    expect(detectCodingAgent(item({ command: 'dsh --profile headless "fix"' }))).toEqual({
+      tool: "dsh",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(detectCodingAgent(item({ command: "bun dev --port 4000" }))).toBeNull();
+    expect(
+      detectCodingAgent(item({ command: "claude --resume first\nclaude --resume second" })),
+    ).toEqual({
+      tool: "Claude",
+      sessionId: "first",
+      copyValue: "claude --resume first",
+      copyKind: "resume",
+    });
+  });
+
+  it("never reads a process the caller may not inspect", () => {
+    expect(
+      detectCodingAgent(item({ can_inspect: false, command: "claude --resume session-one" })),
+    ).toBeNull();
+    expect(detectCodingAgent(item({ command: undefined }))).toBeNull();
+  });
+
+  it("drops a truncated quote fragment instead of copying half an identifier", () => {
+    for (const command of [
+      'dsh --session-id "session-abc',
+      "claude --resume 'claude-abc",
+      'codex exec resume "codex-abc',
+      'dsh --prompt "unclosed --session-id session-abc',
+    ]) {
+      const found = detectCodingAgent(item({ command }));
+      expect(found, command).not.toBeNull();
+      expect(found?.sessionId, command).toBeNull();
+      expect(found?.copyValue, command).toBeNull();
+      expect(found?.copyKind, command).toBeNull();
+    }
+    // A complete token before the truncated tail still identifies the session.
+    expect(
+      detectCodingAgent(item({ command: 'dsh --session-id session-ok --prompt "truncated' }))
+        ?.sessionId,
+    ).toBe("session-ok");
+  });
+
+  it("rejects identifiers that could inject a command or a flag", () => {
+    const malicious = [
+      'dsh --session-id "$(rm -rf /)"',
+      "pi --session 'abc;rm -rf /'",
+      "codex resume 'abc|cat'",
+      "claude --resume 'a b'",
+      "claude --resume=../../etc/passwd",
+      "claude --resume=abc&calc",
+      "claude --resume abc;rm",
+      "claude --resume --dangerously-skip-permissions",
+      "dsh --session-id -abc",
+      `dsh --session-id ${"a".repeat(129)}`,
+    ];
+    for (const command of malicious) {
+      const found = detectCodingAgent(item({ command }));
+      expect(found, command).not.toBeNull();
+      expect(found?.sessionId, command).toBeNull();
+      expect(found?.copyValue, command).toBeNull();
+      expect(found?.copyKind, command).toBeNull();
+    }
+    expect(
+      detectCodingAgent(item({ command: `dsh --session-id ${"a".repeat(128)}` }))?.sessionId,
+    ).toHaveLength(128);
   });
 });
 

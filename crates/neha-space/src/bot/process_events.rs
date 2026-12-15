@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -45,6 +46,23 @@ pub(crate) const EVENT_QUEUE: usize = 64;
 
 /// The named-secret prefix one background process's launch rules use.
 const LAUNCH_SECRET_PREFIX: &str = "bg_proc:";
+
+/// Why a wake reports a background process a person stopped from a client.
+///
+/// The stop command marks the session before telling the Computer to end it;
+/// the exit, reconnect sync, and calibration paths turn that mark into this
+/// stop reason instead of reporting the Computer's kill signal as the cause.
+pub(crate) const USER_STOPPED_REASON: &str = "stopped_by_user";
+
+/// How long a reconciling end waits for the Computer's own exit notice before
+/// it records an end the Computer could no longer report.
+///
+/// The calibration sweep and a reconnect sync can notice a session before its
+/// `ProcessEnded` arrives, especially right after a scope stop removed it from
+/// the Computer's registry. The grace lets that notice win with its final
+/// snapshot and user-stop reason; a truly lost notice still wakes shortly
+/// after.
+const RECONCILE_EXIT_GRACE: Duration = Duration::from_millis(500);
 
 /// The most characters one stored command summary keeps.
 pub(crate) const MAX_SUMMARY_CHARS: usize = 512;
@@ -341,70 +359,85 @@ async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionE
         return;
     };
     let session = ended.session;
-    let row = match plane
-        .store
-        .background_process(computer, session.clone())
-        .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::process",
-                event = "process.exit_read_failed",
-                computer = %computer,
-                error = %error,
-                "a background process's durable row could not be read"
-            );
+    let sessions = plane.process_sessions();
+    let (acting_user_id, user_stopped) = {
+        let _gate = sessions.terminal_gate(computer, &session).await;
+        let row = match plane
+            .store
+            .background_process(computer, session.clone())
+            .await
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::process",
+                    event = "process.exit_read_failed",
+                    computer = %computer,
+                    error = %error,
+                    "a background process's durable row could not be read"
+                );
+                return;
+            }
+        };
+        let Some(row) = row else {
+            // The start answer has not registered the row yet. The registry
+            // keeps the early exit, and the answer writes the row as already
+            // exited.
+            sessions.background_ended(computer, &session);
+            return;
+        };
+        if row.owner_key != owner_key {
+            // A frame naming another owner cannot address this row.
             return;
         }
+        if row.status == BackgroundProcessStatus::Running
+            && let Err(error) = plane
+                .store
+                .mark_background_process_exited(
+                    computer,
+                    session.clone(),
+                    ended.exit_code,
+                    now_millis(),
+                )
+                .await
+        {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.exit_write_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's exit could not be recorded"
+            );
+        }
+        sessions.background_ended(computer, &session);
+        (
+            row.acting_user_id,
+            sessions.peek_user_stopped(computer, &session),
+        )
     };
-    let Some(row) = row else {
-        // The start answer has not registered the row yet. The registry keeps
-        // the early exit, and the answer writes the row as already exited.
-        plane
-            .process_sessions()
-            .background_ended(computer, &session);
-        return;
+    let stop_reason = if user_stopped && ended.stop_reason.is_none() {
+        Some(USER_STOPPED_REASON)
+    } else {
+        ended.stop_reason.as_deref()
     };
-    if row.owner_key != owner_key {
-        // A frame naming another owner cannot address this row.
-        return;
-    }
-    if row.status == BackgroundProcessStatus::Running
-        && let Err(error) = plane
-            .store
-            .mark_background_process_exited(
-                computer,
-                session.clone(),
-                ended.exit_code,
-                now_millis(),
-            )
-            .await
-    {
-        tracing::warn!(
-            target: "neha::process",
-            event = "process.exit_write_failed",
-            computer = %computer,
-            error = %error,
-            "a background process's exit could not be recorded"
-        );
-    }
-    plane
-        .process_sessions()
-        .background_ended(computer, &session);
     plane
         .links
-        .notify_background_changed(computer, Some(row.acting_user_id));
+        .notify_background_changed(computer, Some(acting_user_id));
     wake_ended(
         deps,
         computer,
         &session,
         ended.exit_code,
         ended.signal.as_deref(),
-        ended.stop_reason.as_deref(),
+        stop_reason,
         ended.snapshot.as_deref(),
+        false,
     )
     .await;
+    // Consume the mark only after the wake append was attempted: duplicate
+    // exit notices that race this one all see the same mark and build the
+    // same user-stop wake, and the first append claims the deterministic id.
+    sessions.take_user_stopped(computer, &session);
 }
 
 /// Applies one fired silence watch.
@@ -581,6 +614,7 @@ async fn wake_ended(
     signal: Option<&str>,
     stop_reason: Option<&str>,
     snapshot: Option<&str>,
+    reconciled: bool,
 ) {
     let plane = &deps.plane;
     if let Some(bot) = crate::bot::run::process_wake::enqueue(
@@ -592,6 +626,7 @@ async fn wake_ended(
             signal,
             stop_reason,
             snapshot,
+            reconciled,
         },
     )
     .await
@@ -641,29 +676,57 @@ async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<Sync
             continue;
         }
         if row.status == BackgroundProcessStatus::Running {
-            let _ = plane
-                .store
-                .mark_background_process_exited(
+            let ended_here = {
+                let _gate = sessions.terminal_gate(computer, &sync.session).await;
+                let current = plane
+                    .store
+                    .background_process(computer, sync.session.clone())
+                    .await
+                    .ok()
+                    .flatten();
+                match current {
+                    Some(current) if current.status == BackgroundProcessStatus::Running => {
+                        let _ = plane
+                            .store
+                            .mark_background_process_exited(
+                                computer,
+                                sync.session.clone(),
+                                sync.exit_code,
+                                now_millis(),
+                            )
+                            .await;
+                        sessions.background_ended(computer, &sync.session);
+                        Some((
+                            current.acting_user_id,
+                            sessions.peek_user_stopped(computer, &sync.session),
+                        ))
+                    }
+                    // Another exit path already recorded and woke this end.
+                    _ => None,
+                }
+            };
+            if let Some((acting_user_id, user_stopped)) = ended_here {
+                let stop_reason = if user_stopped {
+                    USER_STOPPED_REASON
+                } else {
+                    "the Computer reconnected after the process ended"
+                };
+                plane
+                    .links
+                    .notify_background_changed(computer, Some(acting_user_id));
+                wake_ended(
+                    deps,
                     computer,
-                    sync.session.clone(),
+                    &sync.session,
                     sync.exit_code,
-                    now_millis(),
+                    None,
+                    Some(stop_reason),
+                    None,
+                    false,
                 )
                 .await;
-            sessions.background_ended(computer, &sync.session);
-            plane
-                .links
-                .notify_background_changed(computer, Some(row.acting_user_id));
-            wake_ended(
-                deps,
-                computer,
-                &sync.session,
-                sync.exit_code,
-                None,
-                Some("the Computer reconnected after the process ended"),
-                None,
-            )
-            .await;
+                sessions.take_user_stopped(computer, &sync.session);
+            }
         }
     }
     // A session the Space counted as running but the Computer no longer
@@ -681,11 +744,16 @@ async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<Sync
 }
 
 /// Records that a session ended without its own exit event reaching this
-/// Space, and wakes its Conversation once.
+/// Space, and wakes its Conversation once after a short grace.
 ///
 /// The calibration sweep and a reconnect sync are the two places a lost
-/// `ProcessEnded` is noticed. The deterministic wake id makes a second notice
-/// harmless: the record already holds that wake's command.
+/// `ProcessEnded` is noticed. They can also notice a session whose exit notice
+/// is merely in flight, so the end waits [`RECONCILE_EXIT_GRACE`] first: a real
+/// notice that lands in time wakes with its final snapshot and stop reason,
+/// and the deferred task then finds the row ended and does nothing. If the
+/// notice arrives later still, it uses the ordinary wake id and appends the
+/// final snapshot as a second wake; the reconciled wake never claims output
+/// it does not carry.
 pub(crate) async fn ended_elsewhere(
     deps: &crate::bot::run::RunDeps,
     computer: Id,
@@ -693,7 +761,6 @@ pub(crate) async fn ended_elsewhere(
     reason: &str,
 ) {
     let plane = &deps.plane;
-    let sessions = plane.process_sessions();
     let row = plane
         .store
         .background_process(computer, session.clone())
@@ -701,20 +768,145 @@ pub(crate) async fn ended_elsewhere(
         .ok()
         .flatten();
     let Some(row) = row else {
-        sessions.forget_background(computer, &session);
+        plane
+            .process_sessions()
+            .forget_background(computer, &session);
         return;
     };
-    if row.status == BackgroundProcessStatus::Running {
+    if row.status == BackgroundProcessStatus::Exited {
+        // The Computer's own exit notice already recorded and woke this end.
+        return;
+    }
+    let scope = EventScope::from_deps(deps);
+    let reason = reason.to_owned();
+    tokio::spawn(async move {
+        tokio::time::sleep(RECONCILE_EXIT_GRACE).await;
+        let Some(deps) = scope.upgrade() else {
+            return;
+        };
+        finish_reconciled_end(&deps, computer, session, &reason).await;
+    });
+}
+
+/// Wakes one end that arrived before the start answer wrote its row.
+///
+/// The early `ProcessEnded` could not wake a Conversation because no row
+/// named the process yet; the start answer wrote a row already ended, so this
+/// records the wake it still owes. There is no later exit notice to merge.
+pub(crate) async fn wake_unregistered_exit(
+    deps: &crate::bot::run::RunDeps,
+    computer: Id,
+    session: String,
+    reason: &str,
+) {
+    let plane = &deps.plane;
+    let sessions = plane.process_sessions();
+    let (acting_user_id, user_stopped) = {
+        let _gate = sessions.terminal_gate(computer, &session).await;
+        let row = plane
+            .store
+            .background_process(computer, session.clone())
+            .await
+            .ok()
+            .flatten();
+        let Some(row) = row else {
+            sessions.forget_background(computer, &session);
+            return;
+        };
+        if row.status == BackgroundProcessStatus::Running {
+            let _ = plane
+                .store
+                .mark_background_process_exited(computer, session.clone(), None, now_millis())
+                .await;
+        }
+        sessions.background_ended(computer, &session);
+        (
+            row.acting_user_id,
+            sessions.peek_user_stopped(computer, &session),
+        )
+    };
+    plane
+        .links
+        .notify_background_changed(computer, Some(acting_user_id));
+    let reason = if user_stopped {
+        USER_STOPPED_REASON
+    } else {
+        reason
+    };
+    wake_ended(
+        deps,
+        computer,
+        &session,
+        None,
+        None,
+        Some(reason),
+        None,
+        false,
+    )
+    .await;
+    sessions.take_user_stopped(computer, &session);
+}
+
+/// Records the end the reconciling grace did not see replaced by the
+/// Computer's own exit notice.
+async fn finish_reconciled_end(
+    deps: &crate::bot::run::RunDeps,
+    computer: Id,
+    session: String,
+    reason: &str,
+) {
+    let plane = &deps.plane;
+    let sessions = plane.process_sessions();
+    let user_stopped;
+    let acting_user_id = {
+        let _gate = sessions.terminal_gate(computer, &session).await;
+        let row = plane
+            .store
+            .background_process(computer, session.clone())
+            .await
+            .ok()
+            .flatten();
+        let Some(row) = row else {
+            sessions.forget_background(computer, &session);
+            return;
+        };
+        if row.status == BackgroundProcessStatus::Exited {
+            // The Computer's exit notice landed during the grace and woke with
+            // its final snapshot; nothing is left to reconcile.
+            return;
+        }
+        // The gate orders this read against a confirmed exit's transition;
+        // the mark stays until that exit's wake append, so both wakes tell
+        // the same user-stop story.
+        user_stopped = sessions.peek_user_stopped(computer, &session);
         let _ = plane
             .store
             .mark_background_process_exited(computer, session.clone(), None, now_millis())
             .await;
-    }
-    sessions.background_ended(computer, &session);
+        sessions.background_ended(computer, &session);
+        row.acting_user_id
+    };
     plane
         .links
-        .notify_background_changed(computer, Some(row.acting_user_id));
-    wake_ended(deps, computer, &session, None, None, Some(reason), None).await;
+        .notify_background_changed(computer, Some(acting_user_id));
+    // Leave the mark for a late confirmed exit to consume, so its supplemental
+    // wake still reports the user stop; the mark expires if no notice comes.
+    let reason = if user_stopped {
+        USER_STOPPED_REASON
+    } else {
+        reason
+    };
+    wake_ended(
+        deps,
+        computer,
+        &session,
+        None,
+        None,
+        Some(reason),
+        None,
+        true,
+    )
+    .await;
 }
 
 /// Forgets a background session a successful stop already ended.
@@ -1187,6 +1379,7 @@ async fn stop_and_forget(
                 None,
                 Some(reason),
                 None,
+                false,
             )
             .await;
         }
@@ -1326,18 +1519,22 @@ pub(crate) fn listing_entry(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use neha::id::Id;
+    use neha::record::{Author, EventDraft, EventKind, RunOrigin};
 
     use neha_computer::HostFrame;
+    use serde_json::json;
 
     use super::{
-        BackgroundProcessRow, BackgroundProcessStatus, Cleanup, clean_text, clear_auto_wakes,
-        delete_launch_secrets, flush_early_watch_if_recorded, load_launch_secrets, now_millis,
-        owner_key, reap_computer, record_watch_request, startup_reconcile, store_launch_secrets,
-        sweep,
+        BackgroundProcessRow, BackgroundProcessStatus, Cleanup, RECONCILE_EXIT_GRACE, clean_text,
+        clear_auto_wakes, delete_launch_secrets, flush_early_watch_if_recorded,
+        load_launch_secrets, now_millis, owner_key, reap_computer, record_watch_request,
+        startup_reconcile, store_launch_secrets, sweep,
     };
     use crate::bot::process_sessions::LaunchSecrets;
+    use crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES;
     use crate::commands::fixtures::TestSpace;
 
     /// Opens one disposable Space and returns its plane.
@@ -1398,6 +1595,126 @@ mod tests {
             secrets: &plane.secrets,
             links: &plane.links,
             sessions: plane.process_sessions(),
+        }
+    }
+
+    /// One Space with a Chat, Bot, and anchor Message whose background
+    /// process asks for an exit wake.
+    struct WakeFixture {
+        space: TestSpace,
+        bot: Id,
+        computer: Id,
+        owner_key: String,
+    }
+
+    impl WakeFixture {
+        async fn open(notify_on_exit: bool) -> Self {
+            let space = TestSpace::open().await;
+            // The wake appends a Run; this fixture reads it from Hot state and
+            // must not let a pump start the Run against no model.
+            space.plane.runs.stop();
+            let owner = Id::new();
+            let bot = Id::new();
+            let computer = Id::new();
+            let chat = Id::new();
+            let message = Id::new();
+            space
+                .record(
+                    Id::new(),
+                    "process-wake",
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            json!({"display_name": "Ada", "is_admin": false}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "local",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Scout",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            json!({"chat": chat, "owner": owner, "bot": bot}),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            json!({"message": message, "chat": chat, "text": "run it"}),
+                        ),
+                    ],
+                    json!({}),
+                )
+                .await;
+            let owner_key = owner_key(chat, None, owner);
+            let mut process = row(
+                computer,
+                bot,
+                chat,
+                owner,
+                &owner_key,
+                "bg-1",
+                BackgroundProcessStatus::Running,
+            );
+            process.origin_message_id = message;
+            process.notify_on_exit = notify_on_exit;
+            space
+                .plane
+                .store
+                .insert_background_process(process)
+                .await
+                .unwrap();
+            Self {
+                space,
+                bot,
+                computer,
+                owner_key,
+            }
+        }
+
+        /// Returns the wake text of the queued ProcessEvent Run for one
+        /// session.
+        fn wake_input(&self, session: &str) -> Option<String> {
+            self.wake_inputs(session).into_iter().next()
+        }
+
+        /// Returns every queued ProcessEvent Run input for one session, in
+        /// state order. A reconciled end and a later confirmed exit can both
+        /// hold one.
+        fn wake_inputs(&self, session: &str) -> Vec<String> {
+            let marker = format!("[background process {session}]");
+            let state = self.space.state.read().unwrap();
+            let mut inputs: Vec<(neha::seq::Seq, String)> = state
+                .runs
+                .values()
+                .filter_map(|run| {
+                    if run.origin != RunOrigin::ProcessEvent {
+                        return None;
+                    }
+                    let input = run.input.as_deref()?;
+                    (input.lines().next() == Some(marker.as_str()))
+                        .then(|| (run.seq, input.to_owned()))
+                })
+                .collect();
+            inputs.sort_by_key(|(seq, _)| *seq);
+            inputs.into_iter().map(|(_, input)| input).collect()
         }
     }
 
@@ -1642,6 +1959,600 @@ mod tests {
             (3, 0)
         );
         running.shutdown().await;
+    }
+
+    /// A person's stop reaches the exit wake as a user stop: the kill signal
+    /// is not reported as the cause, the session is closed to process_read,
+    /// and the mark is consumed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_stop_reaches_the_exit_wake_as_a_user_stop() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: None,
+                signal: Some("SIGKILL".to_owned()),
+                stop_reason: None,
+                snapshot: Some("last words\n".to_owned()),
+            },
+        )
+        .await;
+        let input = fixture.wake_input("bg-1").expect("the exit wake is queued");
+        assert!(
+            input.contains("End: stopped directly by a user."),
+            "{input}"
+        );
+        assert!(
+            input.contains("Do not restart it unless the User asks"),
+            "{input}"
+        );
+        assert!(
+            input.contains("cannot be read with process_read"),
+            "{input}"
+        );
+        assert!(input.contains("last words"), "{input}");
+        assert!(!input.contains("SIGKILL"), "{input}");
+        assert!(!input.contains("Its output is kept"), "{input}");
+        assert!(
+            !input.contains("read the rest with process_read"),
+            "{input}"
+        );
+        assert!(
+            !input.contains("Use process_list and process_read"),
+            "{input}"
+        );
+        assert!(
+            !plane
+                .process_sessions()
+                .take_user_stopped(fixture.computer, "bg-1"),
+            "the exit consumes the stop mark"
+        );
+    }
+
+    /// A process that asked for no exit wake still consumes the stop mark, so
+    /// a later natural exit cannot be reported as a user stop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_stop_mark_is_consumed_without_an_exit_wake() {
+        let fixture = WakeFixture::open(false).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: None,
+            },
+        )
+        .await;
+        assert!(
+            fixture.wake_input("bg-1").is_none(),
+            "notify_on_exit=false queues no wake"
+        );
+        assert!(
+            !plane
+                .process_sessions()
+                .take_user_stopped(fixture.computer, "bg-1"),
+            "the mark is consumed before the notify_on_exit check"
+        );
+        let ended = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .expect("the row stays as a tombstone");
+        assert_eq!(ended.status, BackgroundProcessStatus::Exited);
+    }
+
+    /// A stop reason the Computer already reported wins over the user-stop
+    /// mark; only the mark is still consumed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_user_stop_keeps_an_existing_computer_stop_reason() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: None,
+                signal: None,
+                stop_reason: Some("the Computer stopped it".to_owned()),
+                snapshot: None,
+            },
+        )
+        .await;
+        let input = fixture.wake_input("bg-1").expect("the exit wake is queued");
+        assert!(
+            input.contains("ended by the Computer (the Computer stopped it)"),
+            "{input}"
+        );
+        assert!(!input.contains("stopped directly by a user"), "{input}");
+        assert!(!input.contains("Its output is kept"), "{input}");
+        assert!(
+            !plane
+                .process_sessions()
+                .take_user_stopped(fixture.computer, "bg-1"),
+            "the mark is consumed even when the Computer's reason wins"
+        );
+    }
+
+    /// A sync that leaves the end to a buffered exit frame keeps the stop mark
+    /// for the frame that actually records the end.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sync_with_a_pending_exit_keeps_the_user_stop_mark() {
+        let space = TestSpace::open().await;
+        space.plane.runs.stop();
+        let plane = Arc::clone(&space.plane);
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let acting = Id::new();
+        let owner = owner_key(chat, None, acting);
+        for session in ["running", "pending", "gone"] {
+            plane
+                .store
+                .insert_background_process(row(
+                    computer,
+                    bot,
+                    chat,
+                    acting,
+                    &owner,
+                    session,
+                    BackgroundProcessStatus::Running,
+                ))
+                .await
+                .unwrap();
+            assert!(
+                plane
+                    .process_sessions()
+                    .mark_user_stopped(computer, session)
+            );
+        }
+        let synced =
+            |session: &str, running: bool, pending: bool| neha_computer::SyncedProcessSession {
+                bot: bot.to_string(),
+                owner_key: owner.clone(),
+                session: session.to_owned(),
+                pty: false,
+                running,
+                exit_code: None,
+                has_pending_exit_event: pending,
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+            };
+        super::on_sync(
+            space.deps(),
+            computer,
+            vec![
+                synced("running", true, false),
+                synced("pending", false, true),
+                synced("gone", false, false),
+            ],
+        )
+        .await;
+        let sessions = plane.process_sessions();
+        assert!(
+            sessions.take_user_stopped(computer, "running"),
+            "a running sync must leave the mark for the real exit"
+        );
+        assert!(
+            sessions.take_user_stopped(computer, "pending"),
+            "a buffered exit must leave the mark to the ProcessEnded frame"
+        );
+        assert!(
+            !sessions.take_user_stopped(computer, "gone"),
+            "the branch that records the end consumes the mark"
+        );
+    }
+
+    /// Waits for one session to hold at least `count` queued ProcessEvent
+    /// wake inputs. The reconciled path sleeps its grace before waking.
+    async fn wait_for_wake_inputs(
+        fixture: &WakeFixture,
+        session: &str,
+        count: usize,
+    ) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let inputs = fixture.wake_inputs(session);
+            if inputs.len() >= count {
+                return inputs;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "waiting for {count} wake(s) of {session}, saw {}",
+                inputs.len()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The calibration and reconnect paths can record the end before an exit
+    /// frame arrives. The reconciled wake reports the user stop without
+    /// promising output it does not carry, and leaves the mark for a late
+    /// confirmed exit.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reconciled_wake_reports_a_user_stop_without_promising_missing_output() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        super::ended_elsewhere(
+            fixture.space.deps(),
+            fixture.computer,
+            "bg-1".to_owned(),
+            "the Computer no longer holds this process",
+        )
+        .await;
+        let input = wait_for_wake_inputs(&fixture, "bg-1", 1).await.remove(0);
+        assert!(
+            input.contains("End: stopped directly by a user."),
+            "{input}"
+        );
+        assert!(
+            input.contains("Do not restart it unless the User asks"),
+            "{input}"
+        );
+        assert!(
+            input.contains("cannot be read with process_read"),
+            "{input}"
+        );
+        assert!(!input.contains("final output is below"), "{input}");
+        assert!(!input.contains("Last output"), "{input}");
+        assert!(
+            !input.contains("the Computer no longer holds this process"),
+            "{input}"
+        );
+        assert!(!input.contains("SIGKILL"), "{input}");
+        assert!(!input.contains("Its output is kept"), "{input}");
+        assert!(
+            !input.contains("read the rest with process_read"),
+            "{input}"
+        );
+        assert!(
+            !input.contains("Use process_list and process_read"),
+            "{input}"
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "a late confirmed exit still needs the stop mark"
+        );
+    }
+
+    /// A real exit notice landing during the reconciling grace wins: one wake
+    /// carries the final snapshot and the user-stop reason, and the deferred
+    /// reconcile finds the row ended and does nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reconciled_end_yields_to_the_computers_exit_notice() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        super::ended_elsewhere(
+            fixture.space.deps(),
+            fixture.computer,
+            "bg-1".to_owned(),
+            "the Computer no longer holds this process",
+        )
+        .await;
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: None,
+                signal: Some("SIGKILL".to_owned()),
+                stop_reason: None,
+                snapshot: Some("last words\n".to_owned()),
+            },
+        )
+        .await;
+        let input = wait_for_wake_inputs(&fixture, "bg-1", 1).await.remove(0);
+        assert!(
+            input.contains("End: stopped directly by a user."),
+            "{input}"
+        );
+        assert!(input.contains("Its final output is below;"), "{input}");
+        assert!(input.contains("last words"), "{input}");
+        assert!(!input.contains("SIGKILL"), "{input}");
+        tokio::time::sleep(RECONCILE_EXIT_GRACE + Duration::from_millis(100)).await;
+        assert_eq!(
+            fixture.wake_inputs("bg-1").len(),
+            1,
+            "the deferred reconcile adds no wake after the real exit"
+        );
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the confirmed exit consumes the stop mark"
+        );
+    }
+
+    /// A real exit notice that arrives after the reconciling wake still
+    /// appends its final snapshot under the ordinary wake id and keeps the
+    /// user-stop reason from the mark the reconciled wake left behind, even
+    /// after all eight automatic wakes were already spent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_exit_appends_final_output_after_a_reconciled_end() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        for _ in 0..MAX_PROCESS_AUTO_WAKES {
+            plane
+                .store
+                .bump_background_process_auto_wakes(fixture.computer, "bg-1".to_owned())
+                .await
+                .unwrap();
+        }
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        super::ended_elsewhere(
+            fixture.space.deps(),
+            fixture.computer,
+            "bg-1".to_owned(),
+            "the Computer no longer holds this process",
+        )
+        .await;
+        let first = wait_for_wake_inputs(&fixture, "bg-1", 1).await.remove(0);
+        assert!(
+            first.contains("End: stopped directly by a user."),
+            "{first}"
+        );
+        assert!(!first.contains("final output is below"), "{first}");
+        assert!(!first.contains("late words"), "{first}");
+
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: None,
+                signal: Some("SIGKILL".to_owned()),
+                stop_reason: None,
+                snapshot: Some("late words\n".to_owned()),
+            },
+        )
+        .await;
+        let inputs = wait_for_wake_inputs(&fixture, "bg-1", 2).await;
+        let late = inputs
+            .iter()
+            .find(|input| input.contains("late words"))
+            .expect("the late exit appends its final snapshot");
+        assert!(late.contains("End: stopped directly by a user."), "{late}");
+        assert!(late.contains("Its final output is below;"), "{late}");
+        assert!(!late.contains("SIGKILL"), "{late}");
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the confirmed exit consumes the stop mark"
+        );
+    }
+
+    /// The Computer's confirmed exit and the reconciler can both start their
+    /// terminal transition at once. Whichever wins, both wakes tell the same
+    /// user-stop story and the snapshot is never dropped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_confirmed_exit_and_a_reconciler_share_one_user_stop_cause() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        let ended = neha_computer::SessionEnded {
+            bot: fixture.bot.to_string(),
+            run: Id::new().to_string(),
+            session: "bg-1".to_owned(),
+            owner_key: Some(fixture.owner_key.clone()),
+            exit_code: None,
+            signal: Some("SIGKILL".to_owned()),
+            stop_reason: None,
+            snapshot: Some("late words\n".to_owned()),
+        };
+        let (_, _) = tokio::join!(
+            super::finish_reconciled_end(
+                fixture.space.deps(),
+                fixture.computer,
+                "bg-1".to_owned(),
+                "the Computer no longer holds this process",
+            ),
+            super::on_ended(fixture.space.deps(), fixture.computer, ended),
+        );
+        let inputs = fixture.wake_inputs("bg-1");
+        assert!(
+            (1..=2).contains(&inputs.len()),
+            "one transition path or both may wake: {inputs:?}"
+        );
+        for input in &inputs {
+            assert!(
+                input.contains("End: stopped directly by a user."),
+                "every wake keeps the user-stop cause: {input}"
+            );
+            assert!(
+                !input.contains("the Computer no longer holds this process"),
+                "no wake falls back to the generic reason: {input}"
+            );
+            assert!(
+                !input.contains("SIGKILL"),
+                "the kill signal is never reported: {input}"
+            );
+        }
+        let with_output: Vec<&String> = inputs
+            .iter()
+            .filter(|input| input.contains("late words"))
+            .collect();
+        assert_eq!(with_output.len(), 1, "the snapshot lands in one wake");
+        assert!(
+            with_output[0].contains("Its final output is below;"),
+            "{:?}",
+            with_output[0]
+        );
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the confirmed exit consumes the stop mark"
+        );
+    }
+
+    /// A reconnect sync that records an ended session and the Computer's own
+    /// exit notice share the ordinary wake id. Whichever appends first, both
+    /// saw the same user-stop mark and the single wake keeps that cause.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reconnect_sync_and_the_exit_notice_keep_one_user_stop_cause() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        let synced = vec![neha_computer::SyncedProcessSession {
+            bot: fixture.bot.to_string(),
+            owner_key: fixture.owner_key.clone(),
+            session: "bg-1".to_owned(),
+            pty: false,
+            running: false,
+            exit_code: None,
+            has_pending_exit_event: false,
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+        }];
+        let ended = neha_computer::SessionEnded {
+            bot: fixture.bot.to_string(),
+            run: Id::new().to_string(),
+            session: "bg-1".to_owned(),
+            owner_key: Some(fixture.owner_key.clone()),
+            exit_code: None,
+            signal: Some("SIGKILL".to_owned()),
+            stop_reason: None,
+            snapshot: Some("late words\n".to_owned()),
+        };
+        let (_, _) = tokio::join!(
+            super::on_sync(fixture.space.deps(), fixture.computer, synced),
+            super::on_ended(fixture.space.deps(), fixture.computer, ended),
+        );
+        let inputs = fixture.wake_inputs("bg-1");
+        assert_eq!(
+            inputs.len(),
+            1,
+            "the shared end id appends one wake: {inputs:?}"
+        );
+        let input = &inputs[0];
+        assert!(
+            input.contains("End: stopped directly by a user."),
+            "the wake keeps the user-stop cause: {input}"
+        );
+        assert!(
+            input.contains("Do not restart it unless the User asks"),
+            "{input}"
+        );
+        assert!(
+            input.contains("cannot be read with process_read"),
+            "{input}"
+        );
+        assert!(!input.contains("SIGKILL"), "{input}");
+        assert!(
+            !input.contains("the Computer reconnected after the process ended"),
+            "{input}"
+        );
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the terminal wake consumes the stop mark"
+        );
     }
 
     /// The bounded event queue protects the socket, but an exit must still land

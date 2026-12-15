@@ -51,6 +51,8 @@ Each background process may wake its Conversation up to eight times between your
 
 The Bot uses the same tools for a coding agent's long session: a background terminal running `codex`, `claude`, `pi`, or `grok`, a test suite, or a development server. Nothing needs to be installed as a plugin; the CLI is ordinary software on the Computer. [Computers](computer.md#use-an-installed-coding-agent-cli) covers installing and running a coding-agent CLI.
 
+In the app, the Chat header's process pill lists the Conversation's running background processes, and **Activity → Computer** lists the Computer's running and recent ended processes. A row shows its state, shows a tool badge for a `dsh`, `pi`, `codex`, or `claude` command, and copies the working directory and, when the command names one, the session identifier or resume command with one press. Open a row to follow its read-only terminal or output while it runs, expand it to a wider dialog, and copy the visible output. Stop asks for a second press on every surface. When a User stops a background process, the wake says the User stopped it and tells the Bot not to restart it unless asked; the session closes, so `process_read` can no longer read it, and the ended row stays so its working directory and session identifier remain copyable.
+
 ## Ask for work
 
 Ask in the Chat. The Bot chooses the tools:

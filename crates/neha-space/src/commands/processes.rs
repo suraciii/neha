@@ -20,6 +20,10 @@ use crate::state::StateAccess as _;
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 use neha::time::Timestamp;
 
+/// The answer for an ended process whose Computer no longer holds its session.
+const ENDED_OUTPUT_GONE: &str =
+    "this background process has ended and its output is no longer retained";
+
 /// Lists the background processes one caller may see.
 pub(crate) async fn process_session_list(
     context: &CommandContext<'_>,
@@ -113,7 +117,19 @@ pub(crate) async fn process_session_inspect(
         ));
     }
     let scrubber = inspect_scrubber(context, account, &row).await?;
-    let reply = read_reply(context, &row, request.view).await?;
+    let reply = match read_reply(context, &row, request.view).await {
+        Ok(reply) => reply,
+        Err(InspectError::MissingSession(unavailable)) => {
+            // Only an ended row whose Computer no longer holds the session is
+            // gone for good; a running row keeps its availability refusal, and
+            // every other failure stays what it is.
+            if row.status == BackgroundProcessStatus::Exited {
+                return Err(ApiError::not_found(ENDED_OUTPUT_GONE));
+            }
+            return Err(unavailable);
+        }
+        Err(InspectError::Other(error)) => return Err(error),
+    };
     let screen = reply.screen.map(|screen| ProcessSessionScreen {
         columns: screen.columns,
         rows: screen.rows,
@@ -231,7 +247,22 @@ pub(crate) async fn process_session_stop(
         ));
     }
     if row.status == BackgroundProcessStatus::Running {
-        stop_row(context, &row)?;
+        // Mark the stop before the Computer hears it: an in-process Computer
+        // reports the session's end synchronously, and that wake must already
+        // see why the process ended. Concurrent stops share this mark; a
+        // failure rolls it back only when no attempt remains or succeeded.
+        context
+            .processes
+            .mark_user_stopped(row.computer_id, &row.session_id);
+        if let Err(error) = stop_row(context, &row) {
+            context
+                .processes
+                .finish_user_stop(row.computer_id, &row.session_id, false);
+            return Err(error);
+        }
+        context
+            .processes
+            .finish_user_stop(row.computer_id, &row.session_id, true);
     }
     context
         .links
@@ -381,12 +412,33 @@ fn non_empty(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+/// Why one inspect could not read a row from its Computer.
+enum InspectError {
+    /// The Computer said it does not hold the session: the manager refused a
+    /// `peek` with its no-session message, or a remote Computer answered
+    /// `Answer::Failed` with it. Carries the ordinary availability refusal so
+    /// a running row keeps its existing answer.
+    MissingSession(ApiError),
+    /// Any other refusal, already shaped for the client.
+    Other(ApiError),
+}
+
+/// Whether one Computer refusal says it does not hold the session any more.
+///
+/// Only the manager's two no-session messages mean the session is gone. An
+/// owner mismatch, a disconnected link, a stale protocol version, and
+/// unreadable launch rules are availability or authority problems instead.
+fn session_no_longer_held(message: &str) -> bool {
+    message.contains("this Computer has no session ")
+        || message.contains("this Computer has no such session")
+}
+
 /// Reads one row from its Computer and parses the process answer.
 async fn read_reply(
     context: &CommandContext<'_>,
     row: &BackgroundProcessRow,
     view: ProcessSessionView,
-) -> Result<neha_computer::ProcessReply, ApiError> {
+) -> Result<neha_computer::ProcessReply, InspectError> {
     let bot = row.bot_id.to_string();
     if let Some(manager) = context.processes.manager_if_any(row.computer_id) {
         return manager
@@ -399,14 +451,23 @@ async fn read_reply(
                 process_view(view),
             )
             .await
-            .map_err(ApiError::unavailable);
+            .map_err(|message| {
+                let missing = session_no_longer_held(&message);
+                let unavailable = ApiError::unavailable(message);
+                if missing {
+                    InspectError::MissingSession(unavailable)
+                } else {
+                    InspectError::Other(unavailable)
+                }
+            });
     }
-    let link = live_link(context, row.computer_id, "read its output")?;
+    let link =
+        live_link(context, row.computer_id, "read its output").map_err(InspectError::Other)?;
     if link.channel_version() < neha_computer::PROCESS_PEEK_VERSION {
-        return Err(ApiError::unavailable(format!(
+        return Err(InspectError::Other(ApiError::unavailable(format!(
             "this Computer is too old to inspect a background terminal; update it to channel version {} and reconnect it",
             neha_computer::PROCESS_PEEK_VERSION
-        )));
+        ))));
     }
     let id = context.links.next_id();
     let answer = link
@@ -421,9 +482,19 @@ async fn read_reply(
             },
         )
         .await;
-    let reply = answer_result(answer, "read the process output")?;
+    let reply = match answer {
+        crate::computer_link::Answer::Failed(message) if session_no_longer_held(&message) => {
+            return Err(InspectError::MissingSession(computer_refused(
+                "read the process output",
+                &message,
+            )));
+        }
+        answer => answer_result(answer, "read the process output").map_err(InspectError::Other)?,
+    };
     serde_json::from_str(&reply.output.text).map_err(|error| {
-        ApiError::internal(format!("the Computer answered an invalid process: {error}"))
+        InspectError::Other(ApiError::internal(format!(
+            "the Computer answered an invalid process: {error}"
+        )))
     })
 }
 
@@ -478,6 +549,11 @@ fn process_view(view: ProcessSessionView) -> neha_computer::ProcessReadView {
     }
 }
 
+/// Shapes one Computer's own refusal as an availability answer.
+fn computer_refused(verb: &str, message: &str) -> ApiError {
+    ApiError::unavailable(format!("the Computer could not {verb}: {message}"))
+}
+
 /// Turns a channel answer into a successful action result.
 fn answer_result(
     answer: crate::computer_link::Answer,
@@ -492,9 +568,7 @@ fn answer_result(
         crate::computer_link::Answer::ActionResult { result, .. } => Err(ApiError::unavailable(
             format!("the Computer could not {verb}: {}", result.output.text),
         )),
-        crate::computer_link::Answer::Failed(message) => Err(ApiError::unavailable(format!(
-            "the Computer could not {verb}: {message}"
-        ))),
+        crate::computer_link::Answer::Failed(message) => Err(computer_refused(verb, &message)),
         crate::computer_link::Answer::Gone(message) => Err(ApiError::unavailable(format!(
             "the Computer disconnected before it could {verb}: {message}"
         ))),

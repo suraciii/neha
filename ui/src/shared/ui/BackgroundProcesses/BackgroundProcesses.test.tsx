@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommandResultMap, Commands } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -67,6 +67,19 @@ function element<T extends Element>(root: ParentNode, selector: string): T {
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
+function setClipboard(writeText: ReturnType<typeof vi.fn>) {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+}
+
+function inspectCalls(command: ReturnType<typeof vi.fn>) {
+  return command.mock.calls.filter(([name]) => name === "process_session_inspect").length;
+}
+
 // The Activity panel owns no read: the Chat panel hands it one. This harness
 // gives a test the same read the page owns, so a refresh and a live wake run
 // through the real list rather than a prop the test rewrites by hand.
@@ -89,6 +102,8 @@ function ActivityHarness(props: { commands: Commands; filter: () => ProcessListF
 afterEach(() => {
   cleanup();
   flush(() => setLocale("en-US"));
+  if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  else Reflect.deleteProperty(navigator, "clipboard");
 });
 
 describe("BackgroundProcessSection", () => {
@@ -457,9 +472,16 @@ describe("BackgroundProcessPill", () => {
     expect(panel.querySelectorAll(".process-row")).toHaveLength(2);
     expect(panel.textContent).toContain("Dev server");
 
-    // The header's quick list stops in one press: it is already the narrow,
-    // deliberate surface for that process.
+    // The quick list arms Stop first, like every other surface, so a phone
+    // press cannot end a long-running process by accident.
     fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    const confirm = await waitFor(() => {
+      const found = panel.querySelector<HTMLButtonElement>(".process-confirm-stop");
+      if (!found) throw new Error("the stop control did not arm");
+      return found;
+    });
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
         computer: "p1",
@@ -581,5 +603,741 @@ describe("BackgroundProcessPill", () => {
     );
     expect(panel.textContent).toContain("Earlier output is no longer retained.");
     expect(element<HTMLButtonElement>(panel, ".process-expand").textContent).toBe("Hide output");
+  });
+});
+
+describe("coding agent rows and copy actions", () => {
+  it("shows the tool badge and copies the directory, session, and output", async () => {
+    const writeText = vi.fn(async () => {});
+    setClipboard(writeText);
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") {
+        return snapshot({
+          screen: {
+            columns: 80,
+            rows: 24,
+            cursor_row: 1,
+            cursor_col: 0,
+            content: "$ dsh\nworking",
+          },
+        });
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessSection
+        items={[
+          item({
+            label: undefined,
+            command: "dsh --profile headless --session-id session-abc",
+          }),
+        ]}
+        commands={commands}
+        onChanged={vi.fn()}
+      />
+    ));
+    const row = element<HTMLElement>(view.container, "[data-session='session-1']");
+    expect(row.querySelector(".process-head .badge")?.textContent).toBe("dsh");
+    expect(row.querySelector(".process-ref")?.textContent).toBe("Session session-abc");
+    expect(row.querySelector(".process-ref-row .process-copy")?.getAttribute("aria-label")).toBe(
+      "Copy session ID",
+    );
+
+    fireEvent.click(element<HTMLButtonElement>(row, ".process-cwd-row .process-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("/workspace/neha/ui"));
+    fireEvent.click(element<HTMLButtonElement>(row, ".process-ref-row .process-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("session-abc"));
+
+    fireEvent.click(element<HTMLButtonElement>(row, ".process-expand"));
+    await waitFor(() =>
+      expect(row.querySelector(".process-screen")?.textContent).toContain("$ dsh"),
+    );
+    fireEvent.click(element<HTMLButtonElement>(row, ".process-terminal .process-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("$ dsh\nworking"));
+    await waitFor(() =>
+      expect(element<HTMLButtonElement>(row, ".process-terminal .process-copy").textContent).toBe(
+        "Copied",
+      ),
+    );
+  });
+});
+
+describe("single-row expansion", () => {
+  it("collapses the previous row when another row opens", async () => {
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessSection
+        items={[item(), item({ session_id: "session-2", label: "Build", command: "bun build" })]}
+        commands={commands}
+        onChanged={vi.fn()}
+      />
+    ));
+    const first = element<HTMLElement>(view.container, "[data-session='session-1']");
+    const second = element<HTMLElement>(view.container, "[data-session='session-2']");
+    fireEvent.click(element<HTMLButtonElement>(first, ".process-expand"));
+    await waitFor(() => expect(first.querySelector(".process-screen")).not.toBeNull());
+
+    fireEvent.click(element<HTMLButtonElement>(second, ".process-expand"));
+    await waitFor(() => expect(second.querySelector(".process-screen")).not.toBeNull());
+    expect(first.querySelector(".process-screen")).toBeNull();
+    expect(element<HTMLButtonElement>(first, ".process-expand").getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    expect(
+      element<HTMLButtonElement>(second, ".process-expand").getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+});
+
+describe("live terminal refresh", () => {
+  async function settle() {
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+  }
+
+  it("refreshes an expanded running terminal every 2.5s and stops when hidden or folded", async () => {
+    vi.useFakeTimers();
+    try {
+      let frames = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: [item()] };
+        if (name === "process_session_inspect") {
+          frames += 1;
+          return snapshot({
+            screen: {
+              columns: 80,
+              rows: 24,
+              cursor_row: 0,
+              cursor_col: 0,
+              content: `frame ${frames}`,
+            },
+          });
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      const expand = element<HTMLButtonElement>(view.container, ".process-expand");
+      fireEvent.click(expand);
+      await settle();
+      expect(inspectCalls(command)).toBe(1);
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 1");
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(2);
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 2");
+
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      await vi.advanceTimersByTimeAsync(7_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(2);
+      Reflect.deleteProperty(document, "visibilityState");
+
+      fireEvent.click(expand);
+      await settle();
+      await vi.advanceTimersByTimeAsync(7_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(2);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads one final frame when the process exits and then stops polling", async () => {
+    vi.useFakeTimers();
+    try {
+      let status: "running" | "exited" = "running";
+      let sessions = [item()];
+      let frames = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions };
+        if (name === "process_session_inspect") {
+          frames += 1;
+          return snapshot({
+            status,
+            screen: {
+              columns: 80,
+              rows: 24,
+              cursor_row: 0,
+              cursor_col: 0,
+              content: status === "running" ? `running ${frames}` : "final frame",
+            },
+          });
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-expand"));
+      await settle();
+      expect(inspectCalls(command)).toBe(1);
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(2);
+
+      status = "exited";
+      sessions = [item({ status: "exited", exit_code: 0 })];
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".list-refresh"));
+      await settle();
+      await settle();
+      expect(inspectCalls(command)).toBe(3);
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("final frame");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      expect(inspectCalls(command)).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses the inline poll while the wide dialog watches the same process", async () => {
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: [item()] };
+        if (name === "process_session_inspect") return snapshot();
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-expand"));
+      await settle();
+      expect(inspectCalls(command)).toBe(1);
+
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-dialog-open"));
+      await settle();
+      expect(document.querySelector(".dialog")).not.toBeNull();
+      expect(inspectCalls(command)).toBe(2);
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      // Only the dialog polled; the covered inline preview stayed asleep.
+      expect(inspectCalls(command)).toBe(3);
+
+      fireEvent.click(element<HTMLButtonElement>(document, ".dialog__close"));
+      await settle();
+      expect(document.querySelector(".dialog")).toBeNull();
+      expect(inspectCalls(command)).toBe(4);
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("ProcessTerminalDialog", () => {
+  it("closes the popover, opens the wide dialog, and keeps it through a stop and exit", async () => {
+    const writeText = vi.fn(async () => {});
+    setClipboard(writeText);
+    const [items, setItems] = createSignal([item()]);
+    const [allItems, setAllItems] = createSignal([item()]);
+    let gone = false;
+    const commands = commandOf((name, args) => {
+      if (name === "process_session_stop") {
+        return { session_id: args?.session_id, stopped: true };
+      }
+      if (name === "process_session_inspect") {
+        if (gone) throw Object.assign(new Error("gone"), { code: "not_found" });
+        return snapshot();
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const onChanged = vi.fn();
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={items()}
+        allItems={allItems()}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={onChanged}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
+    await waitFor(() => expect(document.querySelector(".chat__processes-panel")).toBeNull());
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".dialog");
+      if (!found) throw new Error("the wide terminal did not open");
+      return found;
+    });
+    expect(dialog.querySelector(".dialog__title")?.textContent).toBe("Dev server");
+    await waitFor(() =>
+      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toBe(
+        "$ bun dev\nready on :4000",
+      ),
+    );
+    fireEvent.click(element<HTMLButtonElement>(dialog, 'button[aria-label="Copy output"]'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("$ bun dev\nready on :4000"));
+
+    fireEvent.click(element<HTMLButtonElement>(dialog, ".process-stop"));
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    const confirm = await waitFor(() =>
+      element<HTMLButtonElement>(dialog, ".process-confirm-stop"),
+    );
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
+        computer: "p1",
+        session_id: "session-1",
+      }),
+    );
+    expect(onChanged).toHaveBeenCalled();
+
+    // The process ends while the dialog is open: the list reports its exited
+    // row and the Computer no longer retains its output.
+    gone = true;
+    const ended = item({ status: "exited", exit_code: 0 });
+    setItems([]);
+    setAllItems([ended]);
+    await waitFor(() =>
+      expect(dialog.querySelector(".process-meta")?.textContent).toContain("Exited"),
+    );
+    await waitFor(() =>
+      expect(dialog.querySelector(".process-note")?.textContent).toContain(
+        "Output is no longer kept for this process.",
+      ),
+    );
+    // The dialog is still mounted, its last frame and copy action remain, and
+    // it shows the neutral note instead of an error or a useless Retry.
+    expect(document.querySelector(".dialog")).toBe(dialog);
+    expect(dialog.querySelector(".process-dialog__screen")?.textContent).toBe(
+      "$ bun dev\nready on :4000",
+    );
+    expect(dialog.querySelector('button[aria-label="Copy output"]')).not.toBeNull();
+    expect(dialog.querySelector(".process-error")).toBeNull();
+    expect(dialog.textContent).not.toContain("Try again");
+    // The trigger is gone once nothing runs, but the dialog is not.
+    expect(view.container.querySelector(".chat__processes")).toBeNull();
+  });
+
+  it("returns focus to the pill trigger when the wide dialog closes", async () => {
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item()]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
+    const close = await waitFor(() => element<HTMLButtonElement>(document, ".dialog__close"));
+    close.focus();
+    fireEvent.click(close);
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    const trigger = element<HTMLButtonElement>(view.container, ".chat__processes");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("returns focus to the header when the last process removed the pill", async () => {
+    const [items, setItems] = createSignal([item()]);
+    const [allItems, setAllItems] = createSignal([item()]);
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <header>
+        <svg aria-hidden="true">
+          <use href="/sprite.svg#i-chevron-left" />
+        </svg>
+        <button class="chat__name" type="button">
+          Report Scout
+        </button>
+        <BackgroundProcessPill
+          items={items()}
+          allItems={allItems()}
+          commands={commands}
+          onOpen={vi.fn()}
+          onChanged={vi.fn()}
+        />
+      </header>
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".dialog");
+      if (!found) throw new Error("the wide terminal did not open");
+      return found;
+    });
+
+    // The process ends while the dialog is open: the pill unmounts, but the
+    // dialog stays until the reader closes it.
+    const ended = item({ status: "exited", exit_code: 0 });
+    setItems([]);
+    setAllItems([ended]);
+    await waitFor(() =>
+      expect(dialog.querySelector(".process-meta")?.textContent).toContain("Exited"),
+    );
+    expect(view.container.querySelector(".chat__processes")).toBeNull();
+    fireEvent.click(element<HTMLButtonElement>(document, ".dialog__close"));
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    const header = element<HTMLButtonElement>(view.container, ".chat__name");
+    await waitFor(() => expect(document.activeElement).toBe(header));
+  });
+
+  it("follows the tail of the wide screen only while the reader is near it", async () => {
+    vi.useFakeTimers();
+    try {
+      const settle = async () => {
+        flush();
+        await vi.advanceTimersByTimeAsync(0);
+        flush();
+        await vi.advanceTimersByTimeAsync(0);
+        flush();
+      };
+      let frames = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: [item()] };
+        if (name === "process_session_inspect") {
+          frames += 1;
+          return snapshot({
+            screen: {
+              columns: 120,
+              rows: 24,
+              cursor_row: 0,
+              cursor_col: 0,
+              content: `frame ${frames}`,
+            },
+          });
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-dialog-open"));
+      await settle();
+      const screen = element<HTMLPreElement>(document, ".process-dialog__screen");
+      expect(screen.textContent).toBe("frame 1");
+      let scrollTop = 0;
+      let scrollHeight = 1000;
+      Object.defineProperty(screen, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      });
+      Object.defineProperty(screen, "scrollHeight", {
+        configurable: true,
+        get: () => scrollHeight,
+      });
+      Object.defineProperty(screen, "clientHeight", {
+        configurable: true,
+        get: () => 200,
+      });
+
+      // At the bottom, a new frame keeps the reader at the bottom.
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(screen.textContent).toBe("frame 2");
+      expect(scrollTop).toBe(1000);
+
+      // Scrolled back into history, refresh leaves the position alone.
+      scrollTop = 0;
+      scrollHeight = 1200;
+      screen.dispatchEvent(new Event("scroll"));
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(screen.textContent).toBe("frame 3");
+      expect(scrollTop).toBe(0);
+
+      // Back near the bottom, following resumes on the next frame.
+      scrollTop = 1200 - 200 - 10;
+      screen.dispatchEvent(new Event("scroll"));
+      scrollHeight = 1400;
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(screen.textContent).toBe("frame 4");
+      expect(scrollTop).toBe(1400);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("disarms Stop on Escape without closing the popover", async () => {
+    const commands = commandOf((name) => {
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item()]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
+    const confirm = await waitFor(() => element<HTMLButtonElement>(panel, ".process-confirm-stop"));
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+
+    const escaped = vi.fn();
+    document.addEventListener("keydown", escaped);
+    try {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      confirm.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(escaped).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", escaped);
+    }
+    await waitFor(() => expect(panel.querySelector(".process-confirm-stop")).toBeNull());
+    expect(panel.querySelector(".process-stop")).not.toBeNull();
+    expect(document.querySelector(".chat__processes-panel")).toBe(panel);
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+  });
+
+  it("scopes Escape to the armed Stop so the wide dialog keeps its own Escape", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "process_session_list") return { sessions: [item()] };
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const commands = { command } as unknown as Commands;
+    const view = render(() => (
+      <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+    ));
+    await waitFor(() => expect(view.container.querySelector(".process-expand")).not.toBeNull());
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".process-stop"));
+    const cancel = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, ".process-cancel"),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+    // The armed inline Stop stays mounted while the same process opens in the
+    // wide dialog.
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".process-dialog-open"));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".dialog");
+      if (!found) throw new Error("the wide terminal did not open");
+      return found;
+    });
+    const close = element<HTMLButtonElement>(dialog, ".dialog__close");
+    close.focus();
+    const outer = vi.fn();
+    document.addEventListener("keydown", outer);
+    try {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      close.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(outer).toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", outer);
+    }
+    expect(document.querySelector(".dialog")).not.toBeNull();
+    expect(view.container.querySelector(".process-confirm-stop")).not.toBeNull();
+    fireEvent.click(close);
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+
+    // Escape on the inline confirmation itself disarms only that control and
+    // returns focus to the Stop button.
+    cancel.focus();
+    const inner = vi.fn();
+    document.addEventListener("keydown", inner);
+    try {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      cancel.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(inner).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", inner);
+    }
+    await waitFor(() => expect(view.container.querySelector(".process-confirm-stop")).toBeNull());
+    const stop = element<HTMLButtonElement>(view.container, ".process-stop");
+    await waitFor(() => expect(document.activeElement).toBe(stop));
+  });
+});
+
+describe("live refresh safeguards", () => {
+  async function settle() {
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+  }
+
+  it("keeps the last frame when a silent refresh fails", async () => {
+    vi.useFakeTimers();
+    try {
+      let inspectCalls = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: [item()] };
+        if (name === "process_session_inspect") {
+          inspectCalls += 1;
+          if (inspectCalls === 2) throw new Error("temporary network failure");
+          return snapshot({
+            screen: {
+              columns: 80,
+              rows: 24,
+              cursor_row: 0,
+              cursor_col: 0,
+              content: `frame ${inspectCalls}`,
+            },
+          });
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-expand"));
+      await settle();
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 1");
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls).toBe(2);
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 1");
+      expect(view.container.querySelector(".process-error")).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls).toBe(3);
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 3");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one inspect request in flight at a time", async () => {
+    vi.useFakeTimers();
+    try {
+      let inspectCalls = 0;
+      let release: ((value: Snapshot) => void) | undefined;
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: [item()] };
+        if (name === "process_session_inspect") {
+          inspectCalls += 1;
+          if (inspectCalls === 1) {
+            return await new Promise<Snapshot>((resolve) => {
+              release = resolve;
+            });
+          }
+          return snapshot();
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-expand"));
+      await settle();
+      expect(inspectCalls).toBe(1);
+
+      // Five seconds of polling passes while the first answer is still out.
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      expect(inspectCalls).toBe(1);
+
+      release?.(snapshot());
+      await settle();
+      expect(view.container.querySelector(".process-screen")?.textContent).toContain(
+        "ready on :4000",
+      );
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes the open popover and dialog when resetKey changes", async () => {
+    const [resetKey, setResetKey] = createSignal("chat-a");
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item()]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+        resetKey={resetKey()}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    let panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
+    await waitFor(() => expect(document.querySelector(".dialog")).not.toBeNull());
+
+    setResetKey("chat-b");
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    expect(document.querySelector(".chat__processes-panel")).toBeNull();
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    expect(panel).not.toBeNull();
+  });
+
+  it("keeps only one row expanded in the header popover", async () => {
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item(), item({ session_id: "session-2", label: "Build", command: "bun build" })]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    const first = element<HTMLElement>(panel, "[data-session='session-1']");
+    const second = element<HTMLElement>(panel, "[data-session='session-2']");
+    fireEvent.click(element<HTMLButtonElement>(first, ".process-expand"));
+    await waitFor(() => expect(first.querySelector(".process-screen")).not.toBeNull());
+    fireEvent.click(element<HTMLButtonElement>(second, ".process-expand"));
+    await waitFor(() => expect(second.querySelector(".process-screen")).not.toBeNull());
+    expect(first.querySelector(".process-screen")).toBeNull();
   });
 });

@@ -204,6 +204,13 @@ describe("Board background processes", () => {
     });
     expect(panel.querySelectorAll(".process-row")).toHaveLength(1);
     fireEvent.click(panel.querySelector<HTMLButtonElement>(".process-stop")!);
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
+    const confirm = await waitFor(() => {
+      const found = panel.querySelector<HTMLButtonElement>(".process-confirm-stop");
+      if (!found) throw new Error("the stop control did not arm");
+      return found;
+    });
+    fireEvent.click(confirm);
     await waitFor(() =>
       expect(commands.command).toHaveBeenCalledWith("process_session_stop", {
         computer: "p1",
