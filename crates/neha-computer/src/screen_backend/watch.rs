@@ -11,6 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream
 use tokio::process::Command;
 
 use super::LocalScreen;
+use super::pacing;
 use super::rfb;
 use crate::Picture;
 use crate::picture::{MAX_EDGE, MAX_PICTURE_BYTES, MEDIA_TYPE};
@@ -45,14 +46,58 @@ pub struct LocalWatch {
     server: Option<tokio::task::JoinHandle<io::Result<u64>>>,
 }
 
+/// How the capture child chooses its display backend.
+#[derive(Debug, PartialEq, Eq)]
+struct CaptureBackend<'a> {
+    /// Whether the child captures through the Wayland portal.
+    wayland: bool,
+    /// The X11 display named for the child, when not Wayland.
+    display: Option<&'a str>,
+    /// Whether the child must be pinned to X11 so a Wayland host's
+    /// environment detection cannot select the portal instead.
+    #[cfg(target_os = "linux")]
+    x11_override: bool,
+}
+
+fn capture_backend(screen: &LocalScreen) -> CaptureBackend<'_> {
+    #[cfg(target_os = "linux")]
+    let wayland = screen.wayland;
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    CaptureBackend {
+        wayland,
+        display: if wayland {
+            None
+        } else {
+            screen.display.as_deref()
+        },
+        #[cfg(target_os = "linux")]
+        x11_override: !wayland,
+    }
+}
+
 impl LocalWatch {
-    pub(super) fn open(display: Option<&str>) -> io::Result<Self> {
+    pub(super) fn open(screen: &LocalScreen) -> io::Result<Self> {
         let (stream, peer) = tokio::io::duplex(64 * 1024);
         let mut command = Command::new(std::env::current_exe()?);
-        if let Some(display) = display {
-            command.env("DISPLAY", display);
-        } else {
+        let backend = capture_backend(screen);
+        if backend.wayland {
+            // The capture child detects Wayland from the inherited
+            // WAYLAND_DISPLAY or XDG_SESSION_TYPE; an inherited X11 DISPLAY
+            // must not make it choose the X11 backend.
             command.env_remove("DISPLAY");
+        } else {
+            if let Some(display) = backend.display {
+                command.env("DISPLAY", display);
+            } else {
+                command.env_remove("DISPLAY");
+            }
+            #[cfg(target_os = "linux")]
+            if backend.x11_override {
+                // An explicit X11 LocalScreen on a Wayland host must not let
+                // the child's environment detection select the portal instead.
+                command.env("NEHA_SCREEN_BACKEND", "x11");
+            }
         }
         let mut child = command
             .args(["computer", "capture-screen"])
@@ -65,11 +110,12 @@ impl LocalWatch {
         let input = child.stdin.take().expect("piped stdin");
         let output = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
+        let activity = pacing::activity();
         let server = tokio::spawn(async move {
             // Drain diagnostics while serving so a noisy native backend cannot
             // fill stderr and stall its frame pipe. Keep only the final error.
             let serve = async {
-                let result = rfb::serve(peer, Capture { input, output }).await;
+                let result = rfb::serve(peer, Capture { input, output }, activity).await;
                 let _ = child.kill().await;
                 result
             };
@@ -237,5 +283,40 @@ mod tests {
         let frame = |value| crate::picture::encode_picture(&[value; 3], 1, 1).unwrap();
         assert!(visible_picture(frame(0)).is_err());
         assert!(visible_picture(frame(127)).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_explicit_x11_screen_pins_the_capture_child_to_x11() {
+        let explicit = LocalScreen::new(Some(":12".into()));
+        assert_eq!(
+            capture_backend(&explicit),
+            CaptureBackend {
+                wayland: false,
+                display: Some(":12"),
+                x11_override: true,
+            }
+        );
+        let no_display = LocalScreen::new(None);
+        assert_eq!(
+            capture_backend(&no_display),
+            CaptureBackend {
+                wayland: false,
+                display: None,
+                x11_override: true,
+            }
+        );
+        let portal = LocalScreen {
+            display: None,
+            wayland: true,
+        };
+        assert_eq!(
+            capture_backend(&portal),
+            CaptureBackend {
+                wayland: true,
+                display: None,
+                x11_override: false,
+            }
+        );
     }
 }

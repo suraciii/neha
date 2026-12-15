@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, ActionStatus, ToolOutput};
 use neha::folder::PathStyle;
+use neha::record::ScreenGeometry;
 
 /// The protocol version both ends speak.
 ///
@@ -70,7 +71,15 @@ use neha::folder::PathStyle;
 /// the screen cannot take without ending its session. A Space accepts version
 /// 20 and version 19 during a rolling upgrade and sends no text event or
 /// horizontal wheel to a version 19 Computer.
-pub const CHANNEL_VERSION: u32 = 20;
+/// Version 21 adds the Hosted Computer screen size: the one-way
+/// [`HostFrame::ScreenGeometry`] restatement and the acknowledged
+/// [`HostFrame::SetScreenGeometry`] request, answered by
+/// [`DeviceFrame::ScreenGeometryApplied`]. A Space accepts version 21 and
+/// version 20 during a rolling upgrade, sends no geometry frame to a version
+/// 20 Computer, refuses a resolution change while a version 20 Computer is
+/// connected or offline, and refuses a version 20 Worker whose Computer has a
+/// non-standard recorded size.
+pub const CHANNEL_VERSION: u32 = 21;
 
 /// The channel version that first carries [`HostFrame::Cancel`].
 ///
@@ -136,6 +145,14 @@ pub const PROCESS_PEEK_VERSION: u32 = 18;
 /// channel. This stays its own number so the next bump does not start dropping
 /// input a Computer already understands.
 pub const CONTROL_INPUT_VERSION: u32 = 20;
+
+/// The channel version that first carries the Hosted screen size frames.
+///
+/// A Space sends no geometry frame to a Computer that speaks an older version:
+/// an old daemon would refuse the unknown frame and drop the whole channel.
+/// This stays its own number so the next bump does not start dropping
+/// resolution changes a Computer already understands.
+pub const SCREEN_GEOMETRY_VERSION: u32 = 21;
 
 /// The channel version that first carries a Local Computer's native execution.
 ///
@@ -699,6 +716,30 @@ pub enum HostFrame {
         #[serde(default)]
         generation: u64,
     },
+    /// Restates the size of this Hosted Computer's Bot desktops.
+    ///
+    /// The Space states the resolution its Computer setting names when the
+    /// channel reconnects, before the control notices that follow. Only a
+    /// Worker-backed Hosted Computer has Bot desktops to resize; a Local daemon
+    /// ignores the frame. A Space that speaks an older channel sends no such
+    /// frame.
+    ScreenGeometry {
+        /// The desktop resolution tier.
+        geometry: ScreenGeometry,
+    },
+    /// Asks this Hosted Computer to change the size of its Bot desktops.
+    ///
+    /// The Computer applies the tier and answers with
+    /// [`DeviceFrame::ScreenGeometryApplied`] naming this request. The Space
+    /// records the setting only after that acknowledgement succeeds, so a
+    /// refused or unanswered change leaves the record and every screen's
+    /// generation as they were. A Local daemon answers with an error.
+    SetScreenGeometry {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The desktop resolution tier.
+        geometry: ScreenGeometry,
+    },
     /// Injects one input event a viewer sent while holding control.
     ///
     /// Only a controlled session's events reach this frame; the Space drops
@@ -725,7 +766,10 @@ pub enum HostFrame {
 }
 
 impl HostFrame {
-    /// Returns the request id carried by an action or file transfer frame.
+    /// Returns the request id a request frame carries.
+    ///
+    /// This covers an action, a file transfer, a managed process frame, and a
+    /// Hosted screen-size change. A screen notice names nothing to answer.
     #[must_use]
     pub fn request_id(&self) -> Option<u64> {
         match self {
@@ -737,7 +781,8 @@ impl HostFrame {
             | Self::ProcessPeek { id, .. }
             | Self::ProcessWrite { id, .. }
             | Self::ProcessStop { id, .. }
-            | Self::ProcessList { id, .. } => Some(*id),
+            | Self::ProcessList { id, .. }
+            | Self::SetScreenGeometry { id, .. } => Some(*id),
             Self::Welcome
             | Self::QueryPermissions
             | Self::Cancel { .. }
@@ -746,6 +791,7 @@ impl HostFrame {
             | Self::ScreenOpen { .. }
             | Self::ScreenClose { .. }
             | Self::ControlMode { .. }
+            | Self::ScreenGeometry { .. }
             | Self::Control { .. }
             | Self::Ping => None,
         }
@@ -1071,6 +1117,19 @@ pub enum DeviceFrame {
         /// The session that ended.
         session: String,
     },
+    /// Answers [`HostFrame::SetScreenGeometry`].
+    ///
+    /// The Computer sends it only after applying the tier, so the Space can
+    /// treat its absence as the change not having landed. `error` carries the
+    /// reason when a running desktop could not be resized; it is a value-free
+    /// sentence a User can act on.
+    ScreenGeometryApplied {
+        /// The id of the request this answers.
+        id: u64,
+        /// Why the Computer could not apply the size; absent on success.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Reports that one managed session's process ended on its own.
     ///
     /// The Space stops counting the session as active work at once instead of
@@ -1231,17 +1290,20 @@ mod tests {
         HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
         MAX_CONTROL_TEXT_CHARS, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
         PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
-        SECRET_SCREEN_VERSION, SyncedProcessSession, WatchReason, WireAction, WirePicture,
+        SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession, WatchReason,
+        WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
+    use neha::record::ScreenGeometry;
 
     fn output() -> ToolOutput {
         ToolOutput::full("done")
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 20);
+    fn the_channel_is_pinned_to_version_twenty_one_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 21);
+        assert_eq!(SCREEN_GEOMETRY_VERSION, 21);
         assert_eq!(CONTROL_INPUT_VERSION, 20);
         assert_eq!(LOCAL_NATIVE_VERSION, 19);
         assert_eq!(CANCEL_VERSION, 12);
@@ -1257,6 +1319,7 @@ mod tests {
         const { assert!(PROCESS_BACKGROUND_VERSION <= CHANNEL_VERSION) };
         const { assert!(PROCESS_PEEK_VERSION <= CHANNEL_VERSION) };
         const { assert!(CONTROL_INPUT_VERSION <= CHANNEL_VERSION) };
+        const { assert!(SCREEN_GEOMETRY_VERSION <= CHANNEL_VERSION) };
         const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
@@ -1619,6 +1682,25 @@ mod tests {
                     session: "session-1".to_owned(),
                 },
                 json!({ "type": "screen_close", "session": "session-1" }),
+            ),
+            (
+                HostFrame::ScreenGeometry {
+                    geometry: ScreenGeometry::Standard,
+                },
+                json!({ "type": "screen_geometry", "geometry": "standard" }),
+            ),
+            (
+                HostFrame::ScreenGeometry {
+                    geometry: ScreenGeometry::Hd,
+                },
+                json!({ "type": "screen_geometry", "geometry": "hd" }),
+            ),
+            (
+                HostFrame::SetScreenGeometry {
+                    id: 21,
+                    geometry: ScreenGeometry::Hd,
+                },
+                json!({ "type": "set_screen_geometry", "id": 21, "geometry": "hd" }),
             ),
             (
                 HostFrame::ControlMode {
@@ -2284,6 +2366,24 @@ mod tests {
                 },
                 json!({"type":"permissions", "permissions":[]}),
             ),
+            (
+                DeviceFrame::ScreenGeometryApplied {
+                    id: 21,
+                    error: None,
+                },
+                json!({ "type": "screen_geometry_applied", "id": 21 }),
+            ),
+            (
+                DeviceFrame::ScreenGeometryApplied {
+                    id: 22,
+                    error: Some("the screen could not be resized".to_owned()),
+                },
+                json!({
+                    "type": "screen_geometry_applied",
+                    "id": 22,
+                    "error": "the screen could not be resized",
+                }),
+            ),
         ];
 
         for (frame, expected) in cases {
@@ -2486,6 +2586,14 @@ mod tests {
     #[test]
     fn a_frame_with_an_unknown_type_or_kind_is_refused() {
         assert!(serde_json::from_value::<HostFrame>(json!({ "type": "reboot" })).is_err());
+        assert!(
+            serde_json::from_value::<HostFrame>(json!({
+                "type": "screen_geometry",
+                "geometry": "ultrawide",
+            }))
+            .is_err(),
+            "only the two allowlisted resolution tiers are accepted"
+        );
         // A picture is not a frame of its own: it travels inside its result.
         assert!(
             serde_json::from_value::<DeviceFrame>(json!({

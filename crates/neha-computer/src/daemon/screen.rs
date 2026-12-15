@@ -1583,7 +1583,12 @@ pub(super) fn inject_control(
         None
     };
     match state.inject(desktops, bot, std::slice::from_ref(&event)) {
-        Ok(()) => state.record_input(session, bot, event),
+        Ok(()) => {
+            state.record_input(session, bot, event);
+            if state.local {
+                crate::screen_backend::pacing::note_input();
+            }
+        }
         Err(reason) => {
             return refuse_injection(&mut state, session, reason, |mut held| {
                 // A refused motion must never turn the next button into a

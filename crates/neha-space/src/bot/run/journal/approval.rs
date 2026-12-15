@@ -1642,6 +1642,7 @@ mod tests {
             false,
             ssh,
             None,
+            None,
         )
         .expect("an SSH Computer view");
         {
@@ -1745,6 +1746,7 @@ mod tests {
                     auth_kind: SshAuthKind::PrivateKey,
                     read_only: false,
                 }),
+                None,
                 None,
             )
             .expect("a granted SSH Computer view");

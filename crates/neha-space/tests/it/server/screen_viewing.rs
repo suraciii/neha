@@ -2,6 +2,445 @@
 
 use super::*;
 
+use neha_space::screens::{
+    FLOW_HARD_WRITE_LATENCY, FLOW_QUALITY_START, FLOW_QUALITY_STEP, FLOW_SOFT_WRITE_COUNT,
+    FLOW_SOFT_WRITE_LATENCY,
+};
+
+/// Takes the Computer's screen request and connects the picture for it.
+async fn attach_picture(
+    running: &Running,
+    tokens: &WorkerTokens,
+    computer: Id,
+    device: &mut Socket,
+) -> (String, Socket) {
+    attach_picture_with_token(running, &worker_token(tokens, computer), device).await
+}
+
+/// Connects the picture for one screen request with the Computer's own token.
+async fn attach_picture_with_token(
+    running: &Running,
+    token: &str,
+    device: &mut Socket,
+) -> (String, Socket) {
+    let (session, _) = next_screen_open(device).await;
+    let mut request = format!(
+        "ws://{}/api/computer/screen?session={session}",
+        running.addr
+    )
+    .into_client_request()
+    .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (picture, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    (session, picture)
+}
+
+/// Returns the next picture chunk a viewer receives, failing on anything else.
+async fn next_viewer_binary(viewer: &mut Socket) -> Vec<u8> {
+    loop {
+        match viewer.next().await.unwrap().unwrap() {
+            Message::Binary(bytes) => return bytes.to_vec(),
+            Message::Text(text) => panic!("expected a picture chunk, got text {text:?}"),
+            _ => continue,
+        }
+    }
+}
+
+// A viewer whose picture writes back up is asked for lower quality in steps,
+// while the Space keeps relaying the opaque RFB chunks whole and in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lagging_viewer_is_asked_for_lower_quality_without_touching_the_picture() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let (_session, mut picture) = attach_picture(&running, &tokens, computer, &mut device).await;
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
+
+    // Three slow writes in a row are sustained soft lag: the Space asks for
+    // the first lower quality while the watch stays alive.
+    neha_space::test_support::server::script_viewer_lag_for_test(
+        bot,
+        vec![FLOW_SOFT_WRITE_LATENCY; FLOW_SOFT_WRITE_COUNT as usize],
+    );
+    let chunks = [vec![1, 2, 3], vec![0xAB; 64 * 1024], vec![4, 5, 6]];
+    for chunk in &chunks {
+        picture
+            .send(Message::Binary(chunk.clone().into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_viewer_binary(&mut viewer).await,
+            *chunk,
+            "the opaque chunk is relayed whole and in order"
+        );
+    }
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the lagging viewer is asked for lower quality");
+    assert_eq!(
+        told,
+        json!({
+            "type": "flow",
+            "action": "lower_quality",
+            "quality": FLOW_QUALITY_START - FLOW_QUALITY_STEP,
+        })
+    );
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .watched_bots()
+            .contains(&(computer, bot)),
+        "lowering quality keeps the watch"
+    );
+
+    // The watch still relays the next chunk untouched.
+    let alive = vec![7, 8, 9];
+    picture
+        .send(Message::Binary(alive.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_viewer_binary(&mut viewer).await, alive);
+
+    // A second sustained run steps quality down once more.
+    neha_space::test_support::server::script_viewer_lag_for_test(
+        bot,
+        vec![FLOW_SOFT_WRITE_LATENCY; FLOW_SOFT_WRITE_COUNT as usize],
+    );
+    for index in 0..FLOW_SOFT_WRITE_COUNT {
+        let chunk = vec![index as u8, 0xCD];
+        picture
+            .send(Message::Binary(chunk.clone().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_viewer_binary(&mut viewer).await, chunk);
+    }
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the second sustained run steps quality down again");
+    assert_eq!(
+        told,
+        json!({
+            "type": "flow",
+            "action": "lower_quality",
+            "quality": FLOW_QUALITY_START - 2 * FLOW_QUALITY_STEP,
+        })
+    );
+
+    viewer.close(None).await.ok();
+    picture.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A viewer whose picture write is hard-lagged is told to reconnect and its
+// watch ends through the ordinary teardown, leaving control in its grace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hard_lagging_viewer_is_told_to_reconnect_and_the_watch_ends_cleanly() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let (session, mut picture) = attach_picture(&running, &tokens, computer, &mut device).await;
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
+
+    // Take control so the end of the watch can be checked against the
+    // account's reconnect grace.
+    claim(&mut viewer).await;
+    expect_control_state(&mut viewer, true).await;
+    assert!(matches!(
+        next_control_mode(&mut device).await,
+        HostFrame::ControlMode {
+            controlled: true,
+            ..
+        }
+    ));
+
+    // One hard-lagging picture write names the reason and ends the watch.
+    neha_space::test_support::server::script_viewer_lag_for_test(
+        bot,
+        vec![FLOW_HARD_WRITE_LATENCY],
+    );
+    let chunk = vec![9u8; 64 * 1024];
+    picture
+        .send(Message::Binary(chunk.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_viewer_binary(&mut viewer).await, chunk);
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the hard-lagging viewer is told to reconnect");
+    assert_eq!(
+        told,
+        json!({"type": "flow", "action": "reconnect", "code": "lagging"})
+    );
+    // The Computer hears the screen close and the account's control waits in
+    // its grace for the viewer's reconnect.
+    expect_held_through_grace(&mut device, &session).await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), viewer.next())
+        .await
+        .expect("the viewer stream ends");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the watch ends, got {ended:?}"
+    );
+    assert!(
+        running.test_fields().screens.watched_bots().is_empty(),
+        "the ended watch leaves no session behind"
+    );
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .held_screen(computer, bot)
+            .is_some(),
+        "the control waits for the account's reconnect"
+    );
+
+    picture.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// A Local Computer streams its daemon's own RFB, which has no JPEG quality
+// setting the Space could ask it to lower: slow writes to a Local viewer
+// never send flow frames and the watch keeps relaying the picture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_viewer_is_never_asked_for_a_flow_change() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat, _bot_computer) = create_bot(&mut socket).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotMove { bot, computer },
+    )
+    .await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION,
+        "computer": computer,
+        "workspace": "/tmp",
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    let (_session, mut picture) = attach_picture_with_token(&running, &machine, &mut device).await;
+    assert_eq!(
+        next_viewer_capabilities(&mut viewer).await["type"],
+        "capabilities"
+    );
+
+    // Script a sustained soft run followed by a hard write. If the flow
+    // policy ran for Local, the next binary read would see a flow text frame
+    // (or a closed watch) instead of the next chunk.
+    let mut latencies = vec![FLOW_SOFT_WRITE_LATENCY; FLOW_SOFT_WRITE_COUNT as usize];
+    latencies.push(FLOW_HARD_WRITE_LATENCY);
+    neha_space::test_support::server::script_viewer_lag_for_test(bot, latencies);
+    for chunk in [vec![1, 2, 3], vec![4, 5, 6], vec![7, 8, 9], vec![10, 11]] {
+        picture
+            .send(Message::Binary(chunk.clone().into()))
+            .await
+            .unwrap();
+        assert_eq!(next_viewer_binary(&mut viewer).await, chunk);
+    }
+    // A write after the hard-lagged one still relays: the Local watch lived.
+    let last = vec![12, 13, 14];
+    picture
+        .send(Message::Binary(last.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_viewer_binary(&mut viewer).await, last);
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .watched_bots()
+            .contains(&(computer, bot))
+    );
+
+    viewer.close(None).await.ok();
+    picture.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A viewer that stops reading holds a picture write open past the write
+// limit: the Space ends the watch through its ordinary teardown instead of
+// leaking the session or the account's control.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_viewer_write_ends_the_watch_through_the_write_limit() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let (session, mut picture) = attach_picture(&running, &tokens, computer, &mut device).await;
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
+    claim(&mut viewer).await;
+    expect_control_state(&mut viewer, true).await;
+    assert!(matches!(
+        next_control_mode(&mut device).await,
+        HostFrame::ControlMode {
+            controlled: true,
+            ..
+        }
+    ));
+
+    // Shorten this Bot's viewer write limit and stall its next write, so the
+    // write stays genuinely pending inside the bounded writer.
+    neha_space::test_support::server::limit_viewer_writes_for_test(bot, Duration::from_millis(150));
+    let (reached, _release) = neha_space::test_support::server::stall_viewer_write_for_test(bot);
+    picture
+        .send(Message::Binary(vec![1u8; 64].into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the Space started writing the picture chunk to the stalled viewer");
+    // The chunk never reaches the viewer; the write limit ends the watch.
+    let ended = tokio::time::timeout(Duration::from_secs(5), viewer.next())
+        .await
+        .expect("the stalled write ends the watch");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the watch ends, got {ended:?}"
+    );
+    expect_held_through_grace(&mut device, &session).await;
+    assert!(
+        running.test_fields().screens.watched_bots().is_empty(),
+        "the ended watch leaves no session behind"
+    );
+    assert!(
+        running
+            .test_fields()
+            .screens
+            .held_screen(computer, bot)
+            .is_some(),
+        "the control waits for the account's reconnect"
+    );
+
+    picture.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
+// The Space starts the account's control grace while it tears the old watch
+// down and closes the old viewer only after that. The old socket staying open
+// until teardown finishes is what lets a replacement opened after the close
+// inherit the account's control.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_viewer_inherits_control_after_a_delayed_teardown() {
+    let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
+    let (mut socket, account_token) = admin(&running, &invite).await;
+    let (bot, _chat, computer, mut device, provider_task) =
+        worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
+    let mut viewer = open_viewer(&running, bot, &account_token).await;
+    let (session, mut picture) = attach_picture(&running, &tokens, computer, &mut device).await;
+    assert_eq!(next_viewer_phase(&mut viewer).await, "starting_desktop");
+    claim(&mut viewer).await;
+    expect_control_state(&mut viewer, true).await;
+    assert!(matches!(
+        next_control_mode(&mut device).await,
+        HostFrame::ControlMode {
+            controlled: true,
+            ..
+        }
+    ));
+
+    // Hold the old watch's teardown after its hard-lag frame so the close of
+    // its socket is delayed past the point where the Space names why.
+    let (reached, release) = neha_space::test_support::server::pause_viewer_teardown_for_test(bot);
+    neha_space::test_support::server::script_viewer_lag_for_test(
+        bot,
+        vec![FLOW_HARD_WRITE_LATENCY],
+    );
+    let chunk = vec![1, 2, 3];
+    picture
+        .send(Message::Binary(chunk.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_viewer_binary(&mut viewer).await, chunk);
+    let told = tokio::time::timeout(Duration::from_secs(5), next_viewer_text(&mut viewer))
+        .await
+        .expect("the hard-lagging viewer is told to reconnect");
+    assert_eq!(
+        told,
+        json!({"type": "flow", "action": "reconnect", "code": "lagging"})
+    );
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the watch reached its teardown");
+    // While teardown is held, the old socket has not closed and the old
+    // session still holds the control, so a replacement opened now would not
+    // inherit it.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), viewer.next())
+            .await
+            .is_err(),
+        "the old watch stays open until its teardown runs"
+    );
+    assert_eq!(
+        running
+            .test_fields()
+            .screens
+            .held_screen(computer, bot)
+            .map(|held| held.controlled),
+        Some(true),
+        "the old session still holds control while teardown is held"
+    );
+
+    release.notify_one();
+    expect_held_through_grace(&mut device, &session).await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), viewer.next())
+        .await
+        .expect("the old watch stream ends");
+    assert!(
+        matches!(ended, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
+        "the old watch ends, got {ended:?}"
+    );
+
+    // The replacement opens after the old socket closed and inherits the
+    // account's control for the new session.
+    let mut replacement = open_viewer(&running, bot, &account_token).await;
+    let (replacement_session, _) = next_screen_open(&mut device).await;
+    assert_ne!(replacement_session, session);
+    expect_control_state(&mut replacement, true).await;
+    assert!(matches!(
+        next_control_mode(&mut device).await,
+        HostFrame::ControlMode {
+            controlled: true,
+            ..
+        }
+    ));
+    assert_eq!(
+        running
+            .test_fields()
+            .screens
+            .held_screen(computer, bot)
+            .map(|held| held.controlled),
+        Some(true),
+        "the replacement session routes the account's control"
+    );
+
+    replacement.close(None).await.ok();
+    picture.close(None).await.ok();
+    finish_worker(&mut socket, device, provider_task, supervisor_task, running).await;
+}
+
 // A screen is relayed: the Space asks the Computer for it on the control
 // channel, the Computer answers on a connection of its own, and the viewer
 // reads the picture from the Space.
@@ -21,14 +460,7 @@ async fn a_screen_is_relayed_between_a_viewer_and_its_computer() {
     );
     let (mut viewer, _) = tokio_tungstenite::connect_async(request).await.unwrap();
 
-    let asked = next_host_frame(&mut device).await;
-    let (session, asked_bot) = match asked {
-        HostFrame::ScreenOpen {
-            session,
-            bot: asked,
-        } => (session, asked),
-        other => panic!("expected a screen request, got {other:?}"),
-    };
+    let (session, asked_bot) = next_screen_open(&mut device).await;
     assert_eq!(asked_bot, bot.to_string());
 
     // The Computer's own connection for that session carries the picture.
@@ -97,8 +529,7 @@ async fn a_viewer_closes_when_its_sign_in_ends() {
         worker_screen_bot(&mut socket, &running, &tokens, vec![text("unused")]).await;
 
     let mut viewer = open_viewer(&running, bot, &account_token).await;
-    let asked = next_host_frame(&mut device).await;
-    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
+    next_screen_open(&mut device).await;
 
     // The client signs out, which ends the session the watch was opened with.
     let out = reqwest::Client::new()
@@ -305,9 +736,11 @@ async fn a_worker_backed_hosted_computer_declares_a_screen() {
     assert_eq!(next_viewer_text(&mut viewer).await["code"], "no_screen");
     assert!(running.test_fields().screens.watched_bots().is_empty());
     assert!(
-        tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut worker))
-            .await
-            .is_err()
+        !matches!(
+            tokio::time::timeout(Duration::from_millis(150), next_host_frame(&mut worker)).await,
+            Ok(HostFrame::ScreenOpen { .. })
+        ),
+        "a screenless Computer is not asked for a screen"
     );
     drop(worker);
     drop(viewer);
@@ -338,13 +771,10 @@ async fn a_worker_watch_reports_its_phases_before_the_picture() {
 
     // The channel connects, and the Space asks it for the screen.
     let mut worker = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
-    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut worker))
-        .await
-        .expect("the screen request follows the connected channel");
-    let (session, asked_bot) = match asked {
-        HostFrame::ScreenOpen { session, bot } => (session, bot),
-        other => panic!("expected a screen request, got {other:?}"),
-    };
+    let (session, asked_bot) =
+        tokio::time::timeout(Duration::from_secs(5), next_screen_open(&mut worker))
+            .await
+            .expect("the screen request follows the connected channel");
     assert_eq!(asked_bot, bot.to_string());
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
@@ -427,10 +857,9 @@ async fn a_worker_watch_reports_the_image_pull_then_proceeds() {
     // watch continues into the desktop start instead of timing out.
     mode.store(PULL_DONE, std::sync::atomic::Ordering::SeqCst);
     let mut worker = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
-    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut worker))
+    tokio::time::timeout(Duration::from_secs(5), next_screen_open(&mut worker))
         .await
         .expect("the screen request follows the completed pull");
-    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
             .await
@@ -563,10 +992,9 @@ async fn a_cached_pull_failure_does_not_end_a_new_watch() {
     // dying on the cached failure.
     release_create.notify_one();
     let mut device = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
-    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut device))
+    tokio::time::timeout(Duration::from_secs(5), next_screen_open(&mut device))
         .await
         .expect("the screen request follows the connected channel");
-    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
             .await
@@ -689,10 +1117,9 @@ async fn an_ordinary_create_failure_does_not_end_the_watch_as_an_image_pull() {
 
     // The Computer's channel comes up, and the watch continues normally.
     let mut worker = connect_worker_with_screen(&running, &tokens, computer, Some(true)).await;
-    let asked = tokio::time::timeout(Duration::from_secs(5), next_host_frame(&mut worker))
+    tokio::time::timeout(Duration::from_secs(5), next_screen_open(&mut worker))
         .await
         .expect("the screen request follows the connected channel");
-    assert!(matches!(asked, HostFrame::ScreenOpen { .. }));
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), next_viewer_phase(&mut viewer))
             .await

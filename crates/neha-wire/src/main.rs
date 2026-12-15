@@ -49,6 +49,7 @@ fn main() {
         neha::record::ComputerCreated,
         neha::record::ComputerSharing,
         neha::record::ComputerUpdated,
+        neha::record::ScreenGeometry,
         neha::record::SshAuthKind,
         neha::record::SshComputerConfig,
         neha::record::CredentialExpired,

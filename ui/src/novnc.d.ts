@@ -8,6 +8,8 @@ declare module "@novnc/novnc" {
     options?: Record<string, unknown>,
   ) => {
     viewOnly: boolean;
+    qualityLevel: number;
+    compressionLevel: number;
     addEventListener(name: string, listener: (event: Event) => void): void;
     removeEventListener(name: string, listener: (event: Event) => void): void;
     disconnect(): void;

@@ -860,6 +860,73 @@ pub(super) async fn serve_channel(
                                 viewer_departed(&desktops, &controls, &session);
                                 close_screen(&screens, &session);
                             }
+                            Ok(HostFrame::ScreenGeometry { geometry }) if worker => {
+                                // Sizing runs here, before any control notice
+                                // the Space sends after it, so a later action
+                                // sees the resized desktop. A failure could not
+                                // be restated on this channel, so the channel
+                                // restarts and the Space restates the recorded
+                                // size before any action reaches it.
+                                if let Err(error) = desktops.set_geometry(geometry).await {
+                                    tracing::warn!(
+                                        target: "neha::computer",
+                                        event = "computer.screen.geometry_failed",
+                                        %error,
+                                        "a desktop could not change size"
+                                    );
+                                    break Err(anyhow::anyhow!(
+                                        "the Hosted screen size could not be applied on reconnect"
+                                    ));
+                                }
+                            }
+                            Ok(HostFrame::ScreenGeometry { .. }) => {}
+                            Ok(HostFrame::SetScreenGeometry { id, geometry }) if worker => {
+                                // The Space records the setting only after this
+                                // acknowledgement, so it is sent once the resize
+                                // has finished, with the refusal when one
+                                // running desktop could not move.
+                                let (answer, close) = screen_geometry_answer(
+                                    id,
+                                    desktops.set_geometry(geometry).await,
+                                );
+                                // This is a request's answer, not an
+                                // observation: wait for room instead of
+                                // dropping it, so the Space never times out
+                                // while the Worker has already resized.
+                                if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                    break Err(anyhow::anyhow!(
+                                        "the screen size answer could not be queued"
+                                    ));
+                                }
+                                if close {
+                                    // The Space closes the link on the error
+                                    // too; closing here makes the reconnect
+                                    // restate the recorded size even when the
+                                    // command was cancelled or the answer was
+                                    // not read.
+                                    break Err(anyhow::anyhow!(
+                                        "the Hosted screen size change failed; the channel restarts to restate the recorded size"
+                                    ));
+                                }
+                            }
+                            Ok(HostFrame::SetScreenGeometry { id, .. }) => {
+                                // Only a Hosted Worker owns Bot desktops; a Local
+                                // Computer cannot change its host's display.
+                                let error = Some(
+                                    "only a Hosted Computer has Bot desktops to resize".to_owned(),
+                                );
+                                if !queue_answer(
+                                    &answers,
+                                    &outbound_bytes,
+                                    DeviceFrame::ScreenGeometryApplied { id, error },
+                                )
+                                .await
+                                {
+                                    break Err(anyhow::anyhow!(
+                                        "the screen size answer could not be queued"
+                                    ));
+                                }
+                            }
                             // Control reaches the reader, not the action
                             // queue: a User's click must not wait behind a
                             // long command the Bot is running. A frame that is
@@ -1225,6 +1292,39 @@ fn channel_join_error(error: tokio::task::JoinError) -> anyhow::Error {
     }
 }
 
+/// Turns one Hosted resize result into its acknowledgement and whether the
+/// channel must restart before it serves another action.
+///
+/// A failed resize is acknowledged with its refusal, then the channel closes:
+/// the Space records nothing and the reconnect restates the recorded size
+/// before any action reaches the new desktop.
+fn screen_geometry_answer(
+    id: u64,
+    result: std::result::Result<(), crate::screen::ScreenError>,
+) -> (DeviceFrame, bool) {
+    match result {
+        Ok(()) => (
+            DeviceFrame::ScreenGeometryApplied { id, error: None },
+            false,
+        ),
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::computer",
+                event = "computer.screen.geometry_failed",
+                %error,
+                "a desktop could not change size"
+            );
+            (
+                DeviceFrame::ScreenGeometryApplied {
+                    id,
+                    error: Some(error.to_string()),
+                },
+                true,
+            )
+        }
+    }
+}
+
 /// The failure an action reports when its picture cannot be queued.
 const PICTURE_NOT_SENT: &str = "the action failed: the picture could not be sent to the Space";
 
@@ -1429,9 +1529,11 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 reason: "a screen frame reached the action path".to_owned(),
             }
         }
-        // A screen's control frames are handled by the reader before a frame
-        // reaches this path, so nothing here touches a screen or an action.
+        // A screen's control and geometry frames are handled by the reader
+        // before a frame reaches this path, so nothing here touches a screen
+        // or an action.
         HostFrame::ControlMode { .. } | HostFrame::Control { .. } => DeviceFrame::Pong,
+        HostFrame::ScreenGeometry { .. } | HostFrame::SetScreenGeometry { .. } => DeviceFrame::Pong,
         // The greeting was acknowledged before this channel served any
         // frame; a repeated acknowledgement needs no work. Cancel is handled
         // out of band by the reader.
@@ -1583,9 +1685,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
 async fn local_screen_available() -> (bool, bool) {
     use std::process::Stdio;
     #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
+    if !crate::screen_backend::wayland::session_is_wayland()
+        && std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty())
+    {
         return (false, false);
     }
+    // On Wayland the child checks that the desktop portal exposes Screenshot
+    // and a keyboard-capable RemoteDesktop session. That probe is optimistic:
+    // the portal's consent dialog is shown on first control use, not here.
     let Ok(exe) = std::env::current_exe() else {
         return (false, false);
     };
@@ -1700,6 +1807,38 @@ mod tests {
         let second = connection_token();
         assert_eq!(first.len(), 32, "a 128-bit value in hex: {first}");
         assert_ne!(first, second, "two connections share a generation");
+    }
+
+    /// A failed resize is answered with the refusal and then closes the
+    /// channel, so the Space's reconnect restates the recorded size instead of
+    /// serving actions on a desktop whose size could not be applied.
+    #[test]
+    fn a_failed_resize_answer_restarts_the_channel() {
+        let (answer, close) = super::screen_geometry_answer(7, Ok(()));
+        assert_eq!(
+            answer,
+            DeviceFrame::ScreenGeometryApplied { id: 7, error: None }
+        );
+        assert!(!close, "a successful resize keeps the channel");
+        for error in [
+            crate::screen::ScreenError::Resize("the X server refused it".to_owned()),
+            crate::screen::ScreenError::ResizeUncertain(
+                "a desktop could not be restored".to_owned(),
+            ),
+        ] {
+            let (answer, close) = super::screen_geometry_answer(8, Err(error));
+            match answer {
+                DeviceFrame::ScreenGeometryApplied {
+                    id: 8,
+                    error: Some(message),
+                } => assert!(
+                    message.contains("could not be resized"),
+                    "the refusal reaches the Space: {message}"
+                ),
+                other => panic!("expected a refused size answer, got {other:?}"),
+            }
+            assert!(close, "a failed resize restarts the channel");
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -1903,6 +2042,7 @@ mod background_channel_tests {
     use std::time::Duration;
 
     use futures_util::{SinkExt as _, StreamExt as _};
+    use neha::record::ScreenGeometry;
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::channel::AccessFrame;
@@ -1940,11 +2080,12 @@ mod background_channel_tests {
         }
     }
 
-    /// Serves one channel on an accepted loopback socket.
-    async fn serve(
+    /// Serves one channel as a Hosted Worker or a Local daemon.
+    async fn serve_as(
         config: &super::super::Config,
         stream: tokio::net::TcpStream,
         processes: Arc<ProcessManager>,
+        worker: bool,
     ) -> anyhow::Result<()> {
         let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
         let socket = tokio_tungstenite::accept_async(stream)
@@ -1956,7 +2097,7 @@ mod background_channel_tests {
             config,
             &[],
             &[],
-            true,
+            worker,
             socket,
             runtimes,
             processes,
@@ -1979,6 +2120,21 @@ mod background_channel_tests {
         >,
         tokio::task::JoinHandle<anyhow::Result<()>>,
     ) {
+        connect_with_worker(processes, config, true).await
+    }
+
+    /// Opens one client side of a test channel as a Hosted Worker or a Local
+    /// daemon.
+    async fn connect_with_worker(
+        processes: Arc<ProcessManager>,
+        config: super::super::Config,
+        worker: bool,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a listening socket");
@@ -1987,7 +2143,7 @@ mod background_channel_tests {
         let server_config = config.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("a test connection");
-            serve(&server_config, stream, server_processes).await
+            serve_as(&server_config, stream, server_processes, worker).await
         });
         let tcp = tokio::net::TcpStream::connect(address)
             .await
@@ -2015,6 +2171,76 @@ mod background_channel_tests {
                 return serde_json::from_str(text.as_str()).expect("a device frame");
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_screen_size_request_is_acknowledged_after_it_applies_and_refused_locally() {
+        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
+        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-screen-size"));
+        let (mut worker, server) = connect_with(Arc::clone(&processes), config.clone()).await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut worker).await else {
+            panic!("the first frame announces the background sessions");
+        };
+
+        // A Worker with no desktop running applies the tier for the next start
+        // and then acknowledges the request.
+        let request = HostFrame::SetScreenGeometry {
+            id: 41,
+            geometry: ScreenGeometry::Hd,
+        };
+        worker
+            .send(Message::Text(
+                serde_json::to_string(&request).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_device(&mut worker).await,
+            DeviceFrame::ScreenGeometryApplied {
+                id: 41,
+                error: None,
+            },
+            "the acknowledgement follows the applied tier"
+        );
+        drop(worker);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+
+        // A Local daemon has no Hosted desktop to resize, so it refuses rather
+        // than touching the host's display.
+        let (mut local, local_server) =
+            connect_with_worker(Arc::clone(&processes), config, false).await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut local).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        let request = HostFrame::SetScreenGeometry {
+            id: 42,
+            geometry: ScreenGeometry::Hd,
+        };
+        local
+            .send(Message::Text(
+                serde_json::to_string(&request).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+        match next_device(&mut local).await {
+            DeviceFrame::ScreenGeometryApplied {
+                id: 42,
+                error: Some(message),
+            } => assert!(
+                message.contains("only a Hosted Computer"),
+                "the Local refusal names the reason: {message}"
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        drop(local);
+        let _ = tokio::time::timeout(Duration::from_secs(10), local_server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
     }
 
     #[tokio::test(flavor = "multi_thread")]

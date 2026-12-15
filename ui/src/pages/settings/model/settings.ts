@@ -27,6 +27,7 @@ import type {
   ProviderPreviewResult,
   ProviderProtocol,
   ProviderTestResult,
+  ScreenGeometry,
   SpaceBootstrap,
   SpaceMember,
   SpaceSettings,
@@ -1386,6 +1387,22 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
+  // A Hosted Computer's screen size covers every Bot desktop on it. The write
+  // also names the sharing, because `computer_update` is one command for the
+  // Computer's settings, and the current sharing stays as it is.
+  async function setComputerScreenGeometry(
+    computer: Computer,
+    geometry: ScreenGeometry,
+  ): Promise<boolean> {
+    return await writeComputerChange(() =>
+      commands.command("computer_update", {
+        computer: computer.id,
+        sharing: computer.sharing,
+        screen_geometry: geometry,
+      }),
+    );
+  }
+
   async function addComputer(code: string): Promise<boolean> {
     return await writeComputerChange(() => commands.command("computer_add", { code }));
   }
@@ -1588,6 +1605,7 @@ export function createSettings(deps: SettingsDeps) {
     shareComputer,
     resetComputer,
     setComputerExecutionPolicy,
+    setComputerScreenGeometry,
     addComputer,
     revokeComputer,
     grantBot,

@@ -399,7 +399,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             };
             let result: ComputerView = client::command_typed(
                 &credential,
-                CommandCall::ComputerUpdate(ComputerUpdate { computer, sharing }),
+                CommandCall::ComputerUpdate(ComputerUpdate {
+                    computer,
+                    sharing,
+                    screen_geometry: None,
+                }),
             )
             .await?;
             println!(
@@ -979,6 +983,7 @@ mod tests {
             },
             name: name.to_owned(),
             sharing: ComputerSharing::Shared,
+            screen_geometry: None,
             space: kind == "hosted",
             paired: None,
             screen: false,

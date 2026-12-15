@@ -7,7 +7,8 @@ use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use neha::record::{
     ActionStatus, ApprovalReason, ApprovalScope, Author, BotAccess, CardData, Caution,
     ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupRole, PlanEntry, QuestionDecision,
-    QuestionInput, RuleEffect, RunWaitReason, StandingOutcome, StandingTrigger, TakeoverAnswer,
+    QuestionInput, RuleEffect, RunWaitReason, ScreenGeometry, StandingOutcome, StandingTrigger,
+    TakeoverAnswer,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
@@ -356,6 +357,11 @@ pub struct ComputerView {
     pub name: String,
     /// Who may use it.
     pub sharing: ComputerSharing,
+    /// The resolution its Hosted Bot desktops run at; absent reads as the
+    /// standard 1280×800 tier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub screen_geometry: Option<ScreenGeometry>,
     /// Whether it is its owner's Space Computer.
     pub space: bool,
     /// Whether this Local Computer has a finalized pairing credential in
