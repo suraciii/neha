@@ -25,10 +25,13 @@ use crate::state::{ContainerKind, StateAccess as _};
 use crate::store::AppendRequest;
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
-/// The most automatic wakes one process may cause between human Messages.
+/// The most automatic silence or provisional wakes one process may cause
+/// between human Messages.
 ///
-/// A final exit notice may follow the last silence wake, so the absolute cap
-/// is this number plus one.
+/// A final exit notice may follow the last silence wake. A reconciled end is
+/// provisional: the Computer's own exit notice may still follow it with the
+/// final snapshot, so the terminal path admits this number plus two when both
+/// a provisional and a confirmed notice exist.
 pub(crate) const MAX_PROCESS_AUTO_WAKES: u32 = 8;
 
 /// The most snapshot text one wake carries.
@@ -116,8 +119,19 @@ pub(crate) async fn enqueue(
     let woke = row.consecutive_auto_wakes;
     let allowed = if kind.is_soft() {
         woke < MAX_PROCESS_AUTO_WAKES
-    } else {
+    } else if matches!(
+        kind,
+        WakeKind::Ended {
+            reconciled: true,
+            ..
+        }
+    ) {
         woke <= MAX_PROCESS_AUTO_WAKES
+    } else {
+        // A confirmed end follows a provisional reconciled one when the
+        // Computer's exit notice arrives after the grace; its snapshot must
+        // not be lost to the wake the reconciler already spent.
+        woke <= MAX_PROCESS_AUTO_WAKES + 1
     };
     if !allowed {
         return None;

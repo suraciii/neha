@@ -15,7 +15,7 @@
 //! whether a background process still runs.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -256,6 +256,11 @@ pub(crate) struct ProcessSessions {
     event_scope: Mutex<Option<crate::bot::process_events::EventScope>>,
     /// The Computers whose in-process managers already deliver events.
     attached: Mutex<BTreeSet<Id>>,
+    /// Serializes the terminal transition two exit paths can both start:
+    /// the Computer's own notice and the reconciling sweep. One path records
+    /// the row's end while the other is waiting; the second then sees the
+    /// row ended instead of inventing a second cause.
+    terminal_gate: OnceLock<tokio::sync::Mutex<()>>,
 }
 
 impl ProcessSessions {
@@ -756,6 +761,13 @@ impl ProcessSessions {
         let now = Instant::now();
         stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         stopped.contains_key(&(computer, session.to_owned()))
+    }
+
+    /// Returns the gate that serializes a session's terminal transition
+    /// between the Computer's exit notice and the reconciling sweep.
+    pub(crate) fn terminal_gate(&self) -> &tokio::sync::Mutex<()> {
+        self.terminal_gate
+            .get_or_init(|| tokio::sync::Mutex::const_new(()))
     }
 
     /// Consumes the user-stop mark of one background session, when present.

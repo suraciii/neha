@@ -359,68 +359,68 @@ async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionE
         return;
     };
     let session = ended.session;
-    let row = match plane
-        .store
-        .background_process(computer, session.clone())
-        .await
-    {
-        Ok(row) => row,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::process",
-                event = "process.exit_read_failed",
-                computer = %computer,
-                error = %error,
-                "a background process's durable row could not be read"
-            );
+    let sessions = plane.process_sessions();
+    let (acting_user_id, stop_reason) = {
+        let _gate = sessions.terminal_gate().lock().await;
+        let row = match plane
+            .store
+            .background_process(computer, session.clone())
+            .await
+        {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::process",
+                    event = "process.exit_read_failed",
+                    computer = %computer,
+                    error = %error,
+                    "a background process's durable row could not be read"
+                );
+                return;
+            }
+        };
+        let Some(row) = row else {
+            // The start answer has not registered the row yet. The registry
+            // keeps the early exit, and the answer writes the row as already
+            // exited.
+            sessions.background_ended(computer, &session);
+            return;
+        };
+        if row.owner_key != owner_key {
+            // A frame naming another owner cannot address this row.
             return;
         }
+        if row.status == BackgroundProcessStatus::Running
+            && let Err(error) = plane
+                .store
+                .mark_background_process_exited(
+                    computer,
+                    session.clone(),
+                    ended.exit_code,
+                    now_millis(),
+                )
+                .await
+        {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.exit_write_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's exit could not be recorded"
+            );
+        }
+        sessions.background_ended(computer, &session);
+        let user_stopped = sessions.take_user_stopped(computer, &session);
+        let stop_reason = if user_stopped && ended.stop_reason.is_none() {
+            Some(USER_STOPPED_REASON)
+        } else {
+            ended.stop_reason.as_deref()
+        };
+        (row.acting_user_id, stop_reason)
     };
-    let Some(row) = row else {
-        // The start answer has not registered the row yet. The registry keeps
-        // the early exit, and the answer writes the row as already exited.
-        plane
-            .process_sessions()
-            .background_ended(computer, &session);
-        return;
-    };
-    if row.owner_key != owner_key {
-        // A frame naming another owner cannot address this row.
-        return;
-    }
-    if row.status == BackgroundProcessStatus::Running
-        && let Err(error) = plane
-            .store
-            .mark_background_process_exited(
-                computer,
-                session.clone(),
-                ended.exit_code,
-                now_millis(),
-            )
-            .await
-    {
-        tracing::warn!(
-            target: "neha::process",
-            event = "process.exit_write_failed",
-            computer = %computer,
-            error = %error,
-            "a background process's exit could not be recorded"
-        );
-    }
-    plane
-        .process_sessions()
-        .background_ended(computer, &session);
     plane
         .links
-        .notify_background_changed(computer, Some(row.acting_user_id));
-    let user_stopped = plane
-        .process_sessions()
-        .take_user_stopped(computer, &session);
-    let stop_reason = if user_stopped && ended.stop_reason.is_none() {
-        Some(USER_STOPPED_REASON)
-    } else {
-        ended.stop_reason.as_deref()
-    };
+        .notify_background_changed(computer, Some(acting_user_id));
     wake_ended(
         deps,
         computer,
@@ -670,35 +670,53 @@ async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<Sync
             continue;
         }
         if row.status == BackgroundProcessStatus::Running {
-            let _ = plane
-                .store
-                .mark_background_process_exited(
+            let ended_here = {
+                let _gate = sessions.terminal_gate().lock().await;
+                let current = plane
+                    .store
+                    .background_process(computer, sync.session.clone())
+                    .await
+                    .ok()
+                    .flatten();
+                match current {
+                    Some(current) if current.status == BackgroundProcessStatus::Running => {
+                        let _ = plane
+                            .store
+                            .mark_background_process_exited(
+                                computer,
+                                sync.session.clone(),
+                                sync.exit_code,
+                                now_millis(),
+                            )
+                            .await;
+                        sessions.background_ended(computer, &sync.session);
+                        let stop_reason = if sessions.take_user_stopped(computer, &sync.session) {
+                            USER_STOPPED_REASON
+                        } else {
+                            "the Computer reconnected after the process ended"
+                        };
+                        Some((current.acting_user_id, stop_reason))
+                    }
+                    // Another exit path already recorded and woke this end.
+                    _ => None,
+                }
+            };
+            if let Some((acting_user_id, stop_reason)) = ended_here {
+                plane
+                    .links
+                    .notify_background_changed(computer, Some(acting_user_id));
+                wake_ended(
+                    deps,
                     computer,
-                    sync.session.clone(),
+                    &sync.session,
                     sync.exit_code,
-                    now_millis(),
+                    None,
+                    Some(stop_reason),
+                    None,
+                    false,
                 )
                 .await;
-            sessions.background_ended(computer, &sync.session);
-            plane
-                .links
-                .notify_background_changed(computer, Some(row.acting_user_id));
-            let stop_reason = if sessions.take_user_stopped(computer, &sync.session) {
-                USER_STOPPED_REASON
-            } else {
-                "the Computer reconnected after the process ended"
-            };
-            wake_ended(
-                deps,
-                computer,
-                &sync.session,
-                sync.exit_code,
-                None,
-                Some(stop_reason),
-                None,
-                false,
-            )
-            .await;
+            }
         }
     }
     // A session the Space counted as running but the Computer no longer
@@ -821,32 +839,40 @@ async fn finish_reconciled_end(
 ) {
     let plane = &deps.plane;
     let sessions = plane.process_sessions();
-    let row = plane
-        .store
-        .background_process(computer, session.clone())
-        .await
-        .ok()
-        .flatten();
-    let Some(row) = row else {
-        sessions.forget_background(computer, &session);
-        return;
+    let mut user_stopped = false;
+    let acting_user_id = {
+        let _gate = sessions.terminal_gate().lock().await;
+        let row = plane
+            .store
+            .background_process(computer, session.clone())
+            .await
+            .ok()
+            .flatten();
+        let Some(row) = row else {
+            sessions.forget_background(computer, &session);
+            return;
+        };
+        if row.status == BackgroundProcessStatus::Exited {
+            // The Computer's exit notice landed during the grace and woke with
+            // its final snapshot; nothing is left to reconcile.
+            return;
+        }
+        // The gate excludes the confirmed exit, so the mark read here is the
+        // same cause that notice will report if it lands later.
+        user_stopped = sessions.peek_user_stopped(computer, &session);
+        let _ = plane
+            .store
+            .mark_background_process_exited(computer, session.clone(), None, now_millis())
+            .await;
+        sessions.background_ended(computer, &session);
+        row.acting_user_id
     };
-    if row.status == BackgroundProcessStatus::Exited {
-        // The Computer's exit notice landed during the grace and woke with
-        // its final snapshot; nothing is left to reconcile.
-        return;
-    }
-    let _ = plane
-        .store
-        .mark_background_process_exited(computer, session.clone(), None, now_millis())
-        .await;
-    sessions.background_ended(computer, &session);
     plane
         .links
-        .notify_background_changed(computer, Some(row.acting_user_id));
+        .notify_background_changed(computer, Some(acting_user_id));
     // Leave the mark for a late confirmed exit to consume, so its supplemental
     // wake still reports the user stop; the mark expires if no notice comes.
-    let reason = if sessions.peek_user_stopped(computer, &session) {
+    let reason = if user_stopped {
         USER_STOPPED_REASON
     } else {
         reason
@@ -1489,6 +1515,7 @@ mod tests {
         startup_reconcile, store_launch_secrets, sweep,
     };
     use crate::bot::process_sessions::LaunchSecrets;
+    use crate::bot::run::process_wake::MAX_PROCESS_AUTO_WAKES;
     use crate::commands::fixtures::TestSpace;
 
     /// Opens one disposable Space and returns its plane.
@@ -2287,11 +2314,19 @@ mod tests {
 
     /// A real exit notice that arrives after the reconciling wake still
     /// appends its final snapshot under the ordinary wake id and keeps the
-    /// user-stop reason from the mark the reconciled wake left behind.
+    /// user-stop reason from the mark the reconciled wake left behind, even
+    /// after all eight automatic wakes were already spent.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_late_exit_appends_final_output_after_a_reconciled_end() {
         let fixture = WakeFixture::open(true).await;
         let plane = Arc::clone(&fixture.space.plane);
+        for _ in 0..MAX_PROCESS_AUTO_WAKES {
+            plane
+                .store
+                .bump_background_process_auto_wakes(fixture.computer, "bg-1".to_owned())
+                .await
+                .unwrap();
+        }
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -2342,6 +2377,81 @@ mod tests {
         assert!(late.contains("End: stopped directly by a user."), "{late}");
         assert!(late.contains("Its final output is below;"), "{late}");
         assert!(!late.contains("SIGKILL"), "{late}");
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the confirmed exit consumes the stop mark"
+        );
+    }
+
+    /// The Computer's confirmed exit and the reconciler can both start their
+    /// terminal transition at once. Whichever wins, both wakes tell the same
+    /// user-stop story and the snapshot is never dropped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_confirmed_exit_and_a_reconciler_share_one_user_stop_cause() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .mark_user_stopped(fixture.computer, "bg-1")
+        );
+        let ended = neha_computer::SessionEnded {
+            bot: fixture.bot.to_string(),
+            run: Id::new().to_string(),
+            session: "bg-1".to_owned(),
+            owner_key: Some(fixture.owner_key.clone()),
+            exit_code: None,
+            signal: Some("SIGKILL".to_owned()),
+            stop_reason: None,
+            snapshot: Some("late words\n".to_owned()),
+        };
+        let (_, _) = tokio::join!(
+            super::finish_reconciled_end(
+                fixture.space.deps(),
+                fixture.computer,
+                "bg-1".to_owned(),
+                "the Computer no longer holds this process",
+            ),
+            super::on_ended(fixture.space.deps(), fixture.computer, ended),
+        );
+        let inputs = fixture.wake_inputs("bg-1");
+        assert!(
+            (1..=2).contains(&inputs.len()),
+            "one transition path or both may wake: {inputs:?}"
+        );
+        for input in &inputs {
+            assert!(
+                input.contains("End: stopped directly by a user."),
+                "every wake keeps the user-stop cause: {input}"
+            );
+            assert!(
+                !input.contains("the Computer no longer holds this process"),
+                "no wake falls back to the generic reason: {input}"
+            );
+            assert!(
+                !input.contains("SIGKILL"),
+                "the kill signal is never reported: {input}"
+            );
+        }
+        let with_output: Vec<&String> = inputs
+            .iter()
+            .filter(|input| input.contains("late words"))
+            .collect();
+        assert_eq!(with_output.len(), 1, "the snapshot lands in one wake");
+        assert!(
+            with_output[0].contains("Its final output is below;"),
+            "{:?}",
+            with_output[0]
+        );
         assert!(
             !plane
                 .process_sessions()
