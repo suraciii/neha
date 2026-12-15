@@ -1406,7 +1406,10 @@ fn a_local_computers_approval_is_answered_by_its_owner() {
     let approval = Id::new();
     let mut asked = approval_requested(group, bot, computer, member, run, approval);
     asked["reason"] = serde_json::json!("first_use_local");
-    asked["tool"] = serde_json::json!("shell");
+    asked["tool"] = serde_json::json!("write_file");
+    asked["arguments"] = serde_json::json!({"path": "notes.txt", "content": "x"});
+    asked["summary"] =
+        serde_json::json!("write_file: /home/ada/private/notes.txt (in /home/ada/private)");
     asked["cwd"] = serde_json::json!("/home/ada/private");
     state
         .apply(&acted_event(
@@ -1517,7 +1520,10 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
     let approval = Id::new();
     let mut asked = approval_requested(group, bot, computer, member, run, approval);
     asked["reason"] = serde_json::json!("first_use_local");
-    asked["tool"] = serde_json::json!("shell");
+    asked["tool"] = serde_json::json!("write_file");
+    asked["arguments"] = serde_json::json!({"path": "notes.txt", "content": "x"});
+    asked["summary"] =
+        serde_json::json!("write_file: /home/ada/private/notes.txt (in /home/ada/private)");
     asked["cwd"] = serde_json::json!("/home/ada/private");
     state
         .apply(&acted_event(
@@ -1529,6 +1535,18 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
         ))
         .unwrap();
     seq += 1;
+    let hidden_summary = "write_file: notes.txt";
+    let stored_summary = "write_file: /home/ada/private/notes.txt (in /home/ada/private)";
+    let live = state.approval(approval).expect("the waiting card").clone();
+    let member_card = state.approval_for_viewer(&live, member);
+    assert_eq!(
+        member_card.cwd, None,
+        "a known Local Computer hides its directory from a non-owner"
+    );
+    assert_eq!(member_card.summary, hidden_summary);
+    let owner_card = state.approval_for_viewer(&live, owner);
+    assert_eq!(owner_card.cwd.as_deref(), Some("/home/ada/private"));
+    assert_eq!(owner_card.summary, stored_summary);
     state.bots.get_mut(&bot).expect("the Bot").computer = Id::new();
     state
         .apply(&acted_event(
@@ -1551,6 +1569,14 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
         member_view.cwd, None,
         "a deleted Local Computer's directory fails closed for a non-owner"
     );
+    assert_eq!(member_view.summary, hidden_summary);
+    let member_card = state.approval_for_viewer(&stale, member);
+    assert_eq!(member_card.cwd, None);
+    assert_eq!(member_card.summary, hidden_summary);
+    assert!(
+        !member_card.summary.contains("/home/ada/private"),
+        "the full card's summary drops the hidden directory"
+    );
     let owner_view = state
         .approval_audience(&stale, owner)
         .expect("the Bot owner reads the historical card");
@@ -1559,6 +1585,36 @@ fn a_deleted_local_computers_approval_hides_its_directory() {
         Some("/home/ada/private"),
         "the Bot's owner still reads its recorded directory"
     );
+    assert_eq!(owner_view.summary, stored_summary);
+    let owner_card = state.approval_for_viewer(&stale, owner);
+    assert_eq!(owner_card.cwd.as_deref(), Some("/home/ada/private"));
+    assert_eq!(owner_card.summary, stored_summary);
+
+    // A known non-Local Computer keeps both fields: only a Local owner or an
+    // unknown Computer hides a path.
+    let hosted = Id::new();
+    state.computers.insert(
+        hosted,
+        crate::entities::recorded_computer(
+            hosted,
+            owner,
+            "hosted".to_owned(),
+            "/tmp/workspace".to_owned(),
+            "Hosted".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("a Hosted Computer view"),
+    );
+    let mut hosted_card = stale;
+    hosted_card.computer = hosted;
+    let shown = state.approval_for_viewer(&hosted_card, member);
+    assert_eq!(shown.cwd.as_deref(), Some("/home/ada/private"));
+    assert_eq!(shown.summary, stored_summary);
 }
 
 #[test]

@@ -658,6 +658,40 @@ impl State {
         self.approvals.iter().find(|view| view.approval == approval)
     }
 
+    /// Returns whether one Approval card's owner-local fields are hidden from
+    /// `account`.
+    fn hides_approval_path(&self, view: &ApprovalView, account: Id) -> bool {
+        let computer = match self.computer(&view.computer) {
+            Some(computer) if computer.kind == "local" => Some(Some(computer.owner)),
+            Some(_) => Some(None),
+            None => None,
+        };
+        crate::approval_text::hides_card_path(
+            computer,
+            self.bot(&view.bot).is_some_and(|bot| bot.owner == account),
+            account,
+        )
+    }
+
+    /// Returns one recorded Approval as `account` may read its full card.
+    ///
+    /// Another User's Local Computer directory belongs to its owner: the same
+    /// visibility rule as [`Self::approval_audience`] clears `cwd` and
+    /// recomputes `summary` without the directory. Every full-card output uses
+    /// this projection, so no command path leaks a hidden path.
+    pub(crate) fn approval_for_viewer(&self, view: &ApprovalView, account: Id) -> ApprovalView {
+        let mut visible = view.clone();
+        if self.hides_approval_path(view, account) {
+            visible.cwd = None;
+            visible.summary = crate::approval_text::hidden_approval_summary(
+                &view.tool,
+                &view.arguments,
+                view.path_style.unwrap_or_default(),
+            );
+        }
+        visible
+    }
+
     /// Returns whether a Run has its Acting User present for a management
     /// write: a Run their Message started, not one the Board scheduled later.
     #[must_use]
@@ -724,18 +758,9 @@ impl State {
         // Another User's Local Computer directory belongs to its owner:
         // a card reader who is not that owner sees no host path. When the
         // recorded Computer is unknown (for example a deleted Local Computer)
-        // fail closed for everyone but the Bot's owner, like RunContext.
-        let cwd = match self.computer(&view.computer) {
-            Some(computer) if computer.kind == "local" => (computer.owner == account)
-                .then(|| view.cwd.clone())
-                .flatten(),
-            Some(_) => view.cwd.clone(),
-            None => self
-                .bot(&view.bot)
-                .is_some_and(|bot| bot.owner == account)
-                .then(|| view.cwd.clone())
-                .flatten(),
-        };
+        // fail closed for everyone but the Bot's owner, like RunContext. The
+        // stored summary is recomputed without the hidden directory too.
+        let visible = self.approval_for_viewer(view, account);
         Some(ApprovalAudienceView {
             approval: view.approval,
             conversation: view.chat,
@@ -747,12 +772,12 @@ impl State {
             tool: view.tool.clone(),
             server: view.server,
             arguments: Some(view.arguments.clone()),
-            summary: view.summary.clone(),
+            summary: visible.summary,
             reason: view.reason,
             review_reason: view.review_reason.clone(),
             cautions: view.cautions.clone(),
             lasting_scope: view.lasting_scope.clone(),
-            cwd,
+            cwd: visible.cwd,
             waiting_on: view.acting,
             decided: view.decided,
             expires_at: view.expires_at,

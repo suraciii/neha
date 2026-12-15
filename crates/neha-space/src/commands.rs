@@ -1105,7 +1105,10 @@ async fn execute_inner(
                         // access) leaves the list instead of showing a
                         // read-only Card whose answer would be refused.
                         .filter(|view| state.approval_refusal(view, account.id).is_none())
-                        .map(|view| serde_json::to_value(view).map_err(json_error))
+                        .map(|view| {
+                            serde_json::to_value(state.approval_for_viewer(view, account.id))
+                                .map_err(json_error)
+                        })
                         .collect::<Result<Vec<_>, _>>()?,
                 );
             }

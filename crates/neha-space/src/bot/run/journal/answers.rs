@@ -11,9 +11,9 @@ use neha::vault::{
     entry_variables, secret_variable,
 };
 use neha_loop::RecordedCall as LoopCall;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::bot::approval::{sanitize_text, script_fields};
+use crate::approval_text::{clip_summary, sanitize_text};
 use crate::state::State;
 use crate::store::read::HistorySnapshot;
 
@@ -160,9 +160,6 @@ pub(crate) fn plan_credential_request(
     }
 }
 
-/// The largest summary the record keeps whole.
-pub(super) const MAX_SUMMARY_BYTES: usize = 4096;
-
 /// A text a User reads on the approval card.
 ///
 /// Control characters are escaped and the full command is never silently cut:
@@ -173,88 +170,7 @@ pub(in crate::bot::run) fn approval_summary(
     cwd: Option<&str>,
     style: neha::folder::PathStyle,
 ) -> String {
-    let detail = match call.tool.as_str() {
-        neha_loop::tools::RUN_SKILL_SCRIPT => {
-            let (skill, script) = script_fields(call);
-            match (skill, script) {
-                (Some(skill), Some(script)) => Some(format!("{skill} {script}")),
-                _ => None,
-            }
-        }
-        neha_loop::tools::SHELL | neha_loop::tools::PROCESS_START => call
-            .arguments
-            .get("command")
-            .and_then(Value::as_str)
-            .map(|command| command.trim().to_owned()),
-        neha_loop::tools::READ_FILE
-        | neha_loop::tools::WRITE_FILE
-        | neha_loop::tools::LIST_FILES => {
-            call.arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .map(|path| {
-                    // Show the path the daemon will actually read or write.
-                    crate::bot::approval::resolve_action_path_for(path, cwd, style)
-                        .or_else(|| crate::bot::approval::action_path_for(path, style))
-                        .unwrap_or_else(|| path.trim().to_owned())
-                })
-        }
-        neha_loop::tools::SCREEN_ACT => call
-            .arguments
-            .get("actions")
-            .and_then(Value::as_array)
-            .and_then(|actions| {
-                let secrets: Vec<String> = actions
-                    .iter()
-                    .filter(|action| {
-                        action.get("kind").and_then(Value::as_str) == Some("type_secret")
-                    })
-                    .filter_map(|action| {
-                        let entry = action.get("entry").and_then(Value::as_str)?;
-                        let field = action.get("field").and_then(Value::as_str);
-                        Some(match field {
-                            Some(field) => format!("type secret \"{entry}\" ({field})"),
-                            None => format!("type secret \"{entry}\""),
-                        })
-                    })
-                    .collect();
-                (!secrets.is_empty()).then(|| secrets.join(", "))
-            }),
-        neha_loop::tools::APP_TYPE_SECRET => {
-            let entry = call
-                .arguments
-                .get("entry")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let field = call.arguments.get("field").and_then(Value::as_str);
-            let target = call
-                .arguments
-                .get("target")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let secret = match field {
-                Some(field) => format!("type secret \"{entry}\" ({field})"),
-                None => format!("type secret \"{entry}\""),
-            };
-            Some(if target.is_empty() {
-                secret
-            } else {
-                format!("{secret} into {target}")
-            })
-        }
-        _ => None,
-    };
-    let detail = sanitize_text(detail.as_deref().unwrap_or(""));
-    let mut text = if detail.is_empty() {
-        format!("{} on this Computer", call.tool)
-    } else {
-        format!("{}: {detail}", call.tool)
-    };
-    if let Some(cwd) = cwd {
-        text.push_str(&format!(" (in {})", sanitize_text(cwd)));
-    }
-
-    clip_summary(&text)
+    crate::approval_text::approval_summary(&call.tool, &call.arguments, cwd, style)
 }
 
 /// Whether every Bot a management call names belongs to the acting User.
@@ -600,37 +516,6 @@ pub(super) fn space_management_summary(
         _ => format!("Manage Space with {}", call.name()),
     };
     clip_summary(&sanitize_text(&text))
-}
-
-/// Keeps the head and tail of a very long summary and says what it left out.
-pub(super) fn clip_summary(text: &str) -> String {
-    if text.len() <= MAX_SUMMARY_BYTES {
-        return text.to_owned();
-    }
-    let mut head_end = 0;
-    for (index, ch) in text.char_indices() {
-        if index >= 3072 {
-            break;
-        }
-        head_end = index + ch.len_utf8();
-    }
-    let mut tail_start = text.len();
-    for (index, _) in text.char_indices().rev() {
-        if text.len() - index > 768 {
-            break;
-        }
-        tail_start = index;
-    }
-    if tail_start <= head_end {
-        return text.to_owned();
-    }
-    let omitted = tail_start - head_end;
-
-    format!(
-        "{}… ({omitted} bytes omitted) …{}",
-        &text[..head_end],
-        &text[tail_start..]
-    )
 }
 
 /// Answers one Subagent catalog call from its SQL Thread anchor and rows.

@@ -7,6 +7,8 @@
 
 use neha::folder::{PathStyle, has_safe_components, lexical_for, parent_for, path_is_within};
 
+use crate::approval_text::recorded_cwd_for;
+pub(crate) use crate::approval_text::{resolve_action_path_for, sanitize_text};
 pub(crate) use neha::folder::action_path_for;
 
 use neha::id::Id;
@@ -1214,15 +1216,7 @@ fn tool_name_tokens(name: &str) -> Vec<String> {
 
 /// The skill and script a `run_skill_script` call names.
 pub(crate) fn script_fields(call: &LoopCall) -> (Option<&str>, Option<&str>) {
-    script_fields_call(&call.arguments)
-}
-
-/// The skill and script a `run_skill_script` action's arguments name.
-fn script_fields_call(arguments: &Value) -> (Option<&str>, Option<&str>) {
-    (
-        arguments.get("skill").and_then(Value::as_str),
-        arguments.get("script").and_then(Value::as_str),
-    )
+    crate::approval_text::script_fields(&call.arguments)
 }
 
 impl ScriptCall {
@@ -1409,18 +1403,6 @@ pub(crate) fn action_path(path: &str) -> Option<String> {
     action_path_for(path, PathStyle::Posix)
 }
 
-/// Returns a recorded working directory in the form rules and cards read it.
-///
-/// The Space recorded the directory already normalized at the edge where the
-/// User typed it, so it keeps every component, including a last component
-/// that ends in a space. That raw-path normalization must not run again here:
-/// trimming would resolve relative paths — and name the folder on a card —
-/// against another directory than the run works in. A record this version
-/// cannot read as a folder has no comparable form (`None`).
-fn recorded_cwd_for(cwd: &str, style: PathStyle) -> Option<String> {
-    neha::folder::normalize_recorded_for(cwd, style).ok()
-}
-
 /// The target a raw action path names for this run.
 ///
 /// With no named working directory a relative path is still relative to the
@@ -1433,29 +1415,6 @@ fn recorded_cwd_for(cwd: &str, style: PathStyle) -> Option<String> {
 #[cfg(test)]
 pub(crate) fn resolve_action_path(path: &str, cwd: Option<&str>) -> Option<String> {
     resolve_action_path_for(path, cwd, PathStyle::Posix)
-}
-
-pub(crate) fn resolve_action_path_for(
-    path: &str,
-    cwd: Option<&str>,
-    style: PathStyle,
-) -> Option<String> {
-    let path = action_path_for(path, style)?;
-    if style.is_absolute(&path) {
-        return Some(path);
-    }
-    let Some(cwd) = cwd else {
-        return Some(path);
-    };
-    let base = recorded_cwd_for(cwd, style)?;
-    Some(lexical_for(
-        &format!(
-            "{}{}{path}",
-            base.trim_end_matches(style.separator()),
-            style.separator()
-        ),
-        style,
-    ))
 }
 
 /// The directory a lasting path rule for this action would cover.
@@ -1982,22 +1941,6 @@ fn under_grants_matching(
     grants
         .iter()
         .any(|grant| within_root(path, grant, style, case_insensitive))
-}
-
-/// Escapes control characters so a card cannot hide or rewrite itself.
-pub(crate) fn sanitize_text(text: &str) -> String {
-    let mut clean = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\n' => clean.push_str("\\n"),
-            '\r' => clean.push_str("\\r"),
-            '\t' => clean.push_str("\\t"),
-            ch if ch.is_control() => clean.push_str(&format!("\\u{{{:04x}}}", ch as u32)),
-            ch => clean.push(ch),
-        }
-    }
-
-    clean
 }
 
 #[cfg(test)]

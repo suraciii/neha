@@ -7,6 +7,7 @@
 //! cursor a reader resumes from.
 
 // Tier 1 (shared): storage, projections, seams, locks, observability, and Space infrastructure.
+mod approval_text;
 mod audience;
 pub mod auth_state;
 #[doc(hidden)]
