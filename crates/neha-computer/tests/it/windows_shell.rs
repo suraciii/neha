@@ -839,8 +839,12 @@ async fn a_windows_local_shell_runs_in_a_deep_tree_with_a_junction_and_a_toolcha
 
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
     let text = &result.output.text;
+    let depth = (0..12)
+        .map(|level| format!("level-{level}"))
+        .collect::<Vec<_>>()
+        .join(std::path::MAIN_SEPARATOR_STR);
     assert!(
-        text.contains(&deep_text),
+        text.contains(&depth),
         "the shell did not start at depth: {text}"
     );
     assert!(text.contains("git version"), "git did not run: {text}");
